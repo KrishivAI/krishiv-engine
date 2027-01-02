@@ -243,6 +243,7 @@ fn table(
     VendedTable {
         cache: Arc::clone(cache),
         config: Arc::default(),
+        options: crate::declared::store_options::StoreOptions::default(),
         key: (
             1,
             cache_identity(&CatalogCaller::server("uc"), "uc", false),

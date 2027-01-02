@@ -215,7 +215,7 @@ fn a_refused_write_sends_no_commit_and_reports_none() {
     let table = write_table(dir.path()).unwrap();
     let (server, _state) = catalog(&table, &[]);
     let mut lake = Lake::new(server);
-    let sql = "CREATE TABLE lake.db.u AS SELECT 1 AS id";
+    let sql = "CREATE TABLE lake.db.u OPTIONS (k 'v') AS SELECT 1 AS id";
     let e = lake.run(sql).unwrap_err();
     assert!(
         e.to_string().contains("KRISHIV_UNSUPPORTED_FEATURE"),

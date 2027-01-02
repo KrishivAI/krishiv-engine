@@ -77,13 +77,6 @@ const DEVIATIONS: &[(&str, &str, &str, &str)] = &[
         "VIEW_ALREADY_EXISTS",
         "`cat`.`db`.`t`",
     ),
-    // The `sql` catalog creates no tables yet.
-    (
-        "create_table_over_view",
-        "CREATE TABLE cat.db.v (a INT) USING iceberg",
-        "KRISHIV_UNSUPPORTED_FEATURE",
-        "CREATE TABLE in the catalog `cat`",
-    ),
     (
         "create_temp_view_reference",
         "CREATE VIEW cat.db.v AS SELECT * FROM tv",

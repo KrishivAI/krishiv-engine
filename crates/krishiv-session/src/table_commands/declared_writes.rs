@@ -48,7 +48,7 @@ use super::{TableName, unsupported};
 use crate::access::{WriteTargetPolicy, audit};
 use crate::catalog::CATALOG;
 use crate::catalog_registry::DeclaredKey;
-use crate::dataframe::DataFrame;
+use crate::dataframe::{Analysis, DataFrame};
 use crate::session::{QueryEnv, Session};
 
 /// What a write does with the rows a declared table has.
@@ -452,31 +452,31 @@ fn bound(columns: &[TableColumn]) -> Vec<BoundColumn> {
 }
 
 /// The refusal of a write to a declared catalog that takes none.
-fn no_writes(target: &DeclaredTarget) -> KrishivError {
+fn no_writes(meta: &TableMeta) -> KrishivError {
     unsupported(&format!(
         "writing the tables of the declared catalog `{}`",
-        target.meta.ident.catalog.replace('`', "``")
+        meta.ident.catalog.replace('`', "``")
     ))
 }
 
 /// Checks that `provider` takes a write of `mode`; a refusal logs the setting that allows it.
 fn check_mode(
-    target: &DeclaredTarget,
+    meta: &TableMeta,
     provider: &dyn TableProvider,
     mode: &WriteMode,
 ) -> Result<(), KrishivError> {
-    let quoted = target.quoted();
+    let quoted = krishiv_common::names::quote_parts(&meta.ident.parts());
     provider
         .capabilities()
         .check(mode, &quoted)
         .inspect_err(|_| {
             tracing::warn!(
                 target: "krishiv::catalog",
-                catalog = %target.meta.ident.catalog,
+                catalog = %meta.ident.catalog,
                 "the declared catalog's table {quoted} cannot be written: set \
                  krishiv.catalog.{}.option.write = true to write its tables (error class \
                  UNSUPPORTED_FEATURE.TABLE_OPERATION)",
-                target.meta.ident.catalog
+                meta.ident.catalog
             );
         })
 }
@@ -690,8 +690,8 @@ impl Session {
         let provider = env
             .catalog
             .declared_provider(&key)
-            .ok_or_else(|| no_writes(&loaded))?;
-        check_mode(&loaded, provider.as_ref(), &WriteMode::Truncate)?;
+            .ok_or_else(|| no_writes(&loaded.meta))?;
+        check_mode(&loaded.meta, provider.as_ref(), &WriteMode::Truncate)?;
         if let Some(column) = required_column(&loaded.meta.columns) {
             return Err(KrishivMvTableMetadataUnsupported {
                 mv_name: loaded.quoted(),
@@ -701,7 +701,7 @@ impl Session {
         }
         provider
             .mv_sink("main", Arc::clone(&self.state.memory))?
-            .ok_or_else(|| no_writes(&loaded))
+            .ok_or_else(|| no_writes(&loaded.meta))
     }
 
     /// Opens `target` as a write target before the statement reads anything, so a caller the
@@ -778,14 +778,9 @@ impl Session {
             &loaded.meta.columns,
             analysis.env.analysis.conf.case_sensitive,
         )?;
-        let key = DeclaredKey::of(&loaded.meta);
         // As written, so that a condition may qualify a column by the branch's name.
         let written = krishiv_common::names::quote_parts(&target.written);
-        let catalog = &analysis.env.catalog;
-        catalog.open_write_target(&key).await?;
-        let provider = catalog
-            .declared_provider(&key)
-            .ok_or_else(|| no_writes(target))?;
+        let provider = self.open_declared_writer(&analysis, &loaded.meta).await?;
         let mode = match insert {
             DeclaredMode::Append => WriteMode::Append,
             DeclaredMode::Replace(condition) => WriteMode::OverwriteByFilter(
@@ -813,23 +808,71 @@ impl Session {
                 Some(_) => WriteMode::OverwriteDynamic,
             },
         };
-        check_mode(target, provider.as_ref(), &mode)?;
+        self.write_opened(&analysis, &loaded.meta, provider.as_ref(), mode, plain)
+            .await
+    }
+
+    /// Runs the query `analysis` analyzed into the declared table `meta`, which this analysis
+    /// loaded (or staged): opens its writer, checks the table can take `mode` and writes with
+    /// the write options `options`.
+    ///
+    /// # Errors
+    /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` when the table lacks the capability the mode needs;
+    /// the table's open and write errors; execution errors.
+    pub(super) async fn run_declared_write(
+        &self,
+        analysis: &Analysis,
+        meta: &TableMeta,
+        mode: WriteMode,
+        options: BTreeMap<String, String>,
+    ) -> Result<(), KrishivError> {
+        let provider = self.open_declared_writer(analysis, meta).await?;
+        self.write_opened(analysis, meta, provider.as_ref(), mode, options)
+            .await
+    }
+
+    /// The writer of the table `meta` that `analysis` loaded (or staged).
+    async fn open_declared_writer(
+        &self,
+        analysis: &Analysis,
+        meta: &TableMeta,
+    ) -> Result<Arc<dyn TableProvider>, KrishivError> {
+        let key = DeclaredKey::of(meta);
+        let catalog = &analysis.env.catalog;
+        catalog.open_write_target(&key).await?;
+        catalog
+            .declared_provider(&key)
+            .ok_or_else(|| no_writes(meta))
+    }
+
+    /// [`Self::run_declared_write`] with the writer already open.
+    async fn write_opened(
+        &self,
+        analysis: &Analysis,
+        meta: &TableMeta,
+        provider: &dyn TableProvider,
+        mode: WriteMode,
+        options: BTreeMap<String, String>,
+    ) -> Result<(), KrishivError> {
+        check_mode(meta, provider, &mode)?;
+        let name = meta.ident.parts();
+        let quoted = krishiv_common::names::quote_parts(&name);
         let scan = Scan {
             source: ReadSource::Table {
-                time_travel: (loaded.meta.canonical != Canonical::Current)
-                    .then(|| TimeTravel::Resolved(loaded.meta.canonical.clone())),
-                name: loaded.meta.ident.parts(),
+                time_travel: (meta.canonical != Canonical::Current)
+                    .then(|| TimeTravel::Resolved(meta.canonical.clone())),
+                name: name.clone(),
                 options: BTreeMap::new(),
             },
-            output: bound(&loaded.meta.columns),
-            version: loaded.meta.pin,
+            output: bound(&meta.columns),
+            version: meta.pin,
             variant_requests: Vec::new(),
             identity: None,
         };
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let mut request = WriteRequest::new(mode, &quoted, Arc::clone(physical.schema()));
         request.options = super::row_level::with_conf_distribution_mode(
-            super::row_level::with_conf_write_options(plain, &analysis.env.config),
+            super::row_level::with_conf_write_options(options, &analysis.env.config),
             &analysis.env.config,
         );
         super::row_level::apply_idempotency_key(&analysis.env.config, &mut request.options)?;
@@ -840,7 +883,7 @@ impl Session {
             batch?;
         }
         // A cached relation of the table is stale now, as after the other write paths.
-        self.state.cache.invalidate_table(&target.parts.join("."));
+        self.state.cache.invalidate_table(&name.join("."));
         Ok(())
     }
 

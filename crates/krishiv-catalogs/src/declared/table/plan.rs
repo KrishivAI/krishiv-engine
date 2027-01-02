@@ -163,6 +163,7 @@ impl Planner {
                 inputs,
                 Some(Arc::new(answer)),
                 &loaded.metadata_location,
+                loaded.store_options.clone().under(&*inputs.config),
                 &self.relation,
             )
             .await?

@@ -21,23 +21,23 @@ use crate::pointer_store::{Pointer, PointerStore, Proposed, SwapOutcome};
 
 /// A scripted swap answer, used instead of the real compare-and-set.
 #[derive(Clone, Copy)]
-enum Answer {
+pub(super) enum Answer {
     Conflict,
     Unknown,
     Failed,
 }
 
-struct Store {
+pub(super) struct Store {
     pointer: Mutex<Pointer>,
     script: Mutex<VecDeque<Answer>>,
     swaps: Mutex<Vec<String>>,
     fail_reads: Mutex<bool>,
     /// A location containing this text is refused by `check_location`.
-    refused: Mutex<Option<String>>,
+    pub(super) refused: Mutex<Option<String>>,
 }
 
 impl Store {
-    fn new(location: &str) -> Arc<Self> {
+    pub(super) fn new(location: &str) -> Arc<Self> {
         Arc::new(Self {
             pointer: Mutex::new(Pointer::new(location, Some("1".to_owned()))),
             script: Mutex::new(VecDeque::new()),
@@ -47,15 +47,15 @@ impl Store {
         })
     }
 
-    fn script(&self, answers: &[Answer]) {
+    pub(super) fn script(&self, answers: &[Answer]) {
         self.script.lock().unwrap().extend(answers);
     }
 
-    fn location(&self) -> String {
+    pub(super) fn location(&self) -> String {
         self.pointer.lock().unwrap().location.clone()
     }
 
-    fn swaps(&self) -> Vec<String> {
+    pub(super) fn swaps(&self) -> Vec<String> {
         self.swaps.lock().unwrap().clone()
     }
 }
@@ -123,13 +123,13 @@ impl PointerStore for Store {
 
 /// A [`Case`] (its table at the test catalog's `v101-test.metadata.json`) with a store pointing
 /// at that file and the commit under test.
-struct Fixture {
-    c: Case,
-    store: Arc<Store>,
+pub(super) struct Fixture {
+    pub(super) c: Case,
+    pub(super) store: Arc<Store>,
     commit: MetastoreCommit,
 }
 
-fn fixture(properties: &[(&str, &str)]) -> Fixture {
+pub(super) fn fixture(properties: &[(&str, &str)]) -> Fixture {
     fixture_capped(properties, MAX)
 }
 
@@ -157,12 +157,12 @@ impl Fixture {
             .block_on(self.commit.commit(requirements, updates))
     }
 
-    fn set(&self, key: &str, value: &str) -> CommitOutcome {
+    pub(super) fn set(&self, key: &str, value: &str) -> CommitOutcome {
         self.commit(vec![], vec![set_property(key, value)])
     }
 
     /// The table's metadata as the pointer names it, read back through the commit.
-    fn current(&self) -> (TableMetadata, String) {
+    pub(super) fn current(&self) -> (TableMetadata, String) {
         let (m, at) = self
             .c
             .env
@@ -173,7 +173,7 @@ impl Fixture {
     }
 
     /// The names in the table's `metadata/` directory ending in `metadata.json`.
-    fn metadata_files(&self) -> Vec<String> {
+    pub(super) fn metadata_files(&self) -> Vec<String> {
         metadata_files_in(&format!("{}/metadata", self.c.base.location()))
     }
 
@@ -207,7 +207,7 @@ fn metadata_files_in(dir: &str) -> Vec<String> {
     names
 }
 
-fn set_property(key: &str, value: &str) -> TableUpdate {
+pub(super) fn set_property(key: &str, value: &str) -> TableUpdate {
     TableUpdate::SetProperties {
         updates: HashMap::from([(key.to_owned(), value.to_owned())]),
     }
@@ -217,14 +217,14 @@ fn file_name(location: &str) -> &str {
     location.rsplit('/').next().unwrap()
 }
 
-fn committed(outcome: CommitOutcome) -> TableMetadata {
+pub(super) fn committed(outcome: CommitOutcome) -> TableMetadata {
     match outcome {
         CommitOutcome::Committed(m) => *m,
         other => panic!("not committed: {other:?}"),
     }
 }
 
-fn failed(outcome: CommitOutcome) -> KrishivError {
+pub(super) fn failed(outcome: CommitOutcome) -> KrishivError {
     match outcome {
         CommitOutcome::Failed(e) => e,
         other => panic!("not failed: {other:?}"),

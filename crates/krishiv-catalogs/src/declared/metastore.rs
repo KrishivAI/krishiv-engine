@@ -14,9 +14,10 @@
 //! - **Cache.** Every caller is the server (no delegation here), so one answer per table is kept for
 //!   [`table::METADATA_TTL`](super::table::METADATA_TTL); `REFRESH TABLE` drops it and moves the epoch.
 //! - **Writes.** Iceberg tables only, with `option.write = true`: the commit goes through the metastore's
-//!   pointer store (`HmsPointerStore` for Hive, `GluePointerStore` for Glue). The catalog has no DDL surface,
-//!   so DDL is refused by the capability check; other formats are read-only. Branches are neither read nor
-//!   written: a statement that `spark.wap.branch` would redirect (the table has `write.wap.enabled`) is refused.
+//!   pointer store (`HmsPointerStore` for Hive, `GluePointerStore` for Glue). Schemas and
+//!   Iceberg tables are created, dropped and renamed there too (`metastore_ddl.rs`); other formats are
+//!   read-only. Branches are neither read nor written: a statement that `spark.wap.branch` would redirect (the
+//!   table has `write.wap.enabled`) is refused.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -36,16 +37,18 @@ use krishiv_plan::analyzer::{
 };
 use krishiv_plan::{TableRead, TableStorage, TableVersion, WriteBranchRequest};
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CatalogCaller, DeclaredTable, LoadedDeclared, ScanInputs,
+    CallerCatalog, CallerWrite, CatalogCaller, DeclaredTable, LoadedDeclared, ScanInputs,
 };
 
 use krishiv_types::DataType;
 
-use super::file_scan::{open_delta, open_parquet, refused, unsupported};
+use super::file_scan::{open_delta, open_parquet, unsupported};
+use super::iceberg_ddl::refused;
 use super::iceberg_read::dialect;
+use super::metastore_ddl::MetastoreDdl;
 use super::quoted;
-use super::scan_io::{block_on, delta_identity, on_io};
-use super::table::iceberg_identity;
+use super::scan_io::delta_identity;
+use super::table::{iceberg_identity, on_io};
 
 /// How a metastore table's files are laid out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,12 +116,12 @@ type Answers = HashMap<(String, String), (Instant, Arc<MetastoreTable>)>;
 /// One declared metastore catalog.
 #[derive(Debug)]
 pub(super) struct MetastoreDeclared<M: Metastore> {
-    name: String,
-    store: M,
+    pub(super) name: String,
+    pub(super) store: M,
     ttl: Duration,
     /// Shared with the commit pointers' `on_swapped`, which drop a committed table's answer.
-    cache: Arc<Mutex<Answers>>,
-    epoch: Arc<AtomicU64>,
+    pub(super) cache: Arc<Mutex<Answers>>,
+    pub(super) epoch: Arc<AtomicU64>,
 }
 
 impl<M: Metastore> MetastoreDeclared<M> {
@@ -132,7 +135,7 @@ impl<M: Metastore> MetastoreDeclared<M> {
         }
     }
 
-    fn relation(&self, database: &str, table: &str) -> String {
+    pub(super) fn relation(&self, database: &str, table: &str) -> String {
         format!(
             "{}.{}.{}",
             quoted(&self.name),
@@ -142,7 +145,7 @@ impl<M: Metastore> MetastoreDeclared<M> {
     }
 
     /// `call` on the blocking pool.
-    async fn blocking<T: Send + 'static>(
+    pub(super) async fn blocking<T: Send + 'static>(
         &self,
         relation: String,
         call: impl FnOnce(M) -> Result<T, KrishivError> + Send + 'static,
@@ -225,7 +228,7 @@ impl<M: Metastore> MetastoreDeclared<M> {
 /// Drops the cached answers of `database.name` and moves the epoch. `invalidate` is not told the
 /// session's case rule: both spellings are dropped, folded as `load_declared` folds them (Unicode
 /// lower case, not ASCII only).
-fn drop_answers(cache: &Mutex<Answers>, epoch: &AtomicU64, database: &str, name: &str) {
+pub(super) fn drop_answers(cache: &Mutex<Answers>, epoch: &AtomicU64, database: &str, name: &str) {
     let (database, name) = (
         krishiv_types::fold_name(database),
         krishiv_types::fold_name(name),
@@ -250,7 +253,11 @@ fn folded(part: &str, case_sensitive: bool) -> String {
     }
 }
 
-impl<M: Metastore> CallerCatalog for MetastoreDeclared<M> {
+impl<M: MetastoreDdl> CallerCatalog for MetastoreDeclared<M> {
+    fn as_write(&self) -> Option<&dyn CallerWrite> {
+        self.store.writes().then_some(self)
+    }
+
     fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::Acquire)
     }
@@ -518,11 +525,10 @@ async fn load_iceberg(
 ) -> Result<(Arc<IcebergTable>, StorageRegistration), KrishivError> {
     let registration = StorageRegistration::new(inputs.io.clone(), Arc::clone(&inputs.paths));
     let config = Arc::clone(&inputs.config);
-    on_io(inputs, move |h| {
-        let table = block_on(
-            h,
-            IcebergTable::load_with_config(&registration, &location, &namespace, &name, &config),
-        )?;
+    on_io(inputs, "the Iceberg table", async move {
+        let table =
+            IcebergTable::load_with_config(&registration, &location, &namespace, &name, &config)
+                .await?;
         let table = match committer {
             Some(c) => table.with_pointer_store(c),
             None => table,
@@ -622,8 +628,8 @@ impl<M: Metastore> MetastoreDeclared<M> {
             }
             MetastoreFormat::Delta => {
                 let (relation, location) = (relation.to_owned(), table.location.clone());
-                let delta = on_io(&inputs.clone(), move |h| {
-                    block_on(h, open_delta(&relation, &location, None, M::SOURCE, inputs))
+                let delta = on_io(&inputs.clone(), "the Delta table", async move {
+                    open_delta(&relation, &location, None, M::SOURCE, inputs).await
                 })
                 .await?;
                 meta.columns = delta_columns(&delta.schema())?;
@@ -682,11 +688,8 @@ impl<M: Metastore> MetastoreScan<M> {
         refuse_wap_branch::<M>(&self.relation, &table, self.wap.as_ref())?;
         let config = Arc::clone(&inputs.config);
         let slots = inputs.worker_slots;
-        let provider = on_io(&inputs, move |h| {
-            block_on(
-                h,
-                IcebergTableProvider::open(&table, &VersionSpec::Current, &config, slots),
-            )
+        let provider = on_io(&inputs, "the Iceberg table", async move {
+            IcebergTableProvider::open(&table, &VersionSpec::Current, &config, slots).await
         })
         .await?;
         Ok(Arc::new(provider))
@@ -782,6 +785,62 @@ mod tests {
 
         fn tables(&self, _database: &str) -> Result<Vec<String>, KrishivError> {
             Ok(Vec::new())
+        }
+    }
+
+    /// A read-only one: the read path asks only `writes`.
+    impl MetastoreDdl for Counting {
+        fn writes(&self) -> bool {
+            false
+        }
+
+        fn creator(
+            &self,
+            _database: &str,
+            _table: &str,
+            _relation: &str,
+            _on_swapped: Arc<dyn Fn() + Send + Sync>,
+        ) -> Option<Arc<dyn krishiv_connectors_iceberg::TableCreator>> {
+            None
+        }
+
+        fn database_location(&self, _database: &str) -> Result<Option<String>, KrishivError> {
+            Ok(None)
+        }
+
+        fn warehouse(&self) -> Option<&str> {
+            None
+        }
+
+        fn create_database(
+            &self,
+            name: &str,
+            _info: &krishiv_plan::analyzer::NamespaceInfo,
+        ) -> Result<bool, KrishivError> {
+            Err(refused(name, "a write to a test metastore"))
+        }
+
+        fn drop_database(
+            &self,
+            name: &str,
+        ) -> Result<super::super::metastore_ddl::SchemaDrop, KrishivError> {
+            Err(refused(name, "a write to a test metastore"))
+        }
+
+        fn drop_entry(
+            &self,
+            _database: &str,
+            _table: &str,
+            relation: &str,
+        ) -> Result<bool, KrishivError> {
+            Err(refused(relation, "a write to a test metastore"))
+        }
+
+        fn rename_entry(
+            &self,
+            rename: &super::super::metastore_ddl::Rename<'_>,
+        ) -> Result<(), KrishivError> {
+            Err(refused(rename.from_relation, "a write to a test metastore"))
         }
     }
 

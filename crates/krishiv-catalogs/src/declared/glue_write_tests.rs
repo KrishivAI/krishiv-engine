@@ -30,7 +30,7 @@ use super::glue_commit_tests::{FakeGlue, Fault, iceberg_entry};
 use super::read_tests::{pairs, rows};
 use super::tests::{FORM, deps};
 
-fn secret_file(dir: &Path) -> String {
+pub(super) fn secret_file(dir: &Path) -> String {
     let path = dir.join("glue-secret");
     let mut f = std::fs::File::create(&path).unwrap();
     f.write_all(b"wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY")
@@ -43,7 +43,7 @@ fn fake(table: &WrittenTable) -> FakeGlue {
     FakeGlue::start(iceberg_entry(&table.metadata_location, &json!({})))
 }
 
-fn settings<'a>(fake: &'a FakeGlue, secret: &'a str) -> Vec<(&'a str, &'a str)> {
+pub(super) fn settings<'a>(fake: &'a FakeGlue, secret: &'a str) -> Vec<(&'a str, &'a str)> {
     vec![
         ("krishiv.catalog.gl.type", "glue"),
         ("krishiv.catalog.gl.option.region", "eu-west-1"),

@@ -37,7 +37,9 @@ use krishiv_session::catalog_registry::{DeclaredTable, ScanInputs};
 use krishiv_types::DataType;
 use url::Url;
 
-use super::scan_io::{block_on, delta_identity, on_io};
+use super::scan_io::delta_identity;
+use super::store_options::StoreOptions;
+use super::table::on_io;
 use super::vended::VendedRead;
 use crate::unity::{UnityFormat, UnityTable};
 
@@ -80,11 +82,10 @@ impl UnityScan {
             return Ok(None);
         }
         let scan = Arc::clone(self);
-        let opened = on_io(&inputs.clone(), move |h| {
-            block_on(h, async move {
-                let inputs = scan.placed(inputs, scan.vended.as_ref()).await?;
-                scan.delta(inputs).await
-            })
+        // A task, not a blocking thread: the open waits for reads that run on the blocking pool.
+        let opened = on_io(&inputs.clone(), "the Delta table", async move {
+            let inputs = scan.placed(inputs, scan.vended.as_ref()).await?;
+            scan.delta(inputs).await
         })
         .await;
         let Ok(table) = opened else {
@@ -208,7 +209,13 @@ impl UnityScan {
         // answer has no credential: the session's own (embedded) paths read it.
         if let Some(v) = vended
             && let Some(paths) = v
-                .paths(&inputs, None, &self.table.location, &self.relation)
+                .paths(
+                    &inputs,
+                    None,
+                    &self.table.location,
+                    StoreOptions::default(),
+                    &self.relation,
+                )
                 .await?
         {
             self.held

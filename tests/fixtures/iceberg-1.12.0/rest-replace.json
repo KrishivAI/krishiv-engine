@@ -1,0 +1,1749 @@
+[
+ {
+  "sql": "CREATE NAMESPACE r.db",
+  "schema": [],
+  "rows": [],
+  "ok": true,
+  "requests": [
+   {
+    "path": "/v1/namespaces",
+    "body": {
+     "namespace": [
+      "db"
+     ],
+     "properties": {
+      "owner": "krishiv"
+     }
+    }
+   }
+  ]
+ },
+ {
+  "sql": "REPLACE TABLE r.db.missing (id INT) USING iceberg",
+  "ok": false,
+  "error": {
+   "class": "TABLE_OR_VIEW_NOT_FOUND",
+   "sqlstate": "42P01",
+   "parameters": {
+    "relationName": "`db`.`missing`"
+   },
+   "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `db`.`missing` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+   "java_class": null
+  },
+  "requests": []
+ },
+ {
+  "sql": "REPLACE TABLE r.db.missing USING iceberg AS SELECT 1 AS id",
+  "ok": false,
+  "error": {
+   "class": "TABLE_OR_VIEW_NOT_FOUND",
+   "sqlstate": "42P01",
+   "parameters": {
+    "relationName": "`db`.`missing`"
+   },
+   "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `db`.`missing` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+   "java_class": null
+  },
+  "requests": []
+ },
+ {
+  "sql": "CREATE OR REPLACE TABLE r.nons.t (id INT) USING iceberg",
+  "ok": false,
+  "error": {
+   "class": null,
+   "sqlstate": null,
+   "parameters": {},
+   "message": "Cannot create table nons.t in catalog rest_backend. Namespace nons does not exist",
+   "java_class": "org.apache.iceberg.exceptions.NoSuchNamespaceException"
+  },
+  "requests": [
+   {
+    "path": "/v1/namespaces/nons/tables",
+    "body": {
+     "name": "t",
+     "location": null,
+     "schema": {
+      "type": "struct",
+      "schema-id": 0,
+      "fields": [
+       {
+        "id": 0,
+        "name": "id",
+        "required": false,
+        "type": "int"
+       }
+      ]
+     },
+     "partition-spec": {
+      "spec-id": 0,
+      "fields": []
+     },
+     "write-order": null,
+     "properties": {
+      "owner": "krishiv"
+     },
+     "stage-create": true
+    }
+   },
+   {
+    "path": "/v1/namespaces/nons/tables/t",
+    "body": {
+     "requirements": [
+      {
+       "type": "assert-create"
+      }
+     ],
+     "updates": [
+      {
+       "action": "assign-uuid",
+       "uuid": "$UUID"
+      },
+      {
+       "action": "upgrade-format-version",
+       "format-version": 2
+      },
+      {
+       "action": "add-schema",
+       "schema": {
+        "type": "struct",
+        "schema-id": 0,
+        "fields": [
+         {
+          "id": 1,
+          "name": "id",
+          "required": false,
+          "type": "int"
+         }
+        ]
+       },
+       "last-column-id": 1
+      },
+      {
+       "action": "set-current-schema",
+       "schema-id": -1
+      },
+      {
+       "action": "add-spec",
+       "spec": {
+        "spec-id": 0,
+        "fields": []
+       }
+      },
+      {
+       "action": "set-default-spec",
+       "spec-id": -1
+      },
+      {
+       "action": "add-sort-order",
+       "sort-order": {
+        "order-id": 0,
+        "fields": []
+       }
+      },
+      {
+       "action": "set-default-sort-order",
+       "sort-order-id": -1
+      },
+      {
+       "action": "set-location",
+       "location": "$WAREHOUSE/nons/t"
+      },
+      {
+       "action": "set-properties",
+       "updates": {
+        "owner": "krishiv",
+        "created-at": "2026-12-25T05:57:13.787307279Z",
+        "write.parquet.compression-codec": "zstd"
+       }
+      }
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "sql": "CREATE OR REPLACE TABLE r.nons.t USING iceberg AS SELECT 1 AS id",
+  "ok": false,
+  "error": {
+   "class": null,
+   "sqlstate": null,
+   "parameters": {},
+   "message": "Cannot create table nons.t in catalog rest_backend. Namespace nons does not exist",
+   "java_class": "org.apache.iceberg.exceptions.NoSuchNamespaceException"
+  },
+  "requests": [
+   {
+    "path": "/v1/namespaces/nons/tables",
+    "body": {
+     "name": "t",
+     "location": null,
+     "schema": {
+      "type": "struct",
+      "schema-id": 0,
+      "fields": [
+       {
+        "id": 0,
+        "name": "id",
+        "required": false,
+        "type": "int"
+       }
+      ]
+     },
+     "partition-spec": {
+      "spec-id": 0,
+      "fields": []
+     },
+     "write-order": null,
+     "properties": {
+      "owner": "krishiv"
+     },
+     "stage-create": true
+    }
+   },
+   {
+    "path": "/v1/namespaces/nons/tables/t",
+    "body": {
+     "requirements": [
+      {
+       "type": "assert-create"
+      }
+     ],
+     "updates": [
+      {
+       "action": "assign-uuid",
+       "uuid": "$UUID"
+      },
+      {
+       "action": "upgrade-format-version",
+       "format-version": 2
+      },
+      {
+       "action": "add-schema",
+       "schema": {
+        "type": "struct",
+        "schema-id": 0,
+        "fields": [
+         {
+          "id": 1,
+          "name": "id",
+          "required": false,
+          "type": "int"
+         }
+        ]
+       },
+       "last-column-id": 1
+      },
+      {
+       "action": "set-current-schema",
+       "schema-id": -1
+      },
+      {
+       "action": "add-spec",
+       "spec": {
+        "spec-id": 0,
+        "fields": []
+       }
+      },
+      {
+       "action": "set-default-spec",
+       "spec-id": -1
+      },
+      {
+       "action": "add-sort-order",
+       "sort-order": {
+        "order-id": 0,
+        "fields": []
+       }
+      },
+      {
+       "action": "set-default-sort-order",
+       "sort-order-id": -1
+      },
+      {
+       "action": "set-location",
+       "location": "$WAREHOUSE/nons/t"
+      },
+      {
+       "action": "set-properties",
+       "updates": {
+        "owner": "krishiv",
+        "created-at": "2026-12-25T05:57:14.460753800Z",
+        "write.parquet.compression-codec": "zstd"
+       }
+      },
+      {
+       "action": "add-snapshot",
+       "snapshot": {
+        "sequence-number": 1,
+        "snapshot-id": 4297912701018474733,
+        "timestamp-ms": 1798178238302,
+        "summary": {
+         "operation": "overwrite",
+         "spark.app.id": "local-1798178221939",
+         "manifests-created": "1",
+         "manifests-kept": "0",
+         "manifests-replaced": "0",
+         "added-data-files": "1",
+         "added-records": "1",
+         "added-files-size": "395",
+         "changed-partition-count": "1",
+         "total-records": "1",
+         "total-files-size": "395",
+         "total-data-files": "1",
+         "total-delete-files": "0",
+         "total-position-deletes": "0",
+         "total-equality-deletes": "0",
+         "engine-version": "4.1.0",
+         "app-id": "local-1798178221939",
+         "engine-name": "spark",
+         "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+         "app-name": "iceberg-rest-replace-goldens"
+        },
+        "manifest-list": "$WAREHOUSE/nons/t/metadata/snap-4297912701018474733-1-$UUID.avro",
+        "schema-id": 0
+       }
+      },
+      {
+       "action": "set-snapshot-ref",
+       "ref-name": "main",
+       "snapshot-id": 4297912701018474733,
+       "type": "branch"
+      }
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "sql": "CREATE OR REPLACE TABLE r.db.t (id BIGINT NOT NULL, s STRING) USING iceberg PARTITIONED BY (s) COMMENT 'c1' TBLPROPERTIES ('k'='v', 'old'='1')",
+  "schema": [],
+  "rows": [],
+  "ok": true,
+  "requests": [
+   {
+    "path": "/v1/namespaces/db/tables",
+    "body": {
+     "name": "t",
+     "location": null,
+     "schema": {
+      "type": "struct",
+      "schema-id": 0,
+      "fields": [
+       {
+        "id": 0,
+        "name": "id",
+        "required": true,
+        "type": "long"
+       },
+       {
+        "id": 1,
+        "name": "s",
+        "required": false,
+        "type": "string"
+       }
+      ]
+     },
+     "partition-spec": {
+      "spec-id": 0,
+      "fields": [
+       {
+        "name": "s",
+        "transform": "identity",
+        "source-id": 1,
+        "field-id": 1000
+       }
+      ]
+     },
+     "write-order": null,
+     "properties": {
+      "old": "1",
+      "comment": "c1",
+      "owner": "krishiv",
+      "k": "v"
+     },
+     "stage-create": true
+    }
+   },
+   {
+    "path": "/v1/namespaces/db/tables/t",
+    "body": {
+     "requirements": [
+      {
+       "type": "assert-create"
+      }
+     ],
+     "updates": [
+      {
+       "action": "assign-uuid",
+       "uuid": "$UUID"
+      },
+      {
+       "action": "upgrade-format-version",
+       "format-version": 2
+      },
+      {
+       "action": "add-schema",
+       "schema": {
+        "type": "struct",
+        "schema-id": 0,
+        "fields": [
+         {
+          "id": 1,
+          "name": "id",
+          "required": true,
+          "type": "long"
+         },
+         {
+          "id": 2,
+          "name": "s",
+          "required": false,
+          "type": "string"
+         }
+        ]
+       },
+       "last-column-id": 2
+      },
+      {
+       "action": "set-current-schema",
+       "schema-id": -1
+      },
+      {
+       "action": "add-spec",
+       "spec": {
+        "spec-id": 0,
+        "fields": [
+         {
+          "name": "s",
+          "transform": "identity",
+          "source-id": 2,
+          "field-id": 1000
+         }
+        ]
+       }
+      },
+      {
+       "action": "set-default-spec",
+       "spec-id": -1
+      },
+      {
+       "action": "add-sort-order",
+       "sort-order": {
+        "order-id": 0,
+        "fields": []
+       }
+      },
+      {
+       "action": "set-default-sort-order",
+       "sort-order-id": -1
+      },
+      {
+       "action": "set-location",
+       "location": "$WAREHOUSE/db/t"
+      },
+      {
+       "action": "set-properties",
+       "updates": {
+        "owner": "krishiv",
+        "old": "1",
+        "write.parquet.compression-codec": "zstd",
+        "created-at": "2026-12-25T05:57:18.869433344Z",
+        "comment": "c1",
+        "k": "v"
+       }
+      }
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "sql": "INSERT INTO r.db.t VALUES (1, 'a'), (2, 'b')",
+  "schema": [],
+  "rows": [],
+  "ok": true,
+  "requests": [
+   {
+    "path": "/v1/namespaces/db/tables/t",
+    "body": {
+     "requirements": [
+      {
+       "type": "assert-table-uuid",
+       "uuid": "$UUID"
+      },
+      {
+       "type": "assert-ref-snapshot-id",
+       "ref": "main",
+       "snapshot-id": null
+      }
+     ],
+     "updates": [
+      {
+       "action": "add-snapshot",
+       "snapshot": {
+        "sequence-number": 1,
+        "snapshot-id": 731420753291341403,
+        "timestamp-ms": 1798178240103,
+        "summary": {
+         "operation": "append",
+         "spark.app.id": "local-1798178221939",
+         "manifests-created": "1",
+         "manifests-kept": "0",
+         "manifests-replaced": "0",
+         "added-data-files": "2",
+         "added-records": "2",
+         "added-files-size": "1264",
+         "changed-partition-count": "2",
+         "total-records": "2",
+         "total-files-size": "1264",
+         "total-data-files": "2",
+         "total-delete-files": "0",
+         "total-position-deletes": "0",
+         "total-equality-deletes": "0",
+         "engine-version": "4.1.0",
+         "app-id": "local-1798178221939",
+         "engine-name": "spark",
+         "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+         "app-name": "iceberg-rest-replace-goldens"
+        },
+        "manifest-list": "$WAREHOUSE/db/t/metadata/snap-731420753291341403-1-$UUID.avro",
+        "schema-id": 0
+       }
+      },
+      {
+       "action": "set-snapshot-ref",
+       "ref-name": "main",
+       "snapshot-id": 731420753291341403,
+       "type": "branch"
+      }
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "sql": "CREATE OR REPLACE TABLE r.db.t (s STRING, id BIGINT, w STRUCT<a: INT, b: STRING>) USING iceberg PARTITIONED BY (id) TBLPROPERTIES ('k'='v2')",
+  "schema": [],
+  "rows": [],
+  "ok": true,
+  "requests": [
+   {
+    "path": "/v1/namespaces/db/tables/t",
+    "body": {
+     "requirements": [
+      {
+       "type": "assert-table-uuid",
+       "uuid": "$UUID"
+      },
+      {
+       "type": "assert-last-assigned-field-id",
+       "last-assigned-field-id": 2
+      },
+      {
+       "type": "assert-last-assigned-partition-id",
+       "last-assigned-partition-id": 1000
+      }
+     ],
+     "updates": [
+      {
+       "action": "set-default-sort-order",
+       "sort-order-id": 0
+      },
+      {
+       "action": "remove-snapshot-ref",
+       "ref-name": "main"
+      },
+      {
+       "action": "add-schema",
+       "schema": {
+        "type": "struct",
+        "schema-id": 1,
+        "fields": [
+         {
+          "id": 2,
+          "name": "s",
+          "required": false,
+          "type": "string"
+         },
+         {
+          "id": 1,
+          "name": "id",
+          "required": false,
+          "type": "long"
+         },
+         {
+          "id": 3,
+          "name": "w",
+          "required": false,
+          "type": {
+           "type": "struct",
+           "fields": [
+            {
+             "id": 4,
+             "name": "a",
+             "required": false,
+             "type": "int"
+            },
+            {
+             "id": 5,
+             "name": "b",
+             "required": false,
+             "type": "string"
+            }
+           ]
+          }
+         }
+        ]
+       },
+       "last-column-id": 5
+      },
+      {
+       "action": "set-current-schema",
+       "schema-id": -1
+      },
+      {
+       "action": "add-spec",
+       "spec": {
+        "spec-id": 1,
+        "fields": [
+         {
+          "name": "id",
+          "transform": "identity",
+          "source-id": 1,
+          "field-id": 1001
+         }
+        ]
+       }
+      },
+      {
+       "action": "set-default-spec",
+       "spec-id": -1
+      },
+      {
+       "action": "set-properties",
+       "updates": {
+        "owner": "krishiv",
+        "write.parquet.compression-codec": "zstd",
+        "k": "v2"
+       }
+      }
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "sql": "SELECT * FROM r.db.t",
+  "schema": [
+   [
+    "s",
+    "string",
+    true
+   ],
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "w",
+    "struct<a:int,b:string>",
+    true
+   ]
+  ],
+  "rows": [],
+  "ok": true,
+  "requests": []
+ },
+ {
+  "sql": "INSERT INTO r.db.t VALUES ('x', 5, named_struct('a', 1, 'b', 'y'))",
+  "schema": [],
+  "rows": [],
+  "ok": true,
+  "requests": [
+   {
+    "path": "/v1/namespaces/db/tables/t",
+    "body": {
+     "requirements": [
+      {
+       "type": "assert-table-uuid",
+       "uuid": "$UUID"
+      },
+      {
+       "type": "assert-ref-snapshot-id",
+       "ref": "main",
+       "snapshot-id": null
+      }
+     ],
+     "updates": [
+      {
+       "action": "add-snapshot",
+       "snapshot": {
+        "sequence-number": 2,
+        "snapshot-id": 1365517547884589873,
+        "timestamp-ms": 1798178241437,
+        "summary": {
+         "operation": "append",
+         "spark.app.id": "local-1798178221939",
+         "manifests-created": "1",
+         "manifests-kept": "0",
+         "manifests-replaced": "0",
+         "added-data-files": "1",
+         "added-records": "1",
+         "added-files-size": "1136",
+         "changed-partition-count": "1",
+         "total-records": "1",
+         "total-files-size": "1136",
+         "total-data-files": "1",
+         "total-delete-files": "0",
+         "total-position-deletes": "0",
+         "total-equality-deletes": "0",
+         "engine-version": "4.1.0",
+         "app-id": "local-1798178221939",
+         "engine-name": "spark",
+         "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+         "app-name": "iceberg-rest-replace-goldens"
+        },
+        "manifest-list": "$WAREHOUSE/db/t/metadata/snap-1365517547884589873-1-$UUID.avro",
+        "schema-id": 1
+       }
+      },
+      {
+       "action": "set-snapshot-ref",
+       "ref-name": "main",
+       "snapshot-id": 1365517547884589873,
+       "type": "branch"
+      }
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "sql": "REPLACE TABLE r.db.t USING iceberg AS SELECT CAST(7 AS BIGINT) AS id, named_struct('b', 'z', 'c', 3) AS w",
+  "schema": [],
+  "rows": [],
+  "ok": true,
+  "requests": [
+   {
+    "path": "/v1/namespaces/db/tables/t",
+    "body": {
+     "requirements": [
+      {
+       "type": "assert-table-uuid",
+       "uuid": "$UUID"
+      },
+      {
+       "type": "assert-last-assigned-field-id",
+       "last-assigned-field-id": 5
+      },
+      {
+       "type": "assert-last-assigned-partition-id",
+       "last-assigned-partition-id": 1001
+      }
+     ],
+     "updates": [
+      {
+       "action": "set-default-sort-order",
+       "sort-order-id": 0
+      },
+      {
+       "action": "remove-snapshot-ref",
+       "ref-name": "main"
+      },
+      {
+       "action": "add-schema",
+       "schema": {
+        "type": "struct",
+        "schema-id": 2,
+        "fields": [
+         {
+          "id": 1,
+          "name": "id",
+          "required": false,
+          "type": "long"
+         },
+         {
+          "id": 3,
+          "name": "w",
+          "required": false,
+          "type": {
+           "type": "struct",
+           "fields": [
+            {
+             "id": 5,
+             "name": "b",
+             "required": false,
+             "type": "string"
+            },
+            {
+             "id": 6,
+             "name": "c",
+             "required": false,
+             "type": "int"
+            }
+           ]
+          }
+         }
+        ]
+       },
+       "last-column-id": 6
+      },
+      {
+       "action": "set-current-schema",
+       "schema-id": -1
+      },
+      {
+       "action": "add-spec",
+       "spec": {
+        "spec-id": 2,
+        "fields": []
+       }
+      },
+      {
+       "action": "set-default-spec",
+       "spec-id": -1
+      },
+      {
+       "action": "set-properties",
+       "updates": {
+        "owner": "krishiv",
+        "write.parquet.compression-codec": "zstd"
+       }
+      },
+      {
+       "action": "add-snapshot",
+       "snapshot": {
+        "sequence-number": 3,
+        "snapshot-id": 5084673314485655655,
+        "timestamp-ms": 1798178241912,
+        "summary": {
+         "operation": "overwrite",
+         "spark.app.id": "local-1798178221939",
+         "manifests-created": "1",
+         "manifests-kept": "0",
+         "manifests-replaced": "0",
+         "added-data-files": "1",
+         "added-records": "1",
+         "added-files-size": "929",
+         "changed-partition-count": "1",
+         "total-records": "1",
+         "total-files-size": "929",
+         "total-data-files": "1",
+         "total-delete-files": "0",
+         "total-position-deletes": "0",
+         "total-equality-deletes": "0",
+         "engine-version": "4.1.0",
+         "app-id": "local-1798178221939",
+         "engine-name": "spark",
+         "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+         "app-name": "iceberg-rest-replace-goldens"
+        },
+        "manifest-list": "$WAREHOUSE/db/t/metadata/snap-5084673314485655655-1-$UUID.avro",
+        "schema-id": 2
+       }
+      },
+      {
+       "action": "set-snapshot-ref",
+       "ref-name": "main",
+       "snapshot-id": 5084673314485655655,
+       "type": "branch"
+      }
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "sql": "SELECT * FROM r.db.t",
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ],
+   [
+    "w",
+    "struct<b:string,c:int>",
+    true
+   ]
+  ],
+  "rows": [
+   [
+    "7",
+    "Row(b='z', c=3)"
+   ]
+  ],
+  "ok": true,
+  "requests": []
+ },
+ {
+  "sql": "SELECT operation, summary['added-records'], summary['total-records'] FROM r.db.t.snapshots ORDER BY committed_at",
+  "schema": [
+   [
+    "operation",
+    "string",
+    true
+   ],
+   [
+    "summary[added-records]",
+    "string",
+    true
+   ],
+   [
+    "summary[total-records]",
+    "string",
+    true
+   ]
+  ],
+  "rows": [
+   [
+    "append",
+    "2",
+    "2"
+   ],
+   [
+    "append",
+    "1",
+    "1"
+   ],
+   [
+    "overwrite",
+    "1",
+    "1"
+   ]
+  ],
+  "ok": true,
+  "requests": []
+ },
+ {
+  "sql": "REPLACE TABLE r.db.t USING iceberg PARTITIONED BY (id) AS SELECT CAST(8 AS BIGINT) AS id WHERE false",
+  "schema": [],
+  "rows": [],
+  "ok": true,
+  "requests": [
+   {
+    "path": "/v1/namespaces/db/tables/t",
+    "body": {
+     "requirements": [
+      {
+       "type": "assert-table-uuid",
+       "uuid": "$UUID"
+      },
+      {
+       "type": "assert-last-assigned-field-id",
+       "last-assigned-field-id": 6
+      }
+     ],
+     "updates": [
+      {
+       "action": "set-default-sort-order",
+       "sort-order-id": 0
+      },
+      {
+       "action": "remove-snapshot-ref",
+       "ref-name": "main"
+      },
+      {
+       "action": "add-schema",
+       "schema": {
+        "type": "struct",
+        "schema-id": 3,
+        "fields": [
+         {
+          "id": 1,
+          "name": "id",
+          "required": false,
+          "type": "long"
+         }
+        ]
+       },
+       "last-column-id": 1
+      },
+      {
+       "action": "set-current-schema",
+       "schema-id": -1
+      },
+      {
+       "action": "set-default-spec",
+       "spec-id": 1
+      },
+      {
+       "action": "set-properties",
+       "updates": {
+        "owner": "krishiv",
+        "write.parquet.compression-codec": "zstd"
+       }
+      },
+      {
+       "action": "add-snapshot",
+       "snapshot": {
+        "sequence-number": 4,
+        "snapshot-id": 3187670358015229558,
+        "timestamp-ms": 1798178243689,
+        "summary": {
+         "operation": "delete",
+         "spark.app.id": "local-1798178221939",
+         "manifests-created": "0",
+         "manifests-kept": "0",
+         "manifests-replaced": "0",
+         "changed-partition-count": "0",
+         "total-records": "0",
+         "total-files-size": "0",
+         "total-data-files": "0",
+         "total-delete-files": "0",
+         "total-position-deletes": "0",
+         "total-equality-deletes": "0",
+         "engine-version": "4.1.0",
+         "app-id": "local-1798178221939",
+         "engine-name": "spark",
+         "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+         "app-name": "iceberg-rest-replace-goldens"
+        },
+        "manifest-list": "$WAREHOUSE/db/t/metadata/snap-3187670358015229558-1-$UUID.avro",
+        "schema-id": 3
+       }
+      },
+      {
+       "action": "set-snapshot-ref",
+       "ref-name": "main",
+       "snapshot-id": 3187670358015229558,
+       "type": "branch"
+      }
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "sql": "SELECT * FROM r.db.t",
+  "schema": [
+   [
+    "id",
+    "bigint",
+    true
+   ]
+  ],
+  "rows": [],
+  "ok": true,
+  "requests": []
+ },
+ {
+  "sql": "CREATE OR REPLACE TABLE r.db.t AS SELECT id, id + 1 AS n FROM r.db.t",
+  "schema": [],
+  "rows": [],
+  "ok": true,
+  "requests": [
+   {
+    "path": "/v1/namespaces/db/tables/t",
+    "body": {
+     "requirements": [
+      {
+       "type": "assert-table-uuid",
+       "uuid": "$UUID"
+      },
+      {
+       "type": "assert-last-assigned-field-id",
+       "last-assigned-field-id": 6
+      }
+     ],
+     "updates": [
+      {
+       "action": "set-default-sort-order",
+       "sort-order-id": 0
+      },
+      {
+       "action": "remove-snapshot-ref",
+       "ref-name": "main"
+      },
+      {
+       "action": "add-schema",
+       "schema": {
+        "type": "struct",
+        "schema-id": 4,
+        "fields": [
+         {
+          "id": 1,
+          "name": "id",
+          "required": false,
+          "type": "long"
+         },
+         {
+          "id": 7,
+          "name": "n",
+          "required": false,
+          "type": "long"
+         }
+        ]
+       },
+       "last-column-id": 7
+      },
+      {
+       "action": "set-current-schema",
+       "schema-id": -1
+      },
+      {
+       "action": "set-default-spec",
+       "spec-id": 2
+      },
+      {
+       "action": "set-properties",
+       "updates": {
+        "owner": "krishiv",
+        "write.parquet.compression-codec": "zstd"
+       }
+      },
+      {
+       "action": "add-snapshot",
+       "snapshot": {
+        "sequence-number": 5,
+        "snapshot-id": 4229491565215695516,
+        "timestamp-ms": 1798178244304,
+        "summary": {
+         "operation": "delete",
+         "spark.app.id": "local-1798178221939",
+         "manifests-created": "0",
+         "manifests-kept": "0",
+         "manifests-replaced": "0",
+         "changed-partition-count": "0",
+         "total-records": "0",
+         "total-files-size": "0",
+         "total-data-files": "0",
+         "total-delete-files": "0",
+         "total-position-deletes": "0",
+         "total-equality-deletes": "0",
+         "engine-version": "4.1.0",
+         "app-id": "local-1798178221939",
+         "engine-name": "spark",
+         "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+         "app-name": "iceberg-rest-replace-goldens"
+        },
+        "manifest-list": "$WAREHOUSE/db/t/metadata/snap-4229491565215695516-1-$UUID.avro",
+        "schema-id": 4
+       }
+      },
+      {
+       "action": "set-snapshot-ref",
+       "ref-name": "main",
+       "snapshot-id": 4229491565215695516,
+       "type": "branch"
+      }
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "sql": "CREATE OR REPLACE TABLE r.db.fresh USING iceberg AS SELECT 1 AS id",
+  "schema": [],
+  "rows": [],
+  "ok": true,
+  "requests": [
+   {
+    "path": "/v1/namespaces/db/tables",
+    "body": {
+     "name": "fresh",
+     "location": null,
+     "schema": {
+      "type": "struct",
+      "schema-id": 0,
+      "fields": [
+       {
+        "id": 0,
+        "name": "id",
+        "required": false,
+        "type": "int"
+       }
+      ]
+     },
+     "partition-spec": {
+      "spec-id": 0,
+      "fields": []
+     },
+     "write-order": null,
+     "properties": {
+      "owner": "krishiv"
+     },
+     "stage-create": true
+    }
+   },
+   {
+    "path": "/v1/namespaces/db/tables/fresh",
+    "body": {
+     "requirements": [
+      {
+       "type": "assert-create"
+      }
+     ],
+     "updates": [
+      {
+       "action": "assign-uuid",
+       "uuid": "$UUID"
+      },
+      {
+       "action": "upgrade-format-version",
+       "format-version": 2
+      },
+      {
+       "action": "add-schema",
+       "schema": {
+        "type": "struct",
+        "schema-id": 0,
+        "fields": [
+         {
+          "id": 1,
+          "name": "id",
+          "required": false,
+          "type": "int"
+         }
+        ]
+       },
+       "last-column-id": 1
+      },
+      {
+       "action": "set-current-schema",
+       "schema-id": -1
+      },
+      {
+       "action": "add-spec",
+       "spec": {
+        "spec-id": 0,
+        "fields": []
+       }
+      },
+      {
+       "action": "set-default-spec",
+       "spec-id": -1
+      },
+      {
+       "action": "add-sort-order",
+       "sort-order": {
+        "order-id": 0,
+        "fields": []
+       }
+      },
+      {
+       "action": "set-default-sort-order",
+       "sort-order-id": -1
+      },
+      {
+       "action": "set-location",
+       "location": "$WAREHOUSE/db/fresh"
+      },
+      {
+       "action": "set-properties",
+       "updates": {
+        "owner": "krishiv",
+        "created-at": "2026-12-25T05:57:24.523974751Z",
+        "write.parquet.compression-codec": "zstd"
+       }
+      },
+      {
+       "action": "add-snapshot",
+       "snapshot": {
+        "sequence-number": 1,
+        "snapshot-id": 163367984707414354,
+        "timestamp-ms": 1798178244740,
+        "summary": {
+         "operation": "overwrite",
+         "spark.app.id": "local-1798178221939",
+         "manifests-created": "1",
+         "manifests-kept": "0",
+         "manifests-replaced": "0",
+         "added-data-files": "1",
+         "added-records": "1",
+         "added-files-size": "395",
+         "changed-partition-count": "1",
+         "total-records": "1",
+         "total-files-size": "395",
+         "total-data-files": "1",
+         "total-delete-files": "0",
+         "total-position-deletes": "0",
+         "total-equality-deletes": "0",
+         "engine-version": "4.1.0",
+         "app-id": "local-1798178221939",
+         "engine-name": "spark",
+         "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+         "app-name": "iceberg-rest-replace-goldens"
+        },
+        "manifest-list": "$WAREHOUSE/db/fresh/metadata/snap-163367984707414354-1-$UUID.avro",
+        "schema-id": 0
+       }
+      },
+      {
+       "action": "set-snapshot-ref",
+       "ref-name": "main",
+       "snapshot-id": 163367984707414354,
+       "type": "branch"
+      }
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "sql": "SELECT * FROM r.db.fresh",
+  "schema": [
+   [
+    "id",
+    "int",
+    true
+   ]
+  ],
+  "rows": [
+   [
+    "1"
+   ]
+  ],
+  "ok": true,
+  "requests": []
+ },
+ {
+  "sql": "CREATE OR REPLACE TABLE r.db.fresh USING iceberg AS SELECT id + 1 AS id FROM r.db.fresh",
+  "schema": [],
+  "rows": [],
+  "ok": true,
+  "requests": [
+   {
+    "path": "/v1/namespaces/db/tables/fresh",
+    "body": {
+     "requirements": [
+      {
+       "type": "assert-table-uuid",
+       "uuid": "$UUID"
+      }
+     ],
+     "updates": [
+      {
+       "action": "set-current-schema",
+       "schema-id": 0
+      },
+      {
+       "action": "set-default-spec",
+       "spec-id": 0
+      },
+      {
+       "action": "set-default-sort-order",
+       "sort-order-id": 0
+      },
+      {
+       "action": "remove-snapshot-ref",
+       "ref-name": "main"
+      },
+      {
+       "action": "set-properties",
+       "updates": {
+        "owner": "krishiv",
+        "write.parquet.compression-codec": "zstd"
+       }
+      },
+      {
+       "action": "add-snapshot",
+       "snapshot": {
+        "sequence-number": 2,
+        "snapshot-id": 1691868207996523554,
+        "timestamp-ms": 1798178245568,
+        "summary": {
+         "operation": "overwrite",
+         "spark.app.id": "local-1798178221939",
+         "manifests-created": "1",
+         "manifests-kept": "0",
+         "manifests-replaced": "0",
+         "added-data-files": "1",
+         "added-records": "1",
+         "added-files-size": "403",
+         "changed-partition-count": "1",
+         "total-records": "1",
+         "total-files-size": "403",
+         "total-data-files": "1",
+         "total-delete-files": "0",
+         "total-position-deletes": "0",
+         "total-equality-deletes": "0",
+         "engine-version": "4.1.0",
+         "app-id": "local-1798178221939",
+         "engine-name": "spark",
+         "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+         "app-name": "iceberg-rest-replace-goldens"
+        },
+        "manifest-list": "$WAREHOUSE/db/fresh/metadata/snap-1691868207996523554-1-$UUID.avro",
+        "schema-id": 0
+       }
+      },
+      {
+       "action": "set-snapshot-ref",
+       "ref-name": "main",
+       "snapshot-id": 1691868207996523554,
+       "type": "branch"
+      }
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "sql": "SELECT * FROM r.db.fresh",
+  "schema": [
+   [
+    "id",
+    "int",
+    true
+   ]
+  ],
+  "rows": [
+   [
+    "2"
+   ]
+  ],
+  "ok": true,
+  "requests": []
+ },
+ {
+  "sql": "REPLACE TABLE r.db.fresh USING parquet AS SELECT 1 AS id",
+  "schema": [],
+  "rows": [],
+  "ok": true,
+  "requests": [
+   {
+    "path": "/v1/namespaces/db/tables/fresh",
+    "body": {
+     "requirements": [
+      {
+       "type": "assert-table-uuid",
+       "uuid": "$UUID"
+      }
+     ],
+     "updates": [
+      {
+       "action": "set-current-schema",
+       "schema-id": 0
+      },
+      {
+       "action": "set-default-spec",
+       "spec-id": 0
+      },
+      {
+       "action": "set-default-sort-order",
+       "sort-order-id": 0
+      },
+      {
+       "action": "remove-snapshot-ref",
+       "ref-name": "main"
+      },
+      {
+       "action": "set-properties",
+       "updates": {
+        "owner": "krishiv",
+        "write.format.default": "parquet",
+        "write.parquet.compression-codec": "zstd"
+       }
+      },
+      {
+       "action": "add-snapshot",
+       "snapshot": {
+        "sequence-number": 3,
+        "snapshot-id": 2993410924345815260,
+        "timestamp-ms": 1798178245997,
+        "summary": {
+         "operation": "overwrite",
+         "spark.app.id": "local-1798178221939",
+         "manifests-created": "1",
+         "manifests-kept": "0",
+         "manifests-replaced": "0",
+         "added-data-files": "1",
+         "added-records": "1",
+         "added-files-size": "395",
+         "changed-partition-count": "1",
+         "total-records": "1",
+         "total-files-size": "395",
+         "total-data-files": "1",
+         "total-delete-files": "0",
+         "total-position-deletes": "0",
+         "total-equality-deletes": "0",
+         "engine-version": "4.1.0",
+         "app-id": "local-1798178221939",
+         "engine-name": "spark",
+         "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+         "app-name": "iceberg-rest-replace-goldens"
+        },
+        "manifest-list": "$WAREHOUSE/db/fresh/metadata/snap-2993410924345815260-1-$UUID.avro",
+        "schema-id": 0
+       }
+      },
+      {
+       "action": "set-snapshot-ref",
+       "ref-name": "main",
+       "snapshot-id": 2993410924345815260,
+       "type": "branch"
+      }
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "sql": "REPLACE TABLE r.db.fresh USING csv AS SELECT 1 AS id",
+  "ok": false,
+  "error": {
+   "class": null,
+   "sqlstate": null,
+   "parameters": {},
+   "message": "Unsupported format in USING: csv",
+   "java_class": "java.lang.IllegalArgumentException"
+  },
+  "requests": []
+ },
+ {
+  "sql": "REPLACE TABLE r.db.fresh (id INT) USING iceberg PARTITIONED BY (nope)",
+  "ok": false,
+  "error": {
+   "class": "_LEGACY_ERROR_TEMP_3060",
+   "sqlstate": null,
+   "parameters": {
+    "i": "nope",
+    "schema": "root\n |-- id: integer (nullable = true)\n"
+   },
+   "message": "Couldn't find column nope in:",
+   "java_class": null
+  },
+  "requests": []
+ },
+ {
+  "sql": "REPLACE TABLE r.db.fresh USING iceberg AS SELECT 1 AS a, 2 AS A",
+  "ok": false,
+  "error": {
+   "class": "COLUMN_ALREADY_EXISTS",
+   "sqlstate": "42711",
+   "parameters": {
+    "columnName": "`a`"
+   },
+   "message": "[COLUMN_ALREADY_EXISTS] The column `a` already exists. Choose another name or rename the existing column. SQLSTATE: 42711",
+   "java_class": null
+  },
+  "requests": []
+ },
+ {
+  "sql": "CREATE OR REPLACE TABLE r.db.fresh (id INT NOT NULL) USING iceberg LOCATION '$WAREHOUSE/elsewhere'",
+  "schema": [],
+  "rows": [],
+  "ok": true,
+  "requests": [
+   {
+    "path": "/v1/namespaces/db/tables/fresh",
+    "body": {
+     "requirements": [
+      {
+       "type": "assert-table-uuid",
+       "uuid": "$UUID"
+      },
+      {
+       "type": "assert-last-assigned-field-id",
+       "last-assigned-field-id": 1
+      }
+     ],
+     "updates": [
+      {
+       "action": "set-default-spec",
+       "spec-id": 0
+      },
+      {
+       "action": "set-default-sort-order",
+       "sort-order-id": 0
+      },
+      {
+       "action": "remove-snapshot-ref",
+       "ref-name": "main"
+      },
+      {
+       "action": "add-schema",
+       "schema": {
+        "type": "struct",
+        "schema-id": 1,
+        "fields": [
+         {
+          "id": 1,
+          "name": "id",
+          "required": true,
+          "type": "int"
+         }
+        ]
+       },
+       "last-column-id": 1
+      },
+      {
+       "action": "set-current-schema",
+       "schema-id": -1
+      },
+      {
+       "action": "set-location",
+       "location": "file:$WAREHOUSE/elsewhere"
+      },
+      {
+       "action": "set-properties",
+       "updates": {
+        "owner": "krishiv",
+        "write.parquet.compression-codec": "zstd"
+       }
+      }
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "sql": "CREATE OR REPLACE TABLE r.db.fresh (id INT) USING iceberg TBLPROPERTIES ('format-version'='3')",
+  "schema": [],
+  "rows": [],
+  "ok": true,
+  "requests": [
+   {
+    "path": "/v1/namespaces/db/tables/fresh",
+    "body": {
+     "requirements": [
+      {
+       "type": "assert-table-uuid",
+       "uuid": "$UUID"
+      }
+     ],
+     "updates": [
+      {
+       "action": "set-default-spec",
+       "spec-id": 0
+      },
+      {
+       "action": "set-default-sort-order",
+       "sort-order-id": 0
+      },
+      {
+       "action": "upgrade-format-version",
+       "format-version": 3
+      },
+      {
+       "action": "set-current-schema",
+       "schema-id": 0
+      },
+      {
+       "action": "set-properties",
+       "updates": {
+        "owner": "krishiv",
+        "write.parquet.compression-codec": "zstd"
+       }
+      }
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "sql": "CREATE TABLE r.db.v1 (id INT, p INT) USING iceberg PARTITIONED BY (p) TBLPROPERTIES ('format-version'='1')",
+  "schema": [],
+  "rows": [],
+  "ok": true,
+  "requests": [
+   {
+    "path": "/v1/namespaces/db/tables",
+    "body": {
+     "name": "v1",
+     "location": null,
+     "schema": {
+      "type": "struct",
+      "schema-id": 0,
+      "fields": [
+       {
+        "id": 0,
+        "name": "id",
+        "required": false,
+        "type": "int"
+       },
+       {
+        "id": 1,
+        "name": "p",
+        "required": false,
+        "type": "int"
+       }
+      ]
+     },
+     "partition-spec": {
+      "spec-id": 0,
+      "fields": [
+       {
+        "name": "p",
+        "transform": "identity",
+        "source-id": 1,
+        "field-id": 1000
+       }
+      ]
+     },
+     "write-order": null,
+     "properties": {
+      "format-version": "1",
+      "owner": "krishiv"
+     },
+     "stage-create": false
+    }
+   }
+  ]
+ },
+ {
+  "sql": "REPLACE TABLE r.db.v1 (id INT, p INT) USING iceberg PARTITIONED BY (id)",
+  "schema": [],
+  "rows": [],
+  "ok": true,
+  "requests": [
+   {
+    "path": "/v1/namespaces/db/tables/v1",
+    "body": {
+     "requirements": [
+      {
+       "type": "assert-table-uuid",
+       "uuid": "$UUID"
+      },
+      {
+       "type": "assert-last-assigned-partition-id",
+       "last-assigned-partition-id": 1000
+      }
+     ],
+     "updates": [
+      {
+       "action": "set-current-schema",
+       "schema-id": 0
+      },
+      {
+       "action": "set-default-sort-order",
+       "sort-order-id": 0
+      },
+      {
+       "action": "add-spec",
+       "spec": {
+        "spec-id": 1,
+        "fields": [
+         {
+          "name": "p",
+          "transform": "void",
+          "source-id": 2,
+          "field-id": 1000
+         },
+         {
+          "name": "id",
+          "transform": "identity",
+          "source-id": 1,
+          "field-id": 1001
+         }
+        ]
+       }
+      },
+      {
+       "action": "set-default-spec",
+       "spec-id": -1
+      },
+      {
+       "action": "set-properties",
+       "updates": {
+        "owner": "krishiv",
+        "write.parquet.compression-codec": "zstd"
+       }
+      }
+     ]
+    }
+   }
+  ]
+ }
+]

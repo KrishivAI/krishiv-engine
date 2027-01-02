@@ -26,6 +26,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `view_write.rs` `ViewDocument`, a view's next metadata document
 - `rest_plan.rs`, `plan/server_plan.rs`, `plan/rest_filter.rs`, `plan/residual.rs`, `plan/single_value.rs`, `iceberg_v0/server_read.rs` a scan planned by its REST catalog, with the query's filter
 - `rest_commit.rs` `RestCommitTable`, the production `CommitTable` over a `RestCommitTransport`
+- `replace.rs` `Replacement`, the requirements and updates of a REPLACE TABLE, as Iceberg's Java client sends them
+- `staged_commit.rs` `StagedTable`, a CTAS or REPLACE of a pointer catalog (SQL, Hive, Glue), committed once
 - `metastore_commit.rs` `MetastoreCommit`, the `CommitTable` of a metastore catalog's table
 - `provider.rs` `IcebergTableProvider`: a pinned snapshot's data files as the file list of `krishiv-exec`'s `FileScan`
 - `branch_write_tests.rs` tests of writes to a branch (`IcebergTableProvider::open_branch`, `WriteBranch`)
@@ -182,7 +184,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `rewrite_manifests`: the current snapshot's manifests of one spec, data and delete manifests apart (`maintenance/rewrite_manifests.rs`, `rewrite_manifests_tests.rs`, `merge.rs`)
 - `add_files`: a folder's or a catalog table's files registered in place, never copied or deleted (`maintenance/add_files.rs`, `add_files/name_mapping.rs`, `add_files/metrics.rs`, `add_files_golden_tests.rs`)
 - `snapshot`: a new table over a session catalog table's files, staged by `ProcedureTables::stage_table`, which no catalog implements yet (`maintenance/snapshot.rs`, `snapshot_tests.rs`, `snapshot_golden_tests.rs`)
-- `migrate`: refused with Spark's non-session-catalog text (`maintenance/mod.rs`)
+- `migrate`: refused with Spark's non-session-catalog text and the alternatives (`maintenance/mod.rs`)
 - `rewrite_position_delete_files`: v2 position deletes packed per partition, v3 ones made deletion vectors, one per data file (`maintenance/rewrite_deletes.rs`, `rewrite_deletes_plan.rs`, `rewrite_deletes_tests.rs`)
 - `convert_equality_deletes`: v3 equality deletes made deletion vectors, a Krishiv extension; commits as `delete`, never `replace` (`maintenance/convert_deletes.rs`, `convert_deletes_tests.rs`, `convert_race_tests.rs`)
 - `rewrite_data_files` order and `where`: `RowLevelTable::rewrite_order` resolves `strategy` and `sort_order` over the table's order into keys (`maintenance/sort_order.rs`, `maintenance/curve.rs`, `rewrite_files.rs`, `rewrite_scan.rs`)

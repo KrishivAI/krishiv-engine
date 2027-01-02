@@ -662,6 +662,42 @@ jobs:
       - name: Unity Catalog 0.8 tables on an S3-compatible store, with vended keys
         run: tests/scripts/unity_catalog_s3_fixture.sh
 
+  # Declared Hive and Glue catalogs against a real Hive 2.3.10 metastore and a Glue emulator (moto) in one container
+  # of the digest-pinned Spark 4.1.0 image, which the script starts and stops.
+  metastore-interop:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUSTC_WRAPPER: "" # sccache is not installed in this job
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain
+      - name: Pinned tools (nextest)
+        uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        with:
+          tool: cargo-nextest@0.9.148
+      - name: Spark writes and reads, Krishiv reads and appends
+        env:
+          OUT: ${{ runner.temp }}/metastore-interop
+        run: mkdir -p "$OUT" && tests/scripts/metastore_interop.sh all "$OUT"
+      - name: Spark and Krishiv share a SQLite catalog file
+        env:
+          OUT: ${{ runner.temp }}/sql-catalog-interop
+        run: mkdir -p "$OUT" && tests/scripts/sql_catalog_interop.sh all "$OUT"
+      - name: Krishiv logs in to Kerberos metastores
+        env:
+          OUT: ${{ runner.temp }}/hive-kerberos-interop
+        run: mkdir -p "$OUT" && tests/scripts/hive_kerberos_interop.sh all "$OUT"
+
   # The MQTT connector against Mosquitto in Docker: restarts, a lost session, receivers, QoS 0. The tests are
   # `#[ignore]`d, so the PR gate never needs Docker.
   mqtt-server:
@@ -777,7 +813,7 @@ jobs:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
     needs: guard
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       RUSTC_WRAPPER: "" # sccache is not installed in this job
     steps:
@@ -800,12 +836,20 @@ jobs:
         run: |
           mkdir -p "$OUT"
           tests/scripts/iceberg_write_conformance.sh
+      - name: Spark and Krishiv write one Hadoop-catalog warehouse in turn
+        env:
+          OUT: ${{ runner.temp }}/iceberg-hadoop-catalog
+        run: |
+          mkdir -p "$OUT"
+          tests/scripts/iceberg_hadoop_catalog.sh
       - name: Keep the tables and both JSON files of a failed run
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: iceberg-write-conformance
-          path: ${{ runner.temp }}/iceberg-write-conformance
+          path: |
+            ${{ runner.temp }}/iceberg-write-conformance
+            ${{ runner.temp }}/iceberg-hadoop-catalog
           retention-days: 7
 
   # The NATS and Redis Streams connectors against throw-away servers (0.4 queues): write, read in epochs, restart the
@@ -1575,7 +1619,7 @@ jobs:
 
   # A lost hosted runner is re-run once by its own workflow (rerun-lost-runners.yml).
   rerun-lost-runners:
-    needs: [guard, clippy-all-features, all-features, differential, stream-kill, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, mcap-interop, binaries, docker, js-packages, moved-jobs-notice, nightly-result, mlflow-connect, math-exact, pulsar-server, queue-servers, rabbitmq-server, mqtt-server, pubsub-server, js-udf-guests]
+    needs: [guard, clippy-all-features, all-features, differential, stream-kill, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, mcap-interop, metastore-interop, binaries, docker, js-packages, moved-jobs-notice, nightly-result, mlflow-connect, math-exact, pulsar-server, queue-servers, rabbitmq-server, mqtt-server, pubsub-server, js-udf-guests]
     if: failure() && github.run_attempt == 1 && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1593,7 +1637,7 @@ jobs:
   # A run in which every heavy job was skipped (a guard that said no, a job `if:` that never matched) is red,
   # never a green run that tested nothing.
   nightly-result:
-    needs: [guard, clippy-all-features, all-features, differential, stream-kill, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, mcap-interop, binaries, docker, js-packages, mlflow-connect, math-exact, pulsar-server, queue-servers, rabbitmq-server, mqtt-server, pubsub-server, js-udf-guests]
+    needs: [guard, clippy-all-features, all-features, differential, stream-kill, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, mcap-interop, metastore-interop, binaries, docker, js-packages, mlflow-connect, math-exact, pulsar-server, queue-servers, rabbitmq-server, mqtt-server, pubsub-server, js-udf-guests]
     if: always() && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5

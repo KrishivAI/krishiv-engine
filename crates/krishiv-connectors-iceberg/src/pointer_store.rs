@@ -101,3 +101,22 @@ pub trait PointerStore: Send + Sync {
     /// once, never retried blind.
     async fn swap(&self, base: &Pointer, new: Proposed<'_>) -> SwapOutcome;
 }
+
+/// The entry of a table that does not exist yet, as the catalog client creates it: the sibling
+/// of [`PointerStore`] for `CREATE TABLE`.
+#[async_trait]
+pub trait TableCreator: Send + Sync {
+    /// The new table's name, for messages (`catalog.db.table`).
+    fn name(&self) -> String;
+
+    /// As [`PointerStore::check_location`], called on every location the create is about to write.
+    ///
+    /// # Errors
+    /// `KRISHIV_CATALOG_LOCATION_REFUSED` when the location is refused.
+    fn check_location(&self, location: &str) -> Result<(), KrishivError>;
+
+    /// Registers the table with its first metadata file, already written at `location`, or
+    /// reports why not; sent once, never retried blind. [`SwapOutcome::Conflict`] means that a
+    /// table of this name exists already, and that it is not this one.
+    async fn create(&self, location: &str, metadata: &TableMetadata) -> SwapOutcome;
+}

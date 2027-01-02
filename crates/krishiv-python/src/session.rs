@@ -137,11 +137,25 @@ pub(crate) fn build_session(
             krishiv_catalogs::declared::IcebergSqlFactory,
         ));
     }
+    #[cfg(any(feature = "catalog-iceberg-rest", feature = "catalog-sql"))]
+    {
+        setup = setup.factory(std::sync::Arc::new(
+            krishiv_catalogs::declared::IcebergHadoopFactory,
+        ));
+    }
     #[cfg(feature = "catalog-unity")]
     {
         setup = setup.factory(std::sync::Arc::new(
             krishiv_catalogs::declared::UnityFactory,
         ));
+    }
+    #[cfg(feature = "catalog-hive")]
+    {
+        setup = setup.factory(std::sync::Arc::new(krishiv_catalogs::declared::HiveFactory));
+    }
+    #[cfg(feature = "catalog-glue")]
+    {
+        setup = setup.factory(std::sync::Arc::new(krishiv_catalogs::declared::GlueFactory));
     }
     let mut runtime = krishiv_session::EngineRuntime::builder();
     for (key, value) in config {

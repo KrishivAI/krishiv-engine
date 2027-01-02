@@ -94,6 +94,7 @@ once_cell = { version = "1", features = ["parking_lot"] }
 ouroboros = { version = "0.18" }
 parking_lot = { version = "0.12", features = ["nightly"] }
 parking_lot_core = { version = "0.9", default-features = false, features = ["nightly"] }
+pbkdf2 = { version = "0.13" }
 postgres-protocol = { version = "0.6" }
 potential_utf = { version = "0.1", default-features = false, features = ["alloc", "zerovec"] }
 prost = { version = "0.14", features = ["no-recursion-limit"] }
@@ -120,6 +121,7 @@ serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_bytes = { version = "0.11" }
 serde_core = { version = "1", features = ["alloc", "rc"] }
 serde_json = { version = "1", features = ["alloc", "float_roundtrip", "raw_value"] }
+sha1 = { version = "0.11" }
 sha2-93f6ce9d446188ac = { package = "sha2", version = "0.10" }
 sha2-a6292c17cd707f01 = { package = "sha2", version = "0.11" }
 simd-adler32 = { version = "0.3" }

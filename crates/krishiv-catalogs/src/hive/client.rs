@@ -11,6 +11,7 @@
 //! are checked against a real metastore in the Docker acceptance. (The framed transport is not offered: it is
 //! unverified, and a framing layer is one more place a size can hide.)
 
+use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -31,9 +32,11 @@ use super::types::{Database, Table, read_fields, read_strings};
 
 /// How to reach a metastore and how much to trust what it sends.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct HmsConfig {
-    /// `host:port`.
-    pub address: String,
+    /// Each metastore's `host:port`. A connection tries them in a random order until one answers,
+    /// as Spark's Hive client does (4.2.0, run 2026-12-22).
+    pub addresses: Vec<String>,
     /// Longest one call may take, connect to last byte (`krishiv.catalog.requestTimeout`).
     pub request_timeout: Duration,
     /// Most connections open at once; a call waits for one within its deadline.
@@ -51,6 +54,9 @@ pub struct HmsConfig {
     /// (the scope exempts the declared host by name) and only a checked address is dialled.
     /// `None`: no rule (embedded mode).
     pub egress: Option<krishiv_store::egress::EgressScope>,
+    /// Log in to the metastore with Kerberos; `None`: no login (`hive.metastore.sasl.enabled = false`).
+    #[cfg(feature = "kerberos")]
+    pub(crate) kerberos: Option<Arc<super::login::KerberosLogin>>,
 }
 
 impl HmsConfig {
@@ -58,8 +64,14 @@ impl HmsConfig {
     /// 16 MiB strings, depth 64.
     #[must_use]
     pub fn new(address: impl Into<String>) -> Self {
+        Self::with_addresses(vec![address.into()])
+    }
+
+    /// [`Self::new`] for a metastore served at several `addresses`.
+    #[must_use]
+    pub fn with_addresses(addresses: Vec<String>) -> Self {
         Self {
-            address: address.into(),
+            addresses,
             request_timeout: Duration::from_secs(30),
             max_connections: 4,
             max_message_bytes: 256 << 20,
@@ -67,6 +79,8 @@ impl HmsConfig {
             max_string_bytes: 16 << 20,
             max_depth: 64,
             egress: None,
+            #[cfg(feature = "kerberos")]
+            kerberos: None,
         }
     }
 }
@@ -160,6 +174,48 @@ impl Write for GuardedWrite {
     }
 }
 
+/// What the calls are read from and written to.
+pub(super) type Halves = (Box<dyn Read + Send>, Box<dyn Write + Send>);
+
+/// The metastore, as errors name it.
+const METASTORE: &str = "the metastore";
+
+/// Sends `request` to the first of `addresses` (KDCs) that answers and returns its answer, each with its length in
+/// front as Kerberos has it over TCP (RFC 4120, section 7.2.2). The addresses pass the same checks as a metastore's.
+#[cfg(feature = "kerberos")]
+pub(super) fn ask_kdc(
+    config: &HmsConfig,
+    addresses: &[String],
+    request: &[u8],
+    deadline: Instant,
+) -> io::Result<Vec<u8>> {
+    /// A ticket holds the client's groups, so an answer can be long, but not this long.
+    const MAX_ANSWER: usize = 1 << 20;
+    let order: Vec<&str> = addresses.iter().map(String::as_str).collect();
+    let (stream, _) = dial(config, &order, deadline, "the KDC").map_err(|e| match e {
+        HmsError::Failed(m) => io::Error::other(m),
+        e => io::Error::other(format!("{e:?}")),
+    })?;
+    let budget = Arc::new(Budget::new(config.request_timeout, MAX_ANSWER + 5, 0));
+    budget.begin_until(deadline);
+    let mut write = GuardedWrite {
+        stream: stream.try_clone()?,
+        budget: Arc::clone(&budget),
+    };
+    let length = u32::try_from(request.len()).map_err(io::Error::other)?;
+    write.write_all(&[length.to_be_bytes().as_slice(), request].concat())?;
+    let mut read = GuardedRead { stream, budget };
+    let mut length = [0; 4];
+    read.read_exact(&mut length)?;
+    let length = usize::try_from(u32::from_be_bytes(length)).map_err(io::Error::other)?;
+    if length > MAX_ANSWER {
+        return Err(io::Error::other("the KDC's answer is too long"));
+    }
+    let mut answer = vec![0; length];
+    read.read_exact(&mut answer)?;
+    Ok(answer)
+}
+
 /// One connection to a metastore.
 pub struct HmsClient {
     input: Box<dyn TInputProtocol + Send>,
@@ -207,11 +263,7 @@ impl HmsClient {
             config.max_elements,
         ));
         budget.begin_until(deadline);
-        let addresses = resolve_within(config.address.clone(), deadline, resolver_gate(), |a| {
-            a.to_socket_addrs().map(Iterator::collect)
-        })?;
-        let addresses = checked_addresses(config, addresses)?;
-        let stream = connect_any(&addresses, deadline)?;
+        let (stream, address) = dial(config, &shuffled(&config.addresses), deadline, METASTORE)?;
         stream
             .set_nodelay(true)
             .map_err(|e| HmsError::Failed(e.to_string()))?;
@@ -219,7 +271,23 @@ impl HmsClient {
             s.try_clone()
                 .map_err(|e| HmsError::Failed(format!("cannot use the metastore connection: {e}")))
         };
-        let (read, write) = (clone(&stream)?, stream);
+        let (read, write): Halves = (
+            Box::new(GuardedRead {
+                stream: clone(&stream)?,
+                budget: Arc::clone(&budget),
+            }),
+            Box::new(GuardedWrite {
+                stream,
+                budget: Arc::clone(&budget),
+            }),
+        );
+        #[cfg(feature = "kerberos")]
+        let (read, write) = match &config.kerberos {
+            Some(login) => login.open(config, address, (read, write), deadline)?,
+            None => (read, write),
+        };
+        #[cfg(not(feature = "kerberos"))]
+        let _ = address;
         let limits = TConfiguration::builder()
             .max_message_size(Some(config.max_message_bytes))
             .max_frame_size(Some(config.max_message_bytes))
@@ -228,21 +296,12 @@ impl HmsClient {
             .max_recursion_depth(Some(config.max_depth))
             .build()?;
         let input = TBinaryInputProtocol::with_config(
-            TBufferedReadTransport::new(GuardedRead {
-                stream: read,
-                budget: Arc::clone(&budget),
-            }),
+            TBufferedReadTransport::new(read),
             true,
             limits.clone(),
         );
-        let output = TBinaryOutputProtocol::with_config(
-            TBufferedWriteTransport::new(GuardedWrite {
-                stream: write,
-                budget: Arc::clone(&budget),
-            }),
-            true,
-            limits,
-        );
+        let output =
+            TBinaryOutputProtocol::with_config(TBufferedWriteTransport::new(write), true, limits);
         Ok(Self {
             input: Box::new(input),
             output: Box::new(output),
@@ -484,6 +543,7 @@ fn resolve_within(
     deadline: Instant,
     gate: &Arc<ResolverGate>,
     resolver: impl FnOnce(&str) -> io::Result<Vec<SocketAddr>> + Send + 'static,
+    what: &str,
 ) -> Result<Vec<SocketAddr>> {
     if let Ok(literal) = address.parse::<SocketAddr>() {
         return Ok(vec![literal]);
@@ -492,12 +552,14 @@ fn resolve_within(
         .checked_duration_since(Instant::now())
         .filter(|d| !d.is_zero())
         .ok_or_else(|| {
-            HmsError::Failed("out of time before resolving the metastore address".to_owned())
+            HmsError::Failed(format!(
+                "out of time before resolving the address of {what}"
+            ))
         })?;
     let Some(permit) = gate.permit() else {
-        return Err(HmsError::Failed(
-            "too many metastore address lookups are still running".to_owned(),
-        ));
+        return Err(HmsError::Failed(format!(
+            "too many lookups of the address of {what} are still running"
+        )));
     };
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
@@ -508,41 +570,105 @@ fn resolve_within(
     });
     match receiver.recv_timeout(left) {
         Ok(Ok(addresses)) if !addresses.is_empty() => Ok(addresses),
-        Ok(Ok(_)) => Err(HmsError::Failed(
-            "the metastore address resolves to nothing".to_owned(),
-        )),
-        Ok(Err(e)) => Err(HmsError::Failed(format!(
-            "cannot resolve the metastore address: {e}"
+        Ok(Ok(_)) => Err(HmsError::Failed(format!(
+            "the address of {what} resolves to nothing"
         ))),
-        Err(_) => Err(HmsError::Failed(
-            "timed out resolving the metastore address".to_owned(),
-        )),
+        Ok(Err(e)) => Err(HmsError::Failed(format!(
+            "cannot resolve the address of {what}: {e}"
+        ))),
+        Err(_) => Err(HmsError::Failed(format!(
+            "timed out resolving the address of {what}"
+        ))),
     }
 }
 
-/// Connects to the first of `addresses` that answers, all within `deadline`: each attempt gets an equal share of
-/// what is left, so a dead first address (`localhost` resolving to `::1` before `127.0.0.1`) leaves time for the next.
-/// The resolved `addresses` the egress rule allows for the declared host (all of them without a
+/// `addresses` in a random order, so that the connections spread over the metastores.
+fn shuffled(addresses: &[String]) -> Vec<&str> {
+    let keys = RandomState::new();
+    let mut order: Vec<(u64, &str)> = addresses
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (keys.hash_one(i), a.as_str()))
+        .collect();
+    order.sort_unstable();
+    order.into_iter().map(|(_, a)| a).collect()
+}
+
+/// Connects to the first server of `order` that answers, and says which one it was; `what` names it in errors. Each
+/// one is resolved, checked by the egress rule under its own name and dialled within an equal share of the time left,
+/// so a silent one leaves time for the next. The error is the egress refusal if a server got one, else the last one's;
+/// the log names each server passed over.
+fn dial<'a>(
+    config: &HmsConfig,
+    order: &[&'a str],
+    deadline: Instant,
+    what: &str,
+) -> Result<(TcpStream, &'a str)> {
+    let mut last = HmsError::Failed(format!("no address of {what} is configured"));
+    let mut refused = None;
+    for (i, address) in order.iter().enumerate() {
+        let now = Instant::now();
+        let untried = u32::try_from(order.len() - i).unwrap_or(u32::MAX);
+        let until = now + deadline.saturating_duration_since(now) / untried;
+        let connected = resolve_within(
+            (*address).to_owned(),
+            until,
+            resolver_gate(),
+            |a| a.to_socket_addrs().map(Iterator::collect),
+            what,
+        )
+        .and_then(|resolved| {
+            checked_addresses(config, address, resolved, what)
+                .inspect_err(|e| refused = Some(e.clone()))
+        })
+        .and_then(|checked| connect_any(&checked, until, what));
+        match connected {
+            Ok(stream) => return Ok((stream, address)),
+            Err(e) => {
+                if untried > 1 {
+                    tracing::warn!(
+                        target: "krishiv::catalog",
+                        address,
+                        detail = ?e,
+                        what,
+                        "a server cannot be reached; trying the next one"
+                    );
+                }
+                last = e;
+            }
+        }
+    }
+    Err(refused.unwrap_or(last))
+}
+
+/// The resolved `addresses` the egress rule allows for the `declared` server (all of them without a
 /// rule). The refusal names no address.
-fn checked_addresses(config: &HmsConfig, addresses: Vec<SocketAddr>) -> Result<Vec<SocketAddr>> {
+fn checked_addresses(
+    config: &HmsConfig,
+    declared: &str,
+    addresses: Vec<SocketAddr>,
+    what: &str,
+) -> Result<Vec<SocketAddr>> {
     let Some(scope) = &config.egress else {
         return Ok(addresses);
     };
-    let host = krishiv_store::egress::host_of(&config.address).unwrap_or_default();
+    let host = krishiv_store::egress::host_of(declared).unwrap_or_default();
     let literal = krishiv_store::egress::literal_ip(&host).is_some();
     let kept: Vec<SocketAddr> = addresses
         .into_iter()
         .filter(|a| scope.permits((!literal).then_some(host.as_str()), a.ip()))
         .collect();
     if kept.is_empty() {
-        return Err(HmsError::Failed(
-            "the metastore address is refused by the egress policy (private address)".to_owned(),
-        ));
+        return Err(HmsError::Failed(format!(
+            "the address of {what} is refused by the egress policy (private address)"
+        )));
     }
     Ok(kept)
 }
 
-fn connect_any(addresses: &[SocketAddr], deadline: Instant) -> Result<TcpStream> {
+/// Connects to the first of `addresses` that answers, all within `deadline`: each attempt gets an equal share of
+/// what is left, so a dead first address (`localhost` resolving to `::1` before `127.0.0.1`) leaves time for the next.
+fn connect_any(addresses: &[SocketAddr], deadline: Instant, what: &str) -> Result<TcpStream> {
     let mut last = None;
     for (i, address) in addresses.iter().enumerate() {
         let Some(left) = deadline
@@ -558,8 +684,8 @@ fn connect_any(addresses: &[SocketAddr], deadline: Instant) -> Result<TcpStream>
         }
     }
     Err(HmsError::Failed(match last {
-        Some(e) => format!("cannot connect to the metastore: {e}"),
-        None => "cannot connect to the metastore: out of time".to_owned(),
+        Some(e) => format!("cannot connect to {what}: {e}"),
+        None => format!("cannot connect to {what}: out of time"),
     }))
 }
 
@@ -592,6 +718,27 @@ mod tests {
     };
     use super::*;
 
+    fn connect_metastore(
+        config: &HmsConfig,
+        order: &[&str],
+        deadline: Instant,
+    ) -> Result<TcpStream> {
+        dial(config, order, deadline, METASTORE).map(|(stream, _)| stream)
+    }
+
+    fn connect_any(addresses: &[SocketAddr], deadline: Instant) -> Result<TcpStream> {
+        super::connect_any(addresses, deadline, METASTORE)
+    }
+
+    fn resolve_within(
+        address: String,
+        deadline: Instant,
+        gate: &Arc<ResolverGate>,
+        resolver: impl FnOnce(&str) -> io::Result<Vec<SocketAddr>> + Send + 'static,
+    ) -> Result<Vec<SocketAddr>> {
+        super::resolve_within(address, deadline, gate, resolver, METASTORE)
+    }
+
     #[test]
     fn it_lists_databases_and_tables() {
         let (address, server) = serve(2, |method, seq, o| {
@@ -604,6 +751,72 @@ mod tests {
         assert_eq!(client.get_all_databases().unwrap(), ["default", "web"]);
         assert_eq!(client.get_all_tables("web").unwrap(), ["events", "users"]);
         server.join().unwrap();
+    }
+
+    /// Port 0 is no destination: every system refuses the connection at once.
+    const DEAD: &str = "127.0.0.1:0";
+
+    #[test]
+    fn a_connection_passes_over_a_metastore_that_cannot_be_reached() {
+        let (address, server) = serve(1, |method, seq, o| {
+            reply_with(o, method, seq, |o| strings_field(o, 0, &["default"]))
+        });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        // The order is fixed here, so the dead ones are always tried first.
+        let order = [DEAD, "not an address", &address];
+        let stream = connect_metastore(&cfg(&address), &order, deadline).unwrap();
+        assert_eq!(stream.peer_addr().unwrap().to_string(), address);
+        drop(stream);
+        drop(server);
+        let err = connect_metastore(&cfg(DEAD), &[DEAD, DEAD], deadline).unwrap_err();
+        assert!(format!("{err:?}").contains("cannot connect"), "{err:?}");
+        let err = connect_metastore(&cfg(DEAD), &[], deadline).unwrap_err();
+        assert!(
+            format!("{err:?}").contains("no address of the metastore"),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn every_metastore_is_tried_first_by_some_connection() {
+        let all: Vec<String> = ["a:1", "b:1", "c:1"].map(str::to_owned).to_vec();
+        let mut first = std::collections::BTreeSet::new();
+        // 200 draws miss one of three with probability below 1e-34.
+        for _ in 0..200 {
+            let mut order = shuffled(&all);
+            first.insert(order[0].to_owned());
+            order.sort_unstable();
+            assert_eq!(order, all, "each address once");
+        }
+        assert_eq!(first.len(), 3, "{first:?}");
+    }
+
+    #[test]
+    fn the_egress_rule_checks_each_metastore_under_its_own_name() {
+        use krishiv_store::egress::{EgressPolicy, PrivateAddresses, ProviderEndpoints};
+        let policy = EgressPolicy::new(
+            PrivateAddresses::Deny,
+            Vec::new(),
+            ProviderEndpoints::default(),
+        );
+        let (address, server) = serve(1, |method, seq, o| {
+            reply_with(o, method, seq, |o| strings_field(o, 0, &["default"]))
+        });
+        let port = address.rsplit_once(':').unwrap().1;
+        let config = HmsConfig {
+            egress: Some(policy.scope(["127.0.0.1"])),
+            ..cfg(&address)
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        // `localhost` is not declared: refused, though the metastore after it is.
+        let undeclared = format!("localhost:{port}");
+        let err = connect_metastore(&config, &[&undeclared], deadline).unwrap_err();
+        assert!(format!("{err:?}").contains("egress policy"), "{err:?}");
+        // Nor does a dead one after it hide the refusal.
+        let err = connect_metastore(&config, &[&undeclared, DEAD], deadline).unwrap_err();
+        assert!(format!("{err:?}").contains("egress policy"), "{err:?}");
+        connect_metastore(&config, &[&undeclared, &address], deadline).unwrap();
+        drop(server);
     }
 
     #[test]

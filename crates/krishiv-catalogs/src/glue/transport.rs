@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use krishiv_common::secret::SecretString;
-use krishiv_store::PolicyConnector;
+use krishiv_store::{AwsCredentialChain, AwsKeys, PolicyConnector};
 use reqwest::header::{ACCEPT_ENCODING, CONTENT_ENCODING, HeaderValue};
 use url::Url;
 
@@ -45,10 +45,17 @@ pub(crate) struct Response {
     pub(crate) error_type: Option<String>,
 }
 
+/// What the client thread does for a caller. The keys are fetched there too: the chain asks over HTTP.
+enum Work {
+    Send(Request, Reply<Response>),
+    Keys(AwsCredentialChain, Reply<AwsKeys>),
+}
+
+type Reply<T> = mpsc::SyncSender<Result<T, GlueError>>;
+
 struct Job {
-    request: Request,
+    work: Work,
     deadline: Instant,
-    reply: mpsc::SyncSender<Result<Response, GlueError>>,
 }
 
 /// The HTTP client of one catalog.
@@ -102,14 +109,16 @@ impl Transport {
                         let connector = connector.clone();
                         tokio::spawn(async move {
                             let deadline = tokio::time::Instant::from_std(job.deadline);
-                            let result = tokio::time::timeout_at(
-                                deadline,
-                                send(&client, &connector, job.request, max_bytes),
-                            )
-                            .await
-                            .unwrap_or(Err(GlueError::Timeout));
-                            // The caller may have stopped waiting: nothing to do then.
-                            let _ = job.reply.send(result);
+                            match job.work {
+                                Work::Send(request, reply) => {
+                                    let work = send(&client, &connector, request, max_bytes);
+                                    answer(&reply, deadline, work).await;
+                                }
+                                Work::Keys(chain, reply) => {
+                                    let work = async { chain.get().await.map_err(|e| no_keys(&e)) };
+                                    answer(&reply, deadline, work).await;
+                                }
+                            }
                         });
                     }
                 });
@@ -123,6 +132,31 @@ impl Transport {
 
     /// Sends `request` and waits for the whole response until `deadline`.
     pub(crate) fn call(&self, request: Request, deadline: Instant) -> Result<Response, GlueError> {
+        self.wait(deadline, |reply| Work::Send(request, reply))
+    }
+
+    /// The keys `chain` gives now, waiting until `deadline`. No failure here is one of the Glue request, which was
+    /// not sent yet: a timeout is a credentials error too.
+    pub(crate) fn keys(
+        &self,
+        chain: &AwsCredentialChain,
+        deadline: Instant,
+    ) -> Result<AwsKeys, GlueError> {
+        self.wait(deadline, |reply| Work::Keys(chain.clone(), reply))
+            .map_err(|e| match e {
+                GlueError::Timeout => {
+                    GlueError::Credentials("timed out getting the AWS credentials".to_owned())
+                }
+                GlueError::Transport(detail) => GlueError::Credentials(detail),
+                e => e,
+            })
+    }
+
+    fn wait<T>(
+        &self,
+        deadline: Instant,
+        work: impl FnOnce(Reply<T>) -> Work,
+    ) -> Result<T, GlueError> {
         let now = Instant::now();
         if deadline <= now {
             return Err(GlueError::Timeout);
@@ -130,9 +164,8 @@ impl Transport {
         let (reply, answer) = mpsc::sync_channel(1);
         self.jobs
             .send(Job {
-                request,
+                work: work(reply),
                 deadline,
-                reply,
             })
             .map_err(|_| GlueError::Transport("the client thread has stopped".to_owned()))?;
         match answer.recv_timeout(
@@ -147,6 +180,24 @@ impl Transport {
             )),
         }
     }
+}
+
+/// Runs `work` until `deadline` and sends its result.
+async fn answer<T>(
+    reply: &Reply<T>,
+    deadline: tokio::time::Instant,
+    work: impl Future<Output = Result<T, GlueError>>,
+) {
+    let result = tokio::time::timeout_at(deadline, work)
+        .await
+        .unwrap_or(Err(GlueError::Timeout));
+    // The caller may have stopped waiting: nothing to do then.
+    let _ = reply.send(result);
+}
+
+fn no_keys(e: &(dyn std::error::Error + 'static)) -> GlueError {
+    krishiv_store::egress::EgressRefusal::find_in(e)
+        .map_or_else(|| GlueError::Credentials(e.to_string()), GlueError::Egress)
 }
 
 fn transport_error(e: reqwest::Error) -> GlueError {

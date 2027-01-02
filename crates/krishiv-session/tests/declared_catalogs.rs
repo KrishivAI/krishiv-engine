@@ -179,6 +179,22 @@ fn schema_of(s: &Session, sql: &str) -> Result<Vec<String>, KrishivError> {
 
 const LAKE: [(&str, &str); 1] = [("krishiv.catalog.lake.type", "memory")];
 
+/// A catalog that cannot be built is that failure, not a refusal of `OR REPLACE`.
+#[test]
+fn replace_table_reports_a_catalog_build_failure() {
+    let factory = Arc::new(Fake {
+        fail_first: usize::MAX,
+        ..Fake::default()
+    });
+    let rt = EngineRuntime::builder()
+        .catalogs(setup(DeclMode::Server, &LAKE, factory))
+        .build()
+        .unwrap();
+    let s = session_as(&rt, None, Role::Admin);
+    let e = run(&s, "CREATE OR REPLACE TABLE lake.db.t (x INT)").unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_CATALOG_FAILURE", "{e}");
+}
+
 #[test]
 fn declared_catalog_resolves_through_its_factory() {
     let rt = runtime(DeclMode::Server, &LAKE);
@@ -314,6 +330,36 @@ fn a_declared_catalog_without_procedures_refuses_call() {
     assert!(
         e.to_string()
             .contains("Catalog lake does not support procedures"),
+        "{e}"
+    );
+}
+
+/// Iceberg's `migrate` is for the session catalog, which has no procedures: the refusal says what to use instead. Any
+/// other procedure there keeps Spark's class.
+#[test]
+fn migrate_on_the_session_catalog_names_the_alternative() {
+    let rt = runtime(DeclMode::Server, &LAKE);
+    let s = session_as(&rt, None, Role::Admin);
+    run(&s, "USE spark_catalog").unwrap();
+    for sql in [
+        "CALL spark_catalog.system.migrate('db.t')",
+        "CALL system.MIGRATE(table => 'db.t')",
+    ] {
+        let e = run(&s, sql).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            krishiv_common::error::ErrorClass::KrishivIcebergProcedureArgument,
+            "{sql}: {e}"
+        );
+        let text = e.to_string();
+        assert!(text.contains("CREATE TABLE ... AS SELECT"), "{sql}: {e}");
+        // Not `snapshot`: no catalog can stage the table it makes.
+        assert!(!text.contains("`snapshot`"), "{sql}: {e}");
+    }
+    let e = run(&s, "CALL spark_catalog.system.expire_snapshots('db.t')").unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        krishiv_common::error::ErrorClass::MissingCatalogAbilityProcedures,
         "{e}"
     );
 }

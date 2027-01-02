@@ -169,6 +169,13 @@ def test_type_names_with_lengths_and_collations() -> None:
     collated = parse_type("string collate UTF8_LCASE")
     assert isinstance(collated, sa.String)
     assert collated.collation == "UTF8_LCASE"
+    compiler = KrishivDialect().type_compiler
+    assert compiler.process(collated) == "STRING COLLATE UTF8_LCASE"
+    assert compiler.process(sa.CHAR(collation="UTF8_LCASE")) == "STRING COLLATE UTF8_LCASE"
+    for sized in (sa.String(3), sa.CHAR(3), sa.NCHAR(3)):
+        sized.collation = "UTF8_LCASE"
+        with pytest.raises(exc.CompileError, match="collation on STRING only"):
+            compiler.process(sized)
     not_null = parse_type("struct<a: int not null, b: string>")
     assert isinstance(not_null, STRUCT)
     assert not_null.fields[1][0] == "b"

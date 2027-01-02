@@ -60,7 +60,7 @@ pub use views::ViewWrite;
 #[path = "client_ddl.rs"]
 mod ddl;
 #[cfg(feature = "session")]
-pub(crate) use ddl::Ddl;
+pub(crate) use ddl::{Ddl, Staged};
 #[cfg(feature = "session")]
 mod plan;
 
@@ -612,6 +612,14 @@ impl RestClient {
             .clone())
     }
 
+    /// The catalog's own configuration as `caller` gets it, so that an `actAsUser` catalog can answer it too.
+    pub(crate) fn catalog_config_as(
+        &self,
+        caller: &RestCaller,
+    ) -> Result<CatalogConfig, KrishivError> {
+        Ok(self.server(caller, self.deadline())?.config.clone())
+    }
+
     fn url(&self, server: &Server, tail: &[&str]) -> Result<Url, RestError> {
         let mut segments = vec!["v1"];
         if let Some(p) = &server.prefix {
@@ -845,11 +853,26 @@ impl RestClient {
         let Some(loaded) = run().map_err(self.fail(&what))? else {
             return Ok(None);
         };
+        #[cfg(feature = "session")]
+        let plans = plan::plans_scans(&server);
+        #[cfg(not(feature = "session"))]
+        let plans = false;
+        self.check_answer(&what, plans, &loaded)?;
+        Ok(Some(loaded))
+    }
+
+    /// What a loaded or staged table may not ask for; `plans` is whether its scans may be planned by the catalog.
+    fn check_answer(
+        &self,
+        what: &str,
+        plans: bool,
+        loaded: &LoadedTable,
+    ) -> Result<(), KrishivError> {
         // Krishiv's own text (the analyzer shows it, unlike a provider's failure).
         let unsupported = |feature: &str| -> KrishivError {
             KrishivCatalogTableUnsupported {
                 catalog: quoted(&self.name),
-                relation_name: what.clone(),
+                relation_name: what.to_owned(),
                 feature: feature.to_owned(),
             }
             .into()
@@ -857,18 +880,12 @@ impl RestClient {
         if loaded.restricted {
             return Err(unsupported("Iceberg REST read restrictions"));
         }
-        #[cfg(feature = "session")]
-        let plans = plan::plans_scans(&server);
-        #[cfg(not(feature = "session"))]
-        let plans = false;
         if loaded.planned_by_server() && !plans {
             return Err(unsupported("Iceberg REST server-side scan planning"));
         }
-        self.check_locations(&what, &loaded)?;
-        Ok(Some(loaded))
+        self.check_locations(what, loaded)
     }
 
-    /// `X-Iceberg-Access-Delegation` as `loadTable` and a commit send it.
     /// `x-krishiv-act-as-user` naming `caller`'s end user (percent-encoded, as Krishiv's Connect listener reads
     /// it) when the catalog acts for its users (`option.actAsUser`); nothing otherwise.
     ///

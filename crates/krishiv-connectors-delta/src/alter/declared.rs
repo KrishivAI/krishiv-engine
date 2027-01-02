@@ -106,6 +106,16 @@ mod tests {
             rewrite(text, &path(0), Some("x`y")).as_deref(),
             Some("array<map<string,struct<`x``y`:varchar(3),b:decimal(10,2),`c:,d`:char(1)>>>")
         );
+        assert_eq!(
+            rewrite("struct<a:char(1),b:int>", &[Hop::Field(0)], Some("c:,d")).as_deref(),
+            Some("struct<`c:,d`:char(1),b:int>")
+        );
+        for name in ["1a", ""] {
+            assert_eq!(
+                rewrite("struct<a:char(1)>", &[Hop::Field(0)], Some(name)),
+                Some(format!("struct<`{name}`:char(1)>"))
+            );
+        }
         // `b` was bare and the new name is not.
         assert_eq!(
             rewrite(text, &path(1), Some("x,y")).as_deref(),

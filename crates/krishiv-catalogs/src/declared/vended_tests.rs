@@ -17,8 +17,8 @@ use krishiv_session::catalog_registry::{CatalogCaller, IdentityKey};
 use krishiv_store::CacheScope;
 
 use super::{
-    CacheIdentity, Key, VendedAnswer, VendedCache, VendedOp, VendedPaths, cache_identity,
-    cache_scope,
+    CacheIdentity, Key, StoreOptions, VendedAnswer, VendedCache, VendedOp, VendedPaths,
+    cache_identity, cache_scope,
 };
 use crate::iceberg_rest::vended::VendedPrefix;
 
@@ -402,6 +402,7 @@ fn data_file_outside_vended_prefix_refused() {
             VendedPrefix::parse("s3://b/wh/t").unwrap(),
             VendedPrefix::parse("gs://g").unwrap(),
         ],
+        options: StoreOptions::default(),
         catalog: "cat".to_owned(),
         relation: "`cat`.`db`.`t`".to_owned(),
     };
@@ -631,6 +632,7 @@ fn token_fixture_refreshing(
         skew: Duration::from_secs(300),
         refetch: Arc::new(refetch(&server, super::VendedOp::Read)),
         config: Arc::default(),
+        options: StoreOptions::default(),
     };
     // The `loadTable` answer, with the table's own token.
     let first: crate::iceberg_rest::types::StorageCredential =
@@ -991,6 +993,7 @@ fn a_shared_s3_endpoint_refuses_only_s3_tables() {
             &inputs,
             Some(Arc::new(answer)),
             &format!("{location}/metadata/1.metadata.json"),
+            StoreOptions::default(),
             "lake.db.t",
         ));
         match opened {
@@ -1067,6 +1070,7 @@ fn a_write_key_for_another_scope_is_checked_against_the_loads_endpoint() {
                 &inputs,
                 Some(Arc::new(load)),
                 "gs://bucket/wh/db/t/metadata/1.metadata.json",
+                StoreOptions::default(),
                 "lake.db.t",
             ));
             match opened {

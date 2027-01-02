@@ -18,6 +18,20 @@ pub enum CreateMode {
     ErrorIfExists,
     /// Nothing happens (`IF NOT EXISTS`).
     IgnoreIfExists,
+    /// The table is replaced (`REPLACE TABLE`): its definition becomes the statement's and its rows
+    /// are gone; `TABLE_OR_VIEW_NOT_FOUND` when there is none. Only for a catalog whose
+    /// [`CatalogWrite::replaces_tables`] says so.
+    Replace,
+    /// As [`Replace`](Self::Replace), but a missing table is created (`CREATE OR REPLACE TABLE`).
+    CreateOrReplace,
+}
+
+impl CreateMode {
+    /// Whether an existing table is replaced.
+    #[must_use]
+    pub fn replaces(self) -> bool {
+        matches!(self, Self::Replace | Self::CreateOrReplace)
+    }
 }
 
 /// A namespace's metadata.
@@ -68,15 +82,28 @@ impl TableInfo {
 /// The calls that change a catalog. Every successful change bumps
 /// [`Catalog::epoch`]; a call that fails changes nothing.
 pub trait CatalogWrite: Catalog {
-    /// Whether tables created here keep `NOT NULL` at every level whatever `USING` says, as a
-    /// Spark V2 catalog (Iceberg's) does. A catalog of file-source tables drops it.
+    /// Whether the catalog takes [`CreateMode::Replace`] and [`CreateMode::CreateOrReplace`]. By
+    /// default `false`: the statement is refused by name.
     ///
     /// # Errors
     ///
     /// When the catalog cannot be opened.
-    fn keeps_not_null(&self) -> Result<bool, KrishivError> {
+    fn replaces_tables(&self) -> Result<bool, KrishivError> {
         Ok(false)
     }
+
+    /// Whether every table this catalog creates is an Iceberg table, whatever `USING` names (it then
+    /// picks the format of the data files). Such a table keeps `NOT NULL`, nested too, and its
+    /// `provider` property is set only when the statement has a `USING`, as in Iceberg's Spark
+    /// catalogs. The default is `false`: a file table, nullable at every level.
+    ///
+    /// # Errors
+    ///
+    /// When the catalog cannot be opened.
+    fn creates_iceberg(&self) -> Result<bool, KrishivError> {
+        Ok(false)
+    }
+
     /// Creates the namespace `namespace`.
     ///
     /// # Errors

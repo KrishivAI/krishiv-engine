@@ -1385,10 +1385,11 @@ same for the server at startup and for an embedded session builder. Validation n
 connects: a catalog that is down does not stop the server.
 
 ```text
-krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | memory
+krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | hadoop | memory
 krishiv.catalog.<name>.uri             = https://catalog.example.com/api/catalog
                                          (sql: sqlite:///path/to/catalog.db or jdbc:sqlite:/path/to/catalog.db)
 krishiv.catalog.<name>.warehouse       = analytics
+                                         (hadoop: required, /path, file:///path or an object-store URL; no uri)
 krishiv.catalog.<name>.auth            = none | token | client-credentials | delegated (default none)
 krishiv.catalog.<name>.token           = env:NAME | file:/path               (auth=token)
 krishiv.catalog.<name>.clientId        = krishiv                              (client-credentials)
@@ -1399,10 +1400,10 @@ krishiv.catalog.<name>.delegation      = exchange | forward                    (
 krishiv.catalog.<name>.actorToken      = client-credentials | none             (exchange; default client-credentials)
 krishiv.catalog.<name>.storage         = vended | allowed-prefixes
 krishiv.catalog.<name>.tenants         = acme, globex                         (absent: every tenant)
-krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
+krishiv.catalog.<name>.allowConfigKeys = s3.endpoint, s3.path-style-access, client.region (iceberg-rest, vended)
 krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
-krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue: writes; sql: views; default false: read-only)
+krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue, hadoop, sql; default false: read-only)
 krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
 krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
                                                                                  principal's name only: for a catalog that binds each session's user itself;
@@ -1416,6 +1417,7 @@ krishiv.catalog.<name>.option.glue.skip-archive = true | false             (glue
 krishiv.catalog.<name>.option.requestTimeout = 30s                             (hive)
 krishiv.catalog.<name>.option.lock-enabled = true                              (hive, with write)
 krishiv.catalog.<name>.option.engine.hive.enabled = false                      (hive, with write)
+krishiv.catalog.<name>.option.kerberos.principal / .keytab / .servicePrincipal / .kdc / .protection  (hive)
 krishiv.catalog.default                = <name>
 ```
 
@@ -1573,6 +1575,7 @@ pub enum CatalogType {
     Unity,
     Glue,
     Sqlite,
+    Hadoop,
     Memory,
 }
 ```
@@ -1599,6 +1602,11 @@ AWS Glue.
 
 Iceberg's JDBC ("SQL") catalog on a SQLite file, the one PyIceberg's `SqlCatalog` opens
 (`type = sql`, or `sqlite`).
+
+###### `Hadoop`
+
+Iceberg's file-system ("Hadoop") catalog: tables under a `warehouse` path, found through
+`metadata/version-hint.text` (`type = hadoop`, Spark's `type = hadoop`).
 
 ###### `Memory`
 
@@ -2302,7 +2310,7 @@ pub struct CatalogDecl {
 | `auth` | `CatalogAuth` | `auth` with its credentials. |
 | `storage` | `CatalogStorage` | `storage`. |
 | `tenants` | `Option<std::collections::BTreeSet<String>>` | `tenants`: `None` means every tenant (and principals without one). |
-| `allow_config_keys` | `std::collections::BTreeSet<String>` | `allowConfigKeys`. |
+| `allow_config_keys` | `std::collections::BTreeSet<String>` | `allowConfigKeys`: the store options the catalog may set for its tables (`s3.endpoint`, `s3.path-style-access`,<br>`client.region`), checked by the catalog's factory. Empty unless the catalog is `iceberg-rest` with vended storage. |
 | `allow_insecure` | `bool` | `allowInsecure`. |
 | `options` | `std::collections::BTreeMap<String, String>` | `option.<key>` values. |
 
@@ -2316,9 +2324,17 @@ pub struct CatalogDecl {
   Whether a principal of `tenant` sees this catalog (§2.4: hidden means absent).
 
 - ```rust
+  pub fn uris(self: &Self) -> Vec<&str> { /* ... */ }
+  ```
+  The addresses `uri` names: a Hive catalog's is a comma-separated list, as
+  `hive.metastore.uris` is (trailing commas are dropped, as Java's `split` does; an empty entry
+  between two commas is kept and refused later); any other type's is one address.
+
+- ```rust
   pub fn declared_hosts(self: &Self) -> Vec<String> { /* ... */ }
   ```
-  The hosts this catalog's own clients may reach at private addresses by name.
+  The hosts this catalog's own clients may reach at private addresses by name: its
+  `uri`, its token endpoint and the endpoints its options declare, and nothing a catalog response names.
 
 ###### Trait Implementations
 
@@ -3682,8 +3698,8 @@ This trait is implemented for the following types:
 #### Trait `CallerWrite`
 
 The write half of a declared catalog (UC-8), with the caller of each call: the part of
-[`CatalogWrite`] a caller-aware catalog offers. `alter_table` and `rename_table` are not here: the
-declared catalog refuses them by name.
+[`CatalogWrite`] a caller-aware catalog offers. `alter_table` is not here: the declared catalog
+refuses it by name.
 
 ```rust
 pub trait CallerWrite: Send + Sync {
@@ -3703,16 +3719,40 @@ pub trait CallerWrite: Send + Sync {
 ##### Provided Methods
 
 - ```rust
-  fn keeps_not_null(self: &Self) -> bool { /* ... */ }
+  fn replaces_tables(self: &Self) -> bool { /* ... */ }
   ```
-  Whether tables created here keep `NOT NULL` whatever `USING` says
-  ([`CatalogWrite::keeps_not_null`]).
+  As [`CatalogWrite::replaces_tables`].
+
+- ```rust
+  fn creates_iceberg(self: &Self) -> bool { /* ... */ }
+  ```
+  As [`CatalogWrite::creates_iceberg`].
 
 - ```rust
   fn alter_namespace<'a>(self: &'a Self, caller: &'a CatalogCaller, namespace: &'a [String], changes: &'a [NamespaceChange]) -> Option<BoxFuture<'a, Result<(), KrishivError>>> { /* ... */ }
   ```
   As [`CatalogWrite::alter_namespace`], for `caller`; `None` when the catalog cannot change
   a namespace, as by default. The declared catalog then refuses the statement by name.
+
+- ```rust
+  fn stage_create_table<'a>(self: &'a Self, caller: &'a CatalogCaller, info: TableInfo, mode: CreateMode, inputs: ScanInputs) -> Option<BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>>> { /* ... */ }
+  ```
+  The first half of `CREATE TABLE ... AS SELECT`: the table of `info` described but not yet
+  visible, whose first commit creates it; `Ok(None)` when it exists and `mode` ignores that.
+  `None` when the catalog cannot stage a table, as by default: the statement is then refused.
+  `inputs` are the statement's I/O, confined as a read of the table's would be.
+
+- ```rust
+  fn create_table_with<'a>(self: &'a Self, caller: &'a CatalogCaller, info: TableInfo, mode: CreateMode, inputs: Option<ScanInputs>) -> BoxFuture<'a, Result<bool, KrishivError>> { /* ... */ }
+  ```
+  As `create_table`, with the statement's I/O (`None` outside a statement) for a catalog
+  that writes the new table's first metadata itself. The default does not need it.
+
+- ```rust
+  fn rename_table<'a>(self: &'a Self, caller: &'a CatalogCaller, from: &'a TableIdent, to: &'a TableIdent) -> BoxFuture<'a, Result<(), KrishivError>> { /* ... */ }
+  ```
+  As [`CatalogWrite::rename_table`], for `caller`. `to` holds the parts of the new name as written, without the
+  session's defaults. The default refuses by name.
 
 #### Trait `CallerCatalog`
 
@@ -3735,7 +3775,7 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
 - ```rust
   fn as_write(self: &Self) -> Option<&dyn CallerWrite> { /* ... */ }
   ```
-  The write half, when the catalog has one (a declared Unity catalog with `option.write`).
+  The write half, when the catalog has one (a declared catalog with `option.write`).
   The default is read-only.
 
 - ```rust

@@ -29,6 +29,11 @@ use crate::store::CatalogStore as _;
 /// Spark's documentation root, as the other arity errors name it.
 const DOC_ROOT: &str = "https://spark.apache.org/docs/latest";
 
+/// The refusal of Iceberg's `migrate` on the session catalog, the one catalog it is for. Spark without Iceberg's session
+/// catalog answers `MISSING_CATALOG_ABILITY.PROCEDURES`, which does not say what to use instead.
+const MIGRATE_REFUSED: &str = "This release has no `migrate`: use CREATE TABLE ... AS SELECT \
+     into a connected Iceberg catalog.";
+
 fn quote(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
@@ -64,6 +69,15 @@ impl Session {
         let view = self.declared_catalogs();
         let confines = view.confines();
         let Some(built) = view.built(&catalog) else {
+            if catalog.eq_ignore_ascii_case("spark_catalog")
+                && namespace.eq_ignore_ascii_case("system")
+                && procedure.eq_ignore_ascii_case("migrate")
+            {
+                return Err(KrishivIcebergProcedureArgument {
+                    message: MIGRATE_REFUSED.to_owned(),
+                }
+                .into());
+            }
             return Err(MissingCatalogAbilityProcedures {
                 plugin: catalog.clone(),
             }

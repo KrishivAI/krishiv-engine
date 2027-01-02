@@ -101,14 +101,27 @@ table of the catalog is read-only: `INSERT`, `DELETE`, `UPDATE` and `MERGE` are 
 `write.update.mode` or `write.merge.mode` says so. A `MERGE` with only `WHEN NOT MATCHED` clauses appends instead, so it does not conflict with other
 appends, and two such statements running at once can both insert the same key, as in Spark. A `DELETE` whose condition selects whole data files (by partition or by column statistics) removes them without
 rewriting anything, as Spark does. `USE lake.ns` makes `ns` the current namespace, so bare names resolve there. Not
-yet available: a multi-table insert, `REPLACE TABLE`, a writer's create or replace, and `UPDATE` or `MERGE INTO` a table
-whose format version is 3 (refused with `KRISHIV_UNSUPPORTED_FEATURE`). Use Spark for those, or write the table as Delta or
-Parquet.
+yet available: a multi-table insert, a writer's create or replace (the SQL statements below do these), and `UPDATE` or
+`MERGE INTO` a table whose format version is 3 (refused with `KRISHIV_UNSUPPORTED_FEATURE`). Use Spark for those, or write
+the table as Delta or Parquet.
 
 On an Iceberg REST catalog, `option.write` also allows `CREATE`, `ALTER` and `DROP SCHEMA`, `CREATE TABLE` and `DROP
 TABLE`. `CREATE TABLE` takes columns, `COMMENT`, `TBLPROPERTIES`, `LOCATION`, `PARTITIONED BY` column names and `IF NOT
 EXISTS`; partition transforms, column comments and column defaults are refused. `DROP SCHEMA` drops only an empty
 schema, with or without `CASCADE`, as Iceberg's Spark catalog does.
+
+These statements work on the Iceberg tables of `sql`, `hive` and `glue` catalogs too, as do `INSERT`, `DELETE`, `UPDATE`
+and `MERGE INTO`.
+
+`CREATE TABLE ... AS SELECT` stages the table, writes the query's rows and creates the table with them in one commit,
+so a failed query leaves no table.
+
+`REPLACE TABLE` and `CREATE OR REPLACE TABLE`, with columns or `AS SELECT`, give an existing table a new schema,
+partitioning and rows in one commit. The table keeps its identity, its history (older snapshots, with the old
+rows, stay in the table) and the properties the statement does not set; a failed query leaves the old table as it was,
+and the query may read the table it replaces. `REPLACE TABLE` needs the table to exist;
+`CREATE OR REPLACE TABLE` creates a missing one. A commit by another writer between the start of the statement and its
+end makes it fail with `KRISHIV_ICEBERG_COMMIT_CONFLICT`: run it again.
 
 ### Writing to a branch of an Iceberg table
 
@@ -168,10 +181,12 @@ krishiv.catalog.lake.tokenEndpoint = https://idp.example.com/oauth2/token
 krishiv.catalog.default            = lake
 ```
 
-The catalog types Krishiv serves are `iceberg-rest` and `sql` ([an Iceberg SQL catalog on a SQLite
-file](#share-a-sqlite-catalog-with-pyiceberg)), in every wheel, release binary and container image (a binary built
-with the `catalog-iceberg-rest` feature has both). The other values (`hive`, `unity`, `glue`, `memory`) are recognised
-in a declaration but a server refuses to start with one. Catalog storage is `vended` by default for `iceberg-rest`: the catalog hands out a short-lived credential for each table
+The Iceberg catalog types Krishiv serves are `iceberg-rest`, `sql` ([an Iceberg SQL catalog on a SQLite
+file](#share-a-sqlite-catalog-with-pyiceberg)) and `hadoop` ([a warehouse directory as Spark's Hadoop catalog lays it
+out](#read-a-spark-hadoop-catalog-warehouse)), in every wheel, release binary and container image (a binary built
+with the `catalog-iceberg-rest` feature has all three). The wheels, release binaries and
+container image also serve [`unity`](../connectors/unity-catalog.md), [`hive`](../connectors/hive-metastore.md) and
+[`glue`](../connectors/aws-glue.md). `memory` is recognised in a declaration but a server refuses to start with one. Catalog storage is `vended` by default for `iceberg-rest`: the catalog hands out a short-lived credential for each table
 and Krishiv uses only that credential's keys. Set `storage = allowed-prefixes` to use the session's own credentials
 for the prefixes you list instead. A write (`INSERT`, `DELETE`, `UPDATE`, a writer's append) and a
 maintenance procedure (`CALL lake.system.rewrite_data_files(...)`) ask the catalog for credentials that write for
@@ -181,8 +196,8 @@ and written through the catalog's signer under vended storage: `INSERT`, `DELETE
 the maintenance procedures ask the signer for every storage request, one per part of a large file. Two limits apply: the
 signer must be on the catalog's own origin, and a table whose `write.data.path` or `write.metadata.path` is outside its
 location is refused (`KRISHIV_CATALOG_LOCATION_REFUSED`). The metric `krishiv.iceberg.signer.calls` counts the requests
-to signers. `storage = remote-signing` is refused with `KRISHIV_UNSUPPORTED_FEATURE`. The `sql` catalog has no vended credentials
-(its file is local), so `storage = vended` on it is refused.
+to signers. `storage = remote-signing` is refused with `KRISHIV_UNSUPPORTED_FEATURE`. The `sql` and `hadoop` catalogs have no vended credentials
+(their files are local), so `storage = vended` on them is refused.
 
 A catalog can plan the reads of a table itself (`scan-planning-mode = server` in the table's configuration). Krishiv then
 reads the files the catalog names, and does not open the table's manifests. The catalog must offer the planning endpoints
@@ -251,14 +266,53 @@ spark.sql("SELECT * FROM lake.db.events").show()
   PyIceberg makes them); a file PyIceberg or Spark made is used as it is, its schema never changed. A server opens
   the file only at an absolute path under `krishiv.io.local.allowedRoots`.
 - **Every query reads the file afresh**, so a table PyIceberg or Spark commits is seen by the next query.
-- **Reads** cover every table of the file whose metadata file is on the local disk and uncompressed; a table whose
-  metadata is on an object store, or is compressed with gzip (`write.metadata.compression-codec = gzip`, files named
-  `*.gz.metadata.json`), is refused with `KRISHIV_UNSUPPORTED_FEATURE`. Writes through a `sql`
-  catalog are not available yet: write with PyIceberg or Spark. Creating, changing and dropping a view needs
-  `option.write = true`.
+- **Reads** cover every table of the file, its metadata on the local disk or on an object store (`s3://`, `gs://`,
+  `abfss://`, read with the session's storage settings), plain or compressed with gzip
+  (`write.metadata.compression-codec = gzip`, files named `*.gz.metadata.json`). `krishiv.catalog.maxMetadataBytes`
+  limits the file and the document it decompresses to. Creating, changing and dropping a view needs
+  `option.write = true` too.
+- **Writes** need `krishiv.catalog.<name>.option.write = true`; without it the tables are read-only. A write that finds
+  the table changed by PyIceberg or Spark is applied again on top of that change, or refused when the two conflict.
+- **Schemas and tables.** With `option.write = true`, `CREATE SCHEMA`, `DROP SCHEMA`, `CREATE TABLE ... USING iceberg`,
+  `DROP TABLE` and `ALTER TABLE ... RENAME TO schema.table` change the file as Spark's `JdbcCatalog` does. A new table
+  goes to `<warehouse>/<schema>/<table>` (set `krishiv.catalog.<name>.warehouse`, or give a `LOCATION`); a schema's own
+  location is stored but does not place its tables. `DROP TABLE` keeps the files, `PURGE` is refused, and a schema that
+  holds a table or a schema is not dropped, even with `CASCADE`. Names keep their case.
+- **When a commit's outcome is unknown** (the disk fills up or fails while SQLite saves it), the statement ends with
+  `KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN` and its files are kept. Read the table before running the statement again.
 - **Keep the file on a local disk.** Commits are compare-and-swap on the table's row, which relies on SQLite's file
   locking. Do not put the `.db` file on a network file system (NFS, SMB) or an object store path, where that locking
   does not hold and two writers can both believe they committed.
+
+### Read a Spark Hadoop catalog warehouse
+
+A catalog of type `hadoop` reads the tables Spark's Hadoop catalog (`spark.sql.catalog.<name>.type = hadoop`) keeps
+in a warehouse directory, with no catalog server: one directory per namespace level, and per table a `metadata/`
+directory with `v<N>.metadata.json` files and `version-hint.text`.
+
+```text
+krishiv.catalog.lake.type      = hadoop
+krishiv.catalog.lake.warehouse = /data/lake/warehouse
+```
+
+Spark's own keys (`spark.sql.catalog.lake = org.apache.iceberg.spark.SparkCatalog`, `.type = hadoop`, `.warehouse`)
+declare the same catalog. The warehouse is an absolute path, `file:/path` or `file:///path`; a server opens it only
+under `krishiv.io.local.allowedRoots`, and every directory and file it opens there is checked as what it opened, so a
+link cannot lead a read out of those folders.
+
+- **Every query reads the warehouse afresh**, so a table Spark commits is seen by the next query. A table is at the
+  version its `version-hint.text` names, or at a later `v<N>.metadata.json` when one exists (a writer that stopped
+  before it moved the hint), or, with no readable hint, at the highest version in the directory, as Spark reads it.
+- **Reads** cover plain and gzip metadata files, up to `krishiv.catalog.maxMetadataBytes` as for a `sql` catalog;
+  `VERSION AS OF` reads an older snapshot.
+- **Writes need `krishiv.catalog.lake.option.write = true`**; without it the catalog is read-only. A commit makes the
+  next `v<N>.metadata.json` in one step that fails when the file exists, so of two Krishiv writers on one table one
+  commits first and the other applies its change on top. A table with `write.metadata.path` set or with compressed
+  metadata files is refused before anything changes. Creating, altering and dropping tables stays with Spark.
+- **Do not write one table from Spark and Krishiv at the same time.** On a local file system Spark's own commit is a
+  rename, which can replace a version another writer has just made, and that writer's change is then lost.
+- **Object stores.** A `hadoop` catalog whose warehouse is on an object store (`s3://`, `gs://`, `abfss://`) is
+  refused at startup with `KRISHIV_UNSUPPORTED_FEATURE`: keep such tables in a `sql` or `iceberg-rest` catalog.
 
 ## Maintenance procedures (`CALL`)
 
@@ -289,12 +343,12 @@ CALL lake.system.compute_table_stats(table => 'sales.orders', columns => array('
 | `convert_equality_deletes` | `options` | none |
 | `rewrite_manifests` | `use_caching`, `spec_id`, `sort_by` | none |
 | `remove_orphan_files` | `older_than`, `location`, `dry_run`, `max_concurrent_deletes`, `file_list_view`, `equal_schemes`, `equal_authorities`, `prefix_mismatch_mode`, `prefix_listing`, `stream_results` | `file_list_view`, `prefix_listing => true` |
+| `compute_table_stats` | `snapshot_id`, `columns` | none |
 | `rollback_to_snapshot` | `snapshot_id` | none |
 | `rollback_to_timestamp` | `timestamp` | none |
 | `set_current_snapshot` | `snapshot_id`, `ref` | none |
 | `fast_forward` | `branch`, `to` | none |
 | `ancestors_of` | `snapshot_id` | none |
-| `compute_table_stats` | `snapshot_id`, `columns` | none |
 | `register_table` | `metadata_file` (required) | none |
 | `cherrypick_snapshot` | `snapshot_id` (required) | none |
 | `publish_changes` | `wap_id` (required) | none |
@@ -311,8 +365,9 @@ of a table where they are; it copies and deletes nothing. The target and the sou
 caller also needs `SELECT` on the source: on the folder's path, or on the table. A table with a row filter or a column
 mask is refused as a source.
 
-`migrate` replaces a table of the session catalog in place, so in a declared Iceberg catalog it is refused with Spark's
-error, `Cannot migrate a table from a non-Iceberg Spark Session Catalog`.
+`migrate`, which replaces a table of the session catalog with an Iceberg table in place, is not in 0.4.0: every call is
+refused, and the error names the alternative. To get an Iceberg table with the same rows, copy them with
+`CREATE TABLE ... AS SELECT` into a connected Iceberg catalog.
 
 `snapshot`, which makes a new Iceberg table over the files of a session catalog table, checks its arguments and is then
 refused with `KRISHIV_UNSUPPORTED_FEATURE`: no catalog can create a table and its files in one commit yet. The call

@@ -261,7 +261,7 @@ fn refusals_carry_class_and_sqlstate() {
         ),
         (
             "ALTER TABLE lake.db.t RENAME TO lake.db.u",
-            "KRISHIV_UNSUPPORTED_FEATURE",
+            "UNSUPPORTED_FEATURE.CATALOG_OPERATION",
             Some("0A000"),
         ),
         (

@@ -14,6 +14,16 @@ workspace = true
 [features]
 # The Hive metastore catalog (Thrift client). Off by default: the default build carries no Thrift runtime.
 hive = ["dep:thrift", "dep:krishiv-plan", "dep:krishiv-types", "dep:krishiv-store", "dep:tokio"]
+# Kerberos logins of the Hive metastore client, in Rust on `picky-krb`'s messages and ciphers; no system library. Off by
+# default, and in no released build.
+kerberos = [
+    "hive",
+    "dep:getrandom",
+    "dep:picky-asn1",
+    "dep:picky-asn1-der",
+    "dep:picky-krb",
+    "dep:serde",
+]
 # The Iceberg REST catalog client (async reqwest over rustls on a thread of its own, every request on krishiv-store's
 # egress policy client). Off by default.
 iceberg-rest = [
@@ -32,12 +42,18 @@ iceberg-rest = [
 session = [
     "iceberg-rest",
     "dep:krishiv-session",
+    # These catalogs build remote stores (`krishiv-store/cloud`); only a session built with `cloud` hands those stores
+    # the egress-checking HTTP clients, so without it `krishiv.io.egress.privateAddresses` would not apply to them.
+    "krishiv-session/cloud",
     "dep:krishiv-sql",
     "dep:krishiv-plan",
     "dep:krishiv-types",
     "dep:krishiv-exec",
     "dep:krishiv-connectors-iceberg",
     "dep:async-trait",
+    "dep:flate2",
+    "dep:libc",
+    "dep:rustix",
     "dep:uuid",
     "tokio/rt",
 ]
@@ -69,6 +85,7 @@ unity = [
     "tokio/sync",
     "dep:krishiv-store",
     "krishiv-store/cloud",
+    "dep:getrandom",
 ]
 
 # Test helpers for other crates' tests (`testing::serve_s3`, a loopback S3 stand-in, and `write_s3_table`).
@@ -121,10 +138,22 @@ tokio = { workspace = true, features = ["rt"], optional = true }
 reqwest = { workspace = true, features = ["rustls"], optional = true }
 serde_json = { workspace = true, features = ["std"], optional = true }
 url = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
+picky-asn1 = { workspace = true, optional = true }
+picky-asn1-der = { workspace = true, optional = true }
+picky-krb = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+# Gzip-compressed metadata files of the catalogs without a server (feature `session`).
+flate2 = { workspace = true, optional = true }
 # The `Idempotency-Key` of a scan planning request (REST spec: a UUIDv7).
 uuid = { workspace = true, optional = true, features = ["std", "v7"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true, optional = true }
+# The path of an open file on macOS, and listings of an open directory (feature `session`).
+rustix = { workspace = true, optional = true }
 
 [dev-dependencies]
 krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
