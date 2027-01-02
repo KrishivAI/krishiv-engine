@@ -6,6 +6,7 @@
 
 use krishiv_common::error::{KrishivError, UnresolvedColumnWithoutSuggestion};
 use krishiv_common::names::{NameRule, quote_if_needed, quote_parts};
+use krishiv_plan::TableRead;
 use krishiv_plan::analyzer::{NameForm, Privilege, Securable, TableColumn, TableIdent, TableMeta};
 use krishiv_sql::StatementClass;
 use krishiv_sql::ast::{ColumnName, DdlName, DescribeMode, ShowKind};
@@ -339,10 +340,18 @@ impl Session {
             qualified: true,
             temporary_only: false,
         };
-        let Some(loaded) = catalog.load_declared(&caller, ident, None, form).await? else {
+        let Some(loaded) = catalog
+            .load_declared(&caller, ident, TableRead::Current, form)
+            .await?
+        else {
             // A catalog that describes no table keeps the refusal for a missing one too.
             return Ok(catalog.as_describe().is_none().then_some(None));
         };
+        // `t.branch_b` answers the table `t`, whose details are not the branch's, and the check above
+        // was on the name as written: the refusal of the statement stays.
+        if loaded.meta.ident.namespace.len() < ident.namespace.len() {
+            return Ok(Some(None));
+        }
         let info = loaded.table.as_ref().and_then(|t| t.description());
         Ok(Some(info.map(|info| Described {
             meta: loaded.meta,

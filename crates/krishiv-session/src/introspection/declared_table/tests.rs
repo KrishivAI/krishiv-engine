@@ -82,7 +82,8 @@ fn table(
                 .into_iter()
                 .map(|(n, ty, nullable, _)| TableColumn::new(n, ty, nullable))
                 .collect(),
-            version: None,
+            pin: None,
+            canonical: krishiv_plan::Canonical::Current,
             kind: TableKind::Table,
             file_metadata: FileMetadata::None,
             column_comments,

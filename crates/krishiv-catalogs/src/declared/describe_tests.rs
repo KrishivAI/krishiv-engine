@@ -83,6 +83,40 @@ fn a_declared_table_is_described_and_shown() {
 }
 
 #[test]
+fn a_version_named_by_a_selector_is_not_described_as_the_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let (server, _lake) = catalog(&table, &[]);
+    let s = session_with(
+        DeclMode::Embedded,
+        &[
+            ("krishiv.catalog.lake.type", "iceberg-rest"),
+            ("krishiv.catalog.lake.uri", server.base.as_str()),
+            ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+        ],
+        &[],
+    );
+    let id = cells(&s, "SHOW TBLPROPERTIES lake.db.t ('current-snapshot-id')")[0]
+        .1
+        .clone();
+    let name = format!("lake.db.t.snapshot_id_{id}");
+    // The name is readable, so the refusals below are not those of a missing table.
+    block_on(async { s.sql(&format!("SELECT id FROM {name}")).await }).unwrap();
+    for sql in [
+        format!("DESCRIBE TABLE EXTENDED {name}"),
+        format!("SHOW TBLPROPERTIES {name}"),
+        format!("SHOW CREATE TABLE {name}"),
+    ] {
+        let e = block_on(async { s.sql(&sql).await?.collect().await }).unwrap_err();
+        assert_ne!(
+            e.error_class().name(),
+            "TABLE_OR_VIEW_NOT_FOUND",
+            "{sql}: {e}"
+        );
+    }
+}
+
+#[test]
 fn a_declared_namespace_is_described() {
     let dir = tempfile::tempdir().unwrap();
     let table = write_table(dir.path()).unwrap();

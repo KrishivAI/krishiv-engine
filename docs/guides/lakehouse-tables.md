@@ -115,8 +115,8 @@ and `MERGE INTO`.
 
 `DESCRIBE [EXTENDED]` (of a table or a column), `SHOW TBLPROPERTIES`, `SHOW CREATE TABLE`, `SHOW COLUMNS` and `SHOW TABLE
 EXTENDED` describe the tables of an Iceberg REST catalog, without `option.write`; other declared catalogs refuse them.
-They are also refused for a table with a write order or identifier fields, and `DESCRIBE ... EXTENDED` also for a table
-whose partitioning changed.
+They are also refused for a table with a write order or identifier fields and for a branch, tag or snapshot named with
+the table (`db.t.branch_b`), and `DESCRIBE ... EXTENDED` also for a table whose partitioning changed.
 `DESCRIBE NAMESPACE [EXTENDED]` prints a namespace of an Iceberg REST catalog; other declared catalogs refuse it.
 A schema created here records no `owner`, so no `Owner` row is printed for it.
 
