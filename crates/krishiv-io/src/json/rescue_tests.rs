@@ -295,3 +295,28 @@ fn a_member_that_is_not_read_is_still_checked() {
         );
     }
 }
+
+/// A record with very many names costs time in proportion to them, and its
+/// members keep the order of the record.
+#[test]
+fn a_record_with_very_many_names_is_read_quickly() {
+    const NAMES: usize = 200_000;
+    let members: Vec<String> = (0..NAMES).map(|i| format!("\"k{i}\":1")).collect();
+    // The known member comes again after every tenth name.
+    let fields: Vec<String> = (members.chunks(10))
+        .map(|ten| format!("{},\"a\":1", ten.join(",")))
+        .collect();
+    let (top, all) = (fields.join(","), members.join(","));
+    let data = format!("{{{top},\"s\":{{{top}}}}}");
+    let schema = ddl(&format!("a bigint, s struct<a: bigint>, {COL} string"));
+    let mut req = ScanRequest::all(schema);
+    req.projection = vec![ColumnPath::new(COL)];
+    let o = options(&json!({})).with_rescued_data(Some(RescuedData::new(COL)));
+    let start = std::time::Instant::now();
+    let batches = read(data.as_bytes(), &o, &req).expect("read");
+    let took = start.elapsed();
+    let mut rows = rows_of(&batches);
+    let got = rows.pop().and_then(|mut r| r.pop().flatten());
+    assert!(rows.is_empty() && got == Some(format!("{{{all},\"s\":{{{all}}}}}")));
+    assert!(took.as_secs() < 20, "{took:?}");
+}

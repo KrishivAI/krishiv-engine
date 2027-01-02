@@ -178,7 +178,7 @@ impl CloudFilesOptions {
         }
         if !strict_globber {
             parsed.source.path_glob = FileSourceOptions::glob_of(path)
-                .map_err(|reason| invalid("path", path, &reason))?;
+                .map_err(|reason| invalid("path", NOT_SHOWN, &reason))?;
         }
         parsed.input_dir = listed_dir(path).to_owned();
         // The last value wins, as for the options above.
@@ -387,7 +387,7 @@ impl CloudFilesOptions {
 }
 
 /// Stands for a value that can carry a credential.
-const NOT_SHOWN: &str = "(not shown)";
+pub(super) const NOT_SHOWN: &str = "(not shown)";
 
 /// The options of file notifications; `of` finds an option by its name in lower case. The values are
 /// checked without notifications too. No error shows the queue's URL or the

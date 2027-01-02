@@ -469,3 +469,24 @@ fn a_member_that_is_not_read_cannot_fail_the_read() {
         rows(&[&[r#"{"n":"x"}"#], &["-"]])
     );
 }
+
+/// A record with very many names costs time in proportion to them, and its
+/// members keep the order of the record.
+#[test]
+fn a_record_with_very_many_names_is_read_quickly() {
+    const NAMES: usize = 200_000;
+    let attributes: String = (0..NAMES).map(|i| format!(" a{i}=\"1\"")).collect();
+    let children: String = (0..NAMES).map(|i| format!("<c{i}>1</c{i}>")).collect();
+    let data = format!("<R><r{attributes}>{children}<u{attributes}>{children}</u></r></R>");
+    let members: Vec<String> = (0..NAMES)
+        .map(|i| format!("\"_a{i}\":\"1\""))
+        .chain((0..NAMES).map(|i| format!("\"c{i}\":\"1\"")))
+        .collect();
+    let members = members.join(",");
+    let start = std::time::Instant::now();
+    let got = read(&data, &on(&[]), &all("n bigint")).expect("read");
+    let took = start.elapsed();
+    let want = format!("{{{members},\"u\":{{{members}}}}}");
+    assert!(got == rows(&[&["-", &want]]));
+    assert!(took.as_secs() < 20, "{took:?}");
+}

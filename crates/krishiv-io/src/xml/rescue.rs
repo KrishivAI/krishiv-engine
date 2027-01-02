@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::json::push_json_string;
-use crate::rescued::{RescuedData, RescuedObject};
+use crate::rescued::{ByName, RescuedData, RescuedObject};
 
 /// What a reader checks for rescued data, and the columns with nothing to
 /// rescue, by name.
@@ -110,13 +110,13 @@ struct Item {
 /// The rescued texts of one element, by name. An attribute, the element's own
 /// text and a child can have one name: then all of them stay, as an array.
 #[derive(Default)]
-struct Members(Vec<(String, Vec<Option<String>>)>);
+struct Members(ByName<Vec<Option<String>>>);
 
 impl Members {
     fn add(&mut self, name: &str, texts: impl IntoIterator<Item = Option<String>>) {
-        match self.0.iter_mut().find(|(n, _)| n == name) {
-            Some((_, all)) => all.extend(texts),
-            None => self.0.push((name.to_owned(), texts.into_iter().collect())),
+        match self.0.get_mut(name) {
+            Some(all) => all.extend(texts),
+            None => self.0.set(name, texts.into_iter().collect()),
         }
     }
 
@@ -124,7 +124,7 @@ impl Members {
     /// texts, which is left out without it.
     fn object(self, null: Option<&str>) -> RescuedObject {
         let mut object = RescuedObject::default();
-        for (name, mut texts) in self.0 {
+        for (name, mut texts) in self.0.into_ordered() {
             let text = if texts.len() == 1 {
                 texts.pop().flatten()
             } else {

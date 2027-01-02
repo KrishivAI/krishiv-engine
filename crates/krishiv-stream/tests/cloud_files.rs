@@ -779,6 +779,40 @@ fn read_one(dir: &Dir, source: &FileSource, at: &Offsets, name: &str) -> TestRes
     Ok(end)
 }
 
+/// A URL can carry a credential, so an error names the option and the reason only.
+#[test]
+fn errors_do_not_show_the_path_or_the_move_destination() -> TestResult {
+    let hides = |result: ExecResult<CloudFilesOptions>, option: &str, reason: &str| -> TestResult {
+        let error = result.err().ok_or(option.to_owned())?;
+        let text = format!("{error} {error:?}");
+        assert!(text.contains(option) && text.contains(reason), "{text}");
+        assert!(!text.contains("hidden"), "{text}");
+        Ok(())
+    };
+    for (path, reason) in [
+        ("s3://key:hidden@b/data{1", "not closed"),
+        ("s3://key:hidden@b/data[b-a]", "reversed"),
+        ("https://a.example/c/data{1?sig=hidden", "not closed"),
+    ] {
+        hides(parse_at(path, &[]), "path", reason)?;
+    }
+    let source = "s3://key:hidden@b/in";
+    for (mode, destination, reason) in [
+        ("MOVE", "s3://key:hidden@other/done", "the same bucket"),
+        ("MOVE", "s3://key:hidden@b/../done", "'..'"),
+        ("MOVE", "s3://key:hidden@b/in/done", "inside the source"),
+        ("DELETE", "s3://key:hidden@b/done", "'MOVE'"),
+    ] {
+        let option = "cloudFiles.cleanSource.moveDestination";
+        let mut options = vec![("cloudFiles.cleanSource", mode), (option, destination)];
+        if mode == "DELETE" {
+            options.push(("cloudFiles.cleanSource.retentionDuration", "30 days"));
+        }
+        hides(parse_at(source, &options), option, reason)?;
+    }
+    Ok(())
+}
+
 #[test]
 fn clean_source_options_are_checked_together() -> TestResult {
     let refused = |pairs: &[(&str, &str)], option: &str| -> TestResult {

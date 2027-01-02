@@ -57,7 +57,7 @@ Paths are relative to this crate.
   tests in `src/bad_record_tests.rs` and `src/avro/tests/part2.rs`
 - `src/rescued.rs` `RescuedData` (`FormatOptions::with_rescued_data`): a string column that receives, per record, a JSON
   object of what the table schema could not hold (unknown columns, type mismatches, names that differ in case), with the
-  file's path as `_file_path` unless `with_file_path(false)`; NULL when nothing was rescued. `RescuedObject` builds it
+  file's path as `_file_path` unless `with_file_path(false)`; NULL when nothing was rescued. `RescuedObject` builds it over `ByName`, which finds a name without a scan, as a record can have any number of names
   (a repeated name: the last wins; in XML an attribute, the text and children of one name become an array). JSON, CSV and XML (`json/rescue.rs`, `csv/rescue.rs`, `xml/rescue.rs`) keep the raw
   text; Parquet and Avro (`schema_map/rescue.rs`) write the value as JSON (a timestamp with all its digits) after comparing the file's schema with the
   table's, and read the extra columns too; there only a type change that keeps the value is read (Parquet's physical

@@ -13,6 +13,7 @@
 //! The values are the raw input: a reader of the column sees what was in the
 //! file, whatever the types of the other columns.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::json::push_json_string;
@@ -67,25 +68,72 @@ impl RescuedData {
     }
 }
 
+/// Values by name, in the order their names came. Finding, adding and dropping
+/// one costs the same however many there are: a record can have any number of
+/// names.
+#[derive(Debug)]
+pub(crate) struct ByName<T> {
+    /// Per name, its place in the order and its value.
+    values: HashMap<String, (usize, T)>,
+    next: usize,
+}
+
+impl<T> Default for ByName<T> {
+    fn default() -> Self {
+        Self {
+            values: HashMap::new(),
+            next: 0,
+        }
+    }
+}
+
+impl<T> ByName<T> {
+    pub(crate) fn get_mut(&mut self, name: &str) -> Option<&mut T> {
+        self.values.get_mut(name).map(|(_, value)| value)
+    }
+
+    /// Sets the value of `name`. A name that is there keeps its place.
+    pub(crate) fn set(&mut self, name: &str, value: T) {
+        if let Some(old) = self.get_mut(name) {
+            *old = value;
+        } else {
+            self.values.insert(name.to_owned(), (self.next, value));
+            self.next += 1;
+        }
+    }
+
+    fn remove(&mut self, name: &str) {
+        self.values.remove(name);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    /// The names and values in order.
+    pub(crate) fn into_ordered(self) -> impl Iterator<Item = (String, T)> {
+        let mut all: Vec<_> = self.values.into_iter().collect();
+        all.sort_unstable_by_key(|(_, (place, _))| *place);
+        all.into_iter().map(|(name, (_, value))| (name, value))
+    }
+}
+
 /// A JSON object of rescued members, in the order they were met.
 #[derive(Debug, Default)]
 pub(crate) struct RescuedObject {
-    members: Vec<(String, String)>,
+    members: ByName<String>,
 }
 
 impl RescuedObject {
     /// Drops the member of this name: a later value of it went into its column.
     pub(crate) fn remove(&mut self, name: &str) {
-        self.members.retain(|(n, _)| n != name);
+        self.members.remove(name);
     }
 
     /// Adds the member `name` with the JSON text `value`. Of a repeated name
     /// the last value stays.
     pub(crate) fn add(&mut self, name: &str, value: String) {
-        match self.members.iter_mut().find(|(n, _)| n == name) {
-            Some((_, v)) => *v = value,
-            None => self.members.push((name.to_owned(), value)),
-        }
+        self.members.set(name, value);
     }
 
     /// The object's text, or `None` when it has no members.
@@ -100,19 +148,20 @@ impl RescuedObject {
             return None;
         }
         if let Some(path) = path {
-            self.members.retain(|(n, _)| n != FILE_PATH_FIELD);
+            self.members.remove(FILE_PATH_FIELD);
             let mut text = String::with_capacity(path.len() + 2);
             push_json_string(path, &mut text);
-            self.members.push((FILE_PATH_FIELD.to_owned(), text));
+            self.members.set(FILE_PATH_FIELD, text);
         }
         Some(self.write())
     }
 
-    fn write(&self) -> String {
-        let len = self.members.iter().map(|(n, v)| n.len() + v.len() + 4);
+    fn write(self) -> String {
+        let members: Vec<(String, String)> = self.members.into_ordered().collect();
+        let len = members.iter().map(|(n, v)| n.len() + v.len() + 4);
         let mut out = String::with_capacity(len.sum::<usize>() + 2);
         out.push('{');
-        for (i, (name, value)) in self.members.iter().enumerate() {
+        for (i, (name, value)) in members.iter().enumerate() {
             if i > 0 {
                 out.push(',');
             }
