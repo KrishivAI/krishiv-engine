@@ -101,6 +101,7 @@ impl PhysNode {
             | Self::StreamDeltaScan(_)
             | Self::StreamDeltaJoin(_)
             | Self::StreamIncAggregate(_)
+            | Self::StreamSessionAggregate(_)
             | Self::StreamDistinct(_)
             | Self::StreamRecomputeGroups(_)
             | Self::StreamSymmetricJoin(_)
