@@ -1242,3 +1242,45 @@ async fn texts_there_is_no_memory_to_copy_are_not_sent() {
     drop((l, g));
     r.assert_released();
 }
+
+#[tokio::test]
+async fn the_tokens_of_a_refused_vector_are_counted() {
+    let l = limited(
+        Some(1 << 20),
+        None,
+        Setup {
+            function: AiFunction::Embed,
+            output: vector_type(),
+            dimension: Some(3),
+            ..Setup::default()
+        },
+    );
+    *lock(&l.rig.provider.usage) = reported(11, 0);
+    let e = l.rig.run(vec![texts(0, &["a"])]).await.unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_AI_FUNCTION_CALL_FAILED");
+    assert_eq!(l.usage.totals().tokens_in, 11);
+    l.rig.assert_released();
+}
+
+#[tokio::test]
+async fn a_record_holds_no_text_of_the_provider() {
+    let l = limited(None, None, Setup::default());
+    l.rig.provider.fail_with(ProviderError::new(
+        ProviderErrorKind::InvalidRequest,
+        "the prompt `patient 7` is refused",
+        &[],
+    ));
+    l.rig.run(vec![texts(0, &["patient 7"])]).await.unwrap_err();
+    let records = lock(&l.records.0);
+    let shown = format!("{:?}", *records);
+    assert!(shown.contains("the request was refused"), "{shown}");
+    assert!(!shown.contains("patient 7"), "{shown}");
+}
+
+#[test]
+fn the_name_of_the_model_version_counts_toward_memory() {
+    let mut answer = Completion::new(String::new(), TokenUsage::default());
+    let empty = Answer::Text(answer.clone()).bytes();
+    answer.model_version = Some("v".repeat(1000));
+    assert_eq!(Answer::Text(answer).bytes(), empty + 1000);
+}

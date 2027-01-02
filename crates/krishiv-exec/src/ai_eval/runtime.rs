@@ -178,7 +178,7 @@ impl Answer {
     pub(super) fn bytes(&self) -> usize {
         size_of::<Self>()
             + match self {
-                Answer::Text(c) => c.text.len(),
+                Answer::Text(c) => c.text.len() + c.model_version.as_ref().map_or(0, String::len),
                 Answer::Embedding(e) => e.values.len() * size_of::<f32>(),
                 Answer::Tokens(_) => 0,
             }

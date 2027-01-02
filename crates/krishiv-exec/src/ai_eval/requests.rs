@@ -410,7 +410,7 @@ fn used(
 ) -> (TokenUsage, Option<String>) {
     let outcomes = match sent {
         Ok(outcomes) => outcomes,
-        Err(e) => return (TokenUsage::default(), Some(e.message().to_owned())),
+        Err(e) => return (TokenUsage::default(), Some(recorded(e))),
     };
     let answers = || {
         outcomes.iter().flatten().map(|answer| match answer {
@@ -425,7 +425,24 @@ fn used(
         tokens.output = total(answers().map(|usage| usage.output));
     }
     let error = outcomes.iter().find_map(|o| o.as_ref().err());
-    (tokens, error.map(|e| e.message().to_owned()))
+    (tokens, error.map(recorded))
+}
+
+/// What the record of a request says about a failure: a fixed text for its kind. A provider's own message can
+/// quote the input, and no record holds one.
+fn recorded(error: &ProviderError) -> String {
+    let text = match error.kind() {
+        ProviderErrorKind::Unavailable => "the provider was unavailable",
+        ProviderErrorKind::RateLimited => "the provider's rate limit was reached",
+        ProviderErrorKind::Timeout => "the time limit passed",
+        ProviderErrorKind::Authentication => "the provider refused the credential",
+        ProviderErrorKind::InvalidRequest => "the request was refused",
+        ProviderErrorKind::InvalidResponse => "the answer could not be used",
+        ProviderErrorKind::ResponseTooLarge => "the answer was too large",
+        ProviderErrorKind::Unsupported => "the provider does not support the request",
+        _ => "the request failed",
+    };
+    text.to_owned()
 }
 
 /// The sum of what is known, `None` when nothing is: a provider that reports one total for several rows

@@ -323,6 +323,26 @@ fn an_error_is_masked_by_the_policy_the_query_started_under() {
 }
 
 #[test]
+fn an_ai_error_keeps_the_providers_text_out_of_the_history() {
+    use krishiv_common::error::KrishivAiProviderUnavailable;
+
+    let log = QueryLog::default();
+    let id = log.begin(Some("SELECT ai_query('m', body) FROM t"), None);
+    let error = KrishivError::from(KrishivAiProviderUnavailable {
+        function_name: "`ai_query`".to_owned(),
+        model: "small".to_owned(),
+        attempts: "3".to_owned(),
+        reason: "the server quoted the prompt: account 4711".to_owned(),
+    });
+    assert!(error.to_string().contains("account 4711"));
+    log.note_error(&id, &error);
+    let rows = log.snapshot(false);
+    let message = rows[0].error_message.clone().unwrap();
+    assert!(!message.contains("4711"), "{message}");
+    assert!(message.contains("ai_query"), "{message}");
+}
+
+#[test]
 fn a_query_pool_is_named_by_its_history_id_and_found_again() {
     let log = QueryLog::default();
     let id = log.begin(Some("SELECT 1"), None);

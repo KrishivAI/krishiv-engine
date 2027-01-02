@@ -1494,8 +1494,17 @@ impl QueryLog {
             return;
         }
         let client = error.for_client();
-        let message = client.error().to_string();
+        let mut message = client.error().to_string();
         let parameters = client.error().message_parameters();
+        // A model server's message can quote the prompt, which is data of rows: the query's own error has it,
+        // this table, which other users may read, does not.
+        if error.error_class().name().starts_with("KRISHIV_AI_") {
+            for (_, reason) in parameters.iter().filter(|(name, _)| *name == "reason") {
+                if !reason.is_empty() {
+                    message = message.replace(reason.as_str(), "?");
+                }
+            }
+        }
         self.history.update(&self.session_id, id, |row| {
             row.error_message = Some(row.policy.apply_message_with(&message, parameters));
         });

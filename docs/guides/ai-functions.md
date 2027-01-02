@@ -9,6 +9,7 @@ text for them and needs no model.
 
 Every function except `chunk_text` calls a model server with the OpenAI HTTP API that you declare: provider `local`
 or `openai-compatible`. No model ships with Krishiv.
+`ai_count_tokens` does not work with these two providers: the API has no request that counts tokens.
 
 ## The functions
 
@@ -25,7 +26,7 @@ or `openai-compatible`. No model ships with Krishiv.
 | [`ai_filter(predicate_prompt[, input])`](../reference/sql/functions/ai_filter.md) | whether the text meets a condition, as a boolean |
 | [`ai_similarity(a, b[, model])`](../reference/sql/functions/ai_similarity.md) | the cosine similarity of the embeddings of two strings |
 | [`ai_embed(input[, model])`](../reference/sql/functions/ai_embed.md) | the embedding of a string, as an array of floats |
-| [`ai_count_tokens(input[, model])`](../reference/sql/functions/ai_count_tokens.md) | how many tokens the model counts in a string |
+| [`ai_count_tokens(input[, model])`](../reference/sql/functions/ai_count_tokens.md) | how many tokens the model counts in a string; not with `local` or `openai-compatible` |
 | [`chunk_text(text, max_chars[, overlap[, separators]])`](../reference/sql/functions/chunk_text.md) | the text as an array of chunks |
 
 A NULL `input` gives NULL and sends nothing. Every other argument must be a constant. Each
@@ -59,7 +60,7 @@ SET krishiv.ai.model.default=small;
 | `krishiv.ai.model.default` | the model of a call that names none |
 | `krishiv.ai.models.<name>.provider` | `local` or `openai-compatible` |
 | `krishiv.ai.models.<name>.model` | the provider's own name of the model; `<name>` when left out |
-| `krishiv.ai.models.<name>.version` | a pinned version |
+| `krishiv.ai.models.<name>.version` | a pinned version; not accepted by `local` and `openai-compatible`, where the version is part of `model` |
 | `krishiv.ai.models.<name>.dimension` | the length of the vectors of an embedding model |
 | `krishiv.ai.models.<name>.price.input` | the price of a million input tokens; 0 is a price |
 | `krishiv.ai.models.<name>.price.output` | the price of a million output tokens; needs `price.input` |
@@ -182,7 +183,6 @@ no price or the provider did not report the tokens. The table holds no inputs an
 
 ## Limits
 
-- No provider ships yet, as said above.
 - `ai_filter` has no `model` and no `options` argument, and `ai_similarity` has no `try_` form.
 - `ai_embed` does not accept a `BINARY` value yet.
 - An AI function cannot be used inside a lambda, such as the function argument of `transform`. Call it over a column,

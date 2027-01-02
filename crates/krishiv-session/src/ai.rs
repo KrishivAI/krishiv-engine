@@ -133,7 +133,7 @@ impl SessionAi {
         QueryAi {
             inserted: lock(&self.providers).clone(),
             http: Arc::clone(&self.http),
-            permits: permits,
+            permits,
             limits: limits(&config),
             // A limit too long for the clock is no limit.
             deadline: time_limit.and_then(|limit| Instant::now().checked_add(limit)),

@@ -14,21 +14,28 @@ use async_trait::async_trait;
 use krishiv_ai_sdk::{
     CallContext, Capabilities, CompleteBatch, CompleteParams, Completion, EmbedBatch, Embedding,
     ModelProvider, ModelRef, Outcome, ProviderError, ProviderErrorKind, TokenBatch, TokenUsage,
-    check_embeddings, check_rows,
+    check_rows,
 };
 use krishiv_common::secret::SecretString;
 use sarathi_provider::types::{ChatResponse, FinishReason, Usage};
 use sarathi_provider::{
     ChatRequest, Client, EmbeddingsRequest, Error, ErrorKind, ResponseFormat, Target,
 };
+use serde_json::{Map, Value};
 
-use crate::config::{PROVIDER_PREFIX, ProviderDecl};
+use crate::config::{PROVIDER_PREFIX, ProviderDecl, is_loopback};
 
 /// The most texts one embedding request holds: the limit of OpenAI's API, which other servers follow or exceed.
 const MAX_INPUTS: usize = 2048;
 
 /// The name sent with a JSON schema; the API requires one.
 const SCHEMA_NAME: &str = "answer";
+
+/// The member that holds the answer when the schema's root is not an object, which the API requires.
+const WRAPPED: &str = "value";
+
+/// How many characters of a body that is no JSON `sarathi-provider` keeps as its message.
+const CUT_AT: usize = 500;
 
 /// How `sarathi-provider` begins the message of an answer over the size limit. It has no error kind of its own for
 /// that; `an_answer_over_the_limit_is_too_large` fails if the text changes.
@@ -99,10 +106,18 @@ impl HttpProvider {
                 return Ok(connected.client.clone());
             }
         }
-        let url = self.declaration.url.as_str().trim_end_matches('/');
+        let url = &self.declaration.url;
+        // The declaration refuses this when it is parsed, but its fields can be changed afterwards.
+        if present.is_some() && url.scheme() != "https" && !is_loopback(url) {
+            return Err(ProviderError::new(
+                ProviderErrorKind::InvalidRequest,
+                "a credential is sent only over https or to this machine",
+                &[],
+            ));
+        }
+        let url = url.as_str().trim_end_matches('/');
         let target = Target::openai_compatible(url, present.unwrap_or_default());
-        // The declaration already refuses a credential over plain HTTP to another host, so plain HTTP is allowed
-        // here: it carries no credential.
+        // Plain HTTP carries a credential only to this machine: checked above.
         let client =
             Client::new_allowing_http(target).map_err(|e| provider_error(&e, credential))?;
         *held = Some(Connected {
@@ -179,12 +194,17 @@ impl ModelProvider for HttpProvider {
         batch: CompleteBatch,
         cx: &CallContext,
     ) -> Result<Vec<Outcome<Completion>>, ProviderError> {
-        let schema = response_format(&batch.params)?;
+        refuse_version(&batch.model)?;
+        let (schema, wrapped) = response_format(&batch.params)?;
         let call = self.call(cx)?;
         let mut answers = Vec::with_capacity(batch.prompts.len());
         for prompt in batch.prompts {
             let request = chat_request(&batch.model, &batch.params, schema.as_ref(), prompt);
-            answers.push(call.complete(request, cx).await);
+            let mut answer = call.complete(request, cx).await;
+            if wrapped && let Ok(completion) = &mut answer {
+                unwrap_value(completion);
+            }
+            answers.push(answer);
         }
         Ok(answers)
     }
@@ -194,12 +214,13 @@ impl ModelProvider for HttpProvider {
         batch: EmbedBatch,
         cx: &CallContext,
     ) -> Result<Vec<Outcome<Embedding>>, ProviderError> {
+        refuse_version(&batch.model)?;
         let rows = batch.texts.len();
         if rows == 0 {
             return Ok(Vec::new());
         }
         let call = self.call(cx)?;
-        // The declared dimension is checked, not sent: many servers refuse a request that has `dimensions`.
+        // The declared dimension is not sent: many servers refuse a request that has `dimensions`.
         let request = EmbeddingsRequest::new(batch.model.model.as_str(), batch.texts);
         let answer = call.client(cx)?.embed(request).await;
         let answer = answer.map_err(|e| call.error(&e))?;
@@ -215,10 +236,8 @@ impl ModelProvider for HttpProvider {
                 Ok(Embedding::new(values, usage))
             })
             .collect();
-        match batch.model.dimension {
-            Some(dimension) => check_embeddings(rows, dimension, answers),
-            None => check_rows(rows, answers),
-        }
+        // The executor checks the dimension, after it has counted the tokens.
+        check_rows(rows, answers)
     }
 
     async fn count_tokens(
@@ -234,25 +253,77 @@ impl ModelProvider for HttpProvider {
     }
 }
 
-fn response_format(params: &CompleteParams) -> Result<Option<ResponseFormat>, ProviderError> {
+/// The API has no field for a version, and an answer must not be taken for one of a version that was not asked.
+fn refuse_version(model: &ModelRef) -> Result<(), ProviderError> {
+    if model.version.is_none() {
+        return Ok(());
+    }
+    Err(ProviderError::new(
+        ProviderErrorKind::InvalidRequest,
+        "the OpenAI HTTP API has no model version: leave `version` out and name the version in `model`",
+        &[],
+    ))
+}
+
+/// The response format to send, and whether the schema was wrapped into an object.
+fn response_format(
+    params: &CompleteParams,
+) -> Result<(Option<ResponseFormat>, bool), ProviderError> {
     let Some(text) = &params.json_schema else {
-        return Ok(None);
+        return Ok((None, false));
     };
-    let schema = serde_json::from_str(text).map_err(|_| {
+    let mut schema: Value = serde_json::from_str(text).map_err(|_| {
         ProviderError::new(
             ProviderErrorKind::InvalidRequest,
             "the JSON schema of the answer is not valid JSON",
             &[],
         )
     })?;
+    let wrapped = schema.get("type").and_then(Value::as_str) != Some("object");
+    if wrapped {
+        schema = wrap(schema);
+    }
     // `strict` is left out: servers that know it refuse schemas with optional members, and the engine checks the
     // answer itself.
-    Ok(Some(ResponseFormat::JsonSchema {
+    let format = ResponseFormat::JsonSchema {
         name: SCHEMA_NAME.to_owned(),
         schema,
         strict: None,
         description: None,
-    }))
+    };
+    Ok((Some(format), wrapped))
+}
+
+/// `schema` as the one required member of an object. Its definitions stay at the root, where `$ref` looks for them.
+fn wrap(mut schema: Value) -> Value {
+    let mut root = Map::new();
+    if let Some(members) = schema.as_object_mut() {
+        for key in ["$defs", "definitions"] {
+            if let Some(definitions) = members.remove(key) {
+                root.insert(key.to_owned(), definitions);
+            }
+        }
+    }
+    root.insert("type".to_owned(), "object".into());
+    root.insert(
+        "properties".to_owned(),
+        Value::Object(Map::from_iter([(WRAPPED.to_owned(), schema)])),
+    );
+    root.insert("required".to_owned(), vec![Value::from(WRAPPED)].into());
+    root.insert("additionalProperties".to_owned(), false.into());
+    Value::Object(root)
+}
+
+/// The JSON text of the wrapped member. An answer of another shape stays as it is, for the caller to judge.
+fn unwrap_value(completion: &mut Completion) {
+    let Ok(Value::Object(mut members)) = serde_json::from_str(&completion.text) else {
+        return;
+    };
+    if members.len() == 1
+        && let Some(value) = members.remove(WRAPPED)
+    {
+        completion.text = value.to_string();
+    }
 }
 
 fn chat_request(
@@ -291,6 +362,14 @@ fn completion(answer: ChatResponse) -> Result<Completion, ProviderError> {
             &[],
         ));
     }
+    // No request offers tools, so a call of one is no answer, also beside a text.
+    if !answer.tool_calls.is_empty() {
+        return Err(ProviderError::new(
+            ProviderErrorKind::InvalidResponse,
+            "the provider answered with a tool call, and no tool was offered",
+            &[],
+        ));
+    }
     let usage = answer.usage.as_ref().map(token_usage).unwrap_or_default();
     let mut completion = Completion::new(answer.content, usage);
     completion.model_version = Some(answer.model).filter(|m| !m.is_empty());
@@ -326,11 +405,26 @@ fn provider_error(error: &Error, credential: Option<&SecretString>) -> ProviderE
         .map(SecretString::expose_secret)
         .into_iter()
         .collect();
-    let mapped = ProviderError::new(kind, &error.message, &secrets);
+    let message = without_cut_secret(&error.message, &secrets);
+    let mapped = ProviderError::new(kind, message, &secrets);
     match error.retry_after {
         Some(wait) => mapped.with_retry_after(wait),
         None => mapped,
     }
+}
+
+/// `message` without the start of a secret at its end. `sarathi-provider` cuts a body that is no JSON before
+/// anything removes secrets from it, and a secret that the cut went through is not found by its full text.
+fn without_cut_secret<'a>(message: &'a str, secrets: &[&str]) -> &'a str {
+    if message.chars().count() < CUT_AT {
+        return message;
+    }
+    let kept = secrets.iter().find_map(|secret| {
+        let mut starts = secret.char_indices().rev().map(|(at, _)| at);
+        let longest = starts.find(|at| *at > 0 && message.ends_with(&secret[..*at]))?;
+        message.get(..message.len() - longest)
+    });
+    kept.unwrap_or(message)
 }
 
 #[cfg(test)]
