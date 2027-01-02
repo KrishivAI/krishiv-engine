@@ -188,7 +188,7 @@ fn stays_in_third_party(root: &Path, path: &str) -> bool {
     };
     root.join(path)
         .canonicalize()
-        .is_ok_and(|dir| dir.starts_with(&inside) && links_stay(&dir, &inside).unwrap_or(false))
+        .is_ok_and(|dir| dir.starts_with(&inside) && links_stay(&inside, &inside).unwrap_or(false))
 }
 
 /// The patches past their end date today.

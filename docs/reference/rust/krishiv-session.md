@@ -1317,6 +1317,12 @@ pub use revocations::RevokedKind;
 pub use roles::RolePolicy;
 ```
 
+#### Re-export `ScopedRolePolicy`
+
+```rust
+pub use roles::ScopedRolePolicy;
+```
+
 #### Re-export `ScopeCheck`
 
 ```rust
@@ -3897,7 +3903,7 @@ pub use sql_views::CallerSqlViews;
 Storage a declared catalog reads directly: the root of a catalog that is a directory, not a server.
 
 In server mode a root must lie under `krishiv.io.local.allowedRoots` or
-`krishiv.io.objectStore.allowedPrefixes`, the same rule a path in a query follows (ADR 0046 §3a).
+`krishiv.io.objectStore.allowedPrefixes`, the same rule a path in a query follows.
 
 ```rust
 pub mod catalog_stores { /* ... */ }
@@ -17391,6 +17397,36 @@ pub use runtime::EngineRuntimeBuilder;
 
 ```rust
 pub use runtime::RunningStatements;
+```
+
+### Re-export `SecretProvider`
+
+```rust
+pub use secrets::SecretProvider;
+```
+
+### Re-export `SecretProviderFactory`
+
+```rust
+pub use secrets::SecretProviderFactory;
+```
+
+### Re-export `SecretReadError`
+
+```rust
+pub use secrets::SecretReadError;
+```
+
+### Re-export `check_server_secrets`
+
+```rust
+pub use secrets::check_server_secrets;
+```
+
+### Re-export `is_secret_declaration_key`
+
+```rust
+pub use secrets::is_secret_declaration_key;
 ```
 
 ### Re-export `RecordBatchStream`

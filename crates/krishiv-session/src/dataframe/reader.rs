@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! DataFrameReader (`spark.read`): the read builder of files, with an optional user schema.
 
+use krishiv_common::secret::SecretValue;
+
 use super::*;
 
 /// Reads files ([`Session::read`]; PySpark's `DataFrameReader`).
@@ -85,6 +87,43 @@ impl DataFrameReader {
         self
     }
 
+    /// A read option whose value is the secret `key` of the scope `scope`, as `secret('scope',
+    /// 'key')` names it: the plan keeps the names, and a registered connector is opened with the
+    /// value. Every use needs `USAGE` on the scope. A file format, `jdbc` and [`Self::table`]
+    /// refuse it. A Krishiv extension, not an Apache Spark API.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let df = s
+    ///     .read()
+    ///     .format("my_connector")
+    ///     .option("user", "reader")
+    ///     .option_secret("password", "warehouse", "password")
+    ///     .load(["orders"]);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    pub fn option_secret(mut self, option: &str, scope: &str, key: &str) -> Self {
+        self.options.retain(|k, _| !k.eq_ignore_ascii_case(option));
+        self.options
+            .insert(option.to_owned(), OptionValue::reference(scope, key));
+        self
+    }
+
+    /// The refusal of the first secret reference among the options, for a read of `what`, which
+    /// follows none.
+    fn refused_reference(&self, what: &str) -> Option<KrishivError> {
+        let (option, _) = self
+            .options
+            .iter()
+            .find(|(_, v)| matches!(v, OptionValue::Secret(SecretValue::Reference { .. })))?;
+        Some(
+            KrishivUnsupportedFeature {
+                feature: format!("a secret reference in the option `{option}` of {what}"),
+            }
+            .into(),
+        )
+    }
+
     /// Reads `paths` in the format.
     ///
     /// ```
@@ -122,11 +161,14 @@ impl DataFrameReader {
             let plan = LogicalPlan::new(PlanNode::Read(source));
             return DataFrame::new(self.session, Arc::new(plan));
         }
+        let refused = self.refused_reference(&format!("the format `{}`", self.format));
         let mut plan = read_files(&self.format, typed_paths(paths), self.options);
         if let PlanNode::Read(ReadSource::Files { schema, .. }) = &mut plan.node {
             *schema = self.schema;
         }
-        DataFrame::new(self.session, Arc::new(plan))
+        let mut df = DataFrame::new(self.session, Arc::new(plan));
+        df.invalid = refused;
+        df
     }
 
     /// Several read options at once (PySpark's `options`).
@@ -188,7 +230,11 @@ impl DataFrameReader {
     /// ```
     #[must_use]
     pub fn table(self, name: &str) -> DataFrame {
+        let refused = self.refused_reference("a table");
         let mut df = self.session.table_with(name, self.options);
+        if refused.is_some() {
+            df.invalid = refused;
+        }
         // Spark's `assertNoSpecifiedSchema`: a table has its own schema.
         if self.schema.is_some() {
             df.invalid = Some(

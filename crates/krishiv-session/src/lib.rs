@@ -268,6 +268,8 @@ pub use python_udfs::{
 #[cfg(feature = "unstable-ir")]
 pub use python_udfs::{python_udf_call_name, python_udtf_call_name};
 pub use runtime::{EngineRuntime, EngineRuntimeBuilder, RunningStatements};
+pub use secrets::{SecretProvider, SecretProviderFactory, SecretReadError};
+pub use secrets::{check_server_secrets, is_secret_declaration_key};
 pub use session::{RecordBatchStream, Session, SessionBuilder};
 #[cfg(feature = "unstable-ir")]
 pub use session::{SqlOutcome, SqlQuery};

@@ -9,7 +9,7 @@
 //!
 //! A Lance table's own metadata may name files outside its folder. In a server they are read
 //! only where the path settings (`krishiv.io.local.allowedRoots`,
-//! `krishiv.io.objectStore.allowedPrefixes`) allow a user's own path (ADR 0046); elsewhere,
+//! `krishiv.io.objectStore.allowedPrefixes`) allow a user's own path; elsewhere,
 //! only where the session's access policy allows that path.
 //!
 //! Without the feature, `lance` is not a data source (`DATA_SOURCE_NOT_FOUND`), and
