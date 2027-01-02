@@ -38,11 +38,11 @@ use super::record::{
 use super::run::{named_member, with_readers};
 use super::storage::{canonical_storage, is_managed, located};
 use super::store::{
-    DeployRefused, DeployWrite, PipelineCatalog, PipelineRow, Retention, StorageClaim,
+    DeployNames, DeployRefused, DeployWrite, PipelineCatalog, PipelineRow, Retention, StorageClaim,
 };
 use super::{
     DatasetName, Decision, DeployPlan, DeployRequest, Effect, MemberKind, MemberSpec, PipelineKey,
-    Surface,
+    RunWriter, Surface,
 };
 use crate::Session;
 use crate::access::GLOBAL_TEMP;
@@ -69,6 +69,9 @@ pub(super) async fn deploy(
             // Another pipeline may take a location between the check of ours and the write: the
             // deploy starts again, once.
             for _ in 0..2 {
+                let store = &this.state.runtime.catalog_store;
+                let known = || store.pipelines(|c| existing_pipeline(c, &prepared).is_some());
+                let first_start = prepared.request.writer.is_some() && !known();
                 let pass = attempt(&this, &prepared);
                 #[cfg(test)]
                 // Boxed, so that the wrapper does not grow the future of every test's deploy.
@@ -78,8 +81,17 @@ pub(super) async fn deploy(
                         None => pass.await,
                     }
                 });
-                if let Some(plan) = pass.await? {
-                    return Ok(plan);
+                match pass.await {
+                    Ok(Some(plan)) => return Ok(plan),
+                    Ok(None) => {}
+                    // The same start, sent twice, made the pipeline meanwhile: its tables and its marker are
+                    // no conflict, and the next pass finds it.
+                    Err(_) if first_start && known() => {}
+                    // Or it was recorded before a newer deploy, which this old graph does not fit.
+                    Err(refused) => {
+                        let made = sent_twice(&this, &prepared).await;
+                        return made.ok().flatten().ok_or(refused);
+                    }
                 }
             }
             Err(concurrent(&prepared.request, None))
@@ -100,7 +112,8 @@ struct Prepared {
     caller: OwnerIdentity,
     case_sensitive: bool,
     formats: Vec<Option<StoredFormat>>,
-    deploy_id: Option<String>,
+    /// A start may come late: under its request id in the catalog, it cannot deploy its graph over a newer one.
+    names: DeployNames,
     /// The version the client's graph was made from, 0 for none.
     expected_parent: Option<u64>,
 }
@@ -143,7 +156,7 @@ fn stale_parent(request: &DeployRequest, expected: u64, version: Option<u64>) ->
 }
 
 /// The plan of a deploy that was made before: nothing is changed by sending it again.
-fn repeated(
+pub(super) fn repeated(
     store: &crate::store::InMemoryCatalogStore,
     pipeline_id: String,
     version: u64,
@@ -162,6 +175,14 @@ fn repeated(
 }
 
 impl Prepared {
+    /// The writer the deploy is made for. A dry run records nothing, so it belongs to no start.
+    fn writer(&self) -> Option<&RunWriter> {
+        self.request
+            .writer
+            .as_ref()
+            .filter(|_| !self.request.dry_run)
+    }
+
     /// Whether the pipeline has nowhere to keep state, and so is only checked.
     fn storage_less(&self) -> bool {
         self.request.surface == Surface::Sdp && self.storage.is_none()
@@ -256,15 +277,19 @@ async fn prepare(session: &Session, mut request: DeployRequest) -> Result<Prepar
         .iter()
         .map(|name| named_member(members(), name, case_sensitive, graph_invalid).cloned())
         .collect::<Result<_, _>>()?;
-    let prepared = Prepared {
+    let mut prepared = Prepared {
         request,
         storage,
         caller,
         case_sensitive,
         formats,
-        deploy_id,
+        names: DeployNames {
+            deploy_id,
+            writer: None,
+        },
         expected_parent,
     };
+    prepared.names.writer = prepared.writer().cloned();
     if prepared.storage_less() && prepared.request.graph.members.iter().any(persisted) {
         return Err(KrishivPipelineStorageRequired {}.into());
     }
@@ -371,23 +396,68 @@ fn existing_pipeline(catalog: &PipelineCatalog, prepared: &Prepared) -> Option<E
     Some(Existing { id, row, current })
 }
 
-/// The answer to `prepared` when a deploy with its id was recorded while it ran. The pipeline is
+/// The version an earlier send of this deploy got: by the run its writer's request started, else by its names.
+///
+/// A start found by its deploy id alone has its request recorded: later sends are found by either. Not the deploy id: it
+/// is forgotten with the version that has it.
+///
+/// `KRISHIV_PIPELINE_WRITER_INVALID` when the request was used with another token or left the history.
+/// `KRISHIV_PIPELINE_CONCURRENT_DEPLOY` when a start was deployed but got no run, and a newer graph replaced its own: a run
+/// now would be one of that other graph.
+fn made_before(
+    session: &Session,
+    prepared: &Prepared,
+    id: &str,
+) -> Result<Option<u64>, KrishivError> {
+    let request = &prepared.request;
+    let store = &session.state.runtime.catalog_store;
+    let refused = |why| super::lifecycle::refusal(why, &key_text(request));
+    store.change_pipelines(|catalog| {
+        let Some(writer) = prepared.writer() else {
+            return Ok(catalog.version_of_deploy(id, &prepared.names));
+        };
+        let first = request.first_sent.as_ref();
+        if let Some(run) = catalog.run_of_start(id, writer, first).map_err(refused)? {
+            return Ok(Some(run.version));
+        }
+        let known = catalog.version_of_request(id, writer).map_err(refused)?;
+        let Some(version) = known.or_else(|| catalog.version_of_deploy(id, &prepared.names)) else {
+            return Ok(None);
+        };
+        let current = catalog.row(id).map(|row| row.current_version);
+        if current != Some(version) {
+            return Err(concurrent(request, current));
+        }
+        if known.is_none() {
+            let start = DeployNames {
+                deploy_id: None,
+                writer: Some(writer.clone()),
+            };
+            catalog.record_unchanged_deploy(id, &start, version);
+        }
+        Ok(Some(version))
+    })
+}
+
+/// The answer to `prepared` when another send of it was recorded while it ran. The pipeline is
 /// looked up again: for a first deploy the winner made it, under an id this attempt never had.
 async fn sent_twice(
     session: &Session,
     prepared: &Prepared,
 ) -> Result<Option<DeployPlan>, KrishivError> {
-    let Some(deploy_id) = &prepared.deploy_id else {
+    if prepared.names == DeployNames::default() {
         return Ok(None);
-    };
+    }
     let store = &session.state.runtime.catalog_store;
     let Some(winner) = store.pipelines(|catalog| existing_pipeline(catalog, prepared)) else {
         return Ok(None);
     };
     authorize_pipeline(session, prepared, Some(&winner)).await?;
-    Ok(store
-        .pipelines(|catalog| catalog.version_of_deploy(&winner.id, deploy_id))
-        .map(|version| repeated(store, winner.id, version)))
+    if let Some(writer) = &prepared.request.writer {
+        writer.check_scope(&winner.id, &key_text(&prepared.request))?;
+    }
+    let version = made_before(session, prepared, &winner.id)?;
+    Ok(version.map(|version| repeated(store, winner.id, version)))
 }
 
 /// Where a test can hold one deploy while another one runs.
@@ -419,6 +489,8 @@ async fn pause(point: Point) {
     if gate.at == point {
         gate.reached.notify_one();
         gate.release.notified().await;
+        // The gate stays open: a deploy that starts again passes here a second time.
+        gate.release.notify_one();
     }
 }
 
@@ -439,9 +511,20 @@ async fn attempt(
         (existing, conflict, catalog.storage_version())
     });
     authorize_pipeline(session, prepared, existing.as_ref()).await?;
-    if let (Some(deploy_id), Some(found)) = (&prepared.deploy_id, &existing)
-        && let Some(version) =
-            store.pipelines(|catalog| catalog.version_of_deploy(&found.id, deploy_id))
+    // Before anything is analysed or written. A pipeline made since the start looked for it is caught here too.
+    let chosen = match (&request.writer, &existing) {
+        (None, _) => None,
+        (Some(writer), Some(found)) => {
+            writer.check_scope(&found.id, &key_text(request))?;
+            None
+        }
+        (Some(writer), None) => {
+            let taken = store.pipelines(|catalog| catalog.row(&writer.scope).is_some());
+            Some(writer.new_id(taken, &key_text(request))?)
+        }
+    };
+    if let Some(found) = &existing
+        && let Some(version) = made_before(session, prepared, &found.id)?
     {
         return Ok(Some(repeated(store, found.id.clone(), version)));
     }
@@ -491,9 +574,12 @@ async fn attempt(
             analysed.lints.push(ADOPTED.to_owned());
         }
     }
+    let id_was_chosen = chosen.is_some();
     let id = existing
         .as_ref()
-        .map_or_else(crate::session::job_uuid, |e| e.id.clone());
+        .map(|e| e.id.clone())
+        .or(chosen)
+        .unwrap_or_else(crate::session::job_uuid);
     let current = existing.as_ref().map(|e| &*e.current);
     let mut new = deployment(
         &request,
@@ -505,7 +591,7 @@ async fn attempt(
             deployed_by: prepared.caller.clone(),
             deployed_at: crate::table_commands::now_ms().saturating_mul(1000),
             graph_fingerprint: graph_fingerprint(&request, &graph, &analysed),
-            deploy_id: prepared.deploy_id.clone(),
+            names: prepared.names.clone(),
             expected_parent_version: prepared.expected_parent,
         },
     );
@@ -563,20 +649,26 @@ async fn attempt(
     pause(Point::BeforeWrite).await;
     if changes.no_op {
         let version = existing.as_ref().map(|e| e.row.current_version);
-        // A new display name of an unchanged pipeline is still registered.
-        if let (PipelineKey::Storage(_), Some(alias), Some(id)) =
-            (&request.key, &request.display_name, &existing_id)
-        {
-            store.change_pipelines(|catalog| catalog.offer_alias(id, alias.clone()));
-        }
-        if let (Some(deploy_id), Some(id), Some(version)) =
-            (&prepared.deploy_id, &existing_id, version)
-        {
-            let recorded = store.change_pipelines(|catalog| {
-                catalog.record_unchanged_deploy(id, deploy_id, version)
+        if let (Some(id), Some(version)) = (&existing_id, version) {
+            let current = store.change_pipelines(|catalog| {
+                let current = catalog.row(id).map(|row| row.current_version);
+                // A start runs what is current, so its graph must still be that.
+                let moved = prepared.writer().is_some() && current != Some(version);
+                if moved || catalog.sent_before(id, &prepared.names, request.first_sent.as_ref()) {
+                    return Err(current);
+                }
+                // A new display name of an unchanged pipeline is still registered.
+                if let (PipelineKey::Storage(_), Some(alias)) =
+                    (&request.key, &request.display_name)
+                {
+                    catalog.offer_alias(id, alias.clone());
+                }
+                catalog.record_unchanged_deploy(id, &prepared.names, version);
+                Ok(())
             });
-            if recorded != version {
-                return Ok(Some(repeated(store, id.clone(), recorded)));
+            if let Err(current) = current {
+                let made = sent_twice(session, prepared).await?;
+                return made.map(Some).ok_or_else(|| concurrent(&request, current));
             }
         }
         return Ok(Some(plan(
@@ -613,6 +705,7 @@ async fn attempt(
             held: BTreeSet::new(),
             refreshed,
         },
+        first_sent: request.first_sent.clone(),
     };
     match store.deploy_pipeline(write) {
         Ok(()) => Ok(Some(plan(
@@ -624,6 +717,8 @@ async fn attempt(
             Some(version),
         ))),
         Err(DeployRefused::StorageVersionMoved) => Ok(None),
+        // Another first start took the chosen id: the next pass finds its pipeline, or refuses the id.
+        Err(DeployRefused::Moved { .. }) if id_was_chosen => Ok(None),
         // Another deploy was recorded first; it may be this one, sent twice.
         Err(DeployRefused::Moved { version }) => {
             match (
@@ -787,8 +882,8 @@ async fn authorize_pipeline(
 
 /// Refuses a location that holds what a pipeline wrote and that this catalog maps to none.
 ///
-/// The catalog has no lasting id yet, so a marker cannot be told from another catalog's: it is
-/// refused with `adopt` too, which takes a `checkpoints/` tree only.
+/// The catalog has no lasting id yet, so every marker here is another catalog's: it is refused with
+/// `adopt` too, which takes a `checkpoints/` tree only.
 async fn check_location(session: &Session, uri: &str, adopt: bool) -> Result<(), KrishivError> {
     let refused = || KrishivError::from(KrishivPipelineStorageNotEmpty {});
     let env = session.query_env();

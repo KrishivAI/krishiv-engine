@@ -29,6 +29,7 @@ fn write(id: &str, version: u64, members: &[(&str, Option<StoredDecision>)]) -> 
             keep: 100,
             ..Retention::default()
         },
+        first_sent: None,
     }
 }
 
