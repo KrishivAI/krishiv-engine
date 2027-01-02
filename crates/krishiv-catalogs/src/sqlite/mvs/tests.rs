@@ -40,15 +40,7 @@ fn entry(id: &str, name: &[&str]) -> MvEntry {
             table_ident: None,
         },
         table_id: None,
-        state: MvState {
-            source_versions: BTreeMap::new(),
-            table_version: None,
-            refreshed_def: None,
-            epoch: 0,
-            plan_fp: None,
-            data_time_us: None,
-            source_commit_time_us: None,
-        },
+        state: MvState::default(),
     }
 }
 
@@ -62,6 +54,7 @@ fn record(started_us: i64) -> RefreshRecord {
         outcome: RefreshOutcome::Skipped,
         data_time_before_us: None,
         data_time_after_us: None,
+        rows_are_a_sum: false,
     }
 }
 

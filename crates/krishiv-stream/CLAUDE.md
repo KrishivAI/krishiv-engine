@@ -65,6 +65,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `trigger.rs` Spark's triggers and the profile each one runs
 - `lower.rs` a physical plan as a source and its operators; `local.rs` runs it in this process; `query.rs` one whole run,
   the session's only entry
+- `definition.rs` the definition hashes of the lowered operators, which a checkpoint stores
 - `stateful/` the operator of `transformWithState` and `applyInPandasWithState`
 - `task/` the long-running task: `run.rs` the loop, `align.rs` barrier alignment, `barrier.rs` the operator chain,
   `source.rs` and `continuous_source.rs` the source inputs, `config.rs` the channel budget
@@ -90,6 +91,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `recompute.rs` `StreamRecomputeGroups`: aggregates that cannot be inverted
 - `delta_scan.rs` `StreamDeltaScan`: a table's changes between two versions
 - `ivm.rs` `ivm_operator`: plan node to operator; `ivm_state.rs` the tables these operators share
+- `refresh.rs` + `refresh/` a view's refresh as a query of one epoch: `refresh/lower.rs` cuts a change plan into fragments; `refresh/state.rs` what its operators' state means, and the ids a plan takes from a checkpoint; `refresh/start.rs` a plan lowered over a checkpoint's state, refused when any is missing; `refresh/run.rs` `run_refresh`, one refresh from recovery to its end record; `refresh/io.rs` its coordinator's side of the view's table commits
 
 ## ADRs (in `../krishiv-internal/adr/`)
 0015, 0016, 0017, 0018

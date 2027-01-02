@@ -255,6 +255,7 @@ impl Cluster {
             start_header: started.start_header.clone(),
             sources: started.sources.clone(),
             tasks: vec![TASK],
+            task_sources: BTreeMap::new(),
             aligned_tasks: Vec::new(),
             limit: ReadLimit::All,
             conf: BTreeMap::new(),

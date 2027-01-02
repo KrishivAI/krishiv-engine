@@ -456,6 +456,7 @@ pub(crate) async fn run(dir: &DirPath, job: Job) {
         writer,
         sources: started.sources.clone(),
         tasks: vec![TASK],
+        task_sources: BTreeMap::new(),
         aligned_tasks: Vec::new(),
         limit: ReadLimit::All,
         conf: BTreeMap::new(),

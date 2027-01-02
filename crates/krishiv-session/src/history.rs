@@ -139,6 +139,7 @@ pub struct QueryOptions {
         Option<(crate::auth::Method, Option<crate::auth::InboundCredential>)>,
     pub(crate) query_start_micros: Option<i64>,
     pub(crate) drain_exempt: bool,
+    pub(crate) unlisted: bool,
 }
 
 impl QueryOptions {
@@ -207,6 +208,15 @@ impl QueryOptions {
     /// new statement while draining, so each live ticket qualifies.
     pub fn admitted_before_drain(mut self) -> Self {
         self.drain_exempt = true;
+        self
+    }
+
+    /// For a read the server repeats on its own (a console page polling a system view): a query
+    /// of it that reads only `system.*` has no `system.queries` row, operators or profile, and a
+    /// statement refused before it ran has no row either. Any other query is recorded as usual.
+    #[doc(hidden)]
+    pub fn unlisted_system_read(mut self) -> Self {
+        self.unlisted = true;
         self
     }
 

@@ -673,6 +673,7 @@ fn config(writer: WriterId) -> LoopConfig {
             name: None,
         }],
         tasks: vec![task(0), task(1)],
+        task_sources: BTreeMap::new(),
         aligned_tasks: Vec::new(),
         limit: ReadLimit::All,
         conf: BTreeMap::new(),
@@ -1611,6 +1612,55 @@ async fn a_retry_replays_the_pending_record_and_asks_no_start_again() {
     assert_eq!(retry.stale_losses(), 1);
 }
 
+// R2, R9: a restart loads the durable epoch's record only, which does not name the start of a split
+// an earlier record resolved. That split is not new: its start is not asked for again, and no epoch
+// runs until there is new data.
+#[tokio::test]
+async fn a_restart_after_epoch_one_runs_no_epoch_without_new_data() {
+    let first = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&first, &store);
+    assert_eq!(
+        run.run_epoch(10, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(0)))
+    );
+    first.end.store(8, Ordering::SeqCst);
+    assert_eq!(
+        run.run_epoch(20, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(1)))
+    );
+
+    let second = FakeIo::new(8);
+    second.generation.store(GEN + 1, Ordering::SeqCst);
+    let cfg = LoopConfig {
+        generation: GEN + 1,
+        start_header: EntryHeader::start(None, None, GEN + 1),
+        ..config(WriterId([u8::try_from(GEN + 1).unwrap_or(u8::MAX); 16]))
+    };
+    let mut records = stored_records(&store, 10);
+    records.retain(|r| r.context.epoch == EpochId(1));
+    let mut restarted = match new_loop_with(&second, &store, cfg).resume(Resume {
+        records,
+        durable: Some(EpochId(1)),
+        ..Resume::default()
+    }) {
+        Ok(run) => run,
+        Err(e) => panic!("resume: {}", message(&e)),
+    };
+    log_after(&mut restarted, Some(EpochId(1)));
+    assert_eq!(
+        restarted.run_epoch(30, &[]).await.ok(),
+        Some(EpochOutcome::NoData)
+    );
+    assert_eq!(second.initial_calls.load(Ordering::SeqCst), 0);
+    second.end.store(9, Ordering::SeqCst);
+    assert_eq!(
+        restarted.run_epoch(40, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(2)))
+    );
+    assert_eq!(ranges(&second), vec![(8, 9)]);
+}
+
 // R11, R16 (a): an older generation's loss does not fail this one; its dead worker is skipped
 // only by the wait for that generation's close, not by this generation's own close wait.
 #[tokio::test(start_paused = true)]
@@ -1857,6 +1907,7 @@ mod driven;
 mod facts;
 mod fall_back;
 mod groups;
+mod no_data;
 mod source_told;
 
 /// The calls so far: each manifest's epoch and the position it gives for the split.

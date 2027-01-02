@@ -889,6 +889,7 @@ async fn run(dir: &DirPath, process: u8, until: u64, compare: bool) -> Report {
         writer,
         sources: started.sources.clone(),
         tasks: vec![TASK],
+        task_sources: BTreeMap::new(),
         aligned_tasks: Vec::new(),
         limit: ReadLimit::All,
         conf: BTreeMap::new(),

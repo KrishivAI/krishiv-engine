@@ -17,10 +17,12 @@ use krishiv_optimizer::{Statistics, TableStats};
 use krishiv_plan::{ReadSource, Scan};
 use krishiv_types::batch::Batch;
 
+use crate::change_source::ChangeSource;
 use crate::error::Result;
 use crate::mv_table::MvTarget;
 use crate::operator::Sink;
 use crate::operators::{MemoryScan, ScanPushdown, SpilledScan};
+use crate::physical::ScanNode;
 use crate::planner::metadata_answer::{MetadataAnswer, MetadataQuestion};
 use crate::planner::row_level::{RowLevelOperation, RowLevelTable};
 use crate::planner::write::{TableCapabilities, WriteRequest};
@@ -234,6 +236,16 @@ pub trait TableProvider: Send + Sync + fmt::Debug {
     /// opened with, no I/O. The default does not know. A provider that wraps another passes its on.
     fn identity(&self) -> Option<TableIdentity> {
         None
+    }
+
+    /// The changes of the table between two of its versions, of the columns `scan` projects. `None`
+    /// (the default) when the table cannot tell them: a materialized view over it is then recomputed.
+    ///
+    /// # Errors
+    /// Implementation-defined, for a scan whose changes it cannot read.
+    fn change_source(&self, scan: &ScanNode) -> Result<Option<Arc<dyn ChangeSource>>> {
+        let _ = scan;
+        Ok(None)
     }
 
     /// Sets of column names, each unique among the table's rows whose

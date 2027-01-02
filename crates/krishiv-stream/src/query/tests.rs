@@ -2,6 +2,9 @@
 //! Whole runs of a stateless query over an object-store checkpoint: a first run, a restart, a
 //! failed `foreachBatch` replayed, a cancel, and the refusals at start.
 
+mod stateful;
+mod watermark;
+
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -46,6 +49,8 @@ impl StartChecks for Checks {
         Ok(())
     }
 }
+
+impl RunState for Checks {}
 
 /// The real clock, with every warning kept.
 #[derive(Default)]

@@ -628,6 +628,10 @@ fn max_rows(p: &LogicalPlan, r: &Rewriter) -> Option<u128> {
         | PlanNode::Shift { input, .. }
         | PlanNode::WithCte { input, .. }
         | PlanNode::Distinct { input }
+        | PlanNode::ColumnNames {
+            input,
+            op: crate::ColumnNamesOp::DeduplicateAll,
+        }
         | PlanNode::Sample { input, .. }
         | PlanNode::Window { input, .. }
         | PlanNode::Repartition { input, .. } => max_rows(input, r),
