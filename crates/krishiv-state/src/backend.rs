@@ -56,6 +56,12 @@ impl StateSlots {
         &self.retired
     }
 
+    /// The live and the retired slots.
+    #[cfg(feature = "native")]
+    pub(crate) fn all(&self) -> impl Iterator<Item = StateSlot> + '_ {
+        self.live.iter().chain(&self.retired).copied()
+    }
+
     /// Refuses a slot named twice: two states would share their keys, or an open would delete a
     /// live state's rows.
     pub(crate) fn check(&self, ns: &StateNamespace) -> Result<()> {
@@ -145,7 +151,11 @@ pub struct SweepReport {
     pub pinned: u64,
     /// Files left in the pinned instances.
     pub files_left: u64,
-    /// Instances the sweep failed on; the next sweep tries them again.
+    /// Single files removed, by a backend whose files hold the rows of many handles.
+    pub files_deleted: u64,
+    /// Single files kept because this process still reads them.
+    pub files_pinned: u64,
+    /// Instances or single files the sweep failed on; the next sweep tries them again.
     pub failed: u64,
     /// The first failure.
     pub first_failure: Option<String>,

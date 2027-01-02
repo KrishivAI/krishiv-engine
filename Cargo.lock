@@ -5801,6 +5801,7 @@ dependencies = [
  "mimalloc",
  "object_store",
  "proptest",
+ "prost",
  "serde",
  "slatedb",
  "slatedb-common",

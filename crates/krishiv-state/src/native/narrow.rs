@@ -184,6 +184,7 @@ pub(super) struct Memory {
     /// For the large row the caller has.
     pub(super) large: Charge,
     /// Holds what the list of cuts takes.
+    #[expect(dead_code, reason = "held until the read ends")]
     pub(super) cuts: Charge,
 }
 

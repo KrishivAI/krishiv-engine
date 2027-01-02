@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! [`StateStore`]: the object store a [`super::SlateDbBackend`] may write to.
+//! [`StateStore`]: the object store a durable backend may write to.
 //!
 //! A checkpoint is durable only if a completed write survives a power loss. An object service
 //! promises that; `object_store`'s local file system does so only with fsync on, which is off by
@@ -17,8 +17,8 @@ use object_store::ObjectStore;
 use object_store::local::LocalFileSystem;
 use object_store::path::Path;
 
-use super::failed_err;
-use crate::backend::Result;
+use crate::backend::{Result, load_err};
+#[cfg(feature = "slatedb")]
 use crate::confined::{Confined, SyncFile};
 
 /// An object store whose completed writes are durable.
@@ -27,7 +27,11 @@ pub struct StateStore {
     store: Arc<dyn ObjectStore>,
     /// Where the backend's names start in `store`.
     prefix: Path,
+    /// A directory of this machine, where a failed create may not be repeated.
+    #[cfg(feature = "native")]
+    local: bool,
     /// Syncs a file on local disk that another write left, before it is read.
+    #[cfg(feature = "slatedb")]
     sync: Option<Arc<dyn SyncFile>>,
 }
 
@@ -44,11 +48,14 @@ impl StateStore {
     /// `CANNOT_LOAD_STATE_STORE` if the directory does not exist or cannot be opened.
     pub fn local(dir: &FsPath) -> Result<Self> {
         let store = LocalFileSystem::new_with_prefix(dir)
-            .map_err(|e| failed_err(&format!("directory {}", dir.display()), &e))?
+            .map_err(|e| load_err(&format!("state directory {}", dir.display()), &e))?
             .with_fsync(true);
         Ok(Self {
             store: Arc::new(store),
             prefix: Path::default(),
+            #[cfg(feature = "native")]
+            local: true,
+            #[cfg(feature = "slatedb")]
             sync: None,
         })
     }
@@ -62,6 +69,9 @@ impl StateStore {
         Self {
             store,
             prefix: dir,
+            #[cfg(feature = "native")]
+            local: true,
+            #[cfg(feature = "slatedb")]
             sync: None,
         }
     }
@@ -69,6 +79,7 @@ impl StateStore {
     /// The same store, which has `sync` make a file durable before its contents are used. A store on local disk
     /// needs it: there a file can be seen before its name is safe from a power loss. `sync` takes the same names
     /// as the store.
+    #[cfg(feature = "slatedb")]
     #[must_use]
     pub fn with_synced_reads(self, sync: Arc<dyn SyncFile>) -> Self {
         Self {
@@ -87,6 +98,9 @@ impl StateStore {
             ObjectScheme::S3 | ObjectScheme::Gcs | ObjectScheme::Azure => Ok(Self {
                 store: registry.store(url)?,
                 prefix: Path::default(),
+                #[cfg(feature = "native")]
+                local: false,
+                #[cfg(feature = "slatedb")]
                 sync: None,
             }),
             ObjectScheme::Http | ObjectScheme::HuggingFace => Err(KrishivUnsupportedFeature {
@@ -114,12 +128,28 @@ impl StateStore {
         Self {
             store,
             prefix: Path::default(),
+            #[cfg(feature = "native")]
+            local: false,
+            #[cfg(feature = "slatedb")]
             sync: None,
         }
     }
 
+    /// Whether this is a directory of this machine.
+    #[cfg(feature = "native")]
+    pub(crate) fn is_local(&self) -> bool {
+        self.local
+    }
+
+    /// The store and the directory in it where the backend's names start. Synced reads are not part of it.
+    #[cfg(feature = "native")]
+    pub(crate) fn into_parts(self) -> (Arc<dyn ObjectStore>, Path) {
+        (self.store, self.prefix)
+    }
+
     /// The store, limited to what lies below `dir`.
-    pub(super) fn confined(self, dir: Path) -> Arc<dyn ObjectStore> {
+    #[cfg(feature = "slatedb")]
+    pub(crate) fn confined(self, dir: Path) -> Arc<dyn ObjectStore> {
         let confined = Confined::new(self.store, self.prefix, dir);
         Arc::new(match self.sync {
             Some(sync) => confined.with_synced_reads(sync),
