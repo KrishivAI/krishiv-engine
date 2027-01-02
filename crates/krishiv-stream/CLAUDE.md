@@ -57,6 +57,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
   `recovery/slate.rs` (feature `slatedb`) the full check's files
 - Features: `slatedb` adds the durable backend; `test-store` is for tests only and turns no backend on
 - `plan_check.rs` operator matching between a checkpoint and a plan
+- `closing.rs` closes the state of a run's operators, for the end record's `closed_at`
 - `state_layout.rs` the slots of an operator's states in its one handle; `open_state`
 - `manifest.rs` the checkpoint manifest
 - `ttl.rs` state TTL: expiry stamps, index, filter and sweep; `ttl/check.rs` the confs and refusals at a start

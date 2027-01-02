@@ -35,11 +35,11 @@ pub use start::{
     ANCESTRY_WARNING, StartChecks, StartConfig, Started, VerifyError, full_due_after, start,
     start_named,
 };
-pub(crate) use state::SLATEDB;
 pub use state::{
     AssignedState, CheckpointLocation, FallBackFacts, OpenState, PartitionsKept, QueryState,
     StateAssignment, StateClaim, StatePlan, StateStart, instance_budget,
 };
+pub(crate) use state::{SLATEDB, same_snapshots};
 pub use token::{FormatVersions, NamedOutcome, StartReport, StateFormatUpgrade, WriterClaim};
 
 /// From this many failed starts a start warns (S0 §5.5 r30).

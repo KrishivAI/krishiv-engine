@@ -28,6 +28,7 @@ use super::start::{lost_checkpoint, lower_assigned, source_names, state_plan};
 use crate::aggregate::lower::StreamAggregateEval;
 use crate::checkpoint_file::WriterId;
 use crate::checkpoint_log::CheckpointLog;
+use crate::closing::ClosingBackend;
 use crate::coordinator::cadence::{self, Cadence};
 use crate::coordinator::cut::NoDataRule;
 use crate::coordinator::drive::DriverEnv;
@@ -42,7 +43,9 @@ use crate::ivm_state::internal;
 use crate::local::{LocalCancel, LocalInput, LocalQuery, ManifestFacts};
 use crate::lower::TaskRun;
 use crate::metadata::CheckpointMetadata;
-use crate::query::{Stored, local_start, no_data_batches, stored_operators, watermarks, write_end};
+use crate::query::{
+    Stored, local_start, newest_manifest, no_data_batches, stored_operators, watermarks, write_end,
+};
 use crate::recovery::{
     QueryState, StartConfig, Started, StateAssignment, StateStart, left_staged_warning, start,
 };
@@ -168,11 +171,18 @@ pub async fn run_refresh(
     // A start refused or failed in here has written its own end record.
     let started = start(&log, &run.start, &checks).await?;
     let mut stateful = false;
+    let mut closed_at = None;
     let result = match checks.assign(&started) {
         Ok(mut assignment) => {
             stateful = !assignment.operators.is_empty();
             // Held until the tasks have ended.
             let _claim = assignment.claim.take();
+            let closing = ClosingBackend::stand_before(
+                &mut assignment,
+                &started,
+                &run.executor,
+                run.query.class(),
+            );
             if let Some(warning) = checks.definition_warning(&started) {
                 env.warn(&warning);
             }
@@ -191,7 +201,12 @@ pub async fn run_refresh(
                 sweep: &RunSweep::new(sweeper, &*clock, &warn),
                 position: &position,
             };
-            Box::pin(run_generation(run, &log, generation, env, on_started)).await
+            let result = Box::pin(run_generation(run, &log, generation, env, on_started)).await;
+            if let (Ok(_), Some(closing)) = (&result, closing) {
+                let last = newest_manifest(&log).await;
+                closed_at = closing.closed_at(last.as_ref(), &*clock).await;
+            }
+            result
         }
         Err(e) => Err(e),
     };
@@ -201,7 +216,7 @@ pub async fn run_refresh(
             error_class: e.error_class().name().to_owned(),
         },
     };
-    let written = write_end(&log, &started, reason, !stateful).await;
+    let written = write_end(&log, &started, reason, !stateful, closed_at).await;
     if let (Err(_), Err(end)) = (&result, &written) {
         // The refresh's own failure is the one to report.
         env.warn(&format!(

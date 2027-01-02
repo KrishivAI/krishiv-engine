@@ -198,7 +198,7 @@ pub async fn open_state(
     let from = restore.map(|r| Restore {
         epoch: r.epoch,
         snapshots: &from,
-        // A `RestoreFrom` has no proof of a clean end; only a query's start does (`recovery/state.rs`).
+        // A `RestoreFrom` has no proof of a clean end. The run's backend adds it (`closing.rs`).
         in_place: None,
     });
     backend

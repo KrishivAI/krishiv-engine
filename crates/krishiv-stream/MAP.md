@@ -184,6 +184,11 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   characters, unique. States pair by name; a stored state the plan has only under another key format (`agg.k1`, now
   `agg.k1.c1`; `norm_key::state_base`) is `STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE`, also with the schema check off, never
   one state dropped and one added. `StoredOperator.places`: the slot and value schema of each state, by name.
+- `closing.rs` (+ `closing/tests.rs`): `ClosingBackend`, which `query.rs` and `refresh/run.rs` put before the query's
+  backend for one run. It lets the first open of each state go on in its instance (`Started::in_place`; a later open of
+  the same state gets a copy), closes each handle an operator drops on the run's executor, and `closed_at(newest
+  manifest)` gives the epoch for `GenerationEnd::closed_at` after a run that did not fail. It waits at most 30 s, so a
+  store that is down cannot hold up a stop; without an epoch the next start copies the state.
 - `state_layout.rs`: where an operator's states are in its one handle. `OperatorLayout::assign` keeps the slots the
   manifest has, gives a new name the next slot (`next_state_slot`; never used again, 65,536 in a query, then
   `KRISHIV_STATE_SLOTS_EXHAUSTED`) and lists the slots of names the plan dropped (`retired`: the backend deletes their

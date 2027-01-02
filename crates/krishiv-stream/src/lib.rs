@@ -16,6 +16,7 @@ pub mod checkpoint_file;
 pub mod checkpoint_level;
 pub mod checkpoint_log;
 pub mod checkpoint_root;
+mod closing;
 mod columns;
 pub mod context;
 pub mod coordinator;

@@ -25,7 +25,7 @@ use krishiv_common::error::{
 use krishiv_kernels::hash::routing::{KEY_GROUPS, key_group_range};
 use krishiv_memory::{ConsumerHandle, MemoryPool, Reservation};
 use krishiv_state::{
-    InPlace, InstanceBudget, InstanceReservation, MemoryBackend, Restore, StateBackend, StateCache,
+    InstanceBudget, InstanceReservation, MemoryBackend, Restore, StateBackend, StateCache,
     StateCacheClaim, StateHandle, StateNamespace, StateOperatorId, StateSlots, StateSnapshot,
     VerifyDepth,
 };
@@ -692,6 +692,9 @@ impl StateStart {
     /// The claim moves into the [`StateAssignment`], which must live until the operators closed
     /// their state.
     ///
+    /// Run a [`Started`] once, as for [`open`](Self::open): what it vouches for with [`Started::reopen`] is over at
+    /// the first commit.
+    ///
     /// # Errors
     /// When the instances do not fit the process's budget, when the restored manifest lacks a
     /// snapshot of a restored operator, or when the query has used every operator id.
@@ -812,11 +815,7 @@ impl StateStart {
                         manifest.map(|m| Restore {
                             epoch: m.epoch,
                             snapshots: o.from.map_or(&[], std::slice::from_ref),
-                            in_place: started.reopen.then_some(InPlace {
-                                // The check in the background reads the checkpoint's files only.
-                                verify: (started.background.is_none()).then_some(started.verify),
-                                max_ancestors: started.max_ancestors,
-                            }),
+                            in_place: started.in_place(),
                         }),
                     )
                 })
@@ -1134,7 +1133,10 @@ impl OpenState {
 }
 
 /// Whether `a` and `b` are the same snapshots, in any order. Each operator has one per key-group range.
-fn same_snapshots<'a>(mut a: Vec<&'a StateSnapshot>, mut b: Vec<&'a StateSnapshot>) -> bool {
+pub(crate) fn same_snapshots<'a>(
+    mut a: Vec<&'a StateSnapshot>,
+    mut b: Vec<&'a StateSnapshot>,
+) -> bool {
     for list in [&mut a, &mut b] {
         list.sort_unstable_by_key(|s| (s.namespace.operator, s.groups.start));
     }

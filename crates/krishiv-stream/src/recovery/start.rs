@@ -40,8 +40,8 @@ use krishiv_common::error::{
 };
 use krishiv_kernels::hash::routing::KEY_GROUP_VERSION;
 use krishiv_plan_codec::ReaderFeatures;
-use krishiv_state::StateSnapshot;
 pub use krishiv_state::VerifyError;
+use krishiv_state::{InPlace, StateSnapshot};
 use krishiv_types::stream::EpochId;
 
 use super::FailedStarts;
@@ -218,6 +218,17 @@ pub struct Started {
 }
 
 impl Started {
+    /// How each state of this start may go on in the instance it was in, at its first open; `None` when it must
+    /// be copied.
+    #[must_use]
+    pub fn in_place(&self) -> Option<InPlace> {
+        self.reopen.then_some(InPlace {
+            // The check in the background reads the checkpoint's files only.
+            verify: (self.background.is_none()).then_some(self.verify),
+            max_ancestors: self.max_ancestors,
+        })
+    }
+
     /// Whether the start warns about its ancestry depth and submits the compaction early (D3).
     #[must_use]
     pub fn depth_warning(&self) -> bool {
