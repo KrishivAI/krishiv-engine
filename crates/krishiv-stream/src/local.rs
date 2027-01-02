@@ -159,8 +159,8 @@ pub struct LocalStart {
     /// The query's watermark in that manifest, microseconds: what the operators of a continuous run
     /// take for late from the first row on.
     pub watermark_us: Option<i64>,
-    /// The future-row limit of each replayed epoch whose record says what it ran under; the guards
-    /// of the tasks hold that of every other epoch.
+    /// The future-row limit of each replayed epoch, as its record has it; the guards of the tasks
+    /// hold that of every other epoch.
     pub replayed_policies: BTreeMap<EpochId, Option<FutureRowsPolicy>>,
 }
 

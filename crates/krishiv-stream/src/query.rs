@@ -675,7 +675,7 @@ impl Stored {
         Some((first, epochs.next_back().unwrap_or(first)))
     }
 
-    /// The future-row limit of each epoch past the `durable` one whose record says it.
+    /// The future-row limit of each epoch past the `durable` one, as its record has it.
     fn replayed_policies(
         &self,
         durable: Option<EpochId>,
@@ -683,10 +683,8 @@ impl Stored {
         let mut policies = BTreeMap::new();
         for record in &self.records {
             let epoch = record.context.epoch;
-            if durable.is_none_or(|d| epoch > d)
-                && let Some(policy) = recorded_policy(&record.conf)?
-            {
-                policies.insert(epoch, policy);
+            if durable.is_none_or(|d| epoch > d) {
+                policies.insert(epoch, recorded_policy(&record.conf)?);
             }
         }
         Ok(policies)

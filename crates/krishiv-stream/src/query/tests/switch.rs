@@ -12,7 +12,7 @@ use super::watermark::{SECOND_US, timed};
 use super::*;
 use crate::local::tests::until;
 use crate::lower::tests::watermark;
-use crate::record::cut_path;
+use crate::record::{cut_path, encode_record, record_path};
 
 /// The record of the failed batch says where it ended; the continuous loop ends it there too.
 #[tokio::test]
@@ -320,7 +320,7 @@ async fn a_stop_between_two_checkpoints_keeps_the_kind_of_trigger_until_one_is_m
 }
 
 /// A failed batch is replayed under the future-row limit in its record, by every loop; the epochs
-/// after it have the session's.
+/// after it have the session's. A record of an older build, without either conf, has no limit.
 #[tokio::test]
 async fn a_restart_replays_an_epoch_under_its_own_future_row_limit() {
     // What `Env::now_ms` says, in seconds.
@@ -333,8 +333,12 @@ async fn a_restart_replays_an_epoch_under_its_own_future_row_limit() {
         }
         run
     };
-    for (before, real_time) in [(false, false), (false, true), (true, false), (true, true)] {
-        let what = format!("limit before: {before}, real time: {real_time}");
+    let first_runs = [(false, false), (false, true), (true, false)];
+    for ((before, old), real_time) in first_runs
+        .into_iter()
+        .flat_map(|first| [(first, false), (first, true)])
+    {
+        let what = format!("limit before: {before}, old record: {old}, real time: {real_time}");
         let query = timed();
         let plan = || watermark(0, leaf(), 10_000);
         let batch = |sink: Arc<dyn StreamSink>| {
@@ -354,6 +358,9 @@ async fn a_restart_replays_an_epoch_under_its_own_future_row_limit() {
         let run = limited(batch(sink(true)), before);
         let failed = run_query(run, &Checks, &Env::default(), |_| {}).await;
         failed.unwrap_err();
+        if old {
+            forget_future_rows(&query, EpochId(0)).await;
+        }
 
         query.add_seconds(&[NOW + 3 * HOUR]);
         if real_time {
@@ -379,6 +386,22 @@ async fn a_restart_replays_an_epoch_under_its_own_future_row_limit() {
         assert_eq!(replayed.contains_key(key), before, "{what}");
         assert_eq!(newest.contains_key(key), !before, "{what}");
     }
+}
+
+/// Takes the future-row confs out of `epoch`'s record, as the builds before them wrote it.
+async fn forget_future_rows(query: &Query, epoch: EpochId) {
+    let log = CheckpointLog::new(query.root.clone(), WriterId::random());
+    let mut stored = log.record(epoch).await.unwrap().unwrap().unwrap();
+    let confs = stored.record.conf.len();
+    stored
+        .record
+        .conf
+        .retain(|key, _| !key.starts_with("krishiv.stream.futureRows."));
+    assert_eq!(stored.record.conf.len(), confs - 1, "the action alone");
+    let bytes = encode_record(&stored.record, &stored.header, WriterId::random()).unwrap();
+    let path = record_path(epoch);
+    query.root.delete(&path).await.unwrap();
+    query.root.create(&path, bytes).await.unwrap();
 }
 
 async fn manifest_record(query: &Query, epoch: EpochId) -> EpochRecord {

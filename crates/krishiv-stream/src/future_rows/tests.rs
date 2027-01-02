@@ -87,24 +87,24 @@ fn no_limit_means_no_policy_but_a_wrong_action_is_still_refused() {
     assert_eq!(err.error_class(), ErrorClass::KrishivInvalidConfigValue);
 }
 
-/// A record says "no limit" by its action alone. One without either conf, as older builds wrote it,
-/// says nothing.
+/// A record without `maxAhead` ran without a limit, also one without either conf, as older builds
+/// wrote it.
 #[test]
 fn a_record_has_the_policy_of_its_own_run() {
     let mut record = conf(&[(AHEAD, "10m"), (ACTION, "cap"), ("other", "1")]);
-    let policy = recorded_policy(&record).unwrap().unwrap().unwrap();
+    let policy = recorded_policy(&record).unwrap().unwrap();
     assert_eq!(policy.max_ahead, Duration::from_secs(600));
     assert_eq!(policy.action, FutureRowsAction::Cap);
 
     record_policy(&mut record, &conf(&[]));
     assert_eq!(record, conf(&[(ACTION, "ignore"), ("other", "1")]));
-    assert_eq!(recorded_policy(&record).unwrap(), Some(None));
+    assert_eq!(recorded_policy(&record).unwrap(), None);
 
     let session = conf(&[(AHEAD, "5m"), (ACTION, "cap")]);
     record_policy(&mut record, &session);
     assert_eq!(
         recorded_policy(&record).unwrap(),
-        Some(FutureRowsPolicy::resolve(&session, None).unwrap())
+        FutureRowsPolicy::resolve(&session, None).unwrap()
     );
     assert_eq!(recorded_policy(&conf(&[("other", "1")])).unwrap(), None);
 }

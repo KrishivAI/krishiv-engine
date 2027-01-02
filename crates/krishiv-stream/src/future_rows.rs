@@ -119,8 +119,7 @@ impl FutureRowsPolicy {
 }
 
 /// Puts the two future-row confs of `settings`, the session's, into `conf`, a record's, in place of
-/// those it has from an older record. The action is there also when it is the default: it tells a
-/// record without a limit from one that does not say.
+/// those it has from an older record. The action is there also when it is the default.
 pub(crate) fn record_policy(
     conf: &mut BTreeMap<String, String>,
     settings: &BTreeMap<String, String>,
@@ -137,20 +136,17 @@ pub(crate) fn record_policy(
     conf.insert(action.to_owned(), value.to_owned());
 }
 
-/// The policy a record with the confs `conf` ran under: `None` when the record does not say, and
-/// `Some(None)` for a run without a limit.
+/// The policy a record with the confs `conf` ran under, `None` without a limit. A record that has
+/// neither conf ran without one: the builds that wrote it in a release had no limit.
 ///
 /// # Errors
 /// `KRISHIV_INVALID_CONFIG_VALUE` for a value this build does not take.
 pub(crate) fn recorded_policy(
     conf: &BTreeMap<String, String>,
-) -> Result<Option<Option<FutureRowsPolicy>>, KrishivError> {
-    if !conf.contains_key(STREAM_FUTURE_ROWS_ACTION.key) {
-        return Ok(None);
-    }
+) -> Result<Option<FutureRowsPolicy>, KrishivError> {
     let policy = FutureRowsPolicy::resolve(conf, None)?;
     refuse_side_output(policy.as_ref())?;
-    Ok(Some(policy))
+    Ok(policy)
 }
 
 /// The future-row policy of each epoch of a run.
