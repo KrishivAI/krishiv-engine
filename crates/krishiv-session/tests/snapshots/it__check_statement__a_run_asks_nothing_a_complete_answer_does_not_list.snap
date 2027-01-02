@@ -66,6 +66,9 @@ AccessControl: REVOKE ROLE r FROM group:g: OTHER
 AccessControl: SHOW GRANTS: OTHER
 AccessControl: SHOW GRANTS ON SCHEMA s TO user:ana: OTHER
 Undrop: UNDROP TABLE c.s.t WITH ID 'abc': OTHER
+InstallExtension: INSTALL geo FROM '/x/geo.kext': OTHER
+LoadExtension: LOAD geo: OTHER
+ShowExtensions: SHOW EXTENSIONS: OTHER
 DirCreatePathOption: CREATE TABLE c_opt (a INT) USING parquet OPTIONS (path '{dir}/o'): OTHER
 DirCreateStoreOptions: CREATE TABLE c_so (a INT) USING parquet OPTIONS ('fs.s3a.region' = 'eu-west-1'): OTHER
 DirDropNamespaceCascade: DROP NAMESPACE d CASCADE: OTHER

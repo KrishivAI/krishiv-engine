@@ -178,6 +178,9 @@ fn created_time_iso(ms: i64) -> String {
     )
 }
 
+/// What stands for a value that is not printed.
+const REDACTED: &str = "*********(redacted)";
+
 /// Spark's `spark.redaction.regex` default, `(?i)secret|password|token|access[.]key`, applied to the key.
 fn redact<'a>(key: &str, value: &'a str) -> &'a str {
     let k = key.to_lowercase();
@@ -185,7 +188,7 @@ fn redact<'a>(key: &str, value: &'a str) -> &'a str {
         .iter()
         .any(|w| k.contains(w))
     {
-        "*********(redacted)"
+        REDACTED
     } else {
         value
     }
@@ -1723,10 +1726,15 @@ fn bucket_rows(t: &CatalogTable) -> Vec<(String, String)> {
 
 /// `Location` and `Storage Properties` (`CatalogStorageFormat.toLinkedHashMap`) at `location`.
 fn storage_rows(t: &CatalogTable, location: &std::path::Path) -> Vec<(String, String)> {
-    let mut rows = vec![(
-        "Location".to_owned(),
-        krishiv_exec::files::file_display(location),
-    )];
+    // A connector's table has no location, and all its option values are sensitive (ADR 0065).
+    let connector = crate::table_commands::connector_tables::is_connector_table(t);
+    let mut rows = Vec::new();
+    if !connector {
+        rows.push((
+            "Location".to_owned(),
+            krishiv_exec::files::file_display(location),
+        ));
+    }
     let options = &t.options;
     if !options.is_empty() {
         rows.push((
@@ -1735,7 +1743,10 @@ fn storage_rows(t: &CatalogTable, location: &std::path::Path) -> Vec<(String, St
                 "[{}]",
                 options
                     .iter()
-                    .map(|(k, v)| format!("{k}={}", redact(k, v)))
+                    .map(|(k, v)| {
+                        let shown = if connector { REDACTED } else { redact(k, v) };
+                        format!("{k}={shown}")
+                    })
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
@@ -1913,14 +1924,21 @@ fn create_statement(
             .join(",\n")
     };
     let options = &t.options;
+    let connector = crate::table_commands::connector_tables::is_connector_table(t);
     if !options.is_empty() {
-        out.push_str(&format!("OPTIONS (\n{})\n", pairs(options)));
+        let shown = if connector {
+            let hidden = options.keys().map(|k| (k.clone(), REDACTED.to_owned()));
+            pairs(&hidden.collect())
+        } else {
+            pairs(options)
+        };
+        out.push_str(&format!("OPTIONS (\n{shown})\n"));
     }
     partitioning(&mut out);
     if let Some(c) = &t.comment {
         out.push_str(&format!("COMMENT {}\n", sql_literal(c)));
     }
-    if !t.managed {
+    if !t.managed && !connector {
         out.push_str(&format!(
             "LOCATION {}\n",
             sql_literal(&krishiv_exec::files::file_display(&t.location))
@@ -1933,58 +1951,4 @@ fn create_statement(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tree_string_prints_nested_types_as_print_schema() {
-        use krishiv_types::{ArrayType, MapType, StructField, StructType};
-        let array = DataType::Array(Arc::new(ArrayType::new(DataType::Integer, true)));
-        let inner = DataType::Struct(StructType::new([StructField::new(
-            "x",
-            DataType::Long,
-            false,
-        )]));
-        let map = DataType::Map(Arc::new(MapType::new(DataType::String, inner, true)));
-        let tree = tree_string(&[
-            ("a", &array, false),
-            ("m", &map, true),
-            ("s", &DataType::String, true),
-        ]);
-        assert_eq!(
-            tree,
-            "root\n \
-             |-- a: array (nullable = false)\n \
-             |    |-- element: integer (containsNull = true)\n \
-             |-- m: map (nullable = true)\n \
-             |    |-- key: string\n \
-             |    |-- value: struct (valueContainsNull = true)\n \
-             |    |    |-- x: long (nullable = false)\n \
-             |-- s: string (nullable = true)\n"
-        );
-        assert_eq!(
-            simple_string(&[
-                ("Table".to_owned(), "t".to_owned()),
-                ("Bare".to_owned(), String::new())
-            ]),
-            "Table: t\nBare"
-        );
-    }
-
-    #[test]
-    fn patterns_follow_spark() {
-        assert!(matches("show_t*", "SHOW_T1"));
-        assert!(matches("a|b*", "bcd"));
-        assert!(!matches("a|b*", "cd"));
-        assert!(matches("*", ""));
-    }
-
-    #[test]
-    fn creation_times_print_like_spark() {
-        assert_eq!(created_time(0), "Thu Jan 01 00:00:00 UTC 1970");
-        assert_eq!(
-            created_time(1_793_330_012_000),
-            "Fri Oct 30 03:13:32 UTC 2026"
-        );
-    }
-}
+mod tests;

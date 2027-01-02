@@ -19,6 +19,7 @@ use krishiv_types::StructType;
 use krishiv_types::stream::SourceId;
 
 use crate::catalog_decl::DeclMode;
+use crate::streaming::TaskHost;
 
 /// Builds the streaming source of one `format` name. Implemented by the connector crates.
 pub trait StreamSourceFactory: fmt::Debug + Send + Sync {
@@ -49,6 +50,22 @@ pub trait StreamSourceFactory: fmt::Debug + Send + Sync {
         options: &BTreeMap<String, OptionValue>,
         deps: &StreamSourceDeps,
     ) -> Result<BuiltStreamSource, KrishivError>;
+
+    /// [`Self::build`] for a read with a user schema: the source must produce the columns
+    /// [`Self::schema`] returned for it. The default ignores it, for a factory that refuses one.
+    ///
+    /// # Errors
+    /// As [`Self::build`].
+    fn build_with_schema(
+        &self,
+        id: SourceId,
+        options: &BTreeMap<String, OptionValue>,
+        user_schema: Option<&StructType>,
+        deps: &StreamSourceDeps,
+    ) -> Result<BuiltStreamSource, KrishivError> {
+        let _ = user_schema;
+        self.build(id, options, deps)
+    }
 }
 
 /// A source with what the query's progress says about it.
@@ -61,6 +78,8 @@ pub struct BuiltStreamSource {
     pub description: String,
     /// Its default read limit as Spark prints it; `None` reads everything available.
     pub read_limit: Option<String>,
+    /// Where the query's services go, for a source whose connector may use them.
+    pub(crate) task: Option<Arc<TaskHost>>,
 }
 
 impl BuiltStreamSource {
@@ -71,6 +90,7 @@ impl BuiltStreamSource {
             source,
             description: description.into(),
             read_limit: None,
+            task: None,
         }
     }
 

@@ -180,6 +180,9 @@ pub fn check_rule(statement: &Statement) -> CheckRule<'_> {
         | Statement::Optimize(_)
         | Statement::Reorg(_)
         | Statement::DeltaCommand(_)
+        | Statement::InstallExtension(_)
+        | Statement::LoadExtension(_)
+        | Statement::ShowExtensions(_)
         | Statement::Call(_) => Incomplete(R::Other),
     }
 }

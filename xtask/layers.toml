@@ -35,6 +35,7 @@ krishiv-io = 2
 krishiv-format-arrays = 2
 krishiv-aws = 2
 krishiv-format-vortex = 2
+krishiv-ext-package = 2
 krishiv-sql = 3
 krishiv-plan = 3
 krishiv-optimizer = 3

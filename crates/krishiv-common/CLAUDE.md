@@ -17,6 +17,7 @@ Paths are relative to this crate.
 - `src/config/registry/sql.rs` the `krishiv.sql.*` entries that are not about files or the optimizer, with Spark's legacy switches
 - `src/config/registry/optimizer.rs` the optimizer entries
 - `src/config/registry/experimental.rs` the `krishiv.experimental.*` switches that belong to no other topic
+- `src/config/registry/extensions.rs` the `krishiv.extensions.*` entries (ADR 0064): who may provide extensions
 - `src/config/registry/io.rs` the `krishiv.io.*` request, coalescing, Parquet-read, cache and access-root entries (`maxConcurrentRequests` to `credentialsRefreshSkew`)
 - `src/config/registry/python.rs` the Python UDF entries (`maxRecordsPerBatch`, `pythonUDF.arrow.enabled`, `krishiv.python.udf.threads`)
 - `src/config/registry/lineage.rs` the `krishiv.lineage.*` entries (`columns.enabled`)
@@ -40,6 +41,7 @@ Paths are relative to this crate.
 - `src/redact.rs` redaction of untyped free text
 - `src/access_control.rs` (P3-T062) the IR of `GRANT` / `REVOKE` / `SHOW GRANTS` / role statements (`AccessCommand`, `GrantObject`, `Grantee`, `Privilege`, `GRANTABLE`), here so the parser can build without `krishiv-plan`; `krishiv_plan::analyzer` re-exports it
 - `src/names.rs` Spark's attribute-name syntax (`parse_attribute_name`), `toSQLId` quoting (`to_sql_id`, `quote_parts`) and `column_already_exists` and `check_column_name_duplication` (Spark's `SchemaUtils.checkColumnNameDuplication`: the smallest repeated name), used by every repeated-column check
+- `src/time_string.rs` Spark time strings (`30s`, `1 min`) to milliseconds
 - `src/cpu.rs` start-up check of the CPU features the build targets; `src/stack.rs` big-stack thread helper
 - `benches/config_lookup.rs` config lookup benchmark
 

@@ -16,8 +16,10 @@ const CANARY: &str = "Canary7f3a9c";
 
 /// Every way a secret is written into query text; `CANARY` (or the digits
 /// `70319753`) is the secret.
-const SECRETS: [&str; 28] = [
+const SECRETS: [&str; 30] = [
     "SELECT a FROM t WITH ('password' = 'Canary7f3a9c', 'path' = 's3a://b/k')",
+    "INSERT INTO t WITH (extra = 'Canary7f3a9c') VALUES (1)",
+    "FROM s INSERT INTO t WITH (extra = 'Canary7f3a9c') SELECT a",
     "SELECT a FROM t WITH (fs.s3a.secret.key = 'Canary7f3a9c', other = 1)",
     "SELECT a FROM t WITH (token 'Canary7f3a9c')",
     "SELECT a FROM t WITH (`api.Key` = R'Canary7f3a9c')",

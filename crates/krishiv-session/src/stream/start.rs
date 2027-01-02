@@ -33,6 +33,7 @@ use super::env::Reported;
 use super::registry::Launch;
 use super::rights::{Recheck, Rights};
 use super::run::{self, Checkpoint, SinkFactory, Starting};
+use crate::streaming::TaskHost;
 use crate::streams::DeliveryGuarantee;
 use crate::{DataFrame, Session};
 
@@ -94,8 +95,9 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
 
     let plan = session.physical_stream(&analysis.analyzed, &analysis.env)?;
     let mut facts = None;
+    let mut task = None;
     let lowered = lower(&plan, &session.stream_worker(&analysis.env), |scan| {
-        let (binding, found, description) = source(&session, scan)?;
+        let (binding, found, description) = source(&session, scan, &mut task)?;
         facts = Some((found, description));
         Ok(binding)
     })?;
@@ -132,6 +134,7 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
             name: request.name,
             lowered,
             source: facts,
+            task,
             limit: ReadLimit::SourceDefault,
             sink,
             guarantee: DeliveryGuarantee::AtLeastOnce,
@@ -243,6 +246,7 @@ fn recheck(df: &DataFrame, reads: &Arc<OnceLock<Vec<SecurableUse>>>) -> Recheck 
 fn source(
     session: &Session,
     scan: &StreamSourcePlan,
+    task: &mut Option<Arc<TaskHost>>,
 ) -> Result<(SourceBinding, SourceFacts, String), KrishivError> {
     let id = SourceId(0);
     let bound = |source: Arc<dyn StreamSource>, format: &str, description: String| {
@@ -296,14 +300,20 @@ fn source(
         ReadSource::Table { .. } => Err(crate::streaming::unsupported(
             "running a streaming query over a table".into(),
         )),
-        ReadSource::Connector { name, options, .. } => {
-            let sources = &session.runtime().stream_sources;
-            let factory = sources.get(name).ok_or_else(|| {
+        ReadSource::Connector {
+            name,
+            options,
+            user_schema,
+            ..
+        } => {
+            let factory = crate::streaming::source_factory(session, name)?.ok_or_else(|| {
                 crate::streaming::unsupported(format!(
                     "running a streaming query over the `{name}` source"
                 ))
             })?;
-            let built = factory.build(id, options, sources.deps())?;
+            let sources = &session.runtime().stream_sources;
+            let built =
+                factory.build_with_schema(id, options, user_schema.as_ref(), sources.deps())?;
             let columns = columns(name, &built.source.schema(), scan)?;
             let facts = SourceFacts {
                 id,
@@ -311,6 +321,7 @@ fn source(
                 supports_available_now: built.source.supports_available_now(),
                 read_limit: built.read_limit,
             };
+            *task = built.task;
             let source = built.source;
             Ok((SourceBinding { source, columns }, facts, built.description))
         }

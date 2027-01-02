@@ -16,6 +16,7 @@ pub mod checkpoint_file;
 pub mod checkpoint_log;
 pub mod checkpoint_root;
 mod columns;
+pub mod connector;
 pub mod context;
 pub mod coordinator;
 pub mod data_loss;

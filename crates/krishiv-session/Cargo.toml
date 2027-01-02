@@ -23,8 +23,9 @@ thiserror = { workspace = true, optional = true }
 # `executor`: file footers are read on a thread of their own (catalog.rs).
 futures = { workspace = true, features = ["alloc", "executor"] }
 krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
-krishiv-connector-sdk = { path = "../krishiv-connector-sdk", version = "=0.0.2" }
+krishiv-connector-sdk = { path = "../krishiv-connector-sdk", version = "=0.0.3" }
 krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0" }
+krishiv-ext-package = { path = "../krishiv-ext-package", version = "=0.3.0" }
 krishiv-functions = { path = "../krishiv-functions", version = "=0.3.0" }
 krishiv-io = { path = "../krishiv-io", version = "=0.3.0" }
 krishiv-kernels = { path = "../krishiv-kernels", version = "=0.3.0" }
@@ -54,7 +55,7 @@ saphyr-parser.workspace = true
 tracing.workspace = true
 # A oneshot channel back from tasks on the session's executor; `rt` to
 # enter the I/O runtime from the thread that reads file footers.
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"] }
 # OTLP export (`otlp.rs`, feature `telemetry-otlp`).
 http = { workspace = true, optional = true }
 opentelemetry = { workspace = true, optional = true, features = ["trace"] }

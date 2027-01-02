@@ -43,7 +43,7 @@ Status per surface. Anything not listed here is unknown and not supported.
 | --- | --- | --- |
 | RDD API, broadcast variables and accumulators | not yet | Use DataFrames and SQL. `SparkConf` and `sparkContext` are stand-ins for setup code only (see the known differences). |
 | `pyspark.pandas` (pandas API on Spark) | not yet | Not provided. `toPandas()` and scalar `pandas_udf` work. |
-| `pyspark.ml` and MLlib | not yet | Not provided. |
+| `pyspark.ml` and MLlib | not yet | Not provided. `krishiv.ml` holds a [PyTorch data loader](../guides/pytorch-data-loader.md) only. |
 | `spark-submit` and cluster managers (`master('yarn')`, `spark.executor.*` keys) | not yet | Not provided; a script runs in-process. |
 | Spark Streaming and Structured Streaming APIs in Python | partial | Main runs a part of Structured Streaming ([Streaming queries in Python](../guides/streaming-queries-python.md)); DStreams (`pyspark.streaming`) are not provided. |
 | JDBC data source | not yet | In no release artifact; a source build [writes to PostgreSQL](../connectors/jdbc.md) from Rust. |

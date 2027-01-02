@@ -28,15 +28,18 @@ pub enum ConnectorErrorKind {
 pub struct ConnectorError {
     /// Coarse kind.
     pub kind: ConnectorErrorKind,
-    /// Error class (Spark class names or `KRISHIV_*`), for the connector's own logs and tests. The engine
-    /// does not carry it to the caller: it maps the error by [`kind`](Self::kind) to a registered class
-    /// (`Unsupported` to `KRISHIV_UNSUPPORTED_FEATURE`, `InvalidOption`, `NotFound` and `Cancelled` to
-    /// `KRISHIV_CONNECTOR_*`, `Io` and `Other` to `KRISHIV_CONNECTOR_IO`) and keeps the message.
+    /// Error class (Spark class names or `KRISHIV_*`). An error made with [`other`](Self::other) reaches
+    /// the caller with this class when the engine's registry has it and [`parameters`](Self::parameters)
+    /// are the ones it takes. Every other error is mapped by [`kind`](Self::kind) (`Unsupported` to
+    /// `KRISHIV_UNSUPPORTED_FEATURE`, `InvalidOption`, `NotFound` and `Cancelled` to `KRISHIV_CONNECTOR_*`,
+    /// `Io` and `Other` to `KRISHIV_CONNECTOR_IO`) and keeps the message.
     pub class: String,
-    /// SQLSTATE; like [`class`](Self::class), not carried to the caller (the mapped class has its own).
+    /// SQLSTATE, for the connector's own logs and tests: the caller sees the registered one of the class.
     pub sqlstate: String,
     /// Human-readable message.
     pub message: String,
+    /// The message parameters of [`class`](Self::class), by name.
+    pub parameters: Vec<(String, String)>,
     /// The underlying cause, if any.
     pub source: Option<Box<dyn Error + Send + Sync>>,
 }
@@ -53,6 +56,7 @@ impl ConnectorError {
             class: class.to_owned(),
             sqlstate: sqlstate.to_owned(),
             message: message.into(),
+            parameters: Vec::new(),
             source: None,
         }
     }
@@ -112,11 +116,19 @@ impl ConnectorError {
         )
     }
 
-    /// A free-form error with an explicit class and SQLSTATE. The engine reports it as
-    /// `KRISHIV_CONNECTOR_IO` with this message (see [`ConnectorError::class`]).
+    /// An error with an explicit class and SQLSTATE. With the class's parameters
+    /// ([`with_parameter`](Self::with_parameter)) the engine reports that class and writes its registered
+    /// text; otherwise it reports `KRISHIV_CONNECTOR_IO` with this message (see [`ConnectorError::class`]).
     #[must_use]
     pub fn other(class: &str, sqlstate: &str, message: impl Into<String>) -> Self {
         Self::new(ConnectorErrorKind::Other, class, sqlstate, message)
+    }
+
+    /// Add the message parameter `name` of the error's class.
+    #[must_use]
+    pub fn with_parameter(mut self, name: &str, value: impl Into<String>) -> Self {
+        self.parameters.push((name.to_owned(), value.into()));
+        self
     }
 
     /// Attach the underlying cause.
@@ -161,6 +173,20 @@ mod tests {
             ConnectorError::cancelled().kind,
             ConnectorErrorKind::Cancelled
         );
+    }
+
+    #[test]
+    fn parameters_keep_their_names_and_order() {
+        let e = ConnectorError::other("C", "XX000", "m")
+            .with_parameter("topic", "t")
+            .with_parameter("offset", "4");
+        let pairs: Vec<_> = e
+            .parameters
+            .iter()
+            .map(|(n, v)| (n.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(pairs, [("topic", "t"), ("offset", "4")]);
+        assert!(ConnectorError::io("m").parameters.is_empty());
     }
 
     #[test]

@@ -7,8 +7,8 @@ use std::sync::{Arc, PoisonError};
 use krishiv_common::error::KrishivError;
 use krishiv_connector_sdk::{OpenMode, OpenRequest};
 use krishiv_exec::connector::{
-    ConnectorRegistry, ConnectorTable, krishiv_error, open_arguments, resolve_references,
-    sdk_options,
+    ConnectorRegistry, ConnectorTable, error_redactions, krishiv_error, open_arguments,
+    resolve_references, sdk_options,
 };
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::{LogicalPlan, ReadSource};
@@ -50,7 +50,7 @@ impl QueryCatalog {
             // The table is registered under `source`, which keeps the references: only the
             // connector sees the values.
             let resolved = resolve_references(options, &self.scans.io).await?;
-            let opts = sdk_options(name, &resolved)?;
+            let opts = error_redactions(&*connector, sdk_options(name, &resolved)?);
             let schema = Arc::new(arrow_schema::Schema::new(
                 scan.output
                     .iter()

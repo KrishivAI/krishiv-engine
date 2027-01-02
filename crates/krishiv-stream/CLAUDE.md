@@ -21,6 +21,9 @@ the entries hold rules and limits that the lines here leave out. Add or change a
 modules. Add an export in the module's file, never in `lib.rs`.
 
 ## Layout (0.4 S0 skeleton 2; interfaces are internal, ADR 0026)
+- `connector.rs` (+ `connector/tests.rs`): `ConnectorSource`, a connector SDK `StreamSource` as this crate's
+  `StreamSource`: holds the `SourceId`, runs the calls on the engine's host and rebuilds registry errors;
+  `stream_context` for the connector's `open_stream` (design `0.4-sdk-cdc-kafka.md` §3).
 One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 
 - `ack.rs` what a task acks at a barrier

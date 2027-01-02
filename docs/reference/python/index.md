@@ -12,7 +12,7 @@ description: "Every public module of the krishiv Python package: classes, functi
 | [`krishiv.dbapi`](krishiv.dbapi.md) | A PEP 249 (DB-API 2.0) driver for Krishiv, embedded (`krishiv:///`) or against a server |
 | [`krishiv.errors`](krishiv.errors.md) | Exceptions, shaped like `pyspark.errors` (Spark 4.2); no dependency on `pyspark`. |
 | [`krishiv.ingest`](krishiv.ingest.md) | Push rows into a Delta or Iceberg table of a running Krishiv server, each row once. |
-| [`krishiv.ml`](krishiv.ml.md) | Not supported: importing this raises `KRISHIV_UNSUPPORTED_FEATURE` naming what to use instead. |
+| [`krishiv.ml`](krishiv.ml.md) | Feed a query over Parquet files to a PyTorch training loop, in a fixed order that can be resumed. |
 | [`krishiv.pandas`](krishiv.pandas.md) | Not supported: importing this raises `KRISHIV_UNSUPPORTED_FEATURE` naming what to use instead. |
 | [`krishiv.pipelines`](krishiv.pipelines.md) | Declarative pipelines: `pyspark.pipelines`'s decorators, and the calls that run a pipeline in this process. |
 | [`krishiv.spark_connect`](krishiv.spark_connect.md) | A PySpark Connect channel builder that takes its token from a file. |

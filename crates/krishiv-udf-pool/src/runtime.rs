@@ -581,13 +581,9 @@ pub(crate) fn with_worker<T>(
         return Err(OperationCanceled {}.into());
     }
     drop(state);
-    let meter = lease.meter();
-    let refused = match &result {
-        Ok(_) => meter.settle().err(),
-        // The worker may have died of the refusal: that is the reason to give.
-        Err(_) => meter.refused(),
-    };
-    if let Some(e) = refused {
+    // After a Python exception too: the worker is reused, so what it kept is charged before it goes
+    // idle. A worker that died of a refusal gives that reason.
+    if let Err(e) = lease.meter().settle() {
         lease.discard();
         return Err(e);
     }

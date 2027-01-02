@@ -52,6 +52,9 @@ pub(crate) use cast::canonical_carrier;
 pub(crate) use withheld::{compile_root, withhold};
 pub(crate) use withheld_source::WithheldSource;
 
+use krishiv_functions::scalar::BindOptions;
+use krishiv_kernels::map::DedupPolicy;
+use krishiv_kernels::string::CharsetOptions;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
@@ -359,6 +362,29 @@ impl EvalEnv {
             partition_shift: 0,
             lazy: false,
         }
+    }
+
+    /// The options a scalar function is bound with, but for the time zone and
+    /// the random seed counter.
+    pub(crate) fn plain_bind_options(&self) -> BindOptions {
+        BindOptions::new()
+            .with_ansi(self.ansi)
+            .with_kernel(self.kernels)
+            .with_query_start(self.query_start_micros)
+            .with_map_key_dedup_policy(if self.map_key_dedup_last_win {
+                DedupPolicy::LastWin
+            } else {
+                DedupPolicy::Exception
+            })
+            .with_charset_options(CharsetOptions {
+                java_charsets: self.legacy_java_charsets,
+                replace_malformed: self.legacy_coding_error_action,
+            })
+            .with_legacy_time_parser(self.legacy_time_parser)
+            .with_exception_time_parser(self.exception_time_parser)
+            .with_second_offsets(self.second_offsets)
+            .with_binary_style(self.binary_style)
+            .with_user(Arc::clone(&self.user))
     }
 
     /// Fixes the query start instant (see `PlanningContext::query_start_micros`).
