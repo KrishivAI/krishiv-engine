@@ -129,6 +129,7 @@ async fn heads(_session: &Session, flows: &[(String, FlowRun)]) -> Result<Vec<He
 #[cfg(feature = "streaming")]
 mod log {
     use std::collections::BTreeMap;
+    use std::sync::OnceLock;
     use std::time::{Duration, Instant};
 
     use futures::StreamExt as _;
@@ -202,21 +203,28 @@ mod log {
         }
     }
 
-    /// The head of the log at `root`, or an error once it took longer than `each` or `end` has come.
+    /// The head of the log at `root`, or an error once it took longer than `each` or `end` has come, with the newest
+    /// slot when that was found before. A log whose turn comes after `end` is not asked at all.
     async fn head_by(log: &CheckpointLog, root: String, end: Instant, each: Duration) -> Head {
         let started = TokioClock.now();
         let until = end.min(started + each);
-        let late = match TokioClock.sleep_until(until) {
-            Ok(late) => late,
-            Err(e) => return KrishivError::from(e).into(),
+        let found = OnceLock::new();
+        if started < until {
+            let late = match TokioClock.sleep_until(until) {
+                Ok(late) => late,
+                Err(e) => return KrishivError::from(e).into(),
+            };
+            if let Either::Left((head, _)) = select(Box::pin(head(log, &found)), late).await {
+                return head;
+            }
+        }
+        let error = KrishivPipelineCheckpointTimeout {
+            path: root,
+            limit: format!("{:?}", until.saturating_duration_since(started)),
         };
-        match select(Box::pin(head(log)), late).await {
-            Either::Left((head, _)) => head,
-            Either::Right(_) => KrishivError::from(KrishivPipelineCheckpointTimeout {
-                path: root,
-                limit: format!("{:?}", until.saturating_duration_since(started)),
-            })
-            .into(),
+        Head {
+            newest_slot: found.get().copied(),
+            ..KrishivError::from(error).into()
         }
     }
 
@@ -240,13 +248,17 @@ mod log {
         Ok(CheckpointLog::new(root, WriterId::random()))
     }
 
-    /// What the newest entry of `log` says; a failure is part of the answer.
-    pub(super) async fn head(log: &CheckpointLog) -> Head {
+    /// What the newest entry of `log` says; a failure is part of the answer. `found` gets the number of that entry
+    /// before it is read.
+    async fn head(log: &CheckpointLog, found: &OnceLock<u64>) -> Head {
         let mut view = match newest(log).await {
             Ok(view) => view,
             Err(e) => return e.into(),
         };
         let newest_slot = view.head_slot();
+        if let Some(slot) = newest_slot {
+            found.get_or_init(|| slot);
+        }
         let read = match log.read_next(&mut view).await {
             Ok(_) => view.head_entry().map_err(KrishivError::from),
             Err(e) => Err(e),

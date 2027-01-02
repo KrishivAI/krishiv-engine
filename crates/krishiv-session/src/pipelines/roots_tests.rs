@@ -165,11 +165,12 @@ mod heads {
             .with_object_prefixes(["s3://bucket/in"])
             .unwrap();
         let local = location(dir.path());
-        for (policy, at) in [
-            (none, local.as_str()),
-            (of(other.path()), local.as_str()),
-            (objects, "s3://bucket/out/c"),
-        ] {
+        let mut refused = vec![(none, local.as_str()), (of(other.path()), local.as_str())];
+        // A build without `cloud` refuses an object store before the policy is asked.
+        if cfg!(feature = "cloud") {
+            refused.push((objects, "s3://bucket/out/c"));
+        }
+        for (policy, at) in refused {
             let session = Session::builder().access_policy(Arc::new(policy));
             let session = recorded_in(session.build().unwrap(), at).await;
             let root = root(&session).await;
@@ -241,6 +242,42 @@ mod heads {
             assert!(quick.error.is_none(), "{quick:?}");
             assert_eq!(quick.sealed, Some(false));
         }
+    }
+
+    /// A log that waited for its turn until the time was up is not asked, however quick its store is.
+    #[tokio::test]
+    async fn a_log_whose_turn_comes_too_late_is_a_timeout() {
+        let io = tokio::runtime::Handle::current();
+        let limits = Limits {
+            each: HOUR,
+            all: Duration::ZERO,
+        };
+        let logs = vec![("c".to_owned(), Ok(slow(Duration::ZERO).1))];
+        let read = heads(&io, logs, limits).await.unwrap();
+        let class = read[0].error.as_ref().map(|e| e.error_class().name());
+        assert_eq!(class, Some("KRISHIV_PIPELINE_CHECKPOINT_TIMEOUT"));
+        assert_eq!(read[0].sealed, None);
+    }
+
+    #[tokio::test]
+    async fn a_timeout_keeps_the_newest_slot_that_was_found() {
+        let io = tokio::runtime::Handle::current();
+        let (store, log) = slow(Duration::ZERO);
+        let newest = fence(&log, 5, None).await.unwrap().slot;
+        // The listing answers, the entry does not.
+        store.config_mut(|config| config.wait_get_per_call = HOUR);
+        let limits = Limits {
+            each: Duration::from_millis(500),
+            all: HOUR,
+        };
+        let logs = vec![("c".to_owned(), Ok(log))];
+        let read = heads(&io, logs, limits).await.unwrap();
+        let class = read[0].error.as_ref().map(|e| e.error_class().name());
+        assert_eq!(class, Some("KRISHIV_PIPELINE_CHECKPOINT_TIMEOUT"));
+        assert_eq!(
+            (read[0].newest_slot, read[0].max_token),
+            (Some(newest), None)
+        );
     }
 
     #[tokio::test]
