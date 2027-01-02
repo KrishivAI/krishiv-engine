@@ -313,6 +313,7 @@ struct Needed {
 impl Needed {
     /// Whether the caller may be told of `right`. Of what a view's owner reads, and of what only the view's text names,
     /// the caller learns no more than that a right is gone, as at the start.
+    /// A function is always named: the caller is never asked for one that only a view's text calls.
     fn may_name(&self, right: &Allowed) -> bool {
         right.principal.definer_for.is_none()
             && self.named.as_ref().is_none_or(|named| {
@@ -322,7 +323,7 @@ impl Needed {
                         Securable::Column { table, .. },
                     ) => read == table,
                     (read, asked) => read == asked,
-                })
+                }) || matches!(right.securable, Securable::Function(_))
             })
     }
 }
