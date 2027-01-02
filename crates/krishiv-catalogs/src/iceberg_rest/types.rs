@@ -319,6 +319,13 @@ fn restricts(v: Option<&Value>) -> bool {
 }
 
 impl LoadedTable {
+    /// Whether the catalog wants to plan this table's scans itself (`scan-planning-mode = server`).
+    pub(crate) fn planned_by_server(&self) -> bool {
+        self.config
+            .get("scan-planning-mode")
+            .is_some_and(|m| m.expose_secret().eq_ignore_ascii_case("server"))
+    }
+
     pub(crate) fn from_json(v: Value) -> Result<Self, RestError> {
         let mut m = object(v, "the load-table result")?;
         let restricted = restricts(m.get("read-restrictions"));
@@ -346,6 +353,36 @@ impl LoadedTable {
             remote_signing: remote_signing(m.remove("remote-signing-config"))?,
             metadata,
             restricted,
+        })
+    }
+}
+
+/// `LoadViewResult`, as far as Krishiv reads it. Its `config` may hold a token: it is dropped here, unread.
+#[derive(Debug, Clone)]
+pub struct LoadedView {
+    /// `metadata-location`.
+    pub metadata_location: Option<String>,
+    /// `metadata.location`, the view's root, read here so it is checked before anything uses it.
+    pub location: String,
+    /// The full `metadata` document (the view metadata JSON), for the Iceberg metadata parser.
+    pub metadata: Value,
+}
+
+impl LoadedView {
+    pub(crate) fn from_json(v: Value) -> Result<Self, RestError> {
+        let mut m = object(v, "the load-view result")?;
+        let metadata = m
+            .remove("metadata")
+            .ok_or_else(|| protocol("the load-view result has no metadata"))?;
+        let location = metadata
+            .get("location")
+            .and_then(Value::as_str)
+            .ok_or_else(|| protocol("the view metadata has no location"))?
+            .to_owned();
+        Ok(Self {
+            metadata_location: take_string(&mut m, "metadata-location", "the load-view result")?,
+            location,
+            metadata,
         })
     }
 }

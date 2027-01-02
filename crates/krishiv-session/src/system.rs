@@ -23,10 +23,11 @@ use arrow_schema::{DataType as ArrowType, Field, Schema, TimeUnit};
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::planner::MemoryTable;
 use krishiv_memory::MemoryPool;
-use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, NameForm, TableColumn, TableIdent, TableKind, TableMeta,
+    pin_without_time_travel,
 };
+use krishiv_plan::{Canonical, TableRead};
 
 use crate::history::QueryHistory;
 use crate::session::Session;
@@ -260,6 +261,7 @@ fn layout(table: &str) -> Option<Vec<(&'static str, Kind, bool)>> {
             ("hints", Hints, true),
             ("planning_ns", Long, true),
             ("actor", Text, true),
+            ("acting_app", Text, true),
         ],
         "partition_advice" => crate::partition_advice::layout(),
         "resource_groups" => crate::system_groups::layout(),
@@ -609,6 +611,7 @@ fn values(table: &str, sources: &Sources) -> Vec<ArrayRef> {
             columns::hints_column(&rows.iter().map(|r| r.hints.as_deref()).collect::<Vec<_>>()),
             long(rows.iter().map(|r| r.planning_ns)),
             text(rows.iter().map(|r| r.actor.as_deref())),
+            text(rows.iter().map(|r| r.acting_app.as_deref())),
         ];
     }
     let rows = capability_rows();
@@ -707,6 +710,8 @@ pub(crate) struct QueryRow {
     pub(crate) delegated_by: Option<String>,
     /// The agent or token that acted for the principal, as the platform named it, if any (MCP-E3).
     pub(crate) actor: Option<String>,
+    /// The app whose session it is, if any (DP-E1).
+    pub(crate) acting_app: Option<String>,
     /// [`crate::sessions::owner_key`] of the principal: what the own-rows filter compares.
     pub(crate) owner: String,
     pub(crate) tags: Vec<(String, String)>,
@@ -946,6 +951,8 @@ pub(crate) struct QueryLog {
     delegated_by: Option<String>,
     /// The agent or token that acted for the principal, if any (fixed for life).
     actor: Option<String>,
+    /// The app whose session it is, if any (DP-E1).
+    acting_app: Option<String>,
     /// [`crate::sessions::owner_key`] of the principal.
     owner: String,
     /// The W3C trace the session's next queries belong to, and the caller's
@@ -975,6 +982,7 @@ impl QueryLog {
             principal: principal.name.clone(),
             delegated_by: principal.delegated_by.clone(),
             actor: principal.actor.clone(),
+            acting_app: principal.acting_app.clone(),
             owner: crate::sessions::owner_key(principal),
             history,
             ..Self::default()
@@ -1070,6 +1078,7 @@ impl QueryLog {
             principal: self.principal.clone(),
             delegated_by: self.delegated_by.clone(),
             actor: self.actor.clone(),
+            acting_app: self.acting_app.clone(),
             owner: self.owner.clone(),
             tags: self.tags(),
             trace_id: client.as_ref().map(|t| t.trace_id.clone()),
@@ -1581,9 +1590,10 @@ impl Catalog for SystemCatalog {
     fn load_table<'a>(
         &'a self,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
+        let read = read.without_reference_options();
         Box::pin(async move {
             if id.namespace.is_empty()
                 && !form.qualified
@@ -1593,7 +1603,7 @@ impl Catalog for SystemCatalog {
                     temporary_only: true,
                     ..form
                 };
-                if let Some(found) = temps.load_table(id, version, only_temporary).await? {
+                if let Some(found) = temps.load_table(id, read.clone(), only_temporary).await? {
                     return Ok(Some(found));
                 }
                 // The path names no schema with tables: a bare name is a temporary relation or nothing.
@@ -1616,7 +1626,7 @@ impl Catalog for SystemCatalog {
                     namespace: vec![JOBS.to_owned()],
                     name: id.name.clone(),
                 };
-                return records.load_table(&held, version, form).await;
+                return records.load_table(&held, read, form).await;
             }
             // Two-part names: `system.<table>`, with no namespace.
             if !id.namespace.is_empty() {
@@ -1654,14 +1664,19 @@ impl Catalog for SystemCatalog {
                     self.advice.load().await;
                 }
             }
-            Ok(columns(&id.name).map(|columns| TableMeta {
+            let Some(columns) = columns(&id.name) else {
+                return Ok(None);
+            };
+            pin_without_time_travel(id, &read)?;
+            Ok(Some(TableMeta {
                 ident: TableIdent {
                     catalog: SYSTEM.to_owned(),
                     namespace: Vec::new(),
                     name: krishiv_types::fold_name(&id.name),
                 },
                 columns,
-                version: None,
+                pin: None,
+                canonical: Canonical::Current,
                 kind: TableKind::Table,
                 file_metadata: Default::default(),
                 column_comments: Default::default(),
@@ -1697,6 +1712,7 @@ impl QueryRow {
             + self.principal.len()
             + self.delegated_by.as_ref().map_or(0, String::len)
             + self.actor.as_ref().map_or(0, String::len)
+            + self.acting_app.as_ref().map_or(0, String::len)
             + self.owner.len()
             + self
                 .tags
