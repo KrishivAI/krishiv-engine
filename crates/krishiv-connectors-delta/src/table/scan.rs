@@ -38,8 +38,8 @@ use krishiv_exec::{
     RuntimeFilters, ScanPushdown, ScanPushdowns, Source, SourceRows, TaskContext,
 };
 use krishiv_io::{
-    ByteRange, ColumnPath, FileRef, FormatOptions, MetadataCols, MetadataNeeds, RowLevel,
-    RowSelection, ScanRequest, ScanStream, SchemaMapper, VersionToken,
+    ByteRange, ColumnPath, FileRef, FormatOptions, MetadataCols, MetadataNeeds, PushdownExpr,
+    RowFilterPolicy, RowLevel, RowSelection, ScanRequest, ScanStream, SchemaMapper, VersionToken,
 };
 use krishiv_memory::Reservation;
 use krishiv_types::batch::Batch;
@@ -316,6 +316,17 @@ impl DeltaScanSource {
     #[must_use]
     pub fn pushed_predicate(&self) -> Option<&PredicateRef> {
         self.pushed.as_ref()
+    }
+
+    /// The source reading only the row groups and pages that may hold a row `predicate` is TRUE on
+    /// (columns by their table names), for a reader that looks for some rows and compares them
+    /// itself (`mv/delta_apply.rs`). The rows it returns keep their positions in the file, and no
+    /// row of a page that is read is left out.
+    #[must_use]
+    pub(crate) fn pages_of(mut self, predicate: Option<PushdownExpr>) -> Self {
+        self.request.predicate = predicate;
+        self.request.row_filter = RowFilterPolicy::Off;
+        self
     }
 
     /// The files the scan reads: the table's listing, or with a pushed predicate the kernel's

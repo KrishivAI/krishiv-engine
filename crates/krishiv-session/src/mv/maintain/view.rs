@@ -66,7 +66,7 @@ impl Session {
         let mut commit: Option<OwnCommit> = None;
         // Kept until the table is read: dropping it cancels the reads.
         let env = self.query_env();
-        let table = self.view_sink(&env.catalog.delta, location)?;
+        let table = self.view_sink(&env.catalog.delta, location, Vec::new())?;
         let sources = match &inputs.source_versions {
             Some(versions) => source_marks(versions)?,
             None => BTreeMap::new(),
@@ -126,7 +126,8 @@ impl Session {
         if reasons.is_empty()
             && let Some(root) = &entry.state.root
         {
-            let table = self.view_sink(&view.analysis.env.catalog.delta, view.location)?;
+            let table =
+                self.view_sink(&view.analysis.env.catalog.delta, view.location, Vec::new())?;
             let applied = newest(&table, &root.query_id).await?;
             let epoch = applied.map_or(root.epoch, |commit| commit.epoch.max(root.epoch));
             gone = self.checkpoint_is_gone(&root.location, epoch).await?;
@@ -268,7 +269,13 @@ impl Session {
         };
         let table_id = (entry.table_id.as_deref())
             .ok_or_else(|| internal("a refresh of a view without a table"))?;
-        let table = Arc::new(self.view_sink(&view.analysis.env.catalog.delta, view.location)?);
+        // The columns later merges will look for rows by.
+        let order = match &view.maintained.key {
+            Some(key) => key.clone(),
+            None => (0..view.schema.fields().len()).collect(),
+        };
+        let table =
+            Arc::new(self.view_sink(&view.analysis.env.catalog.delta, view.location, order)?);
         let job = Job {
             mv: quoted(&entry.name),
             root,
@@ -325,11 +332,18 @@ impl Session {
         Ok(ran)
     }
 
-    /// The view's table, to write. `tables` must live as long as it is used: dropping them cancels its calls.
-    fn view_sink(&self, tables: &DeltaReads, location: &str) -> Result<DeltaMvTable, KrishivError> {
+    /// The view's table, to write, a full refresh in the order of the columns `order`. `tables` must live as long
+    /// as it is used: dropping them cancels its calls.
+    fn view_sink(
+        &self,
+        tables: &DeltaReads,
+        location: &str,
+        order: Vec<usize>,
+    ) -> Result<DeltaMvTable, KrishivError> {
         let source = crate::table_commands::delta_source(location);
         let writer = MvWriter::new(Arc::clone(&self.state.memory), RetryLimits::default())
-            .with_retention(RETENTION);
+            .with_retention(RETENTION)
+            .with_order(order);
         Ok(tables.mv_table(&source)?.with_writer(writer))
     }
 

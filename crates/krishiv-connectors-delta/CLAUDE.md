@@ -39,6 +39,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Replace: `src/commit/replace.rs` and `src/write/replace.rs`
 - `src/mv.rs` `DeltaMvTable`, krishiv-exec's `MvTable` on a Delta table
 - `src/mv/source.rs` `DeltaMvTable::source_changes`: what a view must do about a source table's new commits
+- `src/mv/locate.rs` the files and pages a view's merge can skip by their statistics, and the order it writes its rows in
 - `src/mv/changes.rs` `DeltaChanges`, krishiv-exec's `ChangeSource`: added files, and the change data feed for commits that remove rows (`DeltaTable::change_source`)
 - Metadata-only DDL: `src/alter/` (`cluster.rs`: `CLUSTER BY`) and `src/commit/metadata.rs`; column mapping in `src/alter/mapping.rs` (`RENAME COLUMN`, `DROP COLUMN`, mode `name`, `ADD COLUMNS` on a mapped table; oracle `SCHEMA-EVOLUTION.json`)
 - Round trip: `src/table/roundtrip_tests.rs`, two `#[ignore]`d steps of `tests/scripts/delta_roundtrip.sh`
@@ -78,7 +79,8 @@ oracle-wide no-`INTERNAL_ERROR`, coordinated-commits and kernel-gap tests (krish
 - Deletion vectors are not run-optimized (larger `sizeInBytes` than delta-spark's; needs `roaring` as a direct
   dependency through the ADR 0028 checklist).
 - Delta row-tracking columns: `features::row_tracking_refused` is wired once `MetadataCols` can name them.
-- The pushed predicate prunes files only (not row groups: no `ScanRequest::predicate`).
+- The pushed predicate of a query prunes files only (not row groups: no `ScanRequest::predicate`); the MV merge's lookup
+  does pass one (`DeltaScanSource::pages_of`).
 - A catalog table whose log schema changed since it was registered is refused by the session (delta-spark reads
   the snapshot's schema on every query).
 - `NOT NULL` columns (the analyzer makes file columns nullable) have no oracle table.

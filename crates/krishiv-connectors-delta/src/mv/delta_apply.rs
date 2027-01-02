@@ -12,14 +12,15 @@
 //!    took, so a bag MV's `(r, -w)` deletes the first `w` copies in (path, position) order.
 //!    Fewer matches than retractions, or (keyed) a pure insert whose key the table holds, is
 //!    `KRISHIV_MV_TABLE_STATE_MISMATCH`. Reading stops once every retraction has its row and no
-//!    pure insert is left to probe. No file is pruned yet (§2.3's pruning rule is a follow-up):
-//!    every live file may be read.
+//!    pure insert is left to probe. A file whose statistics leave out every row looked for is not
+//!    read (`locate.rs`, §2.3's pruning rule).
 //! 2. **Deletes.** The positions are marked as a merge-on-read `MERGE` marks them
 //!    (`write/dv.rs`: [`Marks`], then [`dv::write`]: a fully replaced file removed whole, the
 //!    others given a new vector in one `deletion_vector_<uuid>.bin`). A table that lost the
 //!    deletion vectors feature (an accepted external `ALTER`, §3.1) is refused by name: the
 //!    copy-on-write fallback is not built.
-//! 3. **Inserts.** Written as data files under the head's metadata, as the append's.
+//! 3. **Inserts.** Written as data files under the head's metadata, as the append's, in the order
+//!    of the identity columns when memory allows, so the next change can skip most of them.
 //! 4. **Commit.** Operation `MERGE` staged by `write/dml.rs` `stage` with delta-spark's 22
 //!    `operationMetrics` (`write/merge.rs`): the change read as the MERGE `t USING Δ ON
 //!    <identity>` making it (Krishiv's mapping, design §2.4 and Q3: a keyed key with a
@@ -44,7 +45,9 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
 use arrow_array::{Array, ArrayRef};
 use krishiv_common::config::Config;
-use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature, UnableToAcquireMemory};
+use krishiv_common::error::{
+    ErrorClass, KrishivError, KrishivUnsupportedFeature, UnableToAcquireMemory,
+};
 use krishiv_exec::mv_table::{DeltaAttempt, MvCommit, MvDelta, SinkCommit, TableVersion};
 use krishiv_exec::{ExecConfig, QueryContext, QueryId, ScanPushdowns, WorkloadClass};
 use krishiv_io::ColumnPath;
@@ -52,18 +55,45 @@ use krishiv_memory::{ConsumerHandle, Reservation};
 use object_store::path::Path;
 use serde_json::{Value, json};
 
+use super::locate::{self, Probes};
 use super::sink::{is_conflict, refuse_other_table, sink_txn};
-use super::{DeltaMvTable, delta, internal};
+use super::{DeltaMvTable, MvWriter, delta, internal};
 use crate::commit::commit;
 use crate::engine::DeltaEngine;
 use crate::features::{WriteProtocol, check_write};
 use crate::table::{DeltaTable, OpenOptions};
 use crate::write::dml::{RowLevelPlan, stage};
 use crate::write::dv::{self, Marks};
-use crate::write::files::{Written, delete_files, file_uuid};
+use crate::write::files::{Plan, Written, delete_files, file_uuid};
 use crate::write::merge::MergeInfo;
 
 impl DeltaMvTable {
+    /// Writes `change`'s inserts in the order of its identity (`locate::sorted`), or as they are
+    /// when the pool refuses the writer beside the sorted copy: the order is for speed only, and a
+    /// change whose batches fit one by one must not fail because of it.
+    async fn write_inserts(
+        &self,
+        w: &MvWriter,
+        plan: &Plan,
+        table: &DeltaTable,
+        change: &MvDelta,
+    ) -> Result<Written, KrishivError> {
+        {
+            // A consumer of its own: a grant is rounded up, and dropping the consumer gives all
+            // of it back.
+            let consumer = ConsumerHandle::register(Arc::clone(&w.pool), "delta MV sort", None);
+            let mut copy = consumer.reservation();
+            if let Some(rows) = locate::sorted(table, change, &mut copy) {
+                let rows = std::slice::from_ref(&rows);
+                match Self::write_rows(&self.engine, w, plan, rows).await {
+                    Err(e) if e.error_class() == ErrorClass::UnableToAcquireMemory => {}
+                    done => return done,
+                }
+            }
+        }
+        Self::write_rows(&self.engine, w, plan, change.inserts()).await
+    }
+
     pub(super) async fn run_apply(
         &self,
         commit_of: &MvCommit,
@@ -105,16 +135,18 @@ impl DeltaMvTable {
         }
         let consumer = ConsumerHandle::register(Arc::clone(&w.pool), "delta MV MERGE", None);
         let mut memory = consumer.reservation();
-        // The key maps and the positions `resolve` accumulates are held on a reservation of
-        // their own, so a delta too large for the pool fails with `UnableToAcquireMemory`.
+        // The positions `resolve` finds are held on a reservation of their own, so a delta too
+        // large for the pool fails with `UnableToAcquireMemory`.
         let mut held = consumer.reservation();
-        let marked = self.resolve(&table, change, &mut memory, &mut held).await?;
+        let marked = self
+            .resolve(&table, change, &consumer, &mut memory, &mut held)
+            .await?;
         let scan_ms = millis(started.elapsed());
 
         let mut marks = Marks::new(consumer.reservation());
         let list: Vec<(String, Vec<u64>)> = marked.into_iter().collect();
         let marks_failed = marks.mark(list);
-        // The marks hold their own reservation now: the positions' and keys' bytes go back.
+        // The marks hold their own reservation now: the positions' bytes go back.
         held.shrink(held.size());
         if let Some(bytes) = marks_failed {
             return Err(UnableToAcquireMemory {
@@ -125,7 +157,7 @@ impl DeltaMvTable {
         }
         let written = if change.inserts().iter().any(|b| b.num_rows() > 0) {
             let plan = self.plan_on(&self.engine, &snapshot).await?;
-            Self::write_rows(&self.engine, w, &plan, change.inserts()).await?
+            self.write_inserts(w, &plan, &table, change).await?
         } else {
             Written::default()
         };
@@ -202,11 +234,12 @@ impl DeltaMvTable {
     }
 
     /// The positions `change`'s retractions take at `table`'s version, by file (see the
-    /// module docs).
-    async fn resolve(
+    /// module docs). `held` holds them; what is needed only to find them is given back here.
+    pub(super) async fn resolve(
         &self,
         table: &DeltaTable,
         change: &MvDelta,
+        consumer: &Arc<ConsumerHandle>,
         memory: &mut Reservation,
         held: &mut Reservation,
     ) -> Result<HashMap<String, Vec<u64>>, KrishivError> {
@@ -214,12 +247,15 @@ impl DeltaMvTable {
         /// the table's slot).
         const ENTRY_OVERHEAD: usize = 64;
         let enc = change.encoder()?;
+        // The key maps, and the literals the files' pages are tested for.
+        let mut looked_for = consumer.reservation();
         let mut wanted: HashMap<Vec<u8>, u64> = HashMap::new();
         let mut remaining = 0_u64;
         for b in change.retractions() {
             for k in enc.encode_batch(b)? {
                 if !wanted.contains_key(&k) {
-                    held.try_grow(k.len() + ENTRY_OVERHEAD)
+                    looked_for
+                        .try_grow(k.len() + ENTRY_OVERHEAD)
                         .map_err(KrishivError::from)?;
                 }
                 *wanted.entry(k).or_default() += 1;
@@ -230,7 +266,8 @@ impl DeltaMvTable {
         for b in change.fresh() {
             for k in enc.encode_batch(b)? {
                 if !fresh.contains_key(&k) {
-                    held.try_grow(k.len() + ENTRY_OVERHEAD)
+                    looked_for
+                        .try_grow(k.len() + ENTRY_OVERHEAD)
                         .map_err(KrishivError::from)?;
                 }
                 fresh.insert(k, ());
@@ -252,7 +289,7 @@ impl DeltaMvTable {
             .iter()
             .map(|i| ColumnPath::new(schema.field(*i).name()))
             .collect();
-        let source = table.row_level_scan(None)?.source(&ScanPushdowns {
+        let mut source = table.row_level_scan(None)?.source(&ScanPushdowns {
             projection: Some(projection),
             row_id: true,
             ..ScanPushdowns::default()
@@ -263,6 +300,17 @@ impl DeltaMvTable {
             .collect();
         let mut units: Vec<_> = table.units().to_vec();
         units.sort_by(|a, b| a.path.cmp(&b.path));
+        let mut probing = consumer.reservation();
+        if let Some(probes) = Probes::of(table, change, &mut probing)? {
+            source = source.pages_of(probes.predicate(&mut looked_for));
+            // One file is read whatever its bounds say.
+            if units.len() > 1 {
+                let snapshot = Arc::clone(table.snapshot());
+                let skipped = probes.skipped(&self.engine, snapshot, self.label()).await?;
+                units.retain(|u| !skipped.contains(&u.path));
+            }
+        }
+        drop(probing);
         let mut fresh_hits = 0_u64;
         for unit in &units {
             if remaining == 0 && fresh.is_empty() {

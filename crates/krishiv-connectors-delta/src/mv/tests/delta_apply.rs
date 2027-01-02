@@ -235,6 +235,375 @@ fn a_keyed_change_updates_deletes_and_inserts_in_one_merge() {
     assert!(env.check(version).is_clean());
 }
 
+impl Env {
+    /// Deletes the data files whose smallest `k` is one of `keys`: a merge that reads one fails.
+    /// Returns how many there were.
+    fn hide(&self, keys: &[i64]) -> usize {
+        let table = self.open_latest();
+        let actions: Vec<Value> = (0..=self.head()).flat_map(|v| self.actions(v)).collect();
+        let mut hidden = 0;
+        for u in table.units() {
+            let stats = actions
+                .iter()
+                .filter_map(|a| a.get("add"))
+                .find(|a| a["path"] == u.path.as_str())
+                .and_then(|a| a["stats"].as_str())
+                .unwrap();
+            let stats: Value = serde_json::from_str(stats).unwrap();
+            if keys.contains(&stats["minValues"]["k"].as_i64().unwrap()) {
+                std::fs::remove_file(self.log.parent().unwrap().join(&u.path)).unwrap();
+                hidden += 1;
+            }
+        }
+        hidden
+    }
+}
+
+/// Only the files whose key range holds a key of the change are read: the others are gone from the
+/// disk, and the merge still lands. A key in such a file is still looked for there.
+#[test]
+fn a_merge_reads_only_the_files_a_key_can_be_in() {
+    let env = Env::seeded(vec![
+        file(&[(1, 10), (5, 50)]),
+        file(&[(10, 100), (15, 150)]),
+        file(&[(20, 200), (25, 250)]),
+    ]);
+    let head = env.head();
+    assert_eq!(env.hide(&[1, 20]), 2);
+    // An update inside the middle file, and a new key between two files.
+    let d = keyed(&[(10, 100, -1), (10, 101, 1), (17, 170, 1)]);
+    assert_eq!(committed(&env.apply(10, head, &d).unwrap()), head + 1);
+    // A bag view's rows are looked for by every column.
+    let d = bag(&[(15, 150, -1)]);
+    assert_eq!(committed(&env.apply(11, head + 1, &d).unwrap()), head + 2);
+    // A key inside a hidden file's range has to read it.
+    let d = keyed(&[(3, 30, 1)]);
+    env.apply(12, head + 2, &d).unwrap_err();
+    assert_eq!(env.head(), head + 2);
+}
+
+/// Of a file that is read, only the pages a key can be in are: one in the middle is destroyed, and a
+/// merge that looks for keys elsewhere lands on the right rows, also once the file has a deletion
+/// vector.
+#[test]
+fn a_merge_reads_only_the_pages_a_key_can_be_in() {
+    const ROWS: i64 = 400_000;
+    let rows: Vec<(i64, i64)> = (0..ROWS).map(|k| (k, 7)).collect();
+    let env = Env::seeded(vec![file(&rows)]);
+    let head = env.head();
+    let table = env.open_latest();
+    let [unit] = table.units() else {
+        panic!("one file")
+    };
+    // `k` is nearly all of the file (`v` is one value), and its dictionary is full after a third of
+    // the rows: what lies past the middle is a page of plain values.
+    let path = env.log.parent().unwrap().join(&unit.path);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = bytes.len() * 3 / 5;
+    bytes[at..at + 256].fill(0xff);
+    std::fs::write(&path, bytes).unwrap();
+
+    let d = keyed(&[(3, 7, -1), (3, 8, 1), (ROWS - 5, 7, -1), (ROWS + 5, 7, 1)]);
+    assert_eq!(committed(&env.apply(10, head, &d).unwrap()), head + 1);
+    // A bag view's rows, in the file that now has a deletion vector. The two rows marked before are
+    // not found again.
+    let d = bag(&[(4, 7, -1), (ROWS - 4, 7, -1)]);
+    assert_eq!(committed(&env.apply(11, head + 1, &d).unwrap()), head + 2);
+    // Each marked row on its own. Key 3 is there again with another value, so its old row is looked
+    // for as a whole row.
+    for gone in [
+        keyed(&[(4, 7, -1)]),
+        keyed(&[(ROWS - 5, 7, -1)]),
+        keyed(&[(ROWS - 4, 7, -1)]),
+        bag(&[(3, 7, -1)]),
+    ] {
+        let e = env.apply(12, head + 2, &gone).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivMvTableStateMismatch,
+            "{e}"
+        );
+    }
+    // Keys all over the file need the destroyed page too.
+    let all: Vec<(i64, i64, i64)> = (1..400).map(|i| (i * 1_000, 7, -1)).collect();
+    env.apply(12, head + 2, &keyed(&all)).unwrap_err();
+    assert_eq!(env.head(), head + 2);
+}
+
+/// The rows a merge appends are in the order of the key, whatever order the change had.
+#[test]
+fn a_merge_writes_its_inserts_in_key_order() {
+    let env = Env::seeded(vec![file(&[(1, 10)])]);
+    let head = env.head();
+    let rows: Vec<(i64, i64, i64)> = [7, 3, 9, 2, 8].iter().map(|k| (*k, k * 10, 1)).collect();
+    committed(&env.apply(10, head, &keyed(&rows)).unwrap());
+    let written = live_rows(&env, &env.open_latest())
+        .iter()
+        .map(|b| b.column(0).as_primitive::<Int64Type>().values().to_vec())
+        .find(|k| k.len() == 5)
+        .unwrap();
+    assert_eq!(written, [2, 3, 7, 8, 9]);
+}
+
+/// Sorting is for speed only: a change whose batches fit the pool one by one lands in its own order
+/// when the pool has no room to sort them and then write them.
+#[test]
+fn a_merge_without_room_to_sort_writes_its_inserts_as_they_are() {
+    let env = Env::seeded(vec![file(&[(-1, 10)])]);
+    let head = env.head();
+    // 20 batches of 10,000 rows, the keys from the largest down.
+    let batches: Vec<Batch> = (0..20_i64)
+        .rev()
+        .map(|b| {
+            let rows: Vec<_> = (0..10_000).rev().map(|k| (b * 10_000 + k, k, 1)).collect();
+            change(&rows)
+        })
+        .collect();
+    let d = MvDelta::new("cat.db.mv", None, batches).unwrap();
+    let bytes: usize = d
+        .inserts()
+        .iter()
+        .map(RecordBatch::get_array_memory_size)
+        .sum();
+    // Room to sort, or to write the sorted batch, and not for both.
+    let small: Arc<dyn krishiv_memory::MemoryPool> =
+        krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig {
+            limit: Some(bytes * 3),
+            quantum: 1,
+            ..krishiv_memory::MemoryConfig::default()
+        });
+    let retry = crate::commit::RetryLimits {
+        max_attempts: 1,
+        timeout: std::time::Duration::from_secs(30),
+        backoff_min: std::time::Duration::from_millis(1),
+        backoff_max: std::time::Duration::from_millis(2),
+        own_commit: false,
+    };
+    let sink = env
+        .mv
+        .clone()
+        .with_writer(super::super::MvWriter::new(small, retry));
+    let done = env
+        .rt
+        .block_on(commit_delta(&sink, &group(10), v(head), TABLE_ID, &d))
+        .unwrap();
+    assert_eq!(committed(&done), head + 1);
+    let keys: Vec<i64> = live_rows(&env, &env.open_latest())
+        .iter()
+        .flat_map(|b| b.column(0).as_primitive::<Int64Type>().values().to_vec())
+        .filter(|k| *k >= 0)
+        .collect();
+    assert_eq!(keys.len(), 200_000);
+    assert!(!keys.is_sorted(), "the pool had room to sort");
+}
+
+/// A full refresh of the empty table `env` in the order of `k`, in a pool of `limit` bytes: the keys as
+/// the table holds them.
+fn refreshed_in_order(env: &Env, limit: usize, rows: Vec<RecordBatch>) -> Vec<i64> {
+    let pool: Arc<dyn krishiv_memory::MemoryPool> =
+        krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig {
+            limit: Some(limit),
+            spill_scratch_reserve: 0,
+            quantum: 1,
+            ..krishiv_memory::MemoryConfig::default()
+        });
+    let retry = crate::commit::RetryLimits {
+        max_attempts: 1,
+        timeout: std::time::Duration::from_secs(30),
+        backoff_min: std::time::Duration::from_millis(1),
+        backoff_max: std::time::Duration::from_millis(2),
+        own_commit: false,
+    };
+    let writer = super::super::MvWriter::new(Arc::clone(&pool), retry).with_order(vec![0]);
+    let sink = env.mv.clone().with_writer(writer);
+    let q = rows[0].schema();
+    let done = env
+        .rt
+        .block_on(krishiv_exec::mv_table::commit_overwrite(
+            &sink,
+            &group(1),
+            TABLE_ID,
+            q,
+            rows,
+        ))
+        .unwrap();
+    committed(&done);
+    assert_eq!(env.data_files(), 1, "no file of a given-up attempt stays");
+    live_rows(env, &env.open_latest())
+        .iter()
+        .flat_map(|b| b.column(0).as_primitive::<Int64Type>().values().to_vec())
+        .collect()
+}
+
+#[test]
+fn a_full_refresh_writes_its_rows_in_the_order_asked_for() {
+    let rows = || -> Vec<RecordBatch> {
+        (0..20_i64)
+            .map(|b| {
+                let rows: Vec<_> = (0..1_000).map(|k| (k * 20 + (b * 7) % 20, k)).collect();
+                file(&rows)
+            })
+            .collect()
+    };
+    let bytes: usize = rows().iter().map(RecordBatch::get_array_memory_size).sum();
+    let sorted: Vec<i64> = (0..20_000).collect();
+    assert_eq!(refreshed_in_order(&Env::bare(), 64 << 20, rows()), sorted);
+    // Room for the writer and not for the sort.
+    let mut kept = refreshed_in_order(&Env::bare(), bytes * 2, rows());
+    assert!(!kept.is_sorted(), "the pool had room to sort");
+    kept.sort_unstable();
+    assert_eq!(kept, sorted);
+}
+
+/// A refresh that is cancelled while its rows are sorted drops the future, and the sort runs on.
+#[test]
+fn a_cancelled_sort_keeps_its_memory_until_it_ends() {
+    let env = Env::bare();
+    let pool: Arc<dyn krishiv_memory::MemoryPool> =
+        krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig {
+            limit: Some(1 << 20),
+            spill_scratch_reserve: 0,
+            quantum: 1,
+            ..krishiv_memory::MemoryConfig::default()
+        });
+    let register = |name| krishiv_memory::ConsumerHandle::register(Arc::clone(&pool), name, None);
+    let mut held = register("sort").reservation();
+    held.try_grow(1 << 20).unwrap();
+    let (started, has_started) = std::sync::mpsc::channel();
+    let (end, may_end) = std::sync::mpsc::channel::<()>();
+    let (ended, has_ended) = std::sync::mpsc::channel();
+    let wait = std::time::Duration::from_secs(30);
+    let engine = env.mv.engine.clone();
+    let task = env.rt.spawn(async move {
+        super::super::sink::held_blocking(&engine, held, move || {
+            started.send(()).unwrap();
+            may_end.recv_timeout(wait).unwrap();
+            SendOnDrop(ended)
+        })
+        .await
+        .map(|_| ())
+    });
+    has_started.recv_timeout(wait).unwrap();
+    task.abort();
+    assert!(env.rt.block_on(task).unwrap_err().is_cancelled());
+    let mut other = register("other").reservation();
+    assert!(other.try_grow(1 << 19).is_err(), "the sort still runs");
+    end.send(()).unwrap();
+    has_ended.recv_timeout(wait).unwrap();
+    // The reservation goes right after the result.
+    let deadline = std::time::Instant::now() + wait;
+    while other.try_grow(1 << 19).is_err() {
+        assert!(std::time::Instant::now() < deadline, "the memory stays");
+        std::thread::yield_now();
+    }
+}
+
+/// Says when it is dropped.
+struct SendOnDrop(std::sync::mpsc::Sender<()>);
+
+impl Drop for SendOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+/// Rows that share their strings are written in order, each with its own copy.
+#[test]
+fn a_full_refresh_of_rows_that_share_their_strings_lands() {
+    let rows = || -> Vec<RecordBatch> {
+        (0..4_i64)
+            .map(|b| {
+                let value = "x".repeat(64 << 10);
+                let one = arrow_array::StringViewArray::from(vec![value.as_str()]);
+                let (_, buffers, _) = one.clone().into_parts();
+                let views = vec![one.views()[0]; 256];
+                let strings = arrow_array::StringViewArray::new(views.into(), buffers, None);
+                let keys: arrow_array::Int64Array = (0..256).map(|i| Some(i * 4 + b)).collect();
+                RecordBatch::try_from_iter_with_nullable([
+                    ("k", Arc::new(keys) as arrow_array::ArrayRef, true),
+                    ("s", Arc::new(strings) as arrow_array::ArrayRef, true),
+                ])
+                .unwrap()
+            })
+            .collect()
+    };
+    let sorted: Vec<i64> = (0..1_024).collect();
+    let text = json!({"name": "s", "type": "string", "nullable": true, "metadata": {}});
+    let env = Env::bare_of(&json!([field("k", true), text]));
+    assert_eq!(refreshed_in_order(&env, 1 << 30, rows()), sorted);
+}
+
+/// A grant is rounded up to the pool's quantum, so the sorted copy can keep room that the check
+/// counted for the writer: the merge then writes its inserts as they are.
+#[test]
+fn a_merge_whose_sorted_copy_leaves_no_room_for_the_writer_lands() {
+    let env = Env::seeded(vec![file(&[(-1, 10)])]);
+    let head = env.head();
+    let rows: Vec<_> = (0..8_000).rev().map(|k| (k, k, 1)).collect();
+    let d = bag(&rows);
+    let bytes: usize = d
+        .inserts()
+        .iter()
+        .map(RecordBatch::get_array_memory_size)
+        .sum();
+    assert!(bytes * 4 <= 1 << 20, "no room to sort: {bytes}");
+    let pool: Arc<dyn krishiv_memory::MemoryPool> =
+        krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig {
+            limit: Some(64 << 20),
+            spill_scratch_reserve: 0,
+            ..krishiv_memory::MemoryConfig::default()
+        });
+    let other = krishiv_memory::ConsumerHandle::register(Arc::clone(&pool), "other", None);
+    let mut taken = other.reservation();
+    taken.try_grow(63 << 20).unwrap();
+    let retry = crate::commit::RetryLimits {
+        max_attempts: 1,
+        timeout: std::time::Duration::from_secs(30),
+        backoff_min: std::time::Duration::from_millis(1),
+        backoff_max: std::time::Duration::from_millis(2),
+        own_commit: false,
+    };
+    let sink = env
+        .mv
+        .clone()
+        .with_writer(super::super::MvWriter::new(pool, retry));
+    let done = env
+        .rt
+        .block_on(commit_delta(&sink, &group(10), v(head), TABLE_ID, &d))
+        .unwrap();
+    assert_eq!(committed(&done), head + 1);
+    let keys: Vec<i64> = live_rows(&env, &env.open_latest())
+        .iter()
+        .flat_map(|b| b.column(0).as_primitive::<Int64Type>().values().to_vec())
+        .filter(|k| *k >= 0)
+        .collect();
+    assert_eq!(keys.len(), 8_000);
+    assert!(!keys.is_sorted(), "the pool had room to sort");
+}
+
+/// What a merge needs only to find its rows is given back when they are found.
+#[test]
+fn the_positions_are_all_a_merge_holds_after_it_found_them() {
+    let env = Env::seeded(vec![
+        file(&[(1, 10), (5, 50)]),
+        file(&[(10, 100), (15, 150)]),
+    ]);
+    let table = env.open_latest();
+    let consumer = krishiv_memory::ConsumerHandle::register(Arc::clone(&env.pool), "find", None);
+    let (mut memory, mut held) = (consumer.reservation(), consumer.reservation());
+    let d = bag(&[(5, 50, -1), (10, 100, -1), (15, 150, -1)]);
+    let found = env
+        .rt
+        .block_on(
+            env.sink()
+                .resolve(&table, &d, &consumer, &mut memory, &mut held),
+        )
+        .unwrap();
+    assert_eq!(found.values().map(Vec::len).sum::<usize>(), 3);
+    assert_eq!(held.size(), 3 * std::mem::size_of::<u64>());
+    assert_eq!(consumer.held(), held.size() + memory.size());
+}
+
 #[test]
 fn a_bag_retraction_deletes_the_first_copies_in_path_and_position_order() {
     // Two files, each with two copies of (5, 50).

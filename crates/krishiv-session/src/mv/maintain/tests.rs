@@ -163,6 +163,58 @@ fn a_grouped_view_follows_its_source() {
     assert_eq!(w.refresh(GROUPED), ["no_source_change"]);
 }
 
+/// Later merges look for rows by the values of the view's columns, so its first rows are written in their order.
+#[test]
+fn the_first_refresh_writes_the_rows_in_the_order_merges_look_for_them() {
+    let w = World::new();
+    let values: Vec<String> = (0..500)
+        .map(|i| format!("({}, {i})", i * 37 % 101))
+        .collect();
+    w.ok("CREATE TABLE p (k INT, v INT) USING delta");
+    w.ok(&format!("INSERT INTO p VALUES {}", values.join(", ")));
+    let query = "SELECT k, v FROM p";
+    w.create("INCREMENTAL AUTO", query);
+    w.assert_holds(query);
+    root(&w.state());
+    let stored = texts(&w.ok("SELECT * FROM v"));
+    let ordered = texts(&w.ok("SELECT * FROM v ORDER BY k, v"));
+    assert_ne!(texts(&w.ok(query)), ordered);
+    assert_eq!(stored, ordered);
+}
+
+#[test]
+fn the_system_tables_tell_an_incremental_refresh_from_a_full_one() {
+    let w = World::new();
+    let count = |table: &str, filter: &str| {
+        let found = w.ok(&format!("SELECT 1 FROM system.{table} WHERE {filter}"));
+        found.iter().map(RecordBatch::num_rows).sum::<usize>()
+    };
+    let is = |mode: &str, last: &str| {
+        let filter = format!("refresh_mode = '{mode}' AND last_refresh_kind = '{last}'");
+        count("materialized_views", &filter) == 1
+    };
+    w.create("INCREMENTAL AUTO", GROUPED);
+    assert!(is("incremental", "full"));
+
+    w.ok("INSERT INTO s VALUES (3, 30)");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+    assert!(is("incremental", "incremental"));
+    assert_eq!(count("mv_refreshes", "kind = 'full'"), 1);
+    assert_eq!(count("mv_refreshes", "kind = 'incremental'"), 1);
+
+    // A refresh that finds nothing new recomputes nothing.
+    assert_eq!(w.refresh(GROUPED), ["no_source_change"]);
+    assert!(is("incremental", "incremental"));
+
+    // Without saved state the next refresh is a full one.
+    w.edit(|entry| entry.state.root = None);
+    assert!(is("full", "incremental"));
+
+    w.ok("DROP TABLE v");
+    w.create("INCREMENTAL NEVER", GROUPED);
+    assert!(is("full", "full"));
+}
+
 #[test]
 fn the_system_tables_tell_an_incremental_refresh_from_a_full_one() {
     let w = World::new();
