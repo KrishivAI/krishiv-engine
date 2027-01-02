@@ -5,8 +5,8 @@
 #
 #   tests/scripts/rabbitmq_server.sh
 #
-# The container is named krishiv-test-rabbitmq-<pid>, binds 127.0.0.1 and removes itself when it stops. The tests
-# restart it, so the ports are chosen here: Docker gives a restarted container other free ports. RABBITMQ_IMAGE
+# The container is named krishiv-test-rabbitmq-<pid> and binds 127.0.0.1. This script removes it at the end, not
+# `docker run --rm`, so the log of a broker that stopped by itself is still there to print. The tests restart it, so the ports are chosen here: Docker gives a restarted container other free ports. RABBITMQ_IMAGE
 # overrides the image; CI pins it by digest.
 set -euo pipefail
 
@@ -24,6 +24,7 @@ cleanup() {
       docker logs --tail 25 "$name" >&2 2>&1 || true
     fi
     docker stop -t 5 "$name" >/dev/null 2>&1 || true
+    docker rm -v "$name" >/dev/null 2>&1 || true
   fi
   exit "$status"
 }
@@ -36,7 +37,7 @@ a.bind(("127.0.0.1", 0))
 b.bind(("127.0.0.1", 0))
 print(a.getsockname()[1], b.getsockname()[1])')"
 read -r port stream_port <<<"$ports"
-docker run -d --rm --name "$name" -p "127.0.0.1:${port}:5672" -p "127.0.0.1:${stream_port}:5552" \
+docker run -d --name "$name" -p "127.0.0.1:${port}:5672" -p "127.0.0.1:${stream_port}:5552" \
   "$RABBITMQ_IMAGE" >/dev/null
 
 ready=

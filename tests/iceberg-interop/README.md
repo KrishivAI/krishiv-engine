@@ -93,9 +93,9 @@ has remote signing, which Krishiv refuses on read (`KRISHIV_UNSUPPORTED_FEATURE`
 `krishiv server` with `auth = delegated`, `delegation = forward` and `storage = vended`. `peter` may read the schema
 `tpch`; `anna` may not, and holds the same Krishiv role. The checks: reads by name, before and after peter's in the same
 server; writes; the data and metadata files by path; listings, `EXPLAIN` and a view; and a right taken away while the
-server runs, which ends within the 30 s for which Krishiv keeps a user's table metadata. Over Flight SQL the tests cover
-the files by path and the shared cache only: Flight SQL does not hand the user's token to a delegated catalog yet, and
-`test_flight_sql_reaches_no_delegated_catalog_yet` pins the error both users get for it.
+server runs, which ends within the 30 s for which Krishiv keeps a user's table metadata. Over Flight SQL the tests
+cover reads by name, the shared cache and the files by path. A second catalog on the same warehouse has
+`delegation = exchange`: Krishiv gets the token for it from Keycloak, logged in as its own client.
 
 It needs `KRISHIV_SERVER_BIN`, a `krishiv` built with `cloud,iceberg,connect,flight-sql,catalog-iceberg-rest`, and
 `pyspark-client` and `adbc-driver-flightsql` in the Python environment. Without the variable the module is skipped. The
