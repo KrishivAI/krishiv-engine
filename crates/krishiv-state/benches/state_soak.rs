@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use futures::future::join_all;
 use futures::stream::{self, StreamExt, TryStreamExt};
+use krishiv_io::BeneathStore;
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use krishiv_state::key::{
     decode_ordered_i64, encode_window_key, slot_end, slot_start, window_bound,
@@ -47,12 +48,11 @@ use krishiv_state::{
 };
 use krishiv_types::stream::{EpochId, QueryId};
 use object_store::ObjectStore;
-use object_store::local::LocalFileSystem;
 use object_store::path::Path;
 use object_store::prefix::PrefixStore;
 use support::reference::{Reference, Scan, Seen};
 use support::store::{CLASSES, Counts, KINDS, Latency, SoakStore};
-use support::{Event, Hist, SEC, event, index, mix};
+use support::{Event, Hist, SEC, event, index, mix, row_of};
 
 const GROUPS: u32 = 4_096;
 const MORSEL: usize = 1_024;
@@ -250,13 +250,6 @@ fn auction_key(id: u64, seller: u64, time: i64) -> Bytes {
     user.extend_from_slice(&id.to_be_bytes());
     let end = window_end(time, Q8_SIZE);
     encode_window_key(kg(group(seller)), Role::Auctions.slot(), end, &user)
-}
-
-/// A row of `len` bytes that names its id, so a row under a wrong key is found.
-fn row_of(id: u64, len: usize) -> Bytes {
-    let mut row = vec![1; len];
-    row[..8].copy_from_slice(&id.to_be_bytes());
-    Bytes::from(row)
 }
 
 fn count_of(value: Option<&Bytes>) -> u64 {
@@ -926,8 +919,13 @@ async fn run(args: Args) -> Res<()> {
     } else {
         let data = args.out.join("data");
         fs::create_dir_all(&data).map_err(text)?;
-        let local = LocalFileSystem::new_with_prefix(&data).map_err(text)?;
-        Arc::new(local.with_fsync(true))
+        // Not `LocalFileSystem`: it refuses conditional overwrites, and SlateDB then stops deleting
+        // old manifests.
+        let data = fs::canonicalize(&data).map_err(text)?;
+        let durable = BeneathStore::anchor(&data).map_err(text)?.durable();
+        // It takes paths from `/`.
+        let at = Path::from_absolute_path(&data).map_err(text)?;
+        Arc::new(PrefixStore::new(durable, at))
     };
     fs::create_dir_all(&args.out).map_err(text)?;
     let soak = SoakStore::new(Arc::clone(&local), Latency::new(args.model));

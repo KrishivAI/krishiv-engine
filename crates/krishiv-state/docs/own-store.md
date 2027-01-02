@@ -1203,6 +1203,9 @@ builds of both**, before the release. If the recommendation changes, the choice 
 query, a commit every second, 100 retained checkpoints, its delay model on, the same seed, cache and total memory. The
 commit time includes `seal`, and release must use the product's path in both. Filters and index count inside the
 cache. Each query has its own root, and its requests are counted there. Each state has its own slot (12.1).
+The rows of q8 are text with numbers that blocks of `native` compress 2 to 4 times, the same bytes for both stores.
+This was changed before anything was measured: the rows were one repeated byte, which nearly vanishes in `native`, while
+SlateDB does not compress here. The measured ratio stands next to the results.
 
 **Order.** Three pairs of 10-minute runs, in the order SN NS SN, then one 6-hour run of each, then three recoveries of
 each, alternating. Only epochs after 150 count, because release starts at 101. A run is repeated only for a cause
