@@ -362,7 +362,20 @@ fn a_join_restarted_before_every_step_emits_what_spark_emitted() {
         if observed["kind"] == "error" {
             let error = replay.step(&run["steps"][0], run, on).expect_err(id);
             let spark = observed["message"].as_str().unwrap();
-            assert!(spark.contains(error.message()), "{id}: {error}");
+            if chain {
+                // Spark's query starts and then fails; here it does not start, with an error of our own.
+                assert_eq!(error.error_class().name(), UNSUPPORTED, "{id}: {error}");
+                let why = [
+                    "More than one event time column",
+                    "more than one event time column",
+                ];
+                assert!(
+                    spark.contains(why[0]) && error.message().contains(why[1]),
+                    "{id}: {error}"
+                );
+            } else {
+                assert!(spark.contains(error.message()), "{id}: {error}");
+            }
             counts[0] += 1;
             continue;
         }
