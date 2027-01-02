@@ -7,9 +7,11 @@
 //! thread also drops the read, so a reader's clean-up holds no engine thread. A step holds one of the permits of
 //! [`crate::python_source_call`]; a thread that waits for its next step holds none.
 
+use std::any::Any;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_array::RecordBatch;
+use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::{PartitionedRead, PartitionedScan};
@@ -30,6 +32,23 @@ pub trait PartitionedSource: Send + Sync {
     /// # Errors
     /// The source's own failure.
     fn plan(&self) -> Result<Arc<dyn PlannedPartitions>, KrishivError>;
+
+    /// [`Self::plan`] as a future that waits without a thread and whose drop stops the user code, so a
+    /// cancelled query does not wait for it. Its call may start when this returns. `None` (the
+    /// default): only the blocking form, whose user code runs to its end after a cancel.
+    fn plan_async(
+        &self,
+    ) -> Option<BoxFuture<'static, Result<Arc<dyn PlannedPartitions>, KrishivError>>> {
+        None
+    }
+
+    /// The same source with its user code run by `host`, for a session copied from the one it was made
+    /// in ([`Session::rebind_sources`](crate::Session::rebind_sources)). `None` (the default): it
+    /// does not depend on a host, or does not know this one.
+    fn for_host(&self, host: &dyn Any) -> Option<Arc<dyn PartitionedSource>> {
+        let _ = host;
+        None
+    }
 }
 
 /// The partitions of one planned scan.
@@ -57,6 +76,12 @@ pub trait PlannedPartitions: Send + Sync {
         partition: usize,
     ) -> Result<(PartitionBatches, Option<ReadStop>), KrishivError> {
         Ok((self.open(partition)?, None))
+    }
+
+    /// The same partitions read by `host`, as [`PartitionedSource::for_host`].
+    fn for_host(&self, host: &dyn Any) -> Option<Arc<dyn PlannedPartitions>> {
+        let _ = host;
+        None
     }
 }
 
@@ -107,6 +132,17 @@ pub enum SourceRead {
     Whole(BatchSource),
     /// Partition by partition, in parallel, one batch per task in memory (no cap).
     Partitions(Arc<dyn PartitionedSource>),
+}
+
+impl SourceRead {
+    /// Whether `other` is this very source.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Whole(a), Self::Whole(b)) => Arc::ptr_eq(a, b),
+            (Self::Partitions(a), Self::Partitions(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
 }
 
 impl std::fmt::Debug for SourceRead {
