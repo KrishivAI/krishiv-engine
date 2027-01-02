@@ -523,6 +523,7 @@ fn no_relation_bypasses_the_policy() {
         },
         output: Vec::new(),
         version: None,
+        identity: None,
     }));
     for plan in [files(path()), file_scan] {
         assert_eq!(class(&run(plan, &all)), "KRISHIV_UNSUPPORTED_FEATURE");
@@ -1103,6 +1104,7 @@ fn unsupported_inputs_fail_explicitly() {
         },
         output: Vec::new(),
         version: None,
+        identity: None,
     }));
     assert_eq!(class(&run(scan, &deny)), "KRISHIV_UNSUPPORTED_FEATURE");
     // A function newer than the session's Spark version does not exist.

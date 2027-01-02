@@ -12,7 +12,7 @@ pub struct Statistics {
 }
 
 /// What the engine asks of a scan.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct ScanRequest {
     /// Columns to return (paths); `None` = all. A connector may return more; the adapter projects.
@@ -21,6 +21,20 @@ pub struct ScanRequest {
     pub limit: Option<u64>,
     /// The state returned by `push_filters`.
     pub pushdown_state: Vec<u8>,
+}
+
+// Connector bytes may hold secrets (a signed URL, a token): only their lengths are shown.
+impl std::fmt::Debug for ScanRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScanRequest")
+            .field("projection", &self.projection)
+            .field("limit", &self.limit)
+            .field(
+                "pushdown_state",
+                &format_args!("{} bytes", self.pushdown_state.len()),
+            )
+            .finish()
+    }
 }
 
 impl ScanRequest {
@@ -40,7 +54,7 @@ impl ScanRequest {
 }
 
 /// One unit of parallel work, opaque to the engine.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct Partition {
     /// Connector-defined bytes.
@@ -49,6 +63,17 @@ pub struct Partition {
     pub preferred_hosts: Vec<String>,
     /// Estimated rows.
     pub estimated_rows: Option<u64>,
+}
+
+// Connector bytes may hold secrets (a signed URL, a token): only their lengths are shown.
+impl std::fmt::Debug for Partition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Partition")
+            .field("bytes", &format_args!("{} bytes", self.bytes.len()))
+            .field("preferred_hosts", &self.preferred_hosts.len())
+            .field("estimated_rows", &self.estimated_rows)
+            .finish()
+    }
 }
 
 impl Partition {
@@ -70,7 +95,7 @@ impl Partition {
 }
 
 /// How to read a table: shared bytes plus partitions.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct ScanPlan {
     /// Bytes every partition read receives.
@@ -79,6 +104,17 @@ pub struct ScanPlan {
     pub partitions: Vec<Partition>,
     /// Whether re-reading a partition yields the same rows (the engine may retry a failed read task).
     pub deterministic: bool,
+}
+
+// Connector bytes may hold secrets (a signed URL, a token): only their lengths are shown.
+impl std::fmt::Debug for ScanPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScanPlan")
+            .field("shared", &format_args!("{} bytes", self.shared.len()))
+            .field("partitions", &self.partitions)
+            .field("deterministic", &self.deterministic)
+            .finish()
+    }
 }
 
 impl ScanPlan {
@@ -101,7 +137,7 @@ impl ScanPlan {
 }
 
 /// One read task: the request, the plan's shared bytes and one partition.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct ReadTask<'a> {
     /// The scan request.
@@ -110,6 +146,17 @@ pub struct ReadTask<'a> {
     pub shared: &'a [u8],
     /// The partition to read.
     pub partition: &'a Partition,
+}
+
+// Connector bytes may hold secrets (a signed URL, a token): only their lengths are shown.
+impl std::fmt::Debug for ReadTask<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReadTask")
+            .field("request", &self.request)
+            .field("shared", &format_args!("{} bytes", self.shared.len()))
+            .field("partition", &self.partition)
+            .finish()
+    }
 }
 
 impl<'a> ReadTask<'a> {

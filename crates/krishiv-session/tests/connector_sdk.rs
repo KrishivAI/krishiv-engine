@@ -16,8 +16,8 @@ use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_common::secret::SecretString;
 use krishiv_connector_sdk::{
     BoxFuture, BoxStream, CompareOp, Connector, ConnectorError, ConnectorVersion, Filter,
-    FilterSupport, Literal, OpenRequest, Partition, PlanContext, PushdownResult, ReadContext,
-    ReadTask, ScanPlan, ScanRequest, Table,
+    FilterSupport, Literal, OpenMode, OpenRequest, Partition, PlanContext, PushdownResult,
+    ReadContext, ReadTask, ScanPlan, ScanRequest, Table,
 };
 use krishiv_session::{
     EngineRuntime, ExplainMode, SecretProvider, SecretProviderFactory, SecretReadError, Session,
@@ -167,6 +167,50 @@ fn a_cloned_session_reads_a_connector_view() {
     block_on(df.create_or_replace_temp_view("r")).unwrap();
     let c = s.clone_session().unwrap();
     assert_eq!(scalar(&c, "SELECT count(*) FROM r"), 5);
+}
+
+/// [`Range`] under the next major version.
+struct NextMajorRange;
+
+impl Connector for NextMajorRange {
+    fn name(&self) -> Cow<'_, str> {
+        Range.name()
+    }
+    fn version(&self) -> ConnectorVersion {
+        ConnectorVersion::new(1, 0)
+    }
+    fn open<'a>(
+        &'a self,
+        _: &'a OpenRequest,
+    ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>> {
+        Box::pin(async { Ok(Arc::new(RangeTable(1)) as Arc<dyn Table>) })
+    }
+}
+
+/// A stored view keeps the major version it was analyzed with: a session holding another one
+/// refuses it instead of handing that connector options it may read differently.
+#[test]
+fn a_view_of_another_major_version_is_refused() {
+    let s = session(true);
+    let df = s
+        .read()
+        .format("range")
+        .option("n", "5")
+        .load(Vec::<String>::new());
+    block_on(df.create_global_temp_view("ranged")).unwrap();
+    let other = s.new_session();
+    other.with_connector(NextMajorRange).unwrap();
+    other.conf().set(KEY, "true").unwrap();
+    let err = block_on(async {
+        let df = other.sql("SELECT * FROM global_temp.ranged").await?;
+        df.collect().await
+    })
+    .unwrap_err();
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::KrishivConnectorUnavailable,
+        "{err}"
+    );
 }
 
 #[test]
@@ -1268,6 +1312,160 @@ fn a_stored_view_over_a_connector_is_refused_once_the_key_is_off() {
     );
 }
 
+/// A connector whose table reports snapshot 7 at analysis and 8 on every later open, unless one is
+/// asked for; its one row is the snapshot read. It takes a `memo` its table declares nothing about.
+#[derive(Debug)]
+struct Pinned(Arc<AtomicUsize>, ConnectorVersion);
+
+#[derive(Debug)]
+struct PinnedTable(u64);
+
+const CANARY: &str = "canary-3f9a71";
+
+impl Connector for Pinned {
+    fn name(&self) -> Cow<'_, str> {
+        Cow::Borrowed("pinned")
+    }
+    fn version(&self) -> ConnectorVersion {
+        self.1
+    }
+    fn open<'a>(
+        &'a self,
+        req: &'a OpenRequest,
+    ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>> {
+        let pinned = match &req.mode {
+            OpenMode::Execute { snapshot, .. } => *snapshot,
+            _ => None,
+        };
+        let opened = self.0.fetch_add(1, Ordering::SeqCst);
+        let at = pinned.unwrap_or(7 + u64::from(opened > 0));
+        Box::pin(async move {
+            assert_eq!(
+                req.options.require("memo")?,
+                CANARY,
+                "the connector gets the value itself"
+            );
+            if req.options.get("fail").is_some() {
+                return Err(ConnectorError::io(format!("refused {CANARY}")));
+            }
+            Ok(Arc::new(PinnedTable(at)) as Arc<dyn Table>)
+        })
+    }
+}
+
+impl Table for PinnedTable {
+    fn schema(&self) -> SchemaRef {
+        schema()
+    }
+    fn snapshot(&self) -> Option<u64> {
+        Some(self.0)
+    }
+    fn plan_scan<'a>(
+        &'a self,
+        _: &'a ScanRequest,
+        _: PlanContext,
+    ) -> BoxFuture<'a, Result<ScanPlan, ConnectorError>> {
+        Box::pin(async { Ok(ScanPlan::new(vec![Partition::new(Vec::new())], true)) })
+    }
+    fn read<'a>(
+        &'a self,
+        _: ReadTask<'a>,
+        _: ReadContext,
+    ) -> BoxFuture<
+        'a,
+        Result<BoxStream<'static, Result<RecordBatch, ConnectorError>>, ConnectorError>,
+    > {
+        let at = i64::try_from(self.0).unwrap();
+        Box::pin(async move {
+            let batch = RecordBatch::try_new(
+                schema(),
+                vec![
+                    Arc::new(Int64Array::from(vec![at])),
+                    Arc::new(Int64Array::from(vec![at * 2])),
+                ],
+            )
+            .unwrap();
+            Ok(Box::pin(futures::stream::iter([Ok(batch)]))
+                as BoxStream<'static, Result<RecordBatch, ConnectorError>>)
+        })
+    }
+}
+
+const ROUND_TRIP: &str = "krishiv.exec.debug.planRoundTrip";
+
+fn pinned_session(version: ConnectorVersion) -> Session {
+    let s = Session::new().unwrap();
+    s.with_connector(Pinned(Arc::default(), version)).unwrap();
+    s.conf().set(KEY, "true").unwrap();
+    s
+}
+
+fn pinned(s: &Session) -> krishiv_session::DataFrame {
+    s.read()
+        .format("pinned")
+        .option("memo", CANARY)
+        .load(Vec::<String>::new())
+}
+
+/// Every read opens the table at the snapshot analysis saw, not at the one the table has by then.
+#[test]
+fn a_read_opens_the_snapshot_of_its_analysis() {
+    let s = pinned_session(ConnectorVersion::new(1, 0));
+    block_on(pinned(&s).create_temp_view("p")).unwrap();
+    assert_eq!(scalar(&s, "SELECT max(id) FROM p"), 7);
+    assert_eq!(scalar(&s, "SELECT max(id) FROM p"), 7, "a stored view too");
+}
+
+/// The bridge's scans run from a decoded plan: splits, pushed filters, a secret option, a join.
+#[test]
+fn connector_scans_run_from_a_decoded_plan() {
+    let s = session(true);
+    s.with_connector(Pinned(Arc::default(), ConnectorVersion::new(1, 0)))
+        .unwrap();
+    s.conf().set(ROUND_TRIP, "true").unwrap();
+    assert_eq!(ids(&s, "5"), [0, 1, 2, 3, 4]);
+    block_on(pinned(&s).create_temp_view("p")).unwrap();
+    let range = s
+        .read()
+        .format("range")
+        .option("n", "20")
+        .load(Vec::<String>::new());
+    block_on(range.create_temp_view("r")).unwrap();
+    assert_eq!(scalar(&s, "SELECT max(id) FROM p"), 7);
+    assert_eq!(scalar(&s, "SELECT count(*) FROM r WHERE id < 6"), 6);
+    assert_eq!(
+        scalar(&s, "SELECT max(r.twice) FROM r JOIN p ON r.id = p.id"),
+        14
+    );
+}
+
+/// The value of an option no table declares is in no text a user or an operator reads.
+#[test]
+fn an_undeclared_option_value_is_in_no_output() {
+    let s = pinned_session(ConnectorVersion::new(1, 0));
+    s.conf().set(ROUND_TRIP, "true").unwrap();
+    block_on(pinned(&s).create_temp_view("p")).unwrap();
+    assert_eq!(scalar(&s, "SELECT max(id) FROM p"), 7);
+    for sql in [
+        "EXPLAIN EXTENDED SELECT * FROM p",
+        "EXPLAIN ANALYZE SELECT * FROM p",
+        "SELECT * FROM system.queries",
+    ] {
+        let rows = block_on(async { s.sql(sql).await?.collect().await }).unwrap();
+        assert!(!format!("{rows:?}").contains(CANARY), "{sql}");
+    }
+    let err = block_on(
+        s.read()
+            .format("pinned")
+            .option("memo", CANARY)
+            .option("fail", "1")
+            .load(Vec::<String>::new())
+            .collect(),
+    )
+    .unwrap_err();
+    assert!(!format!("{err} {err:?}").contains(CANARY));
+}
+
 /// The secret `rows` of [`Vault`]: six, written as no plan or message writes it by chance.
 const ROWS: &str = "0000000006";
 /// The secret `words` of [`Vault`], which is no number.
@@ -1386,6 +1584,19 @@ fn an_option_of_a_read_takes_a_secret_reference() {
     for text in &seen {
         assert!(!text.contains(ROWS) && !text.contains(WORDS), "{text}");
     }
+}
+
+/// A plan that was encoded and decoded still holds the reference, which the open resolves.
+#[test]
+fn a_decoded_plan_reads_with_its_secret_reference() {
+    let s = with_vault();
+    s.conf().set(ROUND_TRIP, "true").unwrap();
+    let df = s
+        .read()
+        .format("range")
+        .option_secret("n", "prod", "rows")
+        .load(Vec::<String>::new());
+    assert_eq!(block_on(df.count()).unwrap(), 6);
 }
 
 /// What follows no reference says so and names the option, never the scope's value; a later

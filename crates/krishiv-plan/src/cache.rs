@@ -47,6 +47,9 @@ pub struct CacheKey {
     pub plan: u128,
     /// What was pinned per table and version read.
     pub pins: BTreeMap<PinKey, crate::Pin>,
+    /// The id of each table read ([`table_ids`]): a table dropped and created again can be at
+    /// the version the old one was at.
+    pub table_ids: Vec<String>,
     /// [`Principal::id`](crate::analyzer::Principal::id).
     pub principal: String,
     /// The access-policy version.
@@ -63,11 +66,55 @@ impl CacheKey {
         Self {
             plan: normalized_plan_hash(&analyzed.plan),
             pins: analyzed.pins.clone(),
+            table_ids: table_ids(analyzed.plan.root()),
             principal: analyzed.context.principal.clone(),
             policy: analyzed.context.policy,
             conf: analyzed.context.conf,
         }
     }
+}
+
+/// The ids of the lakehouse tables the resolved `plan` reads (an Iceberg table UUID, a Delta
+/// `metaData.id`), one per scan that has one, in the walk's order, subquery plans included. A node
+/// shared by several parents is walked once. Two plans of the same shape and sharing list them in
+/// the same order.
+#[must_use]
+pub fn table_ids(plan: &Arc<LogicalPlan>) -> Vec<String> {
+    enum Step<'a> {
+        Plan(&'a Arc<LogicalPlan>),
+        Expr(&'a Arc<Expr>),
+    }
+    let mut out = Vec::new();
+    let mut stack = vec![Step::Plan(plan)];
+    // Addresses of the nodes already walked: the walk is linear in a plan that shares subtrees.
+    let mut seen = std::collections::HashSet::new();
+    while let Some(step) = stack.pop() {
+        let address = match &step {
+            Step::Plan(p) => Arc::as_ptr(p).addr(),
+            Step::Expr(e) => Arc::as_ptr(e).addr(),
+        };
+        if !seen.insert(address) {
+            continue;
+        }
+        match step {
+            Step::Plan(p) => {
+                if let PlanNode::Scan(s) = &p.node
+                    && let Some(id) = s.identity.as_ref().and_then(|i| i.table_id())
+                {
+                    out.push(id.to_owned());
+                }
+                p.for_each_child(&mut |c| stack.push(Step::Plan(c)));
+                p.for_each_expr(&mut |e| stack.push(Step::Expr(e)));
+            }
+            Step::Expr(e) => {
+                if let ExprNode::Subquery { plan, .. } = &e.node {
+                    stack.push(Step::Plan(plan));
+                }
+                e.for_each_child(&mut |c| stack.push(Step::Expr(c)));
+            }
+        }
+    }
+    out
 }
 
 /// The normalized hash of a resolved plan: attribute ids renumbered in
@@ -411,6 +458,8 @@ impl Encoder {
                 name,
                 options,
                 user_schema,
+                version,
+                snapshot,
             } => {
                 self.tag("connector");
                 self.text(name);
@@ -422,6 +471,15 @@ impl Encoder {
                 if let Some(schema) = user_schema {
                     self.tag("schema");
                     self.struct_type(schema);
+                }
+                if let Some(v) = version {
+                    self.tag("version");
+                    self.num(u64::from(v.major));
+                    self.num(u64::from(v.minor));
+                }
+                if let Some(s) = snapshot {
+                    self.tag("snapshot");
+                    self.num(*s);
                 }
             }
         }
@@ -948,6 +1006,12 @@ impl Encoder {
                             self.tag("schema_id");
                             self.inum(i64::from(id));
                         }
+                    }
+                    // The table's id and not its metadata file, which every commit changes.
+                    let id = s.identity.as_ref().and_then(|i| i.table_id());
+                    self.flag(id.is_some());
+                    if let Some(id) = id {
+                        self.text(id);
                     }
                 }
             }

@@ -520,6 +520,7 @@ impl Gen<'_> {
                 version: self
                     .flag()
                     .then(|| TableVersion(i64::from(self.pick(9))).into()),
+                identity: None,
             }),
             3 => PlanNode::CteRef(CteRef {
                 name: self.name(),
@@ -815,6 +816,10 @@ macro_rules! site {
     };
 }
 
+// After `site!`, which it uses.
+mod literal;
+use literal::m_literal;
+
 fn other_type(t: &DataType) -> DataType {
     if *t == DataType::Integer {
         DataType::Long
@@ -921,83 +926,6 @@ fn m_bound(c: &mut BoundColumn, w: &mut Walk) -> bool {
     site!(w, c.name.push('x'));
     site!(w, c.nullable = !c.nullable);
     m_type(&mut c.data_type, w)
-}
-
-fn m_literal(v: &mut Literal, w: &mut Walk) -> bool {
-    site!(w, flip(v, Literal::Integer(7), Literal::Integer(8)));
-    match v {
-        Literal::Null(t) => site!(
-            w,
-            *t = if t.is_some() {
-                None
-            } else {
-                Some(DataType::Long)
-            }
-        ),
-        Literal::Boolean(b) => site!(w, *b = !*b),
-        Literal::Byte(x) => site!(w, *x = x.wrapping_add(1)),
-        Literal::Short(x) => site!(w, *x = x.wrapping_add(1)),
-        Literal::Integer(x) | Literal::Date(x) => site!(w, *x = x.wrapping_add(1)),
-        Literal::Long(x) | Literal::Timestamp(x) | Literal::TimestampNtz(x) => {
-            site!(w, *x = x.wrapping_add(1));
-        }
-        Literal::Float(x) => site!(w, *x = f32::from_bits(x.to_bits() ^ 1)),
-        Literal::Double(x) => site!(w, *x = f64::from_bits(x.to_bits() ^ 1)),
-        Literal::Decimal {
-            unscaled,
-            data_type,
-        } => {
-            site!(w, *unscaled += 1);
-            site!(w, *data_type = DecimalType::try_new(12, 3).unwrap());
-        }
-        Literal::String(s) => site!(w, s.push('x')),
-        Literal::Binary(b) => site!(w, b.push(0)),
-        Literal::Map(pairs) => site!(w, pairs.push(("k".to_owned(), "v".to_owned()))),
-        Literal::YearMonthInterval { months, start, end } => {
-            site!(w, *months += 1);
-            site!(w, flip(start, YearMonthField::Year, YearMonthField::Month));
-            site!(w, flip(end, YearMonthField::Year, YearMonthField::Month));
-        }
-        Literal::DayTimeInterval { micros, start, end } => {
-            site!(w, *micros += 1);
-            site!(w, flip(start, DayTimeField::Day, DayTimeField::Hour));
-            site!(w, flip(end, DayTimeField::Second, DayTimeField::Minute));
-        }
-        Literal::CalendarInterval {
-            months,
-            days,
-            micros,
-        } => {
-            site!(w, *months += 1);
-            site!(w, *days += 1);
-            site!(w, *micros += 1);
-        }
-        Literal::Array { elements, .. } => {
-            site!(w, elements.push(Literal::Integer(1)));
-            for e in elements.iter_mut() {
-                if m_literal(e, w) {
-                    return true;
-                }
-            }
-        }
-        Literal::KeyValueMap { entries, .. } => {
-            site!(w, entries.push((Literal::Integer(1), Literal::Integer(2))));
-            for (k, v) in entries.iter_mut() {
-                if m_literal(k, w) || m_literal(v, w) {
-                    return true;
-                }
-            }
-        }
-        Literal::Struct { fields, .. } => {
-            site!(w, fields.push(Literal::Integer(1)));
-            for f in fields.iter_mut() {
-                if m_literal(f, w) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
 }
 
 fn m_exprs(v: &mut Vec<Arc<Expr>>, w: &mut Walk) -> bool {
@@ -1332,6 +1260,8 @@ fn m_source(s: &mut ReadSource, w: &mut Walk) -> bool {
             name: "other".to_owned(),
             options: options.clone(),
             user_schema: user_schema.clone(),
+            version: None,
+            snapshot: None,
         },
     };
     site!(w, *s = other);
@@ -1363,6 +1293,8 @@ fn m_source(s: &mut ReadSource, w: &mut Walk) -> bool {
             name,
             options,
             user_schema,
+            version,
+            snapshot,
         } => {
             let flipped = user_schema.as_ref().map_or_else(
                 || {
@@ -1373,6 +1305,15 @@ fn m_source(s: &mut ReadSource, w: &mut Walk) -> bool {
                 |_| None,
             );
             site!(w, *user_schema = flipped);
+            let other = version.map_or(0, |v| v.minor + 1);
+            site!(
+                w,
+                *version = Some(crate::ConnectorVersion {
+                    major: 1,
+                    minor: other
+                })
+            );
+            site!(w, *snapshot = Some(snapshot.map_or(0, |s| s + 1)));
             m_string(name, w) || m_options(options, w)
         }
         // Nothing inside to mutate: the hash and counts are the whole value.
@@ -1523,6 +1464,8 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             output,
             version,
             variant_requests,
+            // Not in the structural key yet (`encode.rs`).
+            identity: _,
         }) => {
             site!(
                 w,

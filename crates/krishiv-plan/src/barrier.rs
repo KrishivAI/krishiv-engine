@@ -71,6 +71,7 @@ mod tests {
                 nullable: true,
             }],
             version: None,
+            identity: None,
         }))
     }
 

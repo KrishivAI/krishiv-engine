@@ -38,6 +38,10 @@ use crate::limits::Memory;
 
 type Result<T> = std::result::Result<T, KrishivError>;
 
+/// Why a JDBC write's outcome is unknown.
+const LOST_DURING_COMMIT: &str =
+    "the connection to the database was lost while the write was being committed";
+
 /// The driver's buffers come out of the query's memory.
 impl Memory for Reservation {
     fn grow(&mut self, bytes: usize) -> bool {
@@ -125,8 +129,9 @@ impl Job {
         match error {
             TransactionError::CommitUnknown(_) => {
                 KrishivError::from(KrishivWriteCommitStateUnknown {
-                    table_name: self.insert.table.clone(),
                     write_id: self.write_id.clone(),
+                    target: format!("the table {}", self.insert.table),
+                    reason: LOST_DURING_COMMIT.to_owned(),
                 })
                 .with_cause(self.failed(error.to_string()))
             }
@@ -434,8 +439,9 @@ async fn commit(
         biased;
         result = partition.commit() => result.map_err(|error| job.error(&error)),
         () = late => Err(KrishivWriteCommitStateUnknown {
-            table_name: job.insert.table.clone(),
             write_id: job.write_id.clone(),
+            target: format!("the table {}", job.insert.table),
+            reason: LOST_DURING_COMMIT.to_owned(),
         }
         .into()),
     };

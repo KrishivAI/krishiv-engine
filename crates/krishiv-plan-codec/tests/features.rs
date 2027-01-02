@@ -5,6 +5,8 @@
 
 #[path = "common/inventory.rs"]
 mod inventory;
+#[path = "common/secrets.rs"]
+mod secrets;
 
 use krishiv_exec::physical::PhysNode;
 use krishiv_plan_codec::features::{Construct, feature_of};
@@ -267,9 +269,11 @@ fn the_header_lists_exactly_the_features_in_use() {
         ["legacy_statistical_aggregate", "moment_aggregates"]
     );
     // Every registered feature occurs in some inventory case.
+    let mut all = cases();
+    all.extend(secrets::secret_cases());
     for f in Feature::ALL {
         assert!(
-            cases().iter().any(|(_, p)| plan_features(p).contains(f)),
+            all.iter().any(|(_, p)| plan_features(p).contains(f)),
             "{f}: no inventory case uses it"
         );
     }
@@ -2613,6 +2617,18 @@ fn a_partial_aggregate_is_a_feature_only_below_a_join() {
         }),
         ..join_plan(JoinType::Inner)
     })));
+    // A two-phase aggregate under a join counts too, as released readers
+    // expect of the header.
+    let mut two_phase = partial_aggregate();
+    let PhysNode::Aggregate { input, aggregate } = &mut two_phase else {
+        panic!("the inventory's partial aggregate is an aggregate");
+    };
+    **input = partial_aggregate();
+    aggregate.output = krishiv_exec::aggregate::AggregateOutput::Final;
+    assert!(has(PhysNode::HashJoin(HashJoinPlan {
+        probe: Box::new(two_phase),
+        ..join_plan(JoinType::Inner)
+    })));
     // In a shared plan too: every tree of the plan counts.
     let shared = plan_of(PhysNode::OneRow)
         .with_shared(vec![krishiv_exec::physical::SharedPlan {
@@ -4720,8 +4736,8 @@ fn text_scans_and_writes_under_legacy_list_the_feature() {
     assert!(!lists(write("csv"), inventory::env()));
 }
 
-/// A connector read is local only in 0.4 (IE-11d E7): encoding it fails with
-/// `KRISHIV_CONNECTOR_UNAVAILABLE`, naming the connector and no option.
+/// A connector read without a version (a stream source registered on the runtime) is local only: encoding it
+/// fails with `KRISHIV_CONNECTOR_UNAVAILABLE`, naming the connector and no option.
 #[test]
 fn a_connector_read_is_refused_at_encode() {
     let mut root = cases()

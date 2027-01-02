@@ -46,6 +46,7 @@ fn scan(table: &str, output: Vec<BoundColumn>) -> Arc<LogicalPlan> {
         },
         output,
         version: None,
+        identity: None,
     })))
 }
 

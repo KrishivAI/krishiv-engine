@@ -450,7 +450,7 @@ fn keys_are_stable() {
         .project(vec![Expr::column(["a"]).alias("b")]);
     let (hash, encoding) = key(plan);
     assert_eq!(encoding.len(), 517, "{encoding:?}");
-    assert_eq!(hash.to_string(), "e8f4eeaef836a8f12d0a010c6c0061e2");
+    assert_eq!(hash.to_string(), "93dbeccf3787cbb40d5d34b51367849f");
     // Options other than inline secrets, whose keys are per process.
     let options = [
         ("header", OptionValue::Plain("true".to_owned())),
@@ -463,13 +463,13 @@ fn keys_are_stable() {
     }));
     let (hash, encoding) = key(read);
     assert_eq!(encoding.len(), 124, "{encoding:?}");
-    assert_eq!(hash.to_string(), "851c243c06d69e6b409089525a829396");
+    assert_eq!(hash.to_string(), "b52a8e5e4f482ed2b8b4dce1d8b4512c");
     // An aggregate, whose record carries the map-order boundary.
     let agg =
         LogicalPlan::table(["t"]).aggregate(vec![Expr::column(["a"])], vec![Expr::column(["a"])]);
     let (hash, encoding) = key(agg);
     assert_eq!(encoding.len(), 140, "{encoding:?}");
-    assert_eq!(hash.to_string(), "9f0eef8ed0178b3540e7717da8fe2d9c");
+    assert_eq!(hash.to_string(), "e058e337ce98d0377860ae1525ccabd4");
 }
 
 /// Reads that may see different data never share a key: every form of the clause, and every value in it.
@@ -531,6 +531,7 @@ fn a_pinned_schema_enters_the_key_of_a_scan() {
             output: Vec::new(),
             version,
             variant_requests: Vec::new(),
+            identity: None,
         })))
     };
     let pin = |version, schema_id| {

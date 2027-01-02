@@ -86,6 +86,7 @@ mod tests {
             },
             output: Vec::new(),
             version: None,
+            identity: None,
         };
         assert!(
             table.statistics().is_some(),
