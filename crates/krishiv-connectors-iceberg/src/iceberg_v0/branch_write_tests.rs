@@ -180,6 +180,21 @@ fn main_by_name_is_the_table_itself() {
 }
 
 #[test]
+fn only_main_takes_push_ingest() {
+    let env = env();
+    let (catalog, _) = with_dev(&env);
+    for (branch, marks) in [
+        (existing("main"), true),
+        (existing("dev"), false),
+        (or_new("new"), false),
+    ] {
+        let caps = open(&env, &catalog, &branch).unwrap().capabilities();
+        assert!(caps.batch_write, "{branch:?}");
+        assert_eq!(caps.ingest_marks, marks, "{branch:?}");
+    }
+}
+
+#[test]
 fn an_absent_branch_and_a_tag_are_refused() {
     let env = env();
     let catalog = table(&env);

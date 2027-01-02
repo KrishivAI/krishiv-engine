@@ -327,3 +327,14 @@ fn secret_path_forms() {
         assert!(path_has_credential(path), "{path}");
     }
 }
+
+#[test]
+fn the_credentials_of_an_inline_secret_url_are_secret_texts() {
+    let value = OptionValue::from_user("credentials", "https://user:p%40w@db/x");
+    assert!(matches!(value, OptionValue::Secret(_)));
+    let texts = value.secret_texts();
+    let texts: Vec<&str> = texts.iter().map(SecretString::expose_secret).collect();
+    for want in ["https://user:p%40w@db/x", "p%40w", "p@w"] {
+        assert!(texts.contains(&want), "{want}");
+    }
+}
