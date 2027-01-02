@@ -626,6 +626,51 @@ async fn a_repeat_that_would_compact_converted_files_is_refused() {
     }
 }
 
+/// Makes `v` of a table made by [`fresh`] a TIMESTAMP_LTZ in the schema before the latest one,
+/// which has the same columns as now.
+fn change_history(folder: &Path) {
+    let now = std::fs::read_to_string(folder.join("schema/schema-0")).unwrap();
+    let next = now.replace(r#""id": 0, "fields""#, r#""id": 1, "fields""#);
+    let old = now.replace(r#""STRING""#, r#""TIMESTAMP(6) WITH LOCAL TIME ZONE""#);
+    std::fs::write(folder.join("schema/schema-1"), next).unwrap();
+    std::fs::write(folder.join("schema/schema-0"), old).unwrap();
+}
+
+/// An overwrite's compaction reads only what it added, so the history before it does not matter.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeated_overwrite_after_the_change_finishes() {
+    let (_dir, folder) = fresh(&[("write-only", "true")]);
+    change_history(&folder);
+    let write = |rows| {
+        let rows = vec![kv(0..rows, "a")];
+        store_with(&folder, WriteMode::Truncate, rows, End::Done, Some("job/1"))
+    };
+    write(10).await.unwrap();
+    let latest_schema = folder.join("schema/schema-1");
+    let schema = std::fs::read_to_string(&latest_schema).unwrap();
+    let schema = schema.replace(r#""write-only": "true""#, r#""merge-engine": "first-row""#);
+    std::fs::write(latest_schema, schema).unwrap();
+    write(10).await.unwrap();
+    let table = latest(&folder).await;
+    assert_eq!(table.snapshot_id(), Some(2), "only the compaction");
+    assert_eq!(with_text(&table, "a").await, 10);
+}
+
+/// An overwrite that added nothing has no compaction, done or not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeated_empty_overwrite_succeeds() {
+    let (_dir, folder) = fresh(&[("merge-engine", "first-row")]);
+    let write = || {
+        let rows = vec![kv(0..0, "a")];
+        store_with(&folder, WriteMode::Truncate, rows, End::Done, Some("job/1"))
+    };
+    write().await.unwrap();
+    change_history(&folder);
+    let stored = files(&folder);
+    write().await.unwrap();
+    assert_eq!(files(&folder), stored);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_first_row_of_a_key_stays() {
     let (_dir, folder) = fresh(&[("merge-engine", "first-row")]);

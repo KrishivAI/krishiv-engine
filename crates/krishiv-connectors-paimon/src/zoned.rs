@@ -8,7 +8,7 @@
 
 use jiff::tz::TimeZone;
 use krishiv_common::error::KrishivError;
-use paimon::spec::{DataField, DataType};
+use paimon::spec::{DataField, DataType, FileKind, Manifest, ManifestList, Snapshot};
 use paimon::table::{DataSplit, Table};
 
 use crate::error::{from_paimon, unsupported};
@@ -27,6 +27,30 @@ pub(crate) async fn check_read(
         .map(|file| file.schema_id)
         .filter(|id| *id != current)
         .collect();
+    older.sort_unstable();
+    older.dedup();
+    check_schemas(table, older, name).await
+}
+
+/// Refuses the files that `snapshot` added when one has a column that the library would convert:
+/// what the compaction after an overwrite reads.
+pub(crate) async fn check_added(
+    table: &Table,
+    snapshot: &Snapshot,
+    name: &str,
+) -> Result<(), KrishivError> {
+    let folder = format!("{}/manifest", table.location().trim_end_matches('/'));
+    let list = format!("{folder}/{}", snapshot.delta_manifest_list());
+    let manifests = ManifestList::read(table.file_io(), &list).await;
+    let mut older = Vec::new();
+    for manifest in manifests.map_err(|e| from_paimon(&e, name))? {
+        let path = format!("{folder}/{}", manifest.file_name());
+        let entries = Manifest::read(table.file_io(), &path).await;
+        let added = entries.map_err(|e| from_paimon(&e, name))?;
+        let added = added.iter().filter(|entry| *entry.kind() == FileKind::Add);
+        older.extend(added.map(|entry| entry.file().schema_id));
+    }
+    older.retain(|id| *id != table.schema().id());
     older.sort_unstable();
     older.dedup();
     check_schemas(table, older, name).await

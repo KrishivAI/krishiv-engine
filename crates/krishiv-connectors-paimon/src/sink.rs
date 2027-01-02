@@ -25,14 +25,14 @@ use krishiv_common::error::{KrishivConcurrentCommit, KrishivError};
 use krishiv_exec::{GlobalState, LocalState, QueryContext, Sink, SinkStatus, TaskContext};
 use krishiv_memory::{Reservation, Seat, SeatState, SpillSignal};
 use krishiv_types::batch::Batch;
-use paimon::spec::CoreOptions;
+use paimon::spec::{CommitKind, CoreOptions};
 use paimon::table::{CommitMessage, Table, TableCommit, TableWrite, WriteBuilder};
 use tokio::runtime::Handle;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::error::{from_paimon, internal};
 use crate::stored::StoredRows;
-use crate::zoned::check_history;
+use crate::zoned::{check_added, check_history};
 
 /// The snapshot property with the idempotency key of a write.
 const IDEMPOTENCY_PROPERTY: &str = "krishiv.write.idempotencyKey";
@@ -179,6 +179,19 @@ impl Job {
         Ok(false)
     }
 
+    /// Refuses to finish the compaction after the snapshot `first` where that would convert: an
+    /// overwrite's reads only what it added, an append's whatever its buckets hold.
+    async fn check_recovery(&self, first: i64) -> Result<(), KrishivError> {
+        let snapshots = self.table.snapshot_manager();
+        let snapshot = snapshots.get_snapshot(first).await;
+        let snapshot = snapshot.map_err(|e| self.error(&e))?;
+        if *snapshot.commit_kind() == CommitKind::OVERWRITE {
+            check_added(&self.table, &snapshot, &self.name).await
+        } else {
+            check_history(&self.table, &self.name).await
+        }
+    }
+
     /// Commits everything the drivers wrote as one snapshot.
     async fn commit(self: Arc<Self>, written: Vec<CommitMessage>) -> Result<(), KrishivError> {
         // Spark makes no snapshot for an insert without rows.
@@ -193,7 +206,7 @@ impl Job {
                 Err(error) => Err(error),
             },
             // The repeat may have to finish the compaction, whatever the mode.
-            Ok(Some(first)) if self.hidden => match check_history(&self.table, &self.name).await {
+            Ok(Some(first)) if self.hidden => match self.check_recovery(first).await {
                 Ok(()) => return self.recover(&commit, written, first).await,
                 Err(error) => match self.compacted(first).await {
                     Ok(true) => Ok(()),
