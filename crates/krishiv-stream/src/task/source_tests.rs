@@ -581,6 +581,7 @@ fn task_context(partition: u32) -> StreamTaskContext {
         conf: Arc::new(BTreeMap::new()),
         key_groups: 0..128,
         released: crate::ReleasedThrough::default(),
+        first_epoch: krishiv_types::stream::EpochId(0),
         exec: exec_context(&q),
     }
 }

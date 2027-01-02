@@ -67,7 +67,7 @@ pub(super) struct Lake {
     overtaking: Option<(serde_json::Value, String)>,
     pub(super) rival: Option<Version>,
     /// `loadTable` says that the catalog plans the table's scans.
-    server_planned: bool,
+    pub(super) server_planned: bool,
     /// Whether the catalog offers the planning call ([`CONFIG`]).
     offers_plan: bool,
 }
@@ -187,6 +187,36 @@ pub(super) fn fork(lake: &Mutex<Lake>) -> (Server, Arc<Mutex<Lake>>) {
 }
 
 fn serve_lake(lake: Lake) -> (Server, Arc<Mutex<Lake>>) {
+    serve_lake_at(lake, TABLE, None)
+}
+
+/// [`catalog`] with the table at the path `at` instead, and another table, which takes no commit,
+/// at `beside`.
+pub(super) fn catalog_beside(
+    table: &WrittenTable,
+    at: &'static str,
+    beside: &'static str,
+) -> (Server, Arc<Mutex<Lake>>) {
+    let lake = Lake {
+        metadata: table.metadata.clone(),
+        location: table.metadata_location.clone(),
+        root: table.location.clone(),
+        version: 100,
+        script: VecDeque::new(),
+        overtaking: None,
+        rival: None,
+        server_planned: false,
+        offers_plan: true,
+    };
+    serve_lake_at(lake, at, Some(beside))
+}
+
+fn serve_lake_at(
+    lake: Lake,
+    at: &'static str,
+    beside: Option<&'static str>,
+) -> (Server, Arc<Mutex<Lake>>) {
+    let other = lake.load_body();
     let lake = Arc::new(Mutex::new(lake));
     let state = Arc::clone(&lake);
     let server = serve(move |r: &Seen| match (r.method.as_str(), path(r)) {
@@ -198,8 +228,9 @@ fn serve_lake(lake: Lake) -> (Server, Arc<Mutex<Lake>>) {
             }
             Reply::Json(200, config.to_string())
         }
-        ("GET", TABLE) => Reply::Json(200, state.lock().unwrap().load_body()),
-        ("POST", TABLE) => state.lock().unwrap().commit(r.body.as_bytes()),
+        ("GET", p) if p == at => Reply::Json(200, state.lock().unwrap().load_body()),
+        ("GET", p) if Some(p) == beside => Reply::Json(200, other.clone()),
+        ("POST", p) if p == at => state.lock().unwrap().commit(r.body.as_bytes()),
         _ => Reply::Json(
             404,
             r#"{"error": {"message": "no", "type": "NoSuchTableException", "code": 404}}"#.into(),

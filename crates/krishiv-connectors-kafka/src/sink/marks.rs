@@ -28,7 +28,7 @@ use tokio::time::Instant;
 
 use super::{KafkaSink, Shared, engine, internal};
 use crate::options::{self, FORMAT};
-use crate::sink_options::{PROGRESS_READ_TIMEOUT, PROGRESS_TOPIC, TRANSACTION_TIMEOUT};
+use crate::sink_options::{PROGRESS_READ_TIMEOUT, PROGRESS_TOPIC, SAME_TOPIC, TRANSACTION_TIMEOUT};
 use crate::source::unknown_partition;
 
 /// The producers built at the same time while the tasks are fenced.
@@ -361,6 +361,10 @@ impl MarkedSink for KafkaSink {
         async move {
             let shared = &self.shared;
             let topic = shared.progress_topic(query);
+            // Before the topic is made: with the default name only the query's id says it.
+            if shared.layout.fixed_topic() == Some(topic.as_str()) {
+                return Err(invalid("topic", &topic, SAME_TOPIC));
+            }
             if !shared.has_progress_topic(&topic).await? {
                 shared.create_progress_topic(&topic).await?;
             }
@@ -501,8 +505,13 @@ impl MarkedWriter for TxnWriter {
             }
             self.begin()?;
             for row in 0..rows.len() {
+                let record = rows.record(row)?;
+                // A row there reads as a damaged mark, and the query could not start again.
+                if record.topic == self.topic {
+                    return Err(invalid("topic", &self.topic, SAME_TOPIC));
+                }
                 // The transaction counts the send: a failed one fails the commit.
-                if let Err(e) = self.producer.enqueue(rows.record(row)?).await {
+                if let Err(e) = self.producer.enqueue(record).await {
                     return Err(self.error("write a record", None, &e).await);
                 }
             }

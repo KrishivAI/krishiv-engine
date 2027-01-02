@@ -15,7 +15,7 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 | Iceberg tables through declared `sql` catalogs (a SQLite file shared with PyIceberg) | yes | yes | yes | yes | no | no | no | no |
 | Unity Catalog | yes | yes | yes | yes | no | no | yes | no |
 | Hive metastore catalogs | no | no | no | no | no | no | no | no |
-| Kafka source for `readStream` (preview) | no | no | no | no | no | no | yes | no |
+| Kafka source and sink for `readStream` and `writeStream` (preview) | yes | yes | yes | yes | no | no | yes | no |
 | Amazon Kinesis sources and sinks | no | no | no | no | no | no | no | no |
 | Apache Pulsar sources and sinks | no | no | no | no | no | no | no | no |
 | NATS JetStream sources and sinks | no | no | no | no | no | no | no | no |
@@ -76,11 +76,9 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 
 - Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact enables `krishiv-catalogs/hive` yet.
 
-### Kafka source for `readStream` (preview)
+### Kafka source and sink for `readStream` and `writeStream` (preview)
 
-- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t): the Python package cannot start a streaming query yet.
-- CLI release binaries (install.sh, GitHub releases), Container image: the server cannot start a streaming query yet.
-- `cargo install krishiv-cli`: the CLI cannot start a streaming query yet.
+- `cargo install krishiv-cli`: the CLI's default features have no `kafka`; `cargo install krishiv-cli --features server,connect,kafka`.
 - `krishiv` crate (default features): opt-in feature `kafka`.
 - npm addon (`npm install krishiv`): the addon cannot start a streaming query yet.
 
@@ -192,9 +190,9 @@ A pull request that grows a gated measure (third-party crates, wheel bytes, the 
 | Artifact | Package | Features | Budget |
 |---|---|---|---|
 | Python wheel (`pip install krishiv`) | `krishiv-python` | `default` | bytes per wheel tag (`wheel-sizes`), third-party crates (`budgets`) |
-| Free-threaded wheel (cp314t) | `krishiv-python` | `--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,mcp,streaming` | bytes per wheel tag (`wheel-sizes`), third-party crates (`budgets`) |
-| CLI release binaries (install.sh, GitHub releases) | `krishiv-cli` | `--features server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity,mcp,telemetry-logs` | third-party crates (`budgets`); bytes per platform measured and reported (`artifact-sizes`), not gated |
-| Container image | `krishiv-cli` | `--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest,catalog-unity,mcp,telemetry-logs` | third-party crates (`budgets`); bytes per platform measured and reported (`artifact-sizes`), not gated |
+| Free-threaded wheel (cp314t) | `krishiv-python` | `--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,mcp,streaming,kafka` | bytes per wheel tag (`wheel-sizes`), third-party crates (`budgets`) |
+| CLI release binaries (install.sh, GitHub releases) | `krishiv-cli` | `--features server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity,mcp,telemetry-logs,streaming,kafka` | third-party crates (`budgets`); bytes per platform measured and reported (`artifact-sizes`), not gated |
+| Container image | `krishiv-cli` | `--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest,catalog-unity,mcp,telemetry-logs,streaming,kafka` | third-party crates (`budgets`); bytes per platform measured and reported (`artifact-sizes`), not gated |
 | `cargo install krishiv-cli` | `krishiv-cli` | `default` | `dist` binary bytes, third-party crates (`budgets`) |
 | `krishiv` crate (default features) | `krishiv` | `default` | third-party crates (`budgets`) |
 | `krishiv` crate (`full`) | `krishiv` | `--features full` | third-party crates (`budgets`) |

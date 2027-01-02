@@ -489,6 +489,7 @@ impl Task {
             exec: standalone_task_context().unwrap(),
             writer: WriterId([1; 16]),
             released: ReleasedThrough::default(),
+            first_epoch: krishiv_types::stream::EpochId(0),
         };
         let local = op.local_state(&context).await.unwrap();
         Self {

@@ -1056,6 +1056,7 @@ mod runtime {
     fn recover(sink: &PythonStreamSink) {
         let cleanup = StagedCleanup {
             generation: 1,
+            writer: krishiv_stream::WriterId([1; 16]),
             committed_through: None,
             floor: None,
             keep: &[],

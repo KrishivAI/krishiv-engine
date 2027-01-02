@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use futures::future::BoxFuture;
 use krishiv_common::config::{ConfigValue, SESSION_TIME_ZONE};
@@ -37,7 +37,6 @@ use krishiv_stream::sink::{
     Delivery, LeftStaged, PreparedTxn, StagedCleanup, StreamCommit, StreamCommitOutcome,
     StreamSink, StreamSinkWriter,
 };
-use krishiv_types::StructType;
 use krishiv_types::stream::{QueryId, SinkId};
 
 use crate::Session;
@@ -45,8 +44,6 @@ use crate::dataframe::Analysis;
 use crate::jdbc_write::{column_type, unsupported};
 use crate::session::internal;
 use crate::stream::Target;
-use crate::stream_sinks::StreamSinkFactory;
-use crate::stream_sources::StreamSourceDeps;
 
 /// The format's name.
 pub(crate) const POSTGRESQL: &str = "postgresql";
@@ -136,6 +133,7 @@ pub(crate) async fn prepare(
                 ),
             }),
         },
+        fence: OnceLock::new(),
         started: RwLock::new(None),
     };
     let uses = privileges.map(|privilege| SecurableUse {
@@ -143,7 +141,7 @@ pub(crate) async fn prepare(
         privilege,
         columns: BTreeSet::new(),
     });
-    Ok((Target::Connector(Arc::new(Prepared(Arc::new(sink)))), uses))
+    Ok((Target::CheckedPostgres(Arc::new(sink)), uses))
 }
 
 /// Reads the options. `krishiv.delivery` is the query's own, not the sink's.
@@ -184,32 +182,6 @@ fn invalid(option: &str, reason: &str) -> KrishivError {
     .into()
 }
 
-/// The checked sink of one query, in the shape the start takes a connector's sink in.
-#[derive(Debug)]
-struct Prepared(Arc<PostgresStream>);
-
-impl StreamSinkFactory for Prepared {
-    fn name(&self) -> &str {
-        POSTGRESQL
-    }
-
-    /// [`prepare`] checked them.
-    fn check(&self, _: &BTreeMap<String, OptionValue>, _: &StructType) -> Result<(), KrishivError> {
-        Ok(())
-    }
-
-    fn build(
-        &self,
-        _: SinkId,
-        _: &BTreeMap<String, OptionValue>,
-        _: &StructType,
-        _: bool,
-        _: &StreamSourceDeps,
-    ) -> Result<Arc<dyn StreamSink>, KrishivError> {
-        Ok(Arc::clone(&self.0) as Arc<dyn StreamSink>)
-    }
-}
-
 /// What is known of the sink before the query has its id.
 struct Plan {
     options: SinkOptions,
@@ -224,9 +196,20 @@ struct Plan {
     open: Arc<dyn Open>,
 }
 
+/// What the mark row refuses an older deployment of the query by.
+#[derive(Debug, Default)]
+struct Fence {
+    /// `krishiv.stream.writerToken`.
+    token: Option<i64>,
+    /// `krishiv.stream.writerScope`.
+    scope: Option<String>,
+}
+
 /// The sink of one query. Its `recover` checks the server and makes the sink that writes.
-struct PostgresStream {
+pub(crate) struct PostgresStream {
     plan: Plan,
+    /// Set when the query's run is known, before it recovers.
+    fence: OnceLock<Fence>,
     /// Replaced when the query recovers again.
     started: RwLock<Option<Arc<PostgresSink>>>,
 }
@@ -240,6 +223,21 @@ impl fmt::Debug for PostgresStream {
 }
 
 impl PostgresStream {
+    /// Takes the writer token and scope of the run the sink is made for.
+    pub(crate) fn fence(
+        &self,
+        token: Option<u64>,
+        scope: Option<String>,
+    ) -> Result<(), KrishivError> {
+        let token = token
+            .map(i64::try_from)
+            .transpose()
+            .map_err(|_| internal("the writer token is above 2^63 - 1".to_owned()))?;
+        self.fence
+            .set(Fence { token, scope })
+            .map_err(|_| internal("the postgresql sink was made for two runs".to_owned()))
+    }
+
     fn started(&self) -> Result<Arc<PostgresSink>, KrishivError> {
         self.started
             .read()
@@ -255,11 +253,14 @@ impl PostgresStream {
         cleanup: &StagedCleanup<'_>,
     ) -> Result<Arc<PostgresSink>, KrishivError> {
         let plan = &self.plan;
+        let fence = self.fence.get().ok_or_else(|| {
+            internal("the postgresql sink does not know the run it is for".to_owned())
+        })?;
         let run = Runs::new(cleanup.writer, cleanup.generation, cleanup.writers);
         let sink = PostgresSink::start(Start {
             id: id.clone(),
             query,
-            scope: query.to_string(),
+            scope: fence.scope.clone(),
             options: plan.options.clone(),
             fields: plan.fields.clone(),
             unique: plan.unique.clone(),
@@ -268,7 +269,7 @@ impl PostgresStream {
             zone: plan.zone.clone(),
             zone_name: plan.zone_name.clone(),
             writer: writer_text(cleanup.writer, cleanup.generation)?,
-            token: None,
+            token: fence.token,
             lineage: Arc::new(run),
             store: Arc::clone(plan.checkpoint.store()),
             root: plan.checkpoint.root().clone(),

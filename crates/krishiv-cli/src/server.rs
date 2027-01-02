@@ -499,8 +499,9 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let result = tokio.block_on(async {
         let runtime = builder.build().map_err(|e| e.to_string())?;
-        let metrics = telemetry.push_metrics(&runtime)?;
-        let served = run_listeners(
+        // Dropped at the end of this block: the last push, and the last handle on the engine runtime.
+        let _metrics = telemetry.push_metrics(&runtime)?;
+        run_listeners(
             runtime,
             &config,
             startup_auth,
@@ -512,10 +513,7 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
                 admin: SocketAddr::new(host, args.port),
             },
         )
-        .await;
-        // The last push, and the last handle on the engine runtime.
-        drop(metrics);
-        served
+        .await
     });
     // Every handle on the engine runtime went with the async block; dropping
     // the tokio runtime ends the tasks that were left.

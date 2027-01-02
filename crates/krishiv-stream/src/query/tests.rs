@@ -906,6 +906,9 @@ async fn a_restart_knows_the_group_the_last_marker_closed() {
     assert_eq!(sink.rows(), vec![1, 2]);
     let (next, _) = sink.commits.lock().unwrap()[before].clone();
     assert_eq!((next.committed_through, next.recovered), (mark, false));
+    // That group waits for nothing, so the sink is not asked to read its rows again.
+    let kept = sink.kept.lock().unwrap()[1].clone();
+    assert!(kept.iter().all(|t| Some(t.epoch) > mark), "{kept:?}");
 }
 
 /// With several epochs in a group, the newest manifest names the staged rows of all of them.

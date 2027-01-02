@@ -44,7 +44,7 @@ methods of `SessionBuilder`; the facade feature `kafka` re-exports this crate. T
   gets. `engine` turns this crate's SDK errors into the engine's; `Shared::failed` is the one way to report a client error.
 - `src/sink/marks.rs` exactly-once: progress topic, fencing, reading of the marks, transactional task writer. The mark is the last
   record before the commit; a failed send or commit fails the attempt and is never sent again blindly.
-- `src/sink_options.rs` the sink's options; `src/sink_rows.rs` rows to records (Spark's `key`/`value`/`topic`/`headers`/`partition`).
+- `src/sink_options.rs` the sink's options (rows never go to the progress topic: refused here, in `target` for the default name, in the task for a `topic` column); `src/sink_rows.rs` rows to records (Spark's `key`/`value`/`topic`/`headers`/`partition`).
 - `src/factory.rs` (feature `session`) `KafkaSinkFactory` and `KafkaSourceFactory`: schema, build, the `KafkaV2[..]` description and read limit.
   Both refuse a secret reference, the HTTP proxy of `krishiv.io.egress.proxy` and, on a server, options that name local
   files and `AWS_MSK_IAM` (krafka takes its credentials from the process's environment); the source also a user schema.

@@ -46,7 +46,7 @@ pub(crate) fn write_branch(source: &ReadSource) -> Result<Option<String>> {
     }
 }
 
-/// `identity`: for the bytes of [`crate::identity`], which also name a source that cannot travel.
+/// `source` on the wire; with `identity`, as [`crate::identity`] counts it (never decoded).
 pub(crate) fn read_source(
     source: &ReadSource,
     nested: &Cell<bool>,

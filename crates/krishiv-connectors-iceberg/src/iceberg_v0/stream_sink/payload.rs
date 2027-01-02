@@ -8,7 +8,9 @@
 
 use std::sync::Arc;
 
-use krishiv_common::error::{InternalError, InvalidLogVersionMaxSupportedVersion, KrishivError};
+use krishiv_common::error::{
+    InternalError, InvalidLogVersionMaxSupportedVersion, KrishivError, KrishivStreamSinkChanged,
+};
 use krishiv_stream::{PreparedTxn, TxnPayload};
 use krishiv_types::stream::{EpochId, SinkId};
 use serde::{Deserialize, Serialize};
@@ -18,6 +20,8 @@ use super::super::dynamic::staged::StagedFile;
 
 /// The format that this version writes, and the newest that it reads.
 const VERSION: u8 = 1;
+/// How the JSON of every version starts; the payloads of the other sinks are binary.
+const JSON_START: &[u8] = b"{\"";
 
 /// What one task prepared for the table in one epoch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,13 +56,34 @@ impl Payload {
         })
     }
 
+    /// Reads the payloads of `txns`. An epoch without rows that another sink prepared waits for
+    /// nothing and is left out.
+    ///
+    /// # Errors
+    /// As [`Self::of`].
+    pub(super) fn all(txns: &[PreparedTxn]) -> Result<Vec<Self>, KrishivError> {
+        txns.iter()
+            .filter(|txn| txn.has_file_actions || !foreign(txn))
+            .map(Self::of)
+            .collect()
+    }
+
     /// Reads the payload of `txn`.
     ///
     /// # Errors
-    /// Spark's error for a log of a newer version; an internal error when the transaction is not
+    /// `KRISHIV_STREAM_SINK_CHANGED` for the rows of another sink; Spark's error for a log of a newer version; an internal error when the transaction is not
     /// one of this sink or contradicts its payload.
     pub(super) fn of(txn: &PreparedTxn) -> Result<Self, KrishivError> {
         let internal = |message: &str| internal(&txn.sink_id, message);
+        // Before the version, which each sink counts on its own.
+        if foreign(txn) {
+            return Err(KrishivStreamSinkChanged {
+                epoch: txn.epoch.0.to_string(),
+                staged: "a sink of another kind".to_owned(),
+                now: "an Iceberg table".to_owned(),
+            }
+            .into());
+        }
         // The version first: a newer payload may have another shape.
         if txn.format_version > VERSION {
             return Err(InvalidLogVersionMaxSupportedVersion {
@@ -85,6 +110,11 @@ impl Payload {
         }
         Ok(payload)
     }
+}
+
+/// Whether a sink of another kind prepared `txn`.
+fn foreign(txn: &PreparedTxn) -> bool {
+    matches!(&txn.payload, TxnPayload::Inline(bytes) if !bytes.starts_with(JSON_START))
 }
 
 fn internal(sink: &SinkId, message: &str) -> KrishivError {

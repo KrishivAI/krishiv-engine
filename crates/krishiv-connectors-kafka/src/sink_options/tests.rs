@@ -89,3 +89,26 @@ fn bad_numbers_and_a_missing_server_are_refused() {
     let none = SinkOptions::parse(&BTreeMap::new(), false, &crate::testing::context()).unwrap_err();
     assert!(none.to_string().contains("configuring Kafka producer"));
 }
+
+/// A row in the progress topic would read as a damaged mark at the next start.
+#[test]
+fn rows_and_marks_need_two_topics() {
+    let same = [("topic", " marks "), ("krishiv.progressTopic", "marks")];
+    let refused = message(&same, true);
+    assert!(refused.contains("need two topics"), "{refused}");
+    // At least once there are no marks.
+    assert!(parse(&same, false).is_ok());
+    let other = [("topic", "rows"), ("krishiv.progressTopic", "marks")];
+    assert!(parse(&other, true).is_ok());
+}
+
+#[test]
+fn acks_0_is_noticed() {
+    assert!(!parse(&[], false).unwrap().unacknowledged);
+    assert!(!parse(&[("kafka.acks", "1")], false).unwrap().unacknowledged);
+    assert!(
+        parse(&[("kafka.acks", " 0")], false)
+            .unwrap()
+            .unacknowledged
+    );
+}

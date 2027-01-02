@@ -141,17 +141,19 @@ so a short trigger makes many small files.
 - A restart commits only files that this query wrote into the table's folder or its `write.data.path`. Change
   `write.data.path` while the query is stopped and has nothing left to commit; otherwise the restart fails until the old
   value is back.
+- Only the table's `main` branch is written. `to_table("lake.db.events.branch_b")`, the option `branch`, and
+  `spark.wap.branch` on a table with `write.wap.enabled` are refused.
 - The user needs the right to insert into the table. It is checked at the start and again while the query runs.
 - An Iceberg table whose metadata has no `table-uuid`, which format version 1 allows, is refused. Copy it into
   a new table and write there.
 - `krishiv.stream.writerToken` orders deployments of a query: the table refuses a commit with a lower token than it has
   seen, and the query ends with `STREAM_FAILED`, which names both tokens. Give deployments with different checkpoint locations the same
-  `krishiv.stream.writerScope`.
+  `krishiv.stream.writerScope`. The [PostgreSQL sink](../connectors/postgresql-streaming-sink.md) follows both settings too.
 
 | Option | Values | Meaning |
 |---|---|---|
 | `onLostCommitMark` | `fail` (default), `commit`, `skip` | A commit does not find the mark of the query's last commit in the table, for example after a rollback of the table: fail, write the batch again, or leave it out. The query also fails when it has nothing to write again, because rows of earlier batches are missing. Only when `expire_snapshots` may have removed the snapshot with the mark does a new batch go on and write the mark again. This is checked again when another writer changes the table during the commit |
-| `onIncompatibleGroup` | `fail` (default), `skip` | The table's schema or partitioning changed so that files already written do not fit: fail, or leave them out |
+| `onIncompatibleGroup` | `fail` (default), `skip` | The table's schema or partitioning changed so that files already written do not fit, for example when a column was dropped and added again under its name: fail, or leave them out |
 
 ## Watch and stop a query
 
