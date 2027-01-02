@@ -158,8 +158,11 @@ fn order(keys: &[String]) -> WindowSpec {
             row.effective().asc_nulls_first(),
             row.is_tail().desc_nulls_last(),
             row.is_upsert().desc_nulls_last(),
-            row.start.clone().desc_nulls_first(),
-            row.end.desc_nulls_first(),
+            // The engine orders a struct only with NULL as the smallest value, so these two say it on their own.
+            row.start.clone().is_null().desc(),
+            row.start.desc(),
+            row.end.clone().is_null().desc(),
+            row.end.desc(),
             // Only rows of the batch have a text.
             col(TEXT).asc_nulls_last(),
         ])
