@@ -365,7 +365,7 @@ impl Session {
         } = &target;
         // A Delta table's root, to find a reread of the target in the rewrite (`row_level.rs`).
         #[cfg(feature = "delta")]
-        let delta_root = probe.env.catalog.delta_root(&scan).transpose()?;
+        let delta_root = probe.env.catalog.delta_root(scan).transpose()?;
         #[cfg(feature = "delta")]
         let is_delta = delta_root.is_some();
         #[cfg(not(feature = "delta"))]

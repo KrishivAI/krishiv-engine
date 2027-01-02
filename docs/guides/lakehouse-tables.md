@@ -435,7 +435,8 @@ It is off for a query started with `writeStream`. `krishiv.iceberg.autoCompact.e
 changes nothing here; the other three settings (`minFiles`, `targetFileBytes`, `maxBytesPerRun`) count for both. All of
 them are read when the query starts.
 
-- The compaction runs in the background and the stream does not wait for it. The process runs one at a time.
+- The compaction runs in the background. Only its commit can hold up a commit of the stream to the same table, for
+  5 seconds at most. The process runs one at a time.
 - A failed compaction never stops the stream. The query's progress counts what happened since its start, in the sink:
   `compactions`, `compactions_lost` (another writer changed the table first), `compactions_failed` and
   `compacted_bytes`.

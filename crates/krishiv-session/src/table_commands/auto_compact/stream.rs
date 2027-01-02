@@ -4,8 +4,9 @@
 //! `krishiv.iceberg.autoCompact.*`, all read when the query starts.
 //!
 //! The sink reports each commit in its table ([`SinkCommitObserver`]). A table that is due waits
-//! for the process's one slot and then gets one run, in a task of its own: the sink never waits
-//! for it, and a failure is counted and logged while the query goes on. A query that was stopped,
+//! for the process's one slot and then gets one run, in a task of its own: the sink waits
+//! for its commit at most (`commit_turn.rs` of the connector), and a failure is counted and
+//! logged while the query goes on. A query that was stopped,
 //! failed or finished its data starts no run and cancels the one it has, whose staged files are
 //! then dropped; `stop()` does not wait for that.
 

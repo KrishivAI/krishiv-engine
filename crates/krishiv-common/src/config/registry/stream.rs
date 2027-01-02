@@ -608,7 +608,7 @@ pub static STREAM_SINK_AUTO_COMPACT_ENABLED: ConfigEntry = per_query(
     None,
     "Whether a streaming query that appends to an Iceberg table compacts the small files its \
      commits leave. A run works in the background, as a query of its own, one at a time in the \
-     process: the sink never waits for it, and a failed run never fails the streaming query. A \
+     process: only its commit can hold up a commit of the sink to the same table, for 5 seconds at most, and a failed run never fails the streaming query. A \
      run is due at `krishiv.iceberg.autoCompact.minFiles` small files and keeps to the other \
      `krishiv.iceberg.autoCompact.*` limits; `krishiv.iceberg.autoCompact.enabled` is for batch \
      writes only. Unset, it is on for pipelines and off for a query started with `writeStream`. \

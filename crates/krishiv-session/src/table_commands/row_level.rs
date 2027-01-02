@@ -351,7 +351,7 @@ impl Session {
         // A Delta table's root as delta-spark's errors name it (`file:/..`), for a table by path
         // and for a catalog table over a Delta location alike (its scan keeps the table's name).
         #[cfg(feature = "delta")]
-        let delta_root = probe.env.catalog.delta_root(&scan).transpose()?;
+        let delta_root = probe.env.catalog.delta_root(scan).transpose()?;
         let columns: Vec<TableColumn> = probe
             .analyzed
             .output

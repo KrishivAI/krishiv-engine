@@ -5,7 +5,9 @@
 
 #![expect(clippy::unwrap_used, reason = "test helpers")]
 
-use std::sync::Mutex;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::executor::block_on;
@@ -15,8 +17,8 @@ use krishiv_session::stream::{SinkProgress, StreamingQuery};
 use serde_json::Value;
 
 use super::read_tests::{rows, run};
-use super::stream_write_tests::{added, assert_evens, evens, session, start};
-use super::write_tests::{Fault, Lake, catalog};
+use super::stream_write_tests::{added, assert_evens, evens, session, start, ticks};
+use super::write_tests::{At, Fault, Lake, catalog, catalog_of};
 use crate::iceberg_rest::test_server::Server;
 
 /// A writable session whose streaming queries compact at five small files.
@@ -226,4 +228,248 @@ fn the_files_of_a_long_query_stay_bounded() {
     let sink = query.last_progress().unwrap().sink;
     assert!(compactions(&lake) > 0, "{sink:?}");
     assert!(last < EPOCHS / 2, "{last} files after {EPOCHS} epochs");
+}
+
+/// The catalog and the checkpoint location of [`child_query`].
+const CHILD_CATALOG: &str = "KRISHIV_TEST_COMPACT_CATALOG";
+const CHILD_CHECKPOINT: &str = "KRISHIV_TEST_COMPACT_CHECKPOINT";
+
+/// Not a test of its own: the query in a process of its own, for the test that kills it.
+#[test]
+#[ignore = "the child process of another test"]
+fn child_query() {
+    let (Ok(base), Ok(checkpoint)) = (
+        std::env::var(CHILD_CATALOG),
+        std::env::var(CHILD_CHECKPOINT),
+    ) else {
+        return;
+    };
+    let server = Server {
+        base,
+        seen: Arc::default(),
+    };
+    let s = compacting(&server);
+    let query = start(&evens(&s), Path::new(&checkpoint), "lake.db.t", &[]).unwrap();
+    block_on(query.await_termination()).unwrap();
+}
+
+/// A process that runs [`child_query`], killed at the latest when the test ends.
+struct Killed(Child);
+
+impl Killed {
+    fn spawn(server: &Server, checkpoint: &Path) -> Self {
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", &format!("{module}::child_query")])
+            .env(CHILD_CATALOG, &server.base)
+            .env(CHILD_CHECKPOINT, checkpoint)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        Self(child)
+    }
+
+    /// Kills the process, which must be running still.
+    fn kill(mut self) {
+        assert!(self.0.try_wait().unwrap().is_none(), "the child ended");
+        self.0.kill().unwrap();
+        self.0.wait().unwrap();
+    }
+}
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The process dies while its compaction is staged but not committed, just after the commit and
+/// before the answer, and at other moments of a run: a restart finds the sink's mark, each row is
+/// there once, and the table is compacted again.
+#[test]
+fn a_process_killed_during_a_run_loses_and_repeats_nothing() {
+    let (dir, checkpoint) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let table = write_table(dir.path()).unwrap();
+    let (server, lake) = catalog(&table, &[]);
+    let reader = || session(&server, false);
+    let mut written = 0;
+    for at in [At::Compaction, At::Compacted] {
+        let (reached, go_on) = lake.lock().unwrap().hold(at);
+        if at == At::Compaction {
+            // The commit of the dead process never lands.
+            let refused = [Fault::RefusedWithClass];
+            lake.lock().unwrap().answer_compactions_with(&refused);
+        }
+        let before = compactions(&lake);
+        let child = Killed::spawn(&server, checkpoint.path());
+        reached.recv_timeout(Duration::from_secs(60)).unwrap();
+        child.kill();
+        let landed = compactions(&lake) - before;
+        assert_eq!(landed, usize::from(at == At::Compacted), "{at:?}");
+        go_on.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while lake.lock().unwrap().compaction_answers_left() > 0 {
+            assert!(
+                Instant::now() < deadline,
+                "the held commit was not answered"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let rows = added(&reader(), None, written + 1);
+        assert_evens(&rows);
+        written = rows.len();
+    }
+    for round in 0..6_u64 {
+        let before = compactions(&lake);
+        let child = Killed::spawn(&server, checkpoint.path());
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while compactions(&lake) == before {
+            assert!(Instant::now() < deadline, "no compaction in time");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // Each kill comes at another moment of the next epochs and runs.
+        std::thread::sleep(Duration::from_millis(round * 13));
+        child.kill();
+        let rows = added(&reader(), None, written + 1);
+        assert_evens(&rows);
+        written = rows.len();
+    }
+
+    let s = compacting(&server);
+    let before = compactions(&lake);
+    let query = start(&evens(&s), checkpoint.path(), "lake.db.t", &[]).unwrap();
+    wait(&query, "a compaction after the kills", || {
+        compactions(&lake) > before
+    });
+    added(&s, Some(&query), written + 5);
+    block_on(query.stop()).unwrap();
+    assert!(query.exception().is_none());
+    assert_evens(&added(&reader(), None, written + 5));
+}
+
+/// The sink of many tables: all become due in the same epochs, one run goes at a time, and every
+/// table gets its turn. Each row is once in the table it names, also after a restart.
+#[test]
+fn a_query_compacts_every_table_its_rows_name() {
+    const TABLES: [&str; 4] = ["t", "u", "v", "w"];
+    let dirs = TABLES.map(|_| tempfile::tempdir().unwrap());
+    let written = dirs.each_ref().map(|dir| write_table(dir.path()).unwrap());
+    let tables: Vec<_> = TABLES.into_iter().zip(&written).collect();
+    let (server, lakes) = catalog_of(&tables);
+    let checkpoint = tempfile::tempdir().unwrap();
+    let mut seen = [0; 4];
+    for _ in 0..2 {
+        let s = compacting(&server);
+        let query = route(&s, checkpoint.path());
+        let before: Vec<usize> = lakes.iter().map(|lake| compactions(lake)).collect();
+        wait(&query, "two compactions of every table", || {
+            lakes
+                .iter()
+                .zip(&before)
+                .all(|(lake, before)| compactions(lake) >= before + 2)
+        });
+        block_on(query.stop()).unwrap();
+        assert!(query.exception().is_none(), "{:?}", query.exception());
+        assert_one_at_a_time(&s);
+        for (i, table) in TABLES.into_iter().enumerate() {
+            let mut found = rows(&s, &format!("SELECT id, name FROM lake.db.{table}"));
+            // The rows from before the query have smaller ids.
+            found.retain(|(id, _)| *id >= 100);
+            found.sort();
+            let expected: Vec<(i64, String)> = (i64::try_from(i).unwrap()..)
+                .step_by(TABLES.len())
+                .take(found.len())
+                .map(|v| (v + 100, format!("n{v}")))
+                .collect();
+            assert_eq!(found, expected, "{table}");
+            assert!(found.len() > seen[i], "{table}: nothing new");
+            seen[i] = found.len();
+        }
+    }
+}
+
+/// Starts a query that spreads its rows over the tables `t`, `u`, `v` and `w`.
+fn route(s: &Session, checkpoint: &Path) -> StreamingQuery {
+    let df = ticks(s)
+        .select_expr([
+            "substring('tuvw', CAST(value % 4 AS INT) + 1, 1) AS target",
+            "coalesce(value, 0L) + 100 AS id",
+            "concat('n', value) AS name",
+        ])
+        .unwrap();
+    let writer = df
+        .write_stream()
+        .format("iceberg")
+        .option("checkpointLocation", checkpoint.to_str().unwrap())
+        .option("dynamicTableColumn", "target")
+        .option("dynamicNamespace", "lake.db")
+        .option("dynamicCreateTables", "false")
+        .option("dynamicEvolve", "none");
+    block_on(writer.start()).unwrap()
+}
+
+/// No automatic compaction of the session's process began before the one before it had ended.
+fn assert_one_at_a_time(s: &Session) {
+    let runs = rows(
+        s,
+        "SELECT unix_micros(started_at), CAST(unix_micros(ended_at) AS STRING) FROM system.queries \
+         WHERE query_text LIKE 'automatic compaction of%' AND ended_at IS NOT NULL \
+         ORDER BY started_at",
+    );
+    assert!(runs.len() >= 8, "{runs:?}");
+    for pair in runs.windows(2) {
+        let ended: i64 = pair[0].1.parse().unwrap();
+        assert!(pair[1].0 >= ended, "two runs at once: {pair:?}");
+    }
+}
+
+/// Not a check but a measurement, for a quiet machine: how long the epochs of a query take with
+/// automatic compaction and without, in turns.
+#[test]
+#[ignore = "a measurement: run it alone, in a release build, with --nocapture"]
+fn epoch_time_with_and_without_compaction() {
+    const EPOCHS: u64 = 400;
+    let mut times = [Vec::new(), Vec::new()];
+    for on in [false, true, true, false] {
+        let (dir, checkpoint) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let table = write_table(dir.path()).unwrap();
+        let (server, lake) = catalog(&table, &[]);
+        let s = compacting(&server);
+        for (key, value) in [
+            (
+                "krishiv.stream.sink.autoCompact.enabled",
+                if on { "true" } else { "false" },
+            ),
+            ("krishiv.iceberg.autoCompact.minFiles", "50"),
+            ("spark.sql.streaming.numRecentProgressUpdates", "1000"),
+        ] {
+            s.conf().set(key, value).unwrap();
+        }
+        let query = start(&evens(&s), checkpoint.path(), "lake.db.t", &[]).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(600);
+        while query.last_progress().is_none_or(|p| p.batch_id < EPOCHS) {
+            assert!(query.is_active(), "{:?}", query.exception());
+            assert!(Instant::now() < deadline, "not in time");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        block_on(query.stop()).unwrap();
+        assert_eq!(compactions(&lake) > 0, on);
+        let progress = query.recent_progress();
+        // The first epochs also open the files and the table.
+        let epochs = progress.iter().filter(|p| p.batch_id >= 10);
+        times[usize::from(on)].extend(epochs.map(|p| p.batch_duration_ms));
+    }
+    for (name, mut times) in ["without", "with"].into_iter().zip(times) {
+        times.sort_unstable();
+        let at = |percent: usize| times[(times.len() - 1) * percent / 100];
+        println!(
+            "{name} compaction: {} epochs, p50 {} ms, p90 {} ms, p99 {} ms, longest {} ms",
+            times.len(),
+            at(50),
+            at(90),
+            at(99),
+            at(100)
+        );
+    }
 }

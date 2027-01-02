@@ -1023,6 +1023,31 @@ fn a_conflict_is_retried_on_the_new_head() {
     assert_eq!(world.clock.waits.lock().unwrap().len(), 1);
 }
 
+/// A compaction that holds the turn from its load to its answer would else lose every attempt.
+#[test]
+fn a_request_waits_for_the_turn_at_its_table() {
+    let world = World::new();
+    let waits = || std::mem::take(&mut *world.clock.waits.lock().unwrap());
+    let take = |uuid: &str| {
+        let turn = commit_turn::turn(uuid, &world.clock);
+        world.env.rt.block_on(turn).unwrap()
+    };
+    let other = take("another table");
+    world.append("q", 1);
+    assert!(waits().is_empty());
+    drop(other);
+
+    // The waits of this clock end at once, so the request then goes on without the turn.
+    let held = take(&world.uuid);
+    world.append("q", 2);
+    assert_eq!(waits().len(), 1);
+    drop(held);
+
+    world.append("q", 3);
+    assert!(waits().is_empty());
+    assert_eq!(world.catalog.history(), [mark(3), mark(2), mark(1)]);
+}
+
 #[test]
 fn a_catalog_that_never_answers_ends_as_passing() {
     let world = World::new();

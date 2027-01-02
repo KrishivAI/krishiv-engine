@@ -54,6 +54,9 @@ pub(super) enum At {
     Loaded,
     /// The commit of an automatic compaction, before it is applied.
     Compaction,
+    /// The answer to the commit of an automatic compaction that was applied.
+    #[cfg(feature = "streaming")]
+    Compacted,
 }
 
 /// Stops one request at a point of the server.
@@ -239,48 +242,56 @@ pub(super) fn fork(lake: &Mutex<Lake>) -> (Server, Arc<Mutex<Lake>>) {
 /// The catalog of `t` with a second table `u` beside it, each with its own history.
 #[cfg(feature = "streaming")]
 pub(super) fn catalog_of_two(t: &WrittenTable, u: &WrittenTable) -> Server {
-    // Two tables that `write_table` makes have one uuid.
-    let uuids = [
-        "00000000-0000-4000-8000-00000000000a",
-        "00000000-0000-4000-8000-00000000000b",
-    ];
-    let [t, u] = [(t, uuids[0]), (u, uuids[1])].map(|(table, uuid)| {
-        let mut metadata = table.metadata.clone();
-        metadata["table-uuid"] = uuid.into();
-        Mutex::new(Lake {
-            metadata,
-            location: table.metadata_location.clone(),
-            root: table.location.clone(),
-            version: 100,
-            script: VecDeque::new(),
-            compaction_script: None,
-            hold: None,
-            overtaking: None,
-            rival: None,
-            config: serde_json::json!({}),
+    catalog_of(&[("t", t), ("u", u)]).0
+}
+
+/// A catalog of the tables of `db` with these names, each with its own history.
+#[cfg(feature = "streaming")]
+pub(super) fn catalog_of(tables: &[(&str, &WrittenTable)]) -> (Server, Vec<Arc<Mutex<Lake>>>) {
+    let lakes: Vec<(String, Arc<Mutex<Lake>>)> = tables
+        .iter()
+        .enumerate()
+        .map(|(i, (name, table))| {
+            let mut metadata = table.metadata.clone();
+            // Two tables that `write_table` makes have one uuid.
+            metadata["table-uuid"] = format!("00000000-0000-4000-8000-{:012x}", i + 10).into();
+            let lake = Lake {
+                metadata,
+                location: table.metadata_location.clone(),
+                root: table.location.clone(),
+                version: 100,
+                script: VecDeque::new(),
+                compaction_script: None,
+                hold: None,
+                overtaking: None,
+                rival: None,
+                config: serde_json::json!({}),
+            };
+            (
+                format!("/v1/namespaces/db/tables/{name}"),
+                Arc::new(Mutex::new(lake)),
+            )
         })
-    });
-    serve(move |r: &Seen| {
-        let lake = match path(r) {
-            "/v1/config" => {
-                return Reply::Json(200, r#"{"defaults": {}, "overrides": {}}"#.into());
-            }
-            TABLE => &t,
-            "/v1/namespaces/db/tables/u" => &u,
-            _ => {
-                return Reply::Json(
-                    404,
-                    r#"{"error": {"message": "no", "type": "NoSuchTableException", "code": 404}}"#
-                        .into(),
-                );
-            }
+        .collect();
+    let states = lakes.iter().map(|(_, lake)| Arc::clone(lake)).collect();
+    let server = serve(move |r: &Seen| {
+        if path(r) == "/v1/config" {
+            return Reply::Json(200, r#"{"defaults": {}, "overrides": {}}"#.into());
+        }
+        let Some((_, lake)) = lakes.iter().find(|(at, _)| at == path(r)) else {
+            return Reply::Json(
+                404,
+                r#"{"error": {"message": "no", "type": "NoSuchTableException", "code": 404}}"#
+                    .into(),
+            );
         };
         let mut lake = lake.lock().unwrap();
         match r.method.as_str() {
             "POST" => lake.commit(r.body.as_bytes()),
             _ => Reply::Json(200, lake.load_body()),
         }
-    })
+    });
+    (server, states)
 }
 
 fn serve_lake(lake: Lake) -> (Server, Arc<Mutex<Lake>>) {
@@ -326,10 +337,16 @@ fn serve_lake_at(
         }
         ("GET", p) if Some(p) == beside => Reply::Json(200, other.clone()),
         ("POST", p) if p == at => {
-            if compacts(r.body.as_bytes()) {
+            let compacts = compacts(r.body.as_bytes());
+            if compacts {
                 wait_at(&state, At::Compaction);
             }
-            state.lock().unwrap().commit(r.body.as_bytes())
+            let reply = state.lock().unwrap().commit(r.body.as_bytes());
+            #[cfg(feature = "streaming")]
+            if compacts && matches!(reply, Reply::Json(200, _)) {
+                wait_at(&state, At::Compacted);
+            }
+            reply
         }
         _ => Reply::Json(
             404,

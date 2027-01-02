@@ -97,7 +97,7 @@ The production `CommitTable` is `rest_commit.rs`'s (krishiv-catalogs attaches it
 applies requests as `append_tests` does, with scripted faults per request and foreign writers at chosen points,
 on virtual time; the §10 36a cases; merged first attempts committed, rebased, failed and left unknown; the sweep
 merging in one schedule in three; table invariants and the store's files checked after each case)
-· `commit_turn.rs` one turn per table uuid in this process, which the commit loop holds from the load an attempt is built on to the answer of its request, never while it waits. So a compaction lands beside a stream that appends all the time, which costs the stream at most one more attempt. Only for speed: the catalog alone decides, and a write that waited 5 s goes on without the turn
+· `commit_turn.rs` one turn per table uuid in this process, which the commit loop holds from the load an attempt is built on to the answer of its request, never while it waits. So a compaction lands beside a stream that appends all the time, which costs the stream at most one more attempt. The sink of many tables (`dynamic/table.rs`) has a loop of its own and holds the turn for its request only. Only for speed: the catalog alone decides, and a write that waited 5 s goes on without the turn
 · `commit.rs`, an expired history: after a request whose snapshot is not in the loaded metadata, "not applied" follows
 only when `validate.rs`'s `history_complete` walks from the branch head to the attempt's base (or, after a rollback, one of its
 ancestors); a gap ends the write `KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN`, an append too, before any conflict check, with

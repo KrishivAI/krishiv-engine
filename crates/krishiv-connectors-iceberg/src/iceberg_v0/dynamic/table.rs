@@ -23,6 +23,7 @@ use super::super::append::{
     MAIN_BRANCH, NewManifests, QUERY_ID_PROP, WriteIds, prepare_attempt, write_new_manifests,
 };
 use super::super::commit::{Budget, CommitContext, CommitOutcome, CommitTable, refused_error};
+use super::super::commit_turn;
 use super::super::data_file::data_file;
 use super::super::filter::widen_partition;
 use super::super::sink::{random_uuid, snapshot_id};
@@ -482,10 +483,14 @@ impl<S: IntentStore + Send> Table for SinkTable<'_, S> {
             | Failure::Lasting(error)
             | Failure::Undecided(error) => Refused::Unknown(error),
         };
-        let outcome = self
-            .catalog
-            .commit(attempt.requirements, attempt.updates)
-            .await;
+        let outcome = {
+            // A compaction of this process holds the turn from its load to its answer, and would
+            // lose every attempt to a stream that does not wait for it.
+            let _turn = commit_turn::turn(self.uuid, clock).await;
+            self.catalog
+                .commit(attempt.requirements, attempt.updates)
+                .await
+        };
         match outcome {
             // The commit is in the table. If its answer cannot be used, the next load decides.
             CommitOutcome::Committed(after) => {
