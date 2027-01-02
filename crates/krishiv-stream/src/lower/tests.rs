@@ -561,10 +561,13 @@ fn an_aggregate_reads_another_one_in_append_mode_only() {
         let PhysNode::StreamIncAggregate(plan) = count(input) else {
             panic!("an aggregate");
         };
+        // It groups by the session and the count below it.
+        let mut aggregate = plan.aggregate;
+        aggregate.group_by = vec![1, 0];
         PhysNode::StreamSessionAggregate(StreamSessionPlan {
             input: plan.input,
             operator_id: krishiv_exec::physical::OperatorId(8),
-            aggregate: plan.aggregate,
+            aggregate,
             session: 0,
             watermark: true,
         })
