@@ -274,6 +274,27 @@ fn element_reads_are_nullable_as_spark_types_them() {
     }
 }
 
+/// The same reads, by what they return.
+#[test]
+fn element_reads_of_a_computed_element_or_index_return_the_element() {
+    const T: &str = "try_cast('1' AS INT)";
+    let cases = [
+        (format!("element_at(array({T}), 1)"), Some(1)),
+        (format!("try_element_at(array(1), {T})"), Some(1)),
+        (format!("element_at(array(1), {T})"), Some(1)),
+        (format!("get(array(1), {T})"), None),
+        (format!("array(1, 2)[{T}]"), Some(2)),
+    ];
+    let s = session();
+    for (expr, want) in &cases {
+        let df = block_on(s.sql(&format!("SELECT {expr}"))).unwrap();
+        let batches = block_on(df.collect()).unwrap();
+        let column = batches[0].column(0);
+        let got = column.as_primitive::<arrow_array::types::Int32Type>();
+        assert_eq!(got.iter().collect::<Vec<_>>(), [*want], "{expr}");
+    }
+}
+
 /// Spark types some reads of a NULL index "never NULL"; they still return NULL here.
 #[test]
 fn a_null_index_reads_null() {
