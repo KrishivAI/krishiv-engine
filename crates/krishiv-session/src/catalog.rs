@@ -28,7 +28,8 @@ use krishiv_common::error::{
 };
 use krishiv_exec::files::FileReads;
 use krishiv_exec::physical::{
-    PhysicalPlan, ScanDeal, ScanNode, SplitFileRef, TaskSpec, plan_file_partitions,
+    PhysicalPlan, PlannedConnectorScan, ScanDeal, ScanId, ScanNode, SplitFileRef, TaskSpec,
+    plan_file_partitions,
 };
 use krishiv_exec::planner::{FileTable, MemoryTable, TableProvider, TableProviderResolver};
 use krishiv_io::IoContext;
@@ -794,6 +795,24 @@ impl QueryCatalog {
         tasks: usize,
         total_slots: u64,
     ) -> Result<Vec<TaskSpec>, KrishivError> {
+        self.task_specs_with(plan, tasks, total_slots, &BTreeMap::new())
+    }
+
+    /// [`Self::task_specs`] with the plan's connector scans, `planned` once by the driver.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the distributed scheduler is the caller; unit tests cover it until then"
+        )
+    )]
+    pub(crate) fn task_specs_with(
+        &self,
+        plan: &PhysicalPlan,
+        tasks: usize,
+        total_slots: u64,
+        planned: &BTreeMap<ScanId, PlannedConnectorScan>,
+    ) -> Result<Vec<TaskSpec>, KrishivError> {
         if tasks == 0 {
             return Err(InternalError {
                 message: "a stage without tasks".to_owned(),
@@ -835,7 +854,14 @@ impl QueryCatalog {
                 ..TaskSpec::whole()
             })
             .collect();
+        connectors::deal(&mut specs, plan, planned);
         for scan in scans {
+            // Dealt above; one the driver did not plan would ask the connector in each task.
+            if matches!(scan.scan.source, ReadSource::Connector { .. })
+                && planned.contains_key(&scan.id)
+            {
+                continue;
+            }
             match self.scan_deal(scan, total_slots)? {
                 Some(deal) => {
                     for (splits, spec) in deal.deal(tasks).into_iter().zip(specs.iter_mut()) {
@@ -1186,6 +1212,7 @@ impl QueryCatalog {
                 .iter()
                 .filter_map(|c| Some((c.name.clone(), c.comment.clone()?)))
                 .collect(),
+            identity: None,
         })
     }
 }
@@ -1265,6 +1292,7 @@ impl QueryCatalog {
                 kind: TableKind::Table,
                 file_metadata: FileMetadata::None,
                 column_comments: BTreeMap::new(),
+                identity: None,
             }));
         }
         // Temporary views resolve for unqualified names only: Spark
@@ -1350,6 +1378,7 @@ impl QueryCatalog {
             kind,
             file_metadata,
             column_comments: BTreeMap::new(),
+            identity: None,
         }))
     }
 }

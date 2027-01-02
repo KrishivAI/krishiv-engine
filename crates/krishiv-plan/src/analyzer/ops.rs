@@ -231,6 +231,7 @@ impl Resolver<'_> {
             },
             output: out.iter().map(|a| a.col.clone()).collect(),
             version: meta.pin,
+            identity: meta.identity.clone(),
         });
         let mut rel = self.make(p.origin, node, out, &[]);
         let securable = *securable;
@@ -299,7 +300,8 @@ impl Resolver<'_> {
             variant_requests: Vec::new(),
             source: bound.read.clone(),
             output: out.iter().map(|a| a.col.clone()).collect(),
-            version: None,
+            version: bound.state.as_ref().map(|(v, _)| (*v).into()),
+            identity: bound.state.as_ref().map(|(_, id)| Arc::clone(id)),
         });
         let metadata = match &bound.read {
             ReadSource::Files { format, .. } => file_metadata(format),
@@ -330,10 +332,16 @@ impl Resolver<'_> {
             })
             .collect();
         let node = PlanNode::Scan(Scan {
-            source: bound.source.clone(),
+            source: bound
+                .source
+                .clone()
+                .with_connector_version(bound.version)
+                .with_connector_snapshot(bound.snapshot)
+                .with_connector_options(bound.options.clone()),
             output: out.iter().map(|a| a.col.clone()).collect(),
             version: None,
             variant_requests: Vec::new(),
+            identity: None,
         });
         self.make(p.origin, node, out, &[])
     }
@@ -366,6 +374,7 @@ impl Resolver<'_> {
             source: ReadSource::Local(l.clone()),
             output: out.iter().map(|a| a.col.clone()).collect(),
             version: None,
+            identity: None,
         });
         Ok(self.make(p.origin, node, out, &[]))
     }

@@ -59,7 +59,9 @@ pub(crate) struct Settings {
     pub(crate) dead_letter: Option<Target>,
     /// Tables resolved at once.
     pub(crate) in_flight: usize,
-    pub(crate) partition_id: u32,
+    /// Unique over every task of the stage, as `DriverContext::write_partition` gives it: it is part
+    /// of every file name.
+    pub(crate) partition_id: u64,
     /// Unique per attempt of the task.
     pub(crate) attempt_id: u64,
     /// Unique per epoch of the query: it is part of every file name.
