@@ -10,6 +10,8 @@ use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_plan::analyzer::{Principal, PrincipalKind, Privilege};
 use tokio::sync::Semaphore;
 
+// Local folders hold a durable catalog only where a rename replaces a file.
+#[cfg(unix)]
 #[path = "run_durable_tests.rs"]
 mod durable;
 

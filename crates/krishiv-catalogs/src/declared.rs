@@ -525,6 +525,9 @@ mod metric_views_tests;
 #[cfg(test)]
 mod overwrite_tests;
 #[cfg(test)]
+#[cfg(unix)]
+mod pipeline_server_tests;
+#[cfg(test)]
 mod pipeline_tests;
 #[cfg(test)]
 mod read_tests;

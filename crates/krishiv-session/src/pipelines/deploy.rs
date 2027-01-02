@@ -841,7 +841,7 @@ fn identity_conflict() -> KrishivError {
     .into()
 }
 
-fn dataset_owned(member: &DatasetName) -> KrishivError {
+pub(super) fn dataset_owned(member: &DatasetName) -> KrishivError {
     KrishivPipelineDatasetOwned {
         member: quoted(member),
     }

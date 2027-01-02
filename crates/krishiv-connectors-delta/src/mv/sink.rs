@@ -306,6 +306,12 @@ impl DeltaMvTable {
         rows: Vec<RecordBatch>,
     ) -> Result<SinkCommit, KrishivError> {
         let w = self.writer()?;
+        if commit_of.seen().is_some() {
+            return Err(internal(
+                "an overwrite of a Delta table cannot depend on the head it was decided on"
+                    .to_owned(),
+            ));
+        }
         let txn = sink_txn(commit_of)?;
         let name = self.label();
         let q_json = {
