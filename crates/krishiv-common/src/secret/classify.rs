@@ -22,6 +22,7 @@ const STEMS: &[&str] = &[
     "sessionkey",
     "jaasconfig",
     "authorization",
+    "connectionstring",
 ];
 
 /// URL parameter names whose values are credentials, besides sensitive

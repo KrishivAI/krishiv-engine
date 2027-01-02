@@ -34,6 +34,8 @@ fn sensitive_keys() {
         "credentials",
         "ssl.keystore.key",
         "Authorization",
+        "cloudFiles.connectionString",
+        "connection_string",
     ] {
         assert!(is_sensitive_key(key), "{key}");
     }

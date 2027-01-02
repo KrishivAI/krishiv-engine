@@ -115,3 +115,11 @@ relying on the text.
 The output must not change between runs (each step's files are read by one `availableNow` run, so batch
 boundaries do not depend on timing). If a new Spark version is added, write `spark-<ver>.json` next to this one
 and note the differences here.
+
+## Columns, filters and batch inputs (`columns-<version>.json`)
+
+Written whole by `tests/scripts/gen_streaming_watermark_columns_goldens.py --version <version>`, run on the host with
+`env -u SPARK_HOME uv run --no-project --python 3.12 --with 'pyspark==<version>' ...`. 79 cases: which column names
+`withWatermark` accepts and the error for the others, delay strings, a batch input (the call changes nothing and the
+column is never looked up, but a bad delay still fails), and which filters Spark moves below the watermark
+(`filters`). The answers of 4.2.0 and 4.3.0 are the same.

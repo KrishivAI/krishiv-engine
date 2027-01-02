@@ -121,6 +121,8 @@ pub struct Session {
     pub(crate) query_start: Option<i64>,
     /// The statement is work accepted before a drain ([`crate::QueryOptions::admitted_before_drain`]).
     pub(crate) drain_exempt: bool,
+    /// The statement's system reads are not listed ([`crate::QueryOptions::unlisted_system_read`]).
+    pub(crate) unlisted: bool,
     /// Analysis on this handle never stores an evolved view schema: set for a deploy that writes
     /// nothing (a dry run).
     pub(crate) keep_stored_views: bool,
@@ -712,6 +714,10 @@ impl Session {
             }
             Statement::Analyze(a) => Box::pin(self.exec_analyze(&a, query)).await,
             Statement::AnalyzeTables(a) => Box::pin(self.exec_analyze_tables(&a)).await,
+            #[cfg(feature = "delta")]
+            Statement::CreatePipelineDataset(c) if crate::mv::create::runs(&c) => {
+                Box::pin(self.exec_create_materialized_view(&c, query, &env, redacted)).await
+            }
             Statement::CreatePipelineDataset(c) => {
                 Box::pin(self.exec_create_pipeline_dataset(&c, &env, redacted)).await
             }
@@ -1799,7 +1805,8 @@ impl Session {
         let withheld = env
             .withhold_profile
             .load(std::sync::atomic::Ordering::Acquire)
-            || !physical.guarded().is_empty();
+            || !physical.guarded().is_empty()
+            || (self.unlisted && env.catalog.reads_only_system(physical));
         let mut pending = PendingFold(
             Some(QueryFold {
                 query: Arc::clone(&query),

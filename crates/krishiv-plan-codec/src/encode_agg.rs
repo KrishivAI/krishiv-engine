@@ -22,6 +22,30 @@ pub(crate) fn aggregate_expr(a: &AggregateExpr, nested: &Cell<bool>) -> Result<p
     Ok(expr)
 }
 
+/// The bytes that name what `a` computes, for the definition hash of a streaming query's
+/// checkpoint: the function with its parameters as `krishiv.plan.v1` writes them. The arguments,
+/// the filter, their types and the output name are left out; the caller hashes the columns `a`
+/// reads. The numbers of the proto never change (ADR 0040), so neither do these bytes.
+///
+/// # Errors
+/// [`CodecError::Unsupported`] for an aggregate no plan can hold.
+pub fn aggregate_definition(a: &AggregateExpr) -> Result<Vec<u8>> {
+    use prost::Message as _;
+    let mut expr = aggregate_function(a, &Cell::new(false))?;
+    expr.args.clear();
+    expr.arg_type.clear();
+    expr.name.clear();
+    expr.mask = None;
+    if let Some(call) = &mut expr.udaf {
+        // Arrow's own schema bytes, and what the arguments' columns and the state schema say.
+        call.args.clear();
+        call.arg_types.clear();
+        call.state.clear();
+        call.nullable = false;
+    }
+    Ok(expr.encode_to_vec())
+}
+
 fn aggregate_function(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::AggregateExpr> {
     // The decoder refuses what the analyzer and planner never produce, so the
     // encoder refuses it too instead of writing a plan that cannot be read.
@@ -301,5 +325,24 @@ pub(crate) fn percentile_expr(
         hll_precision: precision,
         mask: a.mask.map(|m| m as u64),
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use arrow_schema::DataType as ArrowType;
+
+    use super::*;
+
+    #[test]
+    fn a_definition_is_the_function_and_not_what_it_reads() {
+        let call = |function, arg, ty, name| AggregateExpr::new(function, arg, ty, name);
+        let sum = call(AggregateFunction::Sum, 1, ArrowType::Int64, "a");
+        let mut other = call(AggregateFunction::Sum, 4, ArrowType::Float64, "b");
+        other.mask = Some(2);
+        let max = call(AggregateFunction::Max, 1, ArrowType::Int64, "a");
+        let bytes = |a| aggregate_definition(a).unwrap();
+        assert_eq!(bytes(&sum), bytes(&other));
+        assert_ne!(bytes(&sum), bytes(&max));
     }
 }

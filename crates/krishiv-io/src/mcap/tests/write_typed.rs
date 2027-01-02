@@ -190,6 +190,41 @@ fn what_a_typed_write_cannot_hold_is_refused_by_name() {
     assert!(e.contains("NULL `message`"), "{e}");
 }
 
+#[test]
+fn schema_name_names_the_message_for_viewers() {
+    let env = Env::new();
+    let one = Arc::new(Int32Array::from(vec![1])) as ArrayRef;
+    let rows = rows_of(record(vec![("x", one)], None));
+    let bytes = write(
+        &env,
+        &rows,
+        &[("topic", "/fix"), ("schemaName", "foxglove.LocationFix")],
+    )
+    .unwrap();
+
+    let file = env.put("named.mcap", bytes);
+    let o = env.options(&[("table", "schemas")]);
+    let schemas = env.read(&file, &o).unwrap();
+    let names = schemas.column_by_name("name").unwrap().as_string::<i32>();
+    assert_eq!(names.value(0), "foxglove.LocationFix");
+    let o = env.options(&[("decode", "typed"), ("topics", "/fix")]);
+    let back = env.read(&file, &o).unwrap();
+    assert_eq!(back.num_rows(), 1);
+
+    let long = format!("a.{}", "B".repeat(254));
+    for bad in [
+        long.as_str(),
+        "Message",
+        "foxglove.",
+        ".Log",
+        "a b.Log",
+        "google.protobuf.Timestamp",
+    ] {
+        let e = write(&env, &rows, &[("topic", "/a"), ("schemaName", bad)]).unwrap_err();
+        assert!(e.contains("schemaName"), "{bad}: {e}");
+    }
+}
+
 /// Writes a re-written envelope file per compression and a typed Protobuf file
 /// into `$KRISHIV_MCAP_DUMP` for `tests/scripts/check_mcap_written.py` (the
 /// MCAP project's Python reader and Rerun read them).

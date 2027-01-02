@@ -33,6 +33,7 @@ impl Session {
             deadline: self.deadline,
             query_start: self.query_start,
             drain_exempt: self.drain_exempt,
+            unlisted: self.unlisted,
             keep_stored_views: self.keep_stored_views,
             write_open: self.write_open,
             request_tags: Arc::clone(&self.request_tags),

@@ -188,7 +188,8 @@ fn segment_prefix(prefix: &str, path: &str) -> bool {
 
 /// The grant key of a path: scheme and host in lower case, the userinfo, query and fragment
 /// dropped (a credential never becomes a key), `.` and `..` resolved and repeated `/` folded; a
-/// bare absolute path and `file:/a` / `file:///a` are `file:///a`. `None` for a path that
+/// bare absolute path and `file:/a` / `file:///a` are `file:///a`. A local path has no query or
+/// fragment: `?` and `#` are part of its names, as the reader takes them. `None` for a path that
 /// climbs above its root, a relative path, or one with a redacted credential in its host or path.
 pub(crate) fn path_key(text: &str) -> Option<String> {
     let (scheme, rest) = match text.split_once(':') {
@@ -203,7 +204,11 @@ pub(crate) fn path_key(text: &str) -> Option<String> {
         _ if text.starts_with('/') => ("file".to_owned(), text),
         _ => return None,
     };
-    let rest = rest.split(['?', '#']).next().unwrap_or_default();
+    let rest = if scheme == "file" {
+        rest
+    } else {
+        rest.split(['?', '#']).next().unwrap_or_default()
+    };
     let (authority, path) = if let Some(after) = rest.strip_prefix("//") {
         match after.split_once('/') {
             Some((a, p)) => (a, p),
@@ -462,6 +467,9 @@ mod tests {
             ("file:///data/x", Some("file:///data/x")),
             ("S3://Bucket/P/q?versionId=1#f", Some("s3://bucket/P/q")),
             ("s3://key:secret@bucket/p", Some("s3://bucket/p")),
+            ("/data/x#1/f", Some("file:///data/x#1/f")),
+            ("file:/data/x?1", Some("file:///data/x?1")),
+            ("/data/x/#/../y", Some("file:///data/x/y")),
             ("/../etc", None),
             ("relative/x", None),
             ("s3:///nohost", None),

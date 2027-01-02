@@ -140,4 +140,5 @@ send it on.
 ## Metrics
 
 Metric names, labels and units are in [metrics v1](../reference/metrics-v1.md). Query-level numbers are in
-[EXPLAIN ANALYZE](../reference/explain-analyze.md).
+[EXPLAIN ANALYZE](../reference/explain-analyze.md). For streaming queries, see
+[Monitor streaming queries](../guides/streaming-monitoring.md).
