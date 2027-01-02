@@ -189,6 +189,36 @@ fn a_window_join_is_bounded_by_the_windows_end() {
     SymmetricJoin::new(spec).expect("a join");
 }
 
+/// A struct with the fields of a window is an event time in any order of them: its time is its field `end`.
+#[test]
+fn a_struct_whose_end_comes_first_is_bounded_by_it() {
+    let timestamp = ArrowType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()));
+    let of = |names: [&str; 2]| {
+        let fields = names.map(|name| Field::new(name, timestamp.clone(), true));
+        let time = ArrowType::Struct(Fields::from(fields.to_vec()));
+        Arc::new(Schema::new(vec![
+            Field::new("k", ArrowType::Int64, true),
+            Field::new("t", time, true),
+        ]))
+    };
+    let (turned, straight) = (of(["end", "start"]), of(["start", "end"]));
+    let mut plan = windows();
+    plan.bound = StreamJoinBound::Key(1);
+    check_bounds(&plan, &turned, &turned).expect("bounded by the ends");
+    for (left, right) in [
+        (&straight, &straight),
+        (&turned, &straight),
+        (&straight, &turned),
+    ] {
+        let error = check_bounds(&plan, left, right).expect_err("one is a start");
+        let error = error.to_string();
+        assert!(
+            error.contains("is not the event time of both sides"),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn a_range_open_at_an_end_keeps_the_other() {
     let some = end(5, false);

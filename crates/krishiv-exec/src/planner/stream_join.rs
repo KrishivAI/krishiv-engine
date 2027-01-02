@@ -19,7 +19,7 @@ use std::sync::Arc;
 use arrow_schema::{Field, Schema, SchemaRef};
 use krishiv_plan::event_time::EventTimes;
 use krishiv_plan::{AttrId, Builtin, Expr, ExprNode, JoinKind, Literal, LogicalPlan};
-use krishiv_types::DataType;
+use krishiv_types::{DataType, StructType};
 
 use super::build::{Planned, Planner, column_of, internal, list, unsupported};
 use super::explain::ExplainNode;
@@ -32,8 +32,6 @@ use crate::physical::{
 };
 
 const MICROS_PER_DAY: i64 = 86_400_000_000;
-/// The field of a window that is its event time.
-const WINDOW_END: usize = 1;
 
 /// The two expressions of an equality, left and right, and whether it is null-safe.
 type KeyExprs = (Arc<Expr>, Arc<Expr>, bool);
@@ -361,6 +359,11 @@ struct TimeKey {
     null_safe: bool,
 }
 
+/// The position of the event time in a struct that carries one: the field `end`, wherever it is.
+fn event_time_field(of: &StructType) -> Option<usize> {
+    of.fields().iter().position(|f| f.name() == "end")
+}
+
 /// The parts of the join key, and the one that is the event time of a side.
 fn key_parts(
     pairs: &[KeyPair],
@@ -394,21 +397,30 @@ fn key_parts(
                 null_safe,
             });
         };
-        let mut window = false;
+        // Where in the struct the event time is, if the key is a struct that carries one.
+        let mut end = None;
         match (&data_type, of(right, pair.right)?) {
             (DataType::Struct(l), DataType::Struct(r)) => {
-                window = time;
+                if time {
+                    // The fields are compared by position, and each side's event time is its field `end`.
+                    end = event_time_field(l).filter(|&at| event_time_field(&r) == Some(at));
+                    if end.is_none() {
+                        return Err(unsupported(
+                            "a join of two streams on structs whose event times, their `end` fields, are at \
+                             different positions",
+                        ));
+                    }
+                }
                 // Structs are equal where NULL fields meet, which their fields as keys are only if NULL-safe, and then
                 // NULL structs meet too. Those of an event time do not: their end is NULL, and its key is not NULL-safe.
-                let whole =
-                    |s: &krishiv_types::StructType| s.fields().iter().all(|f| !f.nullable());
+                let whole = |s: &StructType| s.fields().iter().all(|f| !f.nullable());
                 if !(time || (whole(l) && whole(&r))) {
                     return Err(unsupported(
                         "a join of two streams on a struct with nullable fields",
                     ));
                 }
                 for (at, field) in l.fields().iter().enumerate() {
-                    let null_safe = pair.null_safe || time && at != WINDOW_END;
+                    let null_safe = pair.null_safe || time && Some(at) != end;
                     part(Some(at), field.data_type().clone(), null_safe);
                 }
             }
@@ -416,10 +428,10 @@ fn key_parts(
         }
         if time && timed.is_none() {
             timed = Some(TimeKey {
-                part: first + if window { WINDOW_END } else { 0 },
+                part: first + end.unwrap_or(0),
                 left: pair.left,
                 right: pair.right,
-                window,
+                window: end.is_some(),
                 null_safe: pair.null_safe,
             });
         }

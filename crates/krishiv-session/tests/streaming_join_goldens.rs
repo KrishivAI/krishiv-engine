@@ -490,8 +490,10 @@ fn a_join_restarted_with_another_definition_does_what_spark_did() {
                     // The one step that fails for its rows does so in the generator's own sink.
                     let spark = spark_class(step).filter(|c| c.starts_with("STATE_STORE_"));
                     let ours = error.error_class().name();
-                    // A join this engine does not run yet is refused before its state is looked at.
-                    let unbounded = error.to_string().contains("without a time bound");
+                    // A join this engine does not run yet is refused before its state is looked at: its condition
+                    // bounds one end at most, or one of its inputs has no watermark.
+                    let one_end = UNBOUNDED.contains(&cond) || definition["wm"] != "both";
+                    let unbounded = one_end && error.to_string().contains("without a time bound");
                     if spark.is_some_and(|spark| spark != ours) && !unbounded {
                         wrong.push(format!("{id}, step {n}: Spark {spark:?}, here: {error}"));
                     }

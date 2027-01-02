@@ -41,6 +41,7 @@ use crate::state_layout::{OperatorLayout, RestoreFrom, StatePlace, open_state};
 
 mod input;
 mod outer;
+mod restored;
 
 use input::{Input, InputRow};
 pub use input::{JoinKeyPart, JoinSideSpec, NullTime, SideTime};
@@ -186,7 +187,11 @@ struct SideState {
     meta: BTreeMap<KeyGroup, JoinMeta>,
     /// The `evicted_us` of each group's record at the start. The checkpoint's rows at or below it are gone for the run
     /// that wrote it, and for this one whatever its interval, though the bucket the bound fell into still holds them.
+    /// It says nothing of the rows of this run: where this run evicts less, its first barrier deletes those old rows,
+    /// takes the group from here and goes on with its own bound (`restored`).
     restored_us: BTreeMap<KeyGroup, i64>,
+    /// Where the deletion of the old rows goes on in its group; `None` at a group's start.
+    restored_from: Option<Bytes>,
     /// The groups whose `evicted_us` moved since the last checkpoint, which deletes their rows and stores the record.
     moved: BTreeSet<KeyGroup>,
     /// The groups the overlay may hold rows of.
@@ -507,6 +512,7 @@ impl SymmetricJoin {
             overlay: Overlay::default(),
             meta,
             restored_us,
+            restored_from: None,
             moved: BTreeSet::new(),
             held: BTreeSet::new(),
             stored: HashMap::new(),
@@ -985,6 +991,11 @@ impl SymmetricJoin {
                 "a barrier of epoch {} reached a stream join in {:?}",
                 frame.epoch.0, task.epoch
             )));
+        }
+        if task.eviction.is_none()
+            && let Some(step) = self.forget_restored(task).await?
+        {
+            return Ok(step);
         }
         if let Some(step) = self.return_expired(task).await? {
             return Ok(step);

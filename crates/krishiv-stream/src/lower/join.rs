@@ -127,7 +127,7 @@ fn join_stage(
     left: &LoweredQuery,
     right: &LoweredQuery,
 ) -> Result<(StatefulStage, Definition), KrishivError> {
-    check_bounds(node)?;
+    check_bounds(node, left.schema(), right.schema())?;
     let (hashes, definition) = Definition::join(left.defined()?, right.defined()?, node)?;
     let (left, right) = (Arc::clone(left.schema()), Arc::clone(right.schema()));
     let types: Vec<DataType> = node.keys.iter().map(|k| k.data_type.clone()).collect();
