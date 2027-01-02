@@ -30,6 +30,8 @@ pub struct Completion {
     pub usage: TokenUsage,
     /// The version of the model that answered, when the provider names it.
     pub model_version: Option<String>,
+    /// Why `text` is no answer to the prompt. The row then fails, and its tokens are counted all the same.
+    pub unusable: Option<&'static str>,
 }
 
 impl Completion {
@@ -40,6 +42,7 @@ impl Completion {
             text,
             usage,
             model_version: None,
+            unusable: None,
         }
     }
 }
@@ -50,6 +53,7 @@ impl fmt::Debug for Completion {
             .field("bytes", &self.text.len())
             .field("usage", &self.usage)
             .field("model_version", &self.model_version)
+            .field("unusable", &self.unusable)
             .finish()
     }
 }

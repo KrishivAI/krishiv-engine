@@ -583,6 +583,15 @@ impl CallSpec {
             Answer::Embedding(e) => return self.checked_vector(e),
             other => other,
         };
+        if let Answer::Text(c) = &answer
+            && let Some(why) = c.unusable
+        {
+            return Err(ProviderError::new(
+                ProviderErrorKind::InvalidResponse,
+                why,
+                &[],
+            ));
+        }
         let fits = match (&answer, &self.typed) {
             (Answer::Text(c), Some(typed)) => typed.fits(&c.text),
             (Answer::Text(c), None) if self.function == AiFunction::Filter => {

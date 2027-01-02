@@ -34,8 +34,8 @@ const SCHEMA_NAME: &str = "answer";
 /// The member that holds the answer when the schema's root is not an object, which the API requires.
 const WRAPPED: &str = "value";
 
-/// How many characters of a body that is no JSON `sarathi-provider` keeps as its message.
-const CUT_AT: usize = 500;
+/// A shorter start of a secret at the end of a message tells nothing: keys begin with common words.
+const LEAST_CUT: usize = 4;
 
 /// How `sarathi-provider` begins the message of an answer over the size limit. It has no error kind of its own for
 /// that; `an_answer_over_the_limit_is_too_large` fails if the text changes.
@@ -170,7 +170,7 @@ impl Call {
         cx: &CallContext,
     ) -> Result<Completion, ProviderError> {
         let answer = self.client(cx)?.chat(request).await;
-        completion(answer.map_err(|e| self.error(&e))?)
+        Ok(completion(answer.map_err(|e| self.error(&e))?))
     }
 }
 
@@ -314,15 +314,20 @@ fn wrap(mut schema: Value) -> Value {
     Value::Object(root)
 }
 
-/// The JSON text of the wrapped member. An answer of another shape stays as it is, for the caller to judge.
+/// The JSON text of the wrapped member. An answer without that member stays as it is, for the caller to judge:
+/// a server may ignore the schema. One with that member and more is no answer.
 fn unwrap_value(completion: &mut Completion) {
     let Ok(Value::Object(mut members)) = serde_json::from_str(&completion.text) else {
         return;
     };
-    if members.len() == 1
-        && let Some(value) = members.remove(WRAPPED)
-    {
+    let alone = members.len() == 1;
+    let Some(value) = members.remove(WRAPPED) else {
+        return;
+    };
+    if alone {
         completion.text = value.to_string();
+    } else {
+        completion.unusable = Some("the answer has members beside the one that was asked for");
     }
 }
 
@@ -354,26 +359,22 @@ fn chat_request(
     request
 }
 
-fn completion(answer: ChatResponse) -> Result<Completion, ProviderError> {
-    if answer.finish_reason == Some(FinishReason::ContentFilter) {
-        return Err(ProviderError::new(
-            ProviderErrorKind::InvalidResponse,
-            "the provider's content filter withheld the answer",
-            &[],
-        ));
-    }
+/// An answer that cannot be used is returned all the same, marked, so that its tokens are counted.
+fn completion(answer: ChatResponse) -> Completion {
     // No request offers tools, so a call of one is no answer, also beside a text.
-    if !answer.tool_calls.is_empty() {
-        return Err(ProviderError::new(
-            ProviderErrorKind::InvalidResponse,
-            "the provider answered with a tool call, and no tool was offered",
-            &[],
-        ));
-    }
+    let unusable = if answer.finish_reason == Some(FinishReason::ContentFilter) {
+        Some("the provider's content filter withheld the answer")
+    } else if answer.finish_reason == Some(FinishReason::ToolCalls) || !answer.tool_calls.is_empty()
+    {
+        Some("the provider answered with a tool call, and no tool was offered")
+    } else {
+        None
+    };
     let usage = answer.usage.as_ref().map(token_usage).unwrap_or_default();
     let mut completion = Completion::new(answer.content, usage);
     completion.model_version = Some(answer.model).filter(|m| !m.is_empty());
-    Ok(completion)
+    completion.unusable = unusable;
+    completion
 }
 
 /// The input tokens include those read from and written to the provider's cache.
@@ -415,13 +416,11 @@ fn provider_error(error: &Error, credential: Option<&SecretString>) -> ProviderE
 
 /// `message` without the start of a secret at its end. `sarathi-provider` cuts a body that is no JSON before
 /// anything removes secrets from it, and a secret that the cut went through is not found by its full text.
+/// The message's length tells nothing: a whole secret removed before the end has made it shorter than the cut.
 fn without_cut_secret<'a>(message: &'a str, secrets: &[&str]) -> &'a str {
-    if message.chars().count() < CUT_AT {
-        return message;
-    }
     let kept = secrets.iter().find_map(|secret| {
         let mut starts = secret.char_indices().rev().map(|(at, _)| at);
-        let longest = starts.find(|at| *at > 0 && message.ends_with(&secret[..*at]))?;
+        let longest = starts.find(|at| *at >= LEAST_CUT && message.ends_with(&secret[..*at]))?;
         message.get(..message.len() - longest)
     });
     kept.unwrap_or(message)

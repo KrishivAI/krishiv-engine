@@ -1244,25 +1244,6 @@ async fn texts_there_is_no_memory_to_copy_are_not_sent() {
 }
 
 #[tokio::test]
-async fn the_tokens_of_a_refused_vector_are_counted() {
-    let l = limited(
-        Some(1 << 20),
-        None,
-        Setup {
-            function: AiFunction::Embed,
-            output: vector_type(),
-            dimension: Some(3),
-            ..Setup::default()
-        },
-    );
-    *lock(&l.rig.provider.usage) = reported(11, 0);
-    let e = l.rig.run(vec![texts(0, &["a"])]).await.unwrap_err();
-    assert_eq!(e.error_class().name(), "KRISHIV_AI_FUNCTION_CALL_FAILED");
-    assert_eq!(l.usage.totals().tokens_in, 11);
-    l.rig.assert_released();
-}
-
-#[tokio::test]
 async fn a_record_holds_no_text_of_the_provider() {
     let l = limited(None, None, Setup::default());
     l.rig.provider.fail_with(ProviderError::new(

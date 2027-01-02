@@ -53,6 +53,17 @@ async fn failure(reply: Reply) -> ProviderError {
     answers.into_iter().next().unwrap().unwrap_err()
 }
 
+/// Why the only answer to a prompt cannot be used, and the tokens it still reports.
+async fn unusable(reply: String) -> (&'static str, Option<u64>) {
+    let server = FakeModelServer::with_script(move |_, _| Reply::Json(200, reply.clone())).unwrap();
+    let answers = provider(&server.url(), None)
+        .complete(prompts(&["a"]), &cx())
+        .await
+        .unwrap();
+    let answer = answers[0].as_ref().unwrap();
+    (answer.unusable.unwrap(), answer.usage.input)
+}
+
 #[tokio::test]
 async fn each_prompt_is_one_request_in_order() {
     let server = FakeModelServer::start().unwrap();
@@ -140,9 +151,8 @@ async fn a_withheld_answer_is_an_error() {
         "choices": [{"index": 0, "finish_reason": "content_filter",
                      "message": {"role": "assistant", "content": ""}}]
     });
-    let error = failure(Reply::Json(200, body.to_string())).await;
-    assert_eq!(error.kind(), ProviderErrorKind::InvalidResponse);
-    assert!(error.message().contains("content filter"), "{error}");
+    let (why, _) = unusable(body.to_string()).await;
+    assert!(why.contains("content filter"), "{why}");
 }
 
 #[tokio::test]
@@ -373,14 +383,55 @@ async fn a_wrapped_answer_of_another_shape_is_unchanged() {
 
 #[tokio::test]
 async fn a_tool_call_is_no_answer() {
-    for content in [Value::Null, json!("text")] {
-        let call =
-            json!({"id": "c", "type": "function", "function": {"name": "f", "arguments": "{}"}});
-        let message = json!({"role": "assistant", "content": content, "tool_calls": [call]});
-        let error = failure(Reply::Json(200, chat(&message))).await;
-        assert_eq!(error.kind(), ProviderErrorKind::InvalidResponse);
-        assert!(error.message().contains("tool call"), "{error}");
+    let call = json!({"id": "c", "type": "function", "function": {"name": "f", "arguments": "{}"}});
+    for (finish, content, calls) in [
+        ("stop", Value::Null, json!([call])),
+        ("stop", json!("text"), json!([call])),
+        ("tool_calls", Value::Null, json!([])),
+    ] {
+        let body = json!({
+            "id": "1", "object": "chat.completion", "created": 1, "model": "m",
+            "choices": [{"index": 0, "finish_reason": finish,
+                         "message": {"role": "assistant", "content": content, "tool_calls": calls}}],
+            "usage": {"prompt_tokens": 11, "completion_tokens": 3, "total_tokens": 14}
+        });
+        let (why, input) = unusable(body.to_string()).await;
+        assert!(why.contains("tool call"), "{why}");
+        assert_eq!(input, Some(11));
     }
+}
+
+#[tokio::test]
+async fn a_wrapped_answer_with_more_members_is_no_answer() {
+    let message = json!({"role": "assistant", "content": r#"{"value":["x"],"note":"y"}"#});
+    let server =
+        FakeModelServer::with_script(move |_, _| Reply::Json(200, chat(&message))).unwrap();
+    let mut batch = prompts(&["a"]);
+    batch.params.json_schema = Some(r#"{"type":"array","items":{"type":"string"}}"#.to_owned());
+    let answers = provider(&server.url(), None)
+        .complete(batch, &cx())
+        .await
+        .unwrap();
+    assert!(answers[0].as_ref().unwrap().unusable.is_some());
+}
+
+/// The executor counts the tokens and then refuses the vector, so the provider must hand both on.
+#[tokio::test]
+async fn a_vector_of_another_dimension_keeps_its_tokens() {
+    let body = json!({
+        "object": "list", "model": "m",
+        "data": [{"object": "embedding", "index": 0, "embedding": [1.0]}],
+        "usage": {"prompt_tokens": 11, "total_tokens": 11}
+    });
+    let server =
+        FakeModelServer::with_script(move |_, _| Reply::Json(200, body.to_string())).unwrap();
+    let mut batch = texts(&["a"]);
+    batch.model.dimension = Some(DIMENSION);
+    let rows = provider(&server.url(), None)
+        .embed(batch, &cx())
+        .await
+        .unwrap();
+    assert_eq!(rows[0].as_ref().unwrap().usage.input, Some(11));
 }
 
 #[tokio::test]
@@ -404,7 +455,11 @@ async fn a_pinned_version_sends_nothing() {
 #[tokio::test]
 async fn a_credential_cut_through_is_removed() {
     let credential = "very-secret-key";
-    let body = format!("{}{credential}", "x".repeat(CUT_AT - 8));
+    // A whole echo first, which the client replaces with a shorter text, then one that its cut at 500 goes through.
+    let body = format!(
+        "{credential}{}{credential}",
+        "x".repeat(500 - 8 - credential.len())
+    );
     let server = FakeModelServer::with_script(move |_, _| Reply::Json(400, body.clone())).unwrap();
     let mut file = tempfile::NamedTempFile::new().unwrap();
     file.write_all(credential.as_bytes()).unwrap();
