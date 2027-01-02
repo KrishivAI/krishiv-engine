@@ -25,7 +25,7 @@ pub const SWEEP_PERIOD: Duration = Duration::from_secs(600);
 /// The time between two looks for this generation's first manifest.
 pub const FIRST_MANIFEST_POLL: Duration = Duration::from_secs(10);
 
-/// The longest a finished run waits for its [`RunSweep::last`] sweep.
+/// The longest a finished run waits for its last sweep (`RunSweep::last`).
 pub const LAST_SWEEP_LIMIT: Duration = Duration::from_secs(30);
 
 const LOG: &str = "log/";

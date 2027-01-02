@@ -10,7 +10,9 @@ use krishiv_exec::physical::StreamAggregatePlan;
 use krishiv_state::{StateBackend, StateOperatorId};
 use krishiv_types::DataType;
 
-use super::{StreamAggregate, StreamAggregateOutput, StreamAggregateSpec, internal};
+use super::{
+    StreamAggregate, StreamAggregateOutput, StreamAggregateSpec, StreamAggregateTime, internal,
+};
 use crate::state_layout::{OperatorLayout, RestoreFrom};
 use crate::ttl::TtlStart;
 
@@ -44,9 +46,9 @@ fn key_types(plan: &StreamAggregatePlan, input: &Schema) -> Result<Vec<DataType>
 /// The name of the state of `plan` over `input`.
 ///
 /// # Errors
-/// As [`aggregate_spec`]; the errors of [`StreamAggregate::state_name`].
+/// As [`aggregate_spec`] and [`aggregate_time`]; the errors of [`StreamAggregate::state_name`].
 pub fn aggregate_state_name(plan: &StreamAggregatePlan, input: &Schema) -> Result<String> {
-    StreamAggregate::state_name(&key_types(plan, input)?)
+    StreamAggregate::state_name(&key_types(plan, input)?, aggregate_time(plan)?)
 }
 
 /// The spec of the aggregate `plan` over rows of the schema `input`.
@@ -68,6 +70,7 @@ pub fn aggregate_spec(
         operator: StateOperatorId(plan.operator_id.0),
         aggregate,
         key_types,
+        time: aggregate_time(plan)?,
         output,
         backend,
         layout,
@@ -75,6 +78,23 @@ pub fn aggregate_spec(
         event_time: None,
         ttl: TtlStart::default(),
     })
+}
+
+/// The event time of `plan`, by its place among the grouping keys.
+///
+/// # Errors
+/// An internal error when the event time is no grouping key.
+pub fn aggregate_time(plan: &StreamAggregatePlan) -> Result<Option<StreamAggregateTime>> {
+    let Some(time) = plan.time else {
+        return Ok(None);
+    };
+    let key = (plan.aggregate.group_by.iter())
+        .position(|&column| column == time.column)
+        .ok_or_else(|| internal("the event time of a stream aggregate is no grouping key"))?;
+    Ok(Some(StreamAggregateTime {
+        key,
+        window: time.window,
+    }))
 }
 
 /// What the plan alone says of [`aggregate_spec`]: the aggregate and the types of its grouping keys, known before

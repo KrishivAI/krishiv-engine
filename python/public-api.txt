@@ -68,7 +68,7 @@ DataFrame.def create_temp_view(self, name: str) -> None
 DataFrame.def cube(self, cols: list[Column]) -> GroupedData
 DataFrame.def distinct(self) -> DataFrame
 DataFrame.def drop_duplicates(self, subset: list[str]) -> DataFrame
-DataFrame.def drop_duplicates_within_watermark(self, subset: list[str]) -> DataFrame
+DataFrame.def drop_duplicates_within_watermark(self, subset: list[str] | None) -> DataFrame
 DataFrame.def except_all(self, other: DataFrame) -> DataFrame
 DataFrame.def execute(self) -> ArrowStream
 DataFrame.def execute_spark(self, time_zone: str | None=...) -> ArrowStream

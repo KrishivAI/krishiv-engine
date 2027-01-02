@@ -417,7 +417,7 @@ fn a_refresh_and_explain_give_the_same_reasons_of_a_query() {
             .into_iter()
             .collect();
         let reasons = block_on(async {
-            let analysis = session.mv_frame(&query).await?.analysis().await?;
+            let analysis = session.mv_frame(&query, None).await?.analysis().await?;
             session.plan_reasons(&analysis, &key)
         })
         .unwrap();

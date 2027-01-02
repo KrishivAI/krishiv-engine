@@ -11,6 +11,10 @@ use krishiv_plan::ivm::IvmPlan;
 use super::{Env, env};
 
 fn delta(env: &Env, sql: &str) -> IvmPlan {
+    delta_with(env, sql, &IvmOptions::default())
+}
+
+fn delta_with(env: &Env, sql: &str, options: &IvmOptions) -> IvmPlan {
     let plan = env.analyze(sql);
     let plan = krishiv_optimizer::optimize_with_options(
         &plan,
@@ -18,7 +22,7 @@ fn delta(env: &Env, sql: &str) -> IvmPlan {
         &Options::for_incremental(),
     )
     .unwrap();
-    match incrementalize(&plan, &IvmOptions::default()).unwrap() {
+    match incrementalize(&plan, options).unwrap() {
         Rewrite::Incremental(inc) => inc.delta().clone(),
         other => panic!("{sql}: {other:?}"),
     }
@@ -277,4 +281,19 @@ fn a_union_is_refused_not_planned() {
     let env = env();
     let e = plan(&env, "SELECT a FROM t UNION ALL SELECT a FROM t").unwrap_err();
     assert!(e.to_string().contains("UNION"), "{e}");
+}
+
+/// The view's own table serves a declared key: the refresh runs the same operators under the same ids.
+#[test]
+fn a_declared_key_changes_no_operator() {
+    let env = env();
+    let sql = "SELECT a, count(*) AS n, sum(b) AS total FROM t GROUP BY a";
+    let keyed = delta_with(&env, sql, &IvmOptions::default().with_primary_key(vec![0]));
+    assert_ne!(keyed, delta(&env, sql));
+    let (keyed, plain) = (
+        plan_incremental(&keyed, &env.cx()).unwrap(),
+        planned(&env, sql),
+    );
+    assert_eq!(shape(&keyed), shape(&plain));
+    assert_eq!(columns(&keyed), columns(&plain));
 }

@@ -167,6 +167,7 @@ pub(crate) fn counted(input: PhysNode) -> PhysNode {
             unique_keys: false,
             sorted_key: None,
         },
+        time: None,
     })
 }
 
@@ -344,6 +345,7 @@ fn an_aggregate_stage_says_what_it_computes() {
                 unique_keys: false,
                 sorted_key: None,
             },
+            time: None,
         });
         let worker = WorkerContext::new(Arc::new(NoTables::new()));
         let query = lower(&plan(root), &worker, OutputMode::Update, |_| {
@@ -394,6 +396,38 @@ fn a_watermark_on_the_result_is_read_by_a_stage_of_its_own() {
     assert_eq!(query.stages.len(), 2);
     assert_eq!(guards(&query), [(1, 0, EventTimeColumn::Timestamp(0))]);
     assert_eq!(query.delays_ms(), &BTreeMap::from([(WatermarkId(0), 5)]));
+}
+
+/// The future-row limit is a conf of the run, so each run's tasks get it.
+#[test]
+fn the_tasks_watermarks_follow_the_runs_future_row_limit() {
+    let query = lowered(watermark(0, leaf(), 5), typed(micros()), vec![0]).unwrap();
+    let run = |confs: &[(&str, &str)]| TaskRun {
+        conf: Arc::new(
+            (confs.iter())
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+        ),
+        ..task_run()
+    };
+    let policies = |confs: &[(&str, &str)]| {
+        let tasks = query.tasks(&run(confs), 2, &StateAssignment::stateless())?;
+        let guards = tasks.iter().flat_map(|task| &task.guards);
+        Ok::<_, KrishivError>(guards.map(|(_, guard)| guard.policy).collect::<Vec<_>>())
+    };
+    let (ahead, action) = (
+        "krishiv.stream.futureRows.maxAhead",
+        "krishiv.stream.futureRows.action",
+    );
+    let cap = FutureRowsPolicy {
+        max_ahead: std::time::Duration::from_secs(600),
+        action: crate::future_rows::FutureRowsAction::Cap,
+    };
+    assert_eq!(policies(&[]).unwrap(), [None, None]);
+    let capped = policies(&[(ahead, "10m"), (action, "cap")]).unwrap();
+    assert_eq!(capped, [Some(cap), Some(cap)]);
+    let error = policies(&[(ahead, "10m"), (action, "side_output")]).unwrap_err();
+    assert_eq!(error.error_class().name(), "KRISHIV_INVALID_CONFIG_VALUE");
 }
 
 #[test]
@@ -487,6 +521,58 @@ fn an_aggregate_finds_the_event_time_in_its_input() {
     assert!(!has_event_time(leaf()));
 }
 
+/// The watermark closes the groups of an aggregate by event time, which is what append mode emits. The state of such
+/// an aggregate has a name of its own, the same in every mode.
+#[test]
+fn an_aggregate_by_event_time_runs_in_append_mode() {
+    let count = |time: Option<StreamDedupTime>, mode| {
+        let root = PhysNode::StreamIncAggregate(StreamAggregatePlan {
+            input: Box::new(watermark(0, leaf(), 5)),
+            operator_id: krishiv_exec::physical::OperatorId(7),
+            aggregate: AggregatePlan {
+                group_by: vec![0],
+                aggregates: vec![AggregateExpr::count_star("c")],
+                distinct: vec![false],
+                output: AggregateOutput::Final,
+                unsorted_map_keys_from: None,
+                unique_keys: false,
+                sorted_key: None,
+            },
+            time,
+        });
+        let worker = WorkerContext::new(Arc::new(NoTables::new()));
+        lower(&plan(root), &worker, mode, |_| {
+            Ok(SourceBinding {
+                source: typed(micros()),
+                columns: vec![0],
+            })
+        })
+    };
+    let states = |time, mode| {
+        let stage = count(time, mode).unwrap().stateful().remove(0);
+        stage.states.keys().cloned().collect::<Vec<_>>()
+    };
+    let time = Some(StreamDedupTime {
+        column: 0,
+        window: false,
+    });
+    let append = states(time, OutputMode::Append);
+    assert_eq!(append, ["wagg0.k1"]);
+    assert_eq!(states(time, OutputMode::Update), append);
+    assert_eq!(states(time, OutputMode::Complete), append);
+    assert_eq!(states(None, OutputMode::Update), ["agg.k1"]);
+
+    // A state TTL is for what no watermark closes: complete mode closes nothing.
+    let bound = |time, mode| count(time, mode).unwrap().ttl_operators().remove(0).bound;
+    assert_eq!(bound(time, OutputMode::Append), StateBound::Bounded);
+    assert_eq!(bound(time, OutputMode::Update), StateBound::Bounded);
+    assert_eq!(bound(time, OutputMode::Complete), StateBound::Ttl);
+    assert_eq!(bound(None, OutputMode::Update), StateBound::Ttl);
+
+    let error = count(None, OutputMode::Append).unwrap_err().to_string();
+    assert!(error.contains("without a watermark in append"), "{error}");
+}
+
 /// A deduplication is a stage with its own state: a watermark below it is read from its input, and
 /// what is above it is a stage after it.
 #[test]
@@ -543,4 +629,27 @@ fn a_deduplication_is_a_stateful_stage_that_reads_the_watermark_below_it() {
     // From the sink, as the descriptors: the one without a time has nothing but a TTL.
     let bounds: Vec<_> = (chain.ttl_operators().iter().map(|op| op.bound)).collect();
     assert_eq!(bounds, [StateBound::Ttl, StateBound::Bounded]);
+}
+
+/// `dropDuplicates([])`: a stage without state that lets the query start and fails its first batch.
+#[test]
+fn a_deduplication_without_keys_fails_its_first_batch() {
+    let dedup = PhysNode::StreamDedup(StreamDedupPlan {
+        operator_id: krishiv_exec::physical::OperatorId(7),
+        input: Box::new(leaf()),
+        keys: Vec::new(),
+        time: None,
+        kind: StreamDedupKind::Keys,
+    });
+    let query = lowered(dedup, abc(), vec![0]).unwrap();
+    assert!(query.stateful().is_empty());
+    let Some(StagePlan::Stateless(stage)) = query.stages.last() else {
+        panic!("the stage keeps no state");
+    };
+    let run = task_run();
+    let ctx = TaskContext::for_stream(run.query, run.executor, OperatorId(7), "StreamDedup");
+    let mut local = stage.local_state(&ctx).unwrap();
+    let rows = RecordBatch::new_empty(Arc::clone(query.schema()));
+    let error = stage.execute(&Batch::new(rows), &mut local).unwrap_err();
+    assert_eq!(error.error_class().name(), "KRISHIV_STREAM_KEYS_EMPTY");
 }

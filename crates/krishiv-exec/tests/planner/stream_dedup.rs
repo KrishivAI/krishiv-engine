@@ -118,12 +118,20 @@ fn stateful_operators_are_numbered_from_the_source() {
     assert_eq!(ids, [OperatorId(2), OperatorId(1)]);
 }
 
-/// Both start in Spark 4.2.0 and fail in their first batch with `STREAM_FAILED`; here they do not start.
+/// Starts in Spark 4.2.0 and fails in its first batch with `STREAM_FAILED`: the plan is made, and has a fault.
 #[test]
-fn a_deduplication_spark_starts_and_fails_is_refused() {
-    let e = planned(TIMED, vec![plain(&[])]).unwrap_err();
-    assert!(e.contains("over no columns"), "{e}");
+fn a_deduplication_by_no_columns_is_planned_without_a_key() {
+    let plan = planned(TIMED, vec![plain(&[])]).unwrap();
+    let PhysNode::StreamDedup(dedup) = &plan else {
+        panic!("{plan:?}");
+    };
+    assert!(dedup.keys.is_empty());
+    assert_eq!(dedup.fault(), Some("a stream deduplication without a key"));
+}
 
+/// Starts in Spark 4.2.0 and fails in its first batch with `STREAM_FAILED`; here it does not start.
+#[test]
+fn a_deduplication_over_two_event_times_is_refused() {
     let env = env();
     let two = marked(
         &env,

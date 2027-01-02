@@ -216,6 +216,7 @@ pub(super) async fn start(
     let settings: BTreeMap<String, String> = state.conf.explicit_entries().into_iter().collect();
     // Before the checkpoint is touched; the run checks it again.
     trigger.check_at_start(&settings)?;
+    lowered.check_at_start(&settings)?;
     // Also before. No source sends change rows yet, so none is named.
     let ttl = TtlQuery {
         has_watermark: !lowered.delays_ms().is_empty(),

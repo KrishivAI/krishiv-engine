@@ -9,7 +9,7 @@ use crate::literal_path;
 use file_url::file_url;
 use literal_path::sql_path;
 
-mod analyze_support;
+pub(crate) mod analyze_support;
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -1085,7 +1085,7 @@ fn a_cascade(sql: &str) -> bool {
 /// session catalog's file tables is `UNSUPPORTED_FEATURE.TABLE_OPERATION` today (asked before any
 /// directory), so its case is compared through that error. `ADD PARTITION` and `DROP PARTITION` are not
 /// listed yet (`analyze/dirs.rs`): the snapshot pins their difference.
-const DIRECTORY_CASES: &[(&str, &[&str], &str)] = &[
+pub(crate) const DIRECTORY_CASES: &[(&str, &[&str], &str)] = &[
     ("DirCreateTable", &[], "CREATE TABLE c_new (a INT)"),
     (
         "DirCreateTableIn",

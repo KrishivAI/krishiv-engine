@@ -175,6 +175,10 @@ fn the_header_lists_exactly_the_features_in_use() {
     assert_eq!(message("stream_exchange").features, ["stream_exchange"]);
     assert_eq!(message("stream_join_time").features, ["stream_join_v1"]);
     assert_eq!(message("stream_dedup_within").features, ["stream_dedup_v1"]);
+    assert_eq!(
+        message("stream_aggregate_time").features,
+        ["stream_aggregate_time_v1"]
+    );
     assert_eq!(message("stream_limit").features, ["stream_limit_v1"]);
     assert_eq!(
         message("stream_watermark").features,
@@ -922,6 +926,7 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
         ("stream_exchange_source", &["stream_exchange"][..]),
         ("stream_join_window", &["stream_join_v1"][..]),
         ("stream_dedup_window", &["stream_dedup_v1"][..]),
+        ("stream_aggregate_time", &["stream_aggregate_time_v1"][..]),
         ("stream_limit", &["stream_limit_v1"][..]),
         ("stream_watermark", &["stream_watermark_v1"][..]),
         ("stream_topn_changes", &["stream_topn_v1"][..]),
@@ -1005,6 +1010,24 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
             missing: vec!["spark_dpp_filter".to_owned()]
         }
     );
+    // A reader without `pinned_schema` refuses a read and a write of a
+    // version under another schema (it would use the version's own).
+    for (name, missing) in [
+        ("pinned_schema", vec!["pinned_schema".to_owned()]),
+        (
+            "pinned_schema_write",
+            vec!["pinned_schema".to_owned(), "table_write".to_owned()],
+        ),
+        // A reader that dropped the branch would commit to main.
+        (
+            "table_write_branch",
+            vec!["table_write".to_owned(), "table_write_branch".to_owned()],
+        ),
+    ] {
+        let bytes = encode(&cases().into_iter().find(|(n, _)| n == name).unwrap().1).unwrap();
+        let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
+        assert_eq!(err, CodecError::UnsupportedFeatures { missing }, "{name}");
+    }
     // A reader without `variant_scan_request` refuses a scan with pushed
     // variant extractions (it would return the variant, not the struct).
     let bytes = encode(
@@ -3376,6 +3399,25 @@ fn malformed_stream_nodes_are_refused() {
         }),
         "a change feed's scan is missing",
     );
+    // The columns 0 and 2 are the grouping keys.
+    let no_key = "a stream aggregate whose event time is no grouping key";
+    corrupt(
+        corrupted("stream_aggregate_time", |k| {
+            if let Kind::StreamIncAggregate(a) = k {
+                a.time.as_mut().unwrap().column = 1;
+            }
+        }),
+        no_key,
+    );
+    let mut plan = inventory::stream_aggregate(krishiv_exec::physical::OperatorId(2));
+    plan.time = Some(krishiv_exec::physical::StreamDedupTime {
+        column: 1,
+        window: false,
+    });
+    assert_eq!(
+        encode(&plan_of(PhysNode::StreamIncAggregate(plan))).unwrap_err(),
+        CodecError::Unsupported(no_key.to_owned())
+    );
     for case in ["ivm_inc_aggregate", "ivm_recompute_groups"] {
         let setting = |change: fn(&mut pb::AggregateNode), what: &str| {
             corrupt(
@@ -4751,7 +4793,7 @@ fn a_jdbc_scan_is_refused_at_encode() {
 /// its feature, and a reader without the feature refuses the plan (it would return the variant column itself,
 /// or read the partitions the filter prunes).
 #[test]
-fn a_change_feed_scan_lists_the_variant_and_dpp_features() {
+fn a_change_feed_scan_lists_the_variant_dpp_and_pin_features() {
     let base = cases()
         .into_iter()
         .find(|(n, _)| n == "ivm_delta_scan")
@@ -4765,11 +4807,14 @@ fn a_change_feed_scan_lists_the_variant_and_dpp_features() {
         column: krishiv_io::ColumnPath::new("v"),
         fields: Vec::new(),
     }];
-    let mut dpp = plan;
+    let mut dpp = plan.clone();
     dpp.scan.runtime_filters[0].spark_dpp = true;
+    let mut pinned = plan;
+    pinned.scan.scan.version = Some(inventory::pinned_schema());
     for (feature, kind, scan) in [
         ("variant_scan_request", Feature::VariantScanRequest, variant),
         ("spark_dpp_filter", Feature::SparkDppFilter, dpp),
+        ("pinned_schema", Feature::PinnedSchema, pinned),
     ] {
         let bytes = encode(&plan_of(PhysNode::StreamDeltaScan(scan))).unwrap();
         let m = pb::PhysicalPlan::decode(bytes.as_slice()).unwrap();

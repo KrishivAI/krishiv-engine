@@ -28,6 +28,8 @@ pub(crate) mod signer;
 mod signer_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod view_tests;
 pub(crate) use crate::http::transport;
 pub mod types;
 
@@ -45,8 +47,10 @@ pub mod fuzz_entry;
 
 #[cfg(feature = "session")]
 pub(crate) use client::Ddl;
-pub use client::{ACT_AS_USER, CommitFailure, CommitReply, RestClient, Snapshots};
+pub use client::{ACT_AS_USER, CommitFailure, CommitReply, RestClient, Snapshots, ViewWrite};
 pub use config::{ONELAKE_URI, RestAuth, RestConfig, RestLimits, TokenSource};
 pub use delegated::{DelegationLimits, RestCaller, SubjectToken};
 pub use error::{RestError, RestLimit};
-pub use types::{CatalogConfig, LoadedTable, RemoteSigningConfig, StorageCredential, TableIdent};
+pub use types::{
+    CatalogConfig, LoadedTable, LoadedView, RemoteSigningConfig, StorageCredential, TableIdent,
+};

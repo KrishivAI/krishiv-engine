@@ -17,10 +17,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use arrow_schema::Field;
+use arrow_schema::{DataType as ArrowType, Field, Schema};
 use krishiv_functions::registry::{Lookup, builtins};
 use krishiv_functions::signature::SparkProfile;
 use krishiv_functions::sketch::count_min;
+use krishiv_plan::event_time::EventTimes;
 use krishiv_plan::{
     AttrId, BoundColumn, Builtin, Expr, ExprNode, FunctionId, FunctionKind, Grouping, Literal,
     LogicalPlan, NullOrdering, ResolvedExpr, ResolvedFunction, SortDirection,
@@ -33,8 +34,8 @@ use crate::aggregate::{
 };
 use crate::error::Result;
 use crate::physical::{
-    AggregatePlan, OperatorId, PhysNode, ProjectItemPlan, StreamAggregatePlan, aggregate_node,
-    aggregate_spec, merge_of,
+    AggregatePlan, OperatorId, PhysNode, ProjectItemPlan, StreamAggregatePlan, StreamDedupTime,
+    aggregate_node, aggregate_spec, merge_of,
 };
 
 /// The id of a stateful operator above `input` when it reads a stream, else
@@ -54,6 +55,43 @@ pub(super) fn next_stream_operator(input: &PhysNode) -> Option<OperatorId> {
         pending.extend(node.children());
     }
     streaming.then(|| OperatorId(greatest + 1))
+}
+
+/// Whether `is` holds for `input` or a node below it.
+fn below(input: &PhysNode, is: impl Fn(&PhysNode) -> bool) -> bool {
+    let mut pending = vec![input];
+    while let Some(node) = pending.pop() {
+        if is(node) {
+            return true;
+        }
+        pending.extend(node.children());
+    }
+    false
+}
+
+/// The event time among the grouping `keys` over the rows of `from`: the key whose column has a watermark, at its
+/// position `columns` in `schema`.
+fn event_time_key(
+    from: &LogicalPlan,
+    keys: &[Arc<Expr>],
+    columns: &[usize],
+    schema: &Schema,
+) -> Result<Option<StreamDedupTime>> {
+    let times = EventTimes::of(from);
+    let mut timed = (keys.iter().zip(columns)).filter(|(key, _)| times.marks_expr(from, key));
+    let Some((_, &column)) = timed.next() else {
+        return Ok(None);
+    };
+    // One watermark cannot say which of them closes a group.
+    if timed.next().is_some() {
+        return Err(unsupported(
+            "a streaming aggregate grouped by more than one event time column",
+        ));
+    }
+    Ok(Some(StreamDedupTime {
+        column,
+        window: matches!(schema.field(column).data_type(), ArrowType::Struct(_)),
+    }))
 }
 
 /// One aggregate call of the output expressions.
@@ -227,6 +265,13 @@ impl Planner<'_> {
             if single.distinct.iter().any(|d| *d) {
                 return Err(unsupported("a DISTINCT aggregate of a streaming query"));
             }
+            // The analyzer writes a session window as window functions over the sorted rows: right for all rows at
+            // once, wrong for one batch of a stream.
+            if below(&input.node, |n| matches!(n, PhysNode::Window { .. })) {
+                return Err(unsupported(
+                    "a session window or window function below an aggregate in a streaming query",
+                ));
+            }
             (input, single)
         } else if input.placement.satisfies(required) {
             (
@@ -291,6 +336,12 @@ impl Planner<'_> {
             crate::aggregate::distinct_count_at_merge(None),
             plan.unsorted_map_keys_from.is_some(),
         )?;
+        let time = match (stream_id, logical) {
+            (Some(_), Some((_, from))) => {
+                event_time_key(from, keys, &plan.group_by, &input.schema)?
+            }
+            _ => None,
+        };
         let mut layout: Vec<AttrId> = plan.group_by.iter().map(|c| input.layout[*c]).collect();
         layout.extend(calls.iter().map(|c| c.id));
         // Grouping keys keep their attributes: a filter on one drops whole
@@ -305,6 +356,7 @@ impl Planner<'_> {
                     input: child,
                     operator_id,
                     aggregate: plan,
+                    time,
                 }),
             ),
             None => (
@@ -371,7 +423,8 @@ impl Planner<'_> {
     /// The input column of `plan`'s one grouping key when the aggregate may
     /// run sorted (design `P3-sortagg-morsel-runs.md` §1): no distinct call,
     /// an `Int8..Int64` key that is a plain column of a scan reached through
-    /// filters and column-only projections, `krishiv.exec.agg.sortedRuns` on
+    /// filters and column-only projections, no `count_min_sketch` (its copies
+    /// are reserved on the hash path only), `krishiv.exec.agg.sortedRuns` on
     /// and `krishiv.deterministicOrder` off.
     fn sorted_runs_candidate(&self, input: &Planned, plan: &AggregatePlan) -> Option<usize> {
         use krishiv_common::config::{ConfigValue, DETERMINISTIC_ORDER, EXEC_AGG_SORTED_RUNS};
@@ -382,7 +435,9 @@ impl Planner<'_> {
         let [key] = plan.group_by[..] else {
             return None;
         };
-        if plan.distinct.iter().any(|d| *d) {
+        if plan.distinct.iter().any(|d| *d)
+            || crate::aggregate::copies_large_groups(&plan.aggregates)
+        {
             return None;
         }
         let integer = matches!(

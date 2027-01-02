@@ -32,12 +32,13 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `limit.rs` + `limit/` `StreamLimit`: the first `n` rows over the query's life
 - `topn.rs` + `topn/` `StreamTopN`: the rows of each partition ranked at most `n`
 - `window.rs` + `window/` `StreamWindow`: the window functions of a stream
-- `aggregate.rs` + `aggregate/` `StreamAggregate`: a plain `GROUP BY` in update or complete mode
+- `aggregate.rs` + `aggregate/` `StreamAggregate`: `GROUP BY`, also by event time or a time window; append, update and complete mode
 - `distinct.rs` `StreamDistinct`: `SELECT DISTINCT` over a change stream
 - `task/lookup_join.rs` + `task/lookup_cache.rs` the processing-time lookup join and its cache
 - `source.rs` the source traits; `sources.rs` + `sources/` the built-in ones (rate, memory, socket, file and `cloudFiles`)
 - `sources/time_string.rs` Spark's `timeStringAsMs` for source options
 - `sink.rs` the sink traits; `sinks.rs` + `sinks/` the built-in ones (console, memory, foreach)
+- `inbox.rs` + `inbox/` the durable buffer in the checkpoint for sources whose broker forgets a confirmed message
 - `checkpoint_file.rs` the versioned, checksummed form of every checkpoint file
 - `checkpoint_root.rs` create-if-absent over the checkpoint folder
 - `checkpoint_log.rs` the typed layer over the root
