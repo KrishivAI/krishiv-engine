@@ -2,11 +2,14 @@
 //! Views kept up to date from their sources' changes: after each refresh the view holds what its query gives,
 //! and the entry says which state the next refresh goes on from.
 
+use std::sync::Arc;
+
 use arrow_array::RecordBatch;
 use arrow_cast::display::{ArrayFormatter, FormatOptions};
 
 use super::STATE_DIR;
-use crate::mv::refresh::tests::sql;
+use crate::mv::refresh::ViewWritten;
+use crate::mv::refresh::tests::{block_on, sql};
 use crate::mv::store::{MvEntry, MvState, PendingRoot, RefreshOutcome, RootRef};
 use crate::session::Session;
 
@@ -141,6 +144,10 @@ fn a_grouped_view_follows_its_source() {
     ] {
         w.ok(change);
         assert_eq!(w.refresh(GROUPED), [""; 0], "{change}");
+        // The lineage names the tables this refresh read, not those of the first one.
+        let state = w.state();
+        assert!(!state.source_tables.is_empty());
+        assert_eq!(state.source_tables, state.source_versions, "{change}");
     }
     let last = w.state();
     assert_eq!(root(&last).query_id, root(&first).query_id);
@@ -469,6 +476,41 @@ fn a_failed_refresh_drops_the_cached_rows_of_the_view() {
     w.ok("INSERT INTO s VALUES (9, 0)");
     sql(&w.session, "REFRESH MATERIALIZED VIEW v").unwrap_err();
     sql(&w.session, "SELECT * FROM v").expect_err("the kept rows are gone");
+}
+
+/// A commit that goes on after its statement was dropped can still change the table: the kept rows go when it ends, not
+/// before, as a reader could keep the old rows again in between. It holds what the statement registered until then.
+#[test]
+fn a_dropped_refresh_drops_the_cached_rows_when_its_commit_ends() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    w.cache_only();
+    let statement = Arc::new(());
+    let registered = Arc::downgrade(&statement);
+    let job = block_on(async {
+        let (started, job) = tokio::sync::oneshot::channel();
+        let name = w.session.mv_name(&["v".to_owned()]);
+        let written = ViewWritten::new(&w.session, &name);
+        let mut commit = None;
+        krishiv_exec::keeping(statement, async {
+            // On another task, as an incremental refresh runs.
+            commit = Some(tokio::spawn(written.after(async move {
+                started.send(krishiv_exec::kept()).unwrap();
+                std::future::pending::<()>().await;
+            })));
+        })
+        .await;
+        let commit = commit.unwrap();
+        let job = job.await.unwrap().unwrap();
+        commit.abort();
+        assert!(commit.await.unwrap_err().is_cancelled());
+        job
+    });
+    w.ok("SELECT * FROM v");
+    assert!(registered.upgrade().is_some());
+    drop(job);
+    sql(&w.session, "SELECT * FROM v").expect_err("the kept rows are gone");
+    assert!(registered.upgrade().is_none());
 }
 
 /// A full refresh that went on with newer changes counts the rows of all its commits.

@@ -372,10 +372,9 @@ impl Session {
             .checked_add(1)
             .ok_or_else(|| internal("the materialized view's epochs are used up"))?;
         let commit = MvCommit::new(mark, epoch, std::collections::BTreeMap::new());
-        let done = {
-            let _written = ViewWritten::new(self, &entry.name);
-            commit_overwrite(&table, &commit, &table_id, schema, rows).await?
-        };
+        let done = ViewWritten::new(self, &entry.name)
+            .after(commit_overwrite(&table, &commit, &table_id, schema, rows))
+            .await?;
         drop(reservation);
         let SinkCommit::Committed { version } = done else {
             return Err(internal(format!(
@@ -517,17 +516,6 @@ impl Session {
         Box::pin(self.sql_here_spanned(query, Vec::new())).await
     }
 
-    /// Drops what the sessions keep of the view's rows from before a commit: cached relations and listed
-    /// files, and for a table of the session catalog its statistics and its version, as any write does.
-    pub(super) fn view_written(&self, name: &[String]) {
-        if let [catalog, namespace, view] = name
-            && catalog == crate::catalog::CATALOG
-        {
-            self.table_data_changed(namespace, view);
-        }
-        self.refresh_files();
-    }
-
     /// Writes `entry` over `revision`, and returns the new revision.
     pub(super) fn save(&self, entry: MvEntry, revision: u64) -> Result<u64, KrishivError> {
         self.runtime()
@@ -538,22 +526,64 @@ impl Session {
     }
 }
 
-/// Calls [`Session::view_written`] when it is dropped. Held around a commit: one that failed or was cancelled can be in
-/// the table all the same, and its rows replace the kept ones then too.
-pub(super) struct ViewWritten<'a> {
-    session: &'a Session,
-    name: &'a [String],
+/// Drops the kept rows of a view once a commit to its table is over, however it ends: one that failed or was cancelled
+/// can be in the table all the same. Not the session, as its last use can be on a thread of the Delta pool, where
+/// closing it would wait for its streams.
+pub(super) struct ViewWritten {
+    store: Arc<crate::store::InMemoryCatalogStore>,
+    cache: Arc<crate::cache::RelationCache>,
+    name: Vec<String>,
 }
 
-impl<'a> ViewWritten<'a> {
-    pub(super) fn new(session: &'a Session, name: &'a [String]) -> Self {
-        Self { session, name }
+impl ViewWritten {
+    pub(super) fn new(session: &Session, name: &[String]) -> Self {
+        Self {
+            store: Arc::clone(&session.state.catalog.store),
+            cache: Arc::clone(&session.state.cache),
+            name: name.to_vec(),
+        }
+    }
+
+    /// Drops cached relations and listed files, and for a table of the session catalog its statistics and its
+    /// version, as any write does.
+    pub(super) fn now(&self) {
+        if let [catalog, namespace, view] = self.name.as_slice()
+            && catalog == crate::catalog::CATALOG
+        {
+            crate::column_stats::data_changed(&self.store, namespace, view);
+        }
+        self.cache.invalidate_files();
+    }
+
+    /// Runs `commit` and then drops the kept rows. A call to the table that has started goes on when this future is
+    /// dropped, and can still commit; a reader could keep the old rows again until then. Such a call holds what
+    /// [`krishiv_exec::keeping`] registers, so the kept rows are dropped when the last one has ended.
+    ///
+    /// What the calling task registered is taken over at the call, so the returned future can run on another task.
+    pub(super) fn after<F: Future>(self, commit: F) -> impl Future<Output = F::Output> {
+        let held = Arc::new(WrittenOnDrop {
+            written: self,
+            _statement: krishiv_exec::kept(),
+        });
+        async move {
+            let done = krishiv_exec::keeping(Arc::clone(&held) as krishiv_exec::Kept, commit).await;
+            // The caller goes on now, also when a cleanup still holds the other clone.
+            held.written.now();
+            done
+        }
     }
 }
 
-impl Drop for ViewWritten<'_> {
+/// Calls [`ViewWritten::now`] when the last clone goes.
+struct WrittenOnDrop {
+    written: ViewWritten,
+    /// What the statement registered: `keeping` replaces it, and the statement must not end before its commit.
+    _statement: Option<krishiv_exec::Kept>,
+}
+
+impl Drop for WrittenOnDrop {
     fn drop(&mut self) {
-        self.session.view_written(self.name);
+        self.written.now();
     }
 }
 

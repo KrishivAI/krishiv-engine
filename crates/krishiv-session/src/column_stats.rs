@@ -200,17 +200,25 @@ impl Session {
 
     /// The same for the table `namespace.name`.
     pub(crate) fn table_data_changed(&self, namespace: &str, name: &str) {
-        let store = &self.state.catalog.store;
-        loop {
-            let Some(current) = store.table(namespace, name) else {
-                return;
-            };
-            // The version moves even with no statistics stored, so an ANALYZE running now does not publish.
-            let mut changed = (*current).clone();
-            changed.data_changed();
-            if store.replace_table(&current, changed) {
-                return;
-            }
+        data_changed(&self.state.catalog.store, namespace, name);
+    }
+}
+
+/// [`Session::table_data_changed`], for work that can outlive the session.
+pub(crate) fn data_changed(
+    store: &crate::store::InMemoryCatalogStore,
+    namespace: &str,
+    name: &str,
+) {
+    loop {
+        let Some(current) = store.table(namespace, name) else {
+            return;
+        };
+        // The version moves even with no statistics stored, so an ANALYZE running now does not publish.
+        let mut changed = (*current).clone();
+        changed.data_changed();
+        if store.replace_table(&current, changed) {
+            return;
         }
     }
 }

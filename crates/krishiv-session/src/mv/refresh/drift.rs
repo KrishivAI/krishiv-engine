@@ -436,10 +436,9 @@ impl Session {
             .ok_or_else(|| internal("the materialized view's epochs are used up"))?;
         let commit = MvCommit::new(mark, epoch, BTreeMap::new());
         let checked = TableVersion::Delta { version: since };
-        let done = {
-            let _written = ViewWritten::new(self, &entry.name);
-            commit_delta(&table, &commit, checked, table_id, delta).await?
-        };
+        let done = ViewWritten::new(self, &entry.name)
+            .after(commit_delta(&table, &commit, checked, table_id, delta))
+            .await?;
         let SinkCommit::Committed {
             version: TableVersion::Delta { version },
         } = done
