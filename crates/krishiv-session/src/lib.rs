@@ -204,7 +204,7 @@ pub use krishiv_stream::trigger::StreamTrigger as Trigger;
 pub use sessions::Transport;
 #[cfg(feature = "streaming")]
 pub use streaming::{DataStreamReader, DataStreamWriter};
-pub use streams::{DeliveryGuarantee, StreamInfo, StreamRegistry, StreamState};
+pub use streams::{DeliveryGuarantee, StateSample, StreamInfo, StreamRegistry, StreamState};
 pub use system::{capabilities, register_build_features, register_format, register_surface};
 #[cfg(feature = "delta")]
 pub use table_commands::{ChangeCommit, TableSubscription};

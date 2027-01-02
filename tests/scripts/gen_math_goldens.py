@@ -14,7 +14,8 @@ unscaled integers (strings); binary is hex; dates are days. Usage (from repo roo
 
 With group names as an argument (`... gen_math_goldens.py asinh,acosh`) only those groups are recorded;
 the other draws still happen, so the inputs are unchanged. Spark 4.0 and 4.1 differ from 4.2 in `asinh`
-and `acosh`, so their fixtures (`tests/fixtures/spark-4.{0,1}.0/math-differential.json`) hold just those.
+and `acosh`, so their fixtures (`tests/fixtures/spark-{4.0.5,4.1.4}/math-differential.json`, the
+latest patch of each, ADR 0003) hold just those.
 
 The fixture goes to stdout (the container user cannot write the mount); Spark logs go to stderr.
 """

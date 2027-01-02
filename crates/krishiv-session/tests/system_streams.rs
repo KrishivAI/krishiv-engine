@@ -169,3 +169,126 @@ fn a_viewer_reads_its_own_streams_and_an_operator_all() {
         ["a", "b"]
     );
 }
+
+#[test]
+fn freshness_and_backfill_are_columns_and_null_until_measured() {
+    use arrow_array::Float64Array;
+    let rt = EngineRuntime::builder().build().unwrap();
+    let s = session_of(&rt, "ann");
+    let mut info = started("st-1", "ann", 1_000);
+    info.state = StreamState::Running;
+    rt.streams().upsert(info.clone());
+    let query = "SELECT freshness_ms, backfill_ratio FROM system.streams";
+    let out = batches(&s, query);
+    assert!(out[0].column(0).is_null(0));
+    assert!(out[0].column(1).is_null(0));
+
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    // Committed a minute ago with input 2.5 s old: the column is the age of that input now.
+    info.record_commit(now - 62_500, now - 60_000);
+    info.record_backfill(31, 50);
+    rt.streams().upsert(info);
+    let out = batches(&s, query);
+    let fresh = out[0].column(0).as_any().downcast_ref::<Int64Array>();
+    assert!(fresh.unwrap().value(0) >= 62_500);
+    let ratio = out[0].column(1).as_any().downcast_ref::<Float64Array>();
+    assert!((ratio.unwrap().value(0) - 0.62).abs() < 1e-12);
+}
+
+#[test]
+fn a_failed_stream_shows_its_error_class_beside_its_error() {
+    let rt = EngineRuntime::builder().build().unwrap();
+    let s = session_of(&rt, "ann");
+    let query = "SELECT error_class FROM system.streams";
+    let mut info = started("st-1", "ann", 1_000);
+    rt.streams().upsert(info.clone());
+    assert!(batches(&s, query)[0].column(0).is_null(0));
+
+    info.state = StreamState::Failed;
+    info.error = Some("cannot read 'secret'".to_owned());
+    info.error_class = Some("CAST_INVALID_INPUT".to_owned());
+    rt.streams().upsert(info);
+    assert_eq!(texts(&s, query), ["CAST_INVALID_INPUT"]);
+}
+
+#[test]
+fn the_runtime_scrape_has_stream_aggregates_and_no_stream_identity() {
+    let rt = EngineRuntime::builder().build().unwrap();
+    let idle = rt.metrics();
+    let count = |snap: &krishiv_session::MetricsSnapshot, state: &str| {
+        snap.gauges
+            .iter()
+            .find(|g| {
+                g.name == "krishiv.stream.queries"
+                    && g.labels == [("state".to_owned(), state.to_owned())]
+            })
+            .map(|g| g.value)
+    };
+    assert_eq!(count(&idle, "running"), Some(0.0));
+    assert!(
+        !idle
+            .gauges
+            .iter()
+            .any(|g| g.name == "krishiv.stream.source.lag.max"),
+        "no sample before a stream reports a lag"
+    );
+
+    for (id, who, lag) in [("secret-a", "ann", 12), ("secret-b", "bob", 90)] {
+        let mut info = started(id, who, 1);
+        info.name = Some(format!("{id}-name"));
+        info.state = StreamState::Running;
+        info.source_lag = Some(lag);
+        info.state_size_bytes = Some(1_024);
+        rt.streams().upsert(info);
+    }
+    let snap = rt.metrics();
+    assert_eq!(count(&snap, "running"), Some(2.0));
+    assert_eq!(count(&snap, "failed"), Some(0.0));
+    let value = |name: &str| snap.gauges.iter().find(|g| g.name == name).map(|g| g.value);
+    assert_eq!(value("krishiv.stream.source.lag.max"), Some(90.0));
+    assert_eq!(value("krishiv.stream.state.size"), Some(2_048.0));
+    for gauge in snap
+        .gauges
+        .iter()
+        .filter(|g| g.name.starts_with("krishiv.stream."))
+    {
+        for (_, value) in &gauge.labels {
+            assert!(
+                ["starting", "running", "stopped", "failed"].contains(&value.as_str()),
+                "{} is labelled {value}",
+                gauge.name
+            );
+        }
+    }
+}
+
+#[test]
+fn the_state_advisor_hint_is_a_column_and_clears_when_the_state_does() {
+    use krishiv_session::StateSample;
+    let rt = EngineRuntime::builder().build().unwrap();
+    let s = session_of(&rt, "ann");
+    let query = "SELECT coalesce(state_hint, 'none') FROM system.streams";
+    let mut info = started("st-1", "ann", 1_000);
+    let mut sample = StateSample::new("StreamingAggregate");
+    sample.max_list_entries = Some(2_000_000);
+    info.record_state(&[sample.clone()]);
+    rt.streams().upsert(info.clone());
+    assert_eq!(
+        texts(&s, query),
+        [
+            "StreamingAggregate: a key holds a list of 2000000 entries and nothing expires them; \
+          keep an aggregate or a sketch, or set a TTL"
+        ]
+    );
+
+    sample.list_expires = true;
+    info.record_state(&[sample]);
+    rt.streams().upsert(info);
+    assert_eq!(texts(&s, query), ["none"]);
+}

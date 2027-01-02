@@ -67,7 +67,117 @@ PAGES = [
     (
         "streams",
         "#/streams",
-        ["Streams", "1 running", "exactly-once", "at-least-once", "350 ms", "5,401 rows/s", "62%", "source unreachable", "4.0 MiB"],
+        [
+            "Streams",
+            "1 running",
+            "exactly-once",
+            "at-least-once",
+            "350 ms",
+            "5,401 rows/s",
+            "62%",
+            "source unreachable",
+            "4.0 MiB",
+            "1,750 ms",
+            "backfill 42%",
+            "set a watermark delay",
+        ],
+    ),
+    (
+        "stream-detail",
+        "#/streams/orders",
+        [
+            "← Streams",
+            "orders",
+            "exactly-once",
+            "by ann",
+            "Pipeline",
+            "etl",
+            "State advisor",
+            "set a watermark delay to bound this state",
+            "Watermark lag",
+            "350 ms",
+            "Freshness",
+            "1,750 ms",
+            "since this page opened",
+        ],
+    ),
+    # A stream without a name is found by its id; its error is text, never markup. Neither detail page is in the
+    # menu: see STREAM_PAGES.
+    (
+        "stream-by-id",
+        "#/streams/st-clicks-0002",
+        [
+            "st-clicks-0002",
+            "failed",
+            "at-least-once",
+            "source unreachable: <b>broker-1</b>",
+        ],
+    ),
+    # Materialized views (T051b): failed first; reason and error texts carry markup and show as text.
+    (
+        "mvs",
+        "#/mvs",
+        [
+            "Materialized views",
+            "3 listed · 1 failed",
+            "spark_catalog.ops.<b>broken</b>",
+            "source_schema_changed",
+            "Only rows were added to the sources: <img",
+            "1,200 ms",
+            "pipeline etl",
+            "never",
+        ],
+    ),
+    (
+        "mv-detail",
+        "#/mvs/spark_catalog.sales.daily_orders",
+        [
+            "← Materialized views",
+            "spark_catalog.sales.daily_orders",
+            "next refresh incremental",
+            "lag 1,200 ms",
+            "Only rows were added to the sources: <img",
+            "48,210 rows",
+            "Lineage",
+            "spark_catalog.sales.orders",
+            "spark_catalog.sales.top_customers",
+            "running",
+            "+120 / −0",
+            "computes the whole view",
+            "The last 100 refreshes, newest first.",
+        ],
+    ),
+    # One pipeline (T056): no list and no menu entry; an MV or a stream links to it.
+    (
+        "pipeline-detail",
+        "#/pipelines/etl",
+        [
+            "Krishiv Pipelines",
+            "owner alice",
+            "deployment version 7",
+            "s3://lake/pipelines/etl",
+            "4 in the pipeline · 1 not refreshed for more than 100 deployment versions",
+            "materialized view",
+            "streaming table",
+            "spark_catalog.sales.raw_orders",
+            "by bob",
+            "(22012)",
+            "spark_catalog.sales.top_customers: skipped",
+            "2,500 ms",
+            "The last 100 runs, newest first.",
+        ],
+    ),
+    (
+        "mcp",
+        "#/mcp",
+        [
+            "MCP",
+            "Client configuration",
+            "Copy configuration",
+            "run_query",
+            "1,000",
+            "1 running, 4 waiting",
+        ],
     ),
     (
         "workload",
@@ -97,7 +207,25 @@ PAGES = [
     ("environment", "#/environment", ["Environment", "krishiv.auth.token", "***"]),
 ]
 # The four pages the axe check covers (the spec's "four pages": queries, catalog, SQL editor, environment).
-AXE_PAGES = ["#/queries", "#/catalog", "#/sql", "#/environment"]
+# The pages of one stream in PAGES: addresses below Streams, not in the menu.
+STREAM_PAGES = sum(1 for _, frag, _ in PAGES if frag.startswith("#/streams/"))
+# The pages of one materialized view in PAGES, likewise.
+MV_PAGES = sum(1 for _, frag, _ in PAGES if frag.startswith("#/mvs/"))
+# The pages of one pipeline in PAGES, likewise.
+PIPELINE_PAGES = sum(1 for _, frag, _ in PAGES if frag.startswith("#/pipelines/"))
+# The pages of PAGES below another page.
+SUB_PAGES = STREAM_PAGES + MV_PAGES + PIPELINE_PAGES
+# One poll of a detail page (`POLL_MS` in ui/packages/ui/src/data/stream.ts).
+POLL_MS = 5_000
+AXE_PAGES = [
+    "#/queries",
+    "#/catalog",
+    "#/sql",
+    "#/environment",
+    "#/streams/orders",
+    "#/mvs/spark_catalog.sales.daily_orders",
+    "#/pipelines/etl",
+]
 AXE = Path(__file__).parent.parent / "node_modules" / "axe-core" / "axe.min.js"
 SMALL_TARGETS = """
 () => [...document.querySelectorAll('button, a, input, select')]
@@ -129,12 +257,17 @@ def serve_html(body: str):
     return lambda route: route.fulfill(status=200, content_type="text/html", body=body)
 
 
+# The console's own bar and menu: a view's `<header>` inside `<main>` (a stream's title block) is not one.
+CONSOLE_CHROME = "header:not(main header), nav"
+
+
 def embed_checks(origin: str, shots: Path | None) -> list[str]:
     """Deep links navigate; the embedded profile renders when framed from an allowed origin and not from another,
     at three widths with the default and a sample theme; theme messages are applied only when valid and from an
     allowed origin, also one sent as the frame loads; the embedded view has no header or navigation."""
     problems: list[str] = []
     link = f"{origin}/queries/{QID}/profile?embed=1&exp=9999999999&sig=ok"
+    stream_link = f"{origin}/streams/st-orders-0001?embed=1&exp=9999999999&sig=ok"
 
     def parent_html(src: str, onload: str = "") -> str:
         return f'<!doctype html><iframe id="f" src="{src}" style="width:100%;height:700px;border:0" onload="{escape(onload)}"></iframe>'
@@ -184,57 +317,133 @@ def embed_checks(origin: str, shots: Path | None) -> list[str]:
             )
         ctx.close()
 
-        # 2. Framed from the allowed origin: renders, with no header or navigation, at three widths.
-        for label, width, height in (
-            ("phone", 390, 844),
-            ("tablet", 820, 1180),
-            ("desktop", 1440, 900),
+        # 2. Framed from the allowed origin: a query's profile and a stream (T056) render, with no header or
+        # navigation, at three widths.
+        for kind, base, marker in (
+            ("", link, "HashJoin"),
+            ("stream-", stream_link, "orders"),
         ):
-            for theme_name, theme in (("default", None), ("sample", SAMPLE_THEME)):
-                src = link
-                if theme is not None:
-                    src += "&theme=" + quote(json.dumps(theme))
-                ctx = browser.new_context(viewport={"width": width, "height": height})
-                log: list[str] = []
-                body = parent_html(src)
-                ctx.route("http://parent.test/**", serve_html(body))
-                page = ctx.new_page()
-                _console(page, log)
-                page.goto("http://parent.test/")
-                frame = page.frame_locator("#f")
-                view = f"embed {label} {theme_name}"
-                try:
-                    frame.get_by_text("HashJoin").first.wait_for(timeout=10000)
-                except PlaywrightTimeout:
-                    problems.append(f"{view}: the framed profile does not render")
+            for label, width, height in (
+                ("phone", 390, 844),
+                ("tablet", 820, 1180),
+                ("desktop", 1440, 900),
+            ):
+                for theme_name, theme in (("default", None), ("sample", SAMPLE_THEME)):
+                    src = base
+                    if theme is not None:
+                        src += "&theme=" + quote(json.dumps(theme))
+                    ctx = browser.new_context(
+                        viewport={"width": width, "height": height}
+                    )
+                    log: list[str] = []
+                    body = parent_html(src)
+                    ctx.route("http://parent.test/**", serve_html(body))
+                    page = ctx.new_page()
+                    _console(page, log)
+                    page.goto("http://parent.test/")
+                    frame = page.frame_locator("#f")
+                    view = f"embed {kind}{label} {theme_name}"
+                    try:
+                        frame.get_by_text(marker).first.wait_for(timeout=10000)
+                    except PlaywrightTimeout:
+                        problems.append(f"{view}: the framed view does not render")
+                        ctx.close()
+                        continue
+                    if frame.locator(CONSOLE_CHROME).count() != 0:
+                        problems.append(
+                            f"{view}: the embedded view shows a header or navigation"
+                        )
+                    if frame.get_by_text("Powered by Krishiv").count() != 1:
+                        problems.append(f"{view}: the attribution mark is not shown")
+                    accent = frame.locator("html").evaluate(
+                        "e => getComputedStyle(e).getPropertyValue('--k-accent').trim()"
+                    )
+                    if (accent == "#ff0000") != (theme is not None):
+                        problems.append(f"{view}: --k-accent is {accent!r}")
+                    if (
+                        theme is not None
+                        and frame.locator("html").get_attribute("data-theme") != "dark"
+                    ):
+                        problems.append(f"{view}: the theme's mode was not applied")
+                    if shots is not None:
+                        shots.mkdir(parents=True, exist_ok=True)
+                        page.screenshot(
+                            path=str(shots / f"embed-{kind}{label}-{theme_name}.png"),
+                            full_page=True,
+                        )
+                    problems += [
+                        f"{view}: {m}"
+                        for m in log
+                        if m.startswith(("error", "warning"))
+                    ]
                     ctx.close()
-                    continue
-                if frame.locator("header, nav").count() != 0:
-                    problems.append(
-                        f"{view}: the embedded view shows a header or navigation"
-                    )
-                if frame.get_by_text("Powered by Krishiv").count() != 1:
-                    problems.append(f"{view}: the attribution mark is not shown")
-                accent = frame.locator("html").evaluate(
-                    "e => getComputedStyle(e).getPropertyValue('--k-accent').trim()"
+
+        # 2a. A pipeline's link (T056) opens its member streams only; the stream's own link without its signature
+        # does not open it. Every refusal reads as an invalid link.
+        for src, valid in (
+            (
+                f"{origin}/streams/st-orders-0001?embed=1&exp=9999999999&sig=ok-pipeline&pipeline=etl",
+                True,
+            ),
+            (
+                f"{origin}/streams/st-clicks-0002?embed=1&exp=9999999999&sig=ok-pipeline&pipeline=etl",
+                False,
+            ),
+            (
+                f"{origin}/streams/st-orders-0001?embed=1&exp=9999999999&sig=ok-pipeline",
+                False,
+            ),
+            (f"{origin}/streams/st-orders-0001?embed=1&exp=9999999999&sig=bad", False),
+        ):
+            ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+            ctx.route("http://parent.test/**", serve_html(parent_html(src)))
+            page = ctx.new_page()
+            page.goto("http://parent.test/")
+            frame = page.frame_locator("#f")
+            marker = "orders" if valid else "This link is not valid"
+            try:
+                frame.get_by_text(marker).first.wait_for(timeout=10000)
+            except PlaywrightTimeout:
+                problems.append(f"embed stream {src}: expected {marker!r}")
+            private = "[data-stream-owner], [data-state-hint], [data-pipeline], [data-stream-error]"
+            if frame.locator(private).count() != 0:
+                problems.append(
+                    f"embed stream {src}: shows an owner, advice, pipeline or error text"
                 )
-                if (accent == "#ff0000") != (theme is not None):
-                    problems.append(f"{view}: --k-accent is {accent!r}")
-                if (
-                    theme is not None
-                    and frame.locator("html").get_attribute("data-theme") != "dark"
-                ):
-                    problems.append(f"{view}: the theme's mode was not applied")
-                if shots is not None:
-                    shots.mkdir(parents=True, exist_ok=True)
-                    page.screenshot(
-                        path=str(shots / f"embed-{label}-{theme_name}.png"),
-                        full_page=True,
-                    )
-                problems += [
-                    f"{view}: {m}" for m in log if m.startswith(("error", "warning"))
-                ]
-                ctx.close()
+            if frame.locator(CONSOLE_CHROME).count() != 0:
+                problems.append(f"embed stream {src}: shows a header or navigation")
+            ctx.close()
+
+        # 2a'. A failed stream's link shows the error's class; one that expires while it is open keeps the last
+        # values greyed, says so and stops asking.
+        failed = f"{origin}/streams/st-clicks-0002?embed=1&exp=9999999999&sig=ok"
+        expiring = f"{origin}/streams/st-orders-0001?embed=1&exp=9999999999&sig=ok-once"
+        ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+        page = ctx.new_page()
+        page.goto(failed)
+        try:
+            page.locator(
+                "[data-stream-error-class]", has_text="STREAM_FAILED"
+            ).wait_for(timeout=10000)
+        except PlaywrightTimeout:
+            problems.append("embed stream: a failed stream's error class is not shown")
+        reads: list[str] = []
+        page.on(
+            "request",
+            lambda r: reads.append(r.url) if "/embed/streams/" in r.url else None,
+        )
+        page.goto(expiring)
+        try:
+            page.locator("[data-expired]").wait_for(timeout=15000)
+            if page.locator("[data-stream-tiles]").count() != 1:
+                problems.append("embed stream: an expired link loses the last values")
+            asked = len(reads)
+            page.wait_for_timeout(6000)
+            if len(reads) != asked:
+                problems.append("embed stream: an expired link is still polled")
+        except PlaywrightTimeout:
+            problems.append("embed stream: an expired link is not said to have expired")
+        ctx.close()
 
         # 2b. A link that names its query's session: the view sends the session with its read (the server signed
         # the link with it), and the same link without the session is not valid.
@@ -678,7 +887,124 @@ def page_checks(origin: str) -> list[str]:
             problems.append(
                 f"resources: relation_cache is {named} rows of {pools} pools: {row!r}"
             )
-        # Accessibility: no serious or critical axe violation on the four pages.
+        # One stream: an unknown name or id says so (its 404 is expected, so this is checked here, where console
+        # errors are not collected); a stream's error is text; a second poll draws the sparklines.
+        page.evaluate("window.location.hash = '#/streams/no-such-stream'")
+        if not shows(page, ["no-such-stream", "No stream has this name or id"]):
+            problems.append("stream detail: an unknown stream does not say so")
+        page.evaluate("window.location.hash = '#/streams/st-clicks-0002'")
+        page.locator("[data-stream-error]").first.wait_for(timeout=10000)
+        if page.locator("[data-stream-error] b").count() != 0:
+            problems.append("stream detail: the stream's error is rendered as markup")
+        # The page's timers are under the check's control from here on: polls are triggered, not waited for.
+        page.clock.install()
+        page.evaluate("window.location.hash = '#/streams/orders'")
+        page.locator("[data-state-hint]").first.wait_for(timeout=10000)
+        page.clock.fast_forward(POLL_MS)
+        try:
+            # Attached, not visible: a steady value draws a flat line, a box of no height.
+            page.locator("[data-stream-tiles] svg polyline").first.wait_for(
+                state="attached", timeout=30000
+            )
+        except PlaywrightTimeout:
+            problems.append("stream detail: no sparkline after two polls")
+        # A failed poll keeps the page and its history, and says it is out of date.
+        failing = "**/api/internal/streams/orders"
+        page.route(failing, lambda route: route.fulfill(status=500, json={}))
+        page.clock.fast_forward(POLL_MS)
+        try:
+            page.locator("[data-stale]").first.wait_for(timeout=30000)
+            if page.locator("[data-stream-tiles] svg polyline").count() == 0:
+                problems.append("stream detail: a failed poll drops the history")
+        except PlaywrightTimeout:
+            problems.append("stream detail: a failed poll is not shown as out of date")
+        page.unroute(failing)
+        # One MV: an unknown name says so (its 404 is expected); its error is text; a source that is an MV links to
+        # its page, a table does not.
+        page.evaluate("window.location.hash = '#/mvs/spark_catalog.sales.nope'")
+        if not shows(
+            page, ["spark_catalog.sales.nope", "No materialized view has this name"]
+        ):
+            problems.append("mv detail: an unknown MV does not say so")
+        page.evaluate(
+            "window.location.hash = '#/mvs/' + encodeURIComponent('spark_catalog.ops.<b>broken</b>')"
+        )
+        page.locator("[data-mv-error]").first.wait_for(timeout=10000)
+        if page.locator("[data-mv-error] img, [data-mv-error] script").count() != 0:
+            problems.append("mv detail: the MV's error is rendered as markup")
+        shown = page.locator("[data-mv-error]").first.text_content()
+        if shown != fixture_server.MV_ERROR:
+            problems.append(f"mv detail: the MV's error reads {shown!r}")
+        # Refreshes that cannot be read are not "no refreshes".
+        failing = "**/api/internal/mvs/*top_customers/refreshes"
+        page.route(failing, lambda route: route.fulfill(status=500, json={}))
+        page.evaluate(
+            "window.location.hash = '#/mvs/spark_catalog.sales.top_customers'"
+        )
+        page.locator("[data-mv-graph]:visible a").first.wait_for(timeout=10000)
+        try:
+            page.locator("[data-refreshes-error]").first.wait_for(timeout=30000)
+            if page.get_by_text("This MV has not been refreshed yet.").count() != 0:
+                problems.append("mv detail: failed refreshes read as none")
+        except PlaywrightTimeout:
+            problems.append("mv detail: a failed read of the refreshes is not shown")
+        page.unroute(failing)
+        hrefs = page.locator("[data-mv-graph]:visible a").evaluate_all(
+            "as => as.map(a => a.getAttribute('href'))"
+        )
+        if hrefs != ["#/mvs/spark_catalog.sales.daily_orders"]:
+            problems.append(f"mv detail: the lineage links {hrefs}")
+        # A pipeline is reached from an MV and from a stream of it, and links back to both; a streaming table has no
+        # page. Its error classes are text, and runs that cannot be read are not "no runs".
+        for frag in (
+            "#/mvs/spark_catalog.sales.daily_orders",
+            "#/streams/orders",
+            "#/mvs",
+        ):
+            page.evaluate(f"window.location.hash = '{frag}'")
+            try:
+                page.locator("main a[href='#/pipelines/etl']:visible").first.wait_for(
+                    timeout=10000
+                )
+            except PlaywrightTimeout:
+                problems.append(f"{frag}: no link to its pipeline")
+        page.evaluate("window.location.hash = '#/pipelines/etl'")
+        page.locator("[data-run-error]:visible").first.wait_for(timeout=10000)
+        if page.locator("[data-run-error] img, [data-run-error] script").count() != 0:
+            problems.append("pipeline detail: a run's error is rendered as markup")
+        hrefs = page.locator("[data-members] a:visible").evaluate_all(
+            "as => as.map(a => a.getAttribute('href'))"
+        )
+        if hrefs != [
+            "#/streams/orders",
+            "#/mvs/spark_catalog.sales.daily_orders",
+            "#/mvs/spark_catalog.sales.top_customers",
+        ]:
+            problems.append(f"pipeline detail: the members link {hrefs}")
+        page.evaluate("window.location.hash = '#/pipelines/nope'")
+        if not shows(page, ["nope", "No pipeline has this name"]):
+            problems.append("pipeline detail: an unknown pipeline does not say so")
+        failing = "**/api/internal/pipelines/idle/runs"
+        page.route(failing, lambda route: route.fulfill(status=500, json={}))
+        page.evaluate("window.location.hash = '#/pipelines/idle'")
+        if not shows(
+            page,
+            [
+                "The owner has changed. The pipeline stays stopped until bob<img",
+                "This pipeline has no members.",
+            ],
+        ):
+            problems.append("pipeline detail: a transferred pipeline does not say so")
+        if page.locator("[data-awaiting-owner] img").count() != 0:
+            problems.append("pipeline detail: the new owner is rendered as markup")
+        try:
+            page.locator("[data-runs-error]").first.wait_for(timeout=30000)
+            if page.get_by_text("This pipeline has not run yet.").count() != 0:
+                problems.append("pipeline detail: failed runs read as none")
+        except PlaywrightTimeout:
+            problems.append("pipeline detail: a failed read of the runs is not shown")
+        page.unroute(failing)
+        # Accessibility: no serious or critical axe violation on these pages.
         if not AXE.exists():
             problems.append(
                 f"axe-core is not installed ({AXE}); run pnpm install in ui/"
@@ -735,10 +1061,12 @@ MODE_PAGES = {
         ),
         ("#/sql", ["Statements run in your session", "Run"], []),
         ("#/environment", ["The settings of this session", "***"], []),
+        ("#/mcp", ["Client configuration", "run_query"], []),
         # The sessions of every client, the resource groups and the advice folded from every principal's
         # queries are a server's: their addresses open the first page.
         ("#/sessions", ["This process and the session"], ["End session"]),
         ("#/streams", ["This process and the session"], ["Watermark lag"]),
+        ("#/mvs", ["This process and the session"], ["Freshness lag"]),
         ("#/workload", ["This process and the session"], ["Scheduling"]),
         ("#/advisor", ["This process and the session"], ["Partition by"]),
     ],
@@ -751,6 +1079,8 @@ MODE_PAGES = {
         ("#/environment", ["DIVIDE_BY_ZERO"], ["Secrets show"]),
         ("#/sessions", ["DIVIDE_BY_ZERO"], ["End session"]),
         ("#/streams", ["DIVIDE_BY_ZERO"], ["Watermark lag"]),
+        ("#/mvs", ["DIVIDE_BY_ZERO"], ["Freshness lag"]),
+        ("#/mcp", ["DIVIDE_BY_ZERO"], ["Client configuration"]),
         ("#/workload", ["DIVIDE_BY_ZERO"], ["Scheduling"]),
         ("#/advisor", ["DIVIDE_BY_ZERO"], ["Partition by"]),
         (
@@ -769,6 +1099,7 @@ PROFILES_NEVER = (
     "/resources",
     "/sessions",
     "/streams",
+    "/mvs",
     "/groups",
     "/advice",
     "/udf-workers",
@@ -833,8 +1164,8 @@ def mode_checks() -> list[str]:
                         problems.append(
                             f"profiles: the menu lists {links}, not only History"
                         )
-                    # Every page but a query's own and the four a server alone has.
-                    if mode == "embedded" and len(links) != len(PAGES) - 5:
+                    # Every page but a query's own, a stream's, an MV's, a pipeline's and the five a server alone has.
+                    if mode == "embedded" and len(links) != len(PAGES) - 6 - SUB_PAGES:
                         problems.append(f"embedded: the menu lists {links}")
                     tail = fixture_server.SESSION_ID[-8:]
                     if mode == "embedded" and tail not in page.inner_text("header"):
@@ -848,7 +1179,14 @@ def mode_checks() -> list[str]:
                     f"embedded: the page asked for {path}"
                     for path in sorted(set(server.asked))
                     if path.endswith(
-                        ("/sessions", "/streams", "/groups", "/advice", "/udf-workers")
+                        (
+                            "/sessions",
+                            "/streams",
+                            "/mvs",
+                            "/groups",
+                            "/advice",
+                            "/udf-workers",
+                        )
                     )
                 ]
             if mode == "profiles":
@@ -1430,7 +1768,7 @@ def role_checks() -> list[str]:
         page.goto(f"http://127.0.0.1:{server.server_address[1]}/?token=fixture")
         page.locator("header nav a").first.wait_for(timeout=10000)
         links = page.locator("header nav a").all_inner_texts()
-        if "Environment" in links or len(links) != len(PAGES) - 2:
+        if "Environment" in links or len(links) != len(PAGES) - 2 - SUB_PAGES:
             problems.append(f"operator: the menu lists {links}")
         page.evaluate("window.location.hash = '#/environment'")
         shows(page, ["uptime"], "main")
@@ -1851,7 +2189,7 @@ if __name__ == "__main__":
     print(
         "\n".join(found)
         if found
-        else "ui pages: ok (11 pages x 4 widths x dark/light, xss, session, cancel, redaction, axe, deep links, embed, "
+        else "ui pages: ok (13 pages x 4 widths x dark/light, xss, session, cancel, redaction, axe, deep links, embed, "
         "embedded and profiles consoles, operator, history filters and comparison, sessions and workload, the advisor and session links, the plan heatmap, "
         "TPC-H Q9's profile, "
         "responsive: 3 consoles x 13 screen sizes, touch targets, SQL editor on a phone, text size, motion; "
