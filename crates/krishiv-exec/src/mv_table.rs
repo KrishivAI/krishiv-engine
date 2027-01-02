@@ -401,10 +401,9 @@ pub trait MvTable: Send + Sync {
     /// say answers an internal error.
     fn seen<'a>(&'a self, own: &'a SinkMark) -> BoxFuture<'a, Result<TableSeen>> {
         Box::pin(async move {
-            Err(InternalError {
-                message: format!("the table of {own} does not give its head"),
-            }
-            .into())
+            Err(internal(format!(
+                "the table of {own} does not give its head"
+            )))
         })
     }
 }

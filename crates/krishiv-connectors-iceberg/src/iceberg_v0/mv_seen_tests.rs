@@ -9,6 +9,7 @@ use std::sync::atomic::Ordering;
 use arrow_array::RecordBatch;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_exec::mv_table::{MvTable as _, SinkCommit, TableSeen, TableVersion, commit_overwrite};
+use krishiv_exec::planner::TableProvider as _;
 use krishiv_exec::testing::Batches;
 use krishiv_types::batch::Batch;
 
