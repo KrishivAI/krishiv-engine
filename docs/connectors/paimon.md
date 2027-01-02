@@ -43,8 +43,8 @@ A table's own metadata may name files outside its folder. A server reads them on
 As Paimon on Spark does, these reads and writes use the time zone of the host. A `scan.timestamp` that is not a time is refused.
 
 Refused by name: a read of a data file written before a column changed to or from `TIMESTAMP_LTZ` (other than to `BIGINT`), because the Paimon
-library would convert the values in a zone of its own finding. A write to a table whose readers see new rows only after a compaction (the
-`first-row` merge engine or deletion vectors) is refused when the table's history has such a change. A write is also refused where the library
+library would convert the values in a zone of its own finding. An append also compacts the table unless it is `write-only`, so an append is
+refused when the table's history has such a change; an overwrite, which leaves no older file, is not. A write is also refused where the library
 does not find the host's zone (it would count as UTC): set `TZ` to the zone's name.
 
 ## Write to a table

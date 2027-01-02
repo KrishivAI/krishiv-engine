@@ -290,6 +290,54 @@ async fn an_append_adds_its_rows_in_one_snapshot() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_append_that_would_compact_converted_files_is_refused() {
+    let (_dir, folder) = copy("app");
+    // `ts` was a TIMESTAMP_LTZ when the files were written.
+    let first = std::fs::read_to_string(folder.join("schema/schema-0")).unwrap();
+    let next = first
+        .replace("\"id\" : 0,\n  \"fields\"", "\"id\" : 1,\n  \"fields\"")
+        .replace(" WITH LOCAL TIME ZONE", "");
+    std::fs::write(folder.join("schema/schema-1"), &next).unwrap();
+    let rows = || {
+        let rows = app_rows(0..10, 0);
+        let ts: ArrayRef = Arc::new(TimestampMicrosecondArray::from(vec![1_000_000; 10]));
+        let mut columns = rows.columns().to_vec();
+        columns[3] = ts;
+        let names = ["id", "name", "amt", "ts", "p"];
+        batch(names.into_iter().zip(columns).collect())
+    };
+    let before = files(&folder);
+    let refused = store(&folder, WriteMode::Append, vec![rows()])
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.error_class(),
+        ErrorClass::UnsupportedFeatureTableOperation,
+        "{refused}"
+    );
+    assert!(
+        refused.to_string().contains("column `ts` changed"),
+        "{refused}"
+    );
+    assert_eq!(files(&folder), before);
+    // Without compaction nothing is converted.
+    let write_only = next.replace("\"owner\" : \"spark\"", "\"write-only\" : \"true\"");
+    std::fs::write(folder.join("schema/schema-1"), write_only).unwrap();
+    store(&folder, WriteMode::Append, vec![rows()])
+        .await
+        .unwrap();
+    // An overwrite leaves no older file.
+    std::fs::write(folder.join("schema/schema-1"), &next).unwrap();
+    store(&folder, WriteMode::Truncate, vec![rows()])
+        .await
+        .unwrap();
+    assert_eq!(
+        sums(&latest(&folder).await, &["id"]).await,
+        (10, vec![45.0])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_row_with_a_known_key_replaces_the_old_one() {
     let (_dir, folder) = copy("pk");
     let mut want = pk_pairs(&latest(&folder).await).await;

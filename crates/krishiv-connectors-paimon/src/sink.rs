@@ -25,6 +25,7 @@ use krishiv_common::error::{KrishivConcurrentCommit, KrishivError};
 use krishiv_exec::{GlobalState, LocalState, QueryContext, Sink, SinkStatus, TaskContext};
 use krishiv_memory::{Reservation, Seat, SeatState, SpillSignal};
 use krishiv_types::batch::Batch;
+use paimon::spec::CoreOptions;
 use paimon::table::{CommitMessage, Table, TableCommit, TableWrite, WriteBuilder};
 use tokio::runtime::Handle;
 use tokio::sync::Mutex as AsyncMutex;
@@ -148,6 +149,17 @@ impl Job {
         Ok(None)
     }
 
+    /// Refuses a write whose compaction may read older files and convert them in the library's
+    /// zone. The library compacts after a commit unless the table is `write-only`; an overwrite
+    /// leaves no older file.
+    async fn check_compaction(&self) -> Result<(), KrishivError> {
+        let options = CoreOptions::new(self.table.schema().options());
+        if self.mode != Mode::Append || options.write_only().map_err(|e| self.error(&e))? {
+            return Ok(());
+        }
+        check_history(&self.table, &self.name).await
+    }
+
     /// Commits everything the drivers wrote as one snapshot.
     async fn commit(self: Arc<Self>, written: Vec<CommitMessage>) -> Result<(), KrishivError> {
         // Spark makes no snapshot for an insert without rows.
@@ -155,10 +167,7 @@ impl Job {
             return Ok(());
         }
         let commit = self.committer()?;
-        // A compaction reads older files, which may need a conversion we refuse.
-        if self.hidden
-            && let Err(error) = check_history(&self.table, &self.name).await
-        {
+        if let Err(error) = self.check_compaction().await {
             commit.abort(&written).await.map_err(|e| self.error(&e))?;
             return Err(error);
         }
