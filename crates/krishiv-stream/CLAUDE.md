@@ -84,6 +84,12 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `delivery.rs` the delivery mode
 - `guarantee.rs` a query's effective guarantee and the refusal of a request it does not meet
 - `join_key_first.rs` the state of a join side whose probes have no finite time range
+- `columns.rs` what the stateful operators read from a batch: key columns and event times
+- `dedup.rs` `StreamDedup` (`dropDuplicates`, `...WithinWatermark`); `dedup/arrival.rs` the file source's `dedupKeys`; `dedup/lower.rs`
+- `limit.rs` `StreamLimit`, the first `n` rows of the query's life
+- `topn.rs` + `topn/` `StreamTopN`, the top rows of each partition
+- `window.rs` + `window/` `StreamWindow`, the window functions of a stream
+- `sources/fingerprint.rs`, `sources/notifications.rs`, `sources/file/notified.rs`, `sources/arrival.rs` `cloudFiles` content fingerprints, file notifications and the arrival column
 - `aggregate/incremental.rs` `StreamIncAggregate`: `GROUP BY` over a change stream with invertible aggregates
 - `delta_join.rs` `StreamDeltaJoin`: the inner join of change streams on one key
 - `match_join.rs` `StreamMatchJoin`: the outer, semi, anti and existence join of two change streams
