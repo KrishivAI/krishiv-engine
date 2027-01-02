@@ -3,6 +3,7 @@
 //! added on top of `main`'s and no ref moves; a retried key stages nothing more (§4.1); `main` moving first, a lost
 //! answer, its snapshot expired before the look or staged by two runs at once; `DELETE` in both row-level modes; and that no push-ingest mark moves with a write `main` does not show.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -333,10 +334,19 @@ fn bring_to_main(
     catalog: &Arc<Catalog>,
     wap_id: &str,
 ) -> Result<(i64, i64), KrishivError> {
-    bring_to_main_over(env, catalog, catalog.as_ref(), wap_id)
+    bring_to_main_over(env, catalog, catalog.as_ref(), Named::Wap(wap_id))
 }
 
-/// [`bring_to_main`] with `table` in front of the catalog.
+/// How a procedure names the snapshot.
+#[derive(Debug, Clone, Copy)]
+enum Named<'a> {
+    /// `publish_changes`.
+    Wap(&'a str),
+    /// `cherrypick_snapshot`.
+    Id(i64),
+}
+
+/// [`bring_to_main`] with `over` in front of the catalog, the snapshot given as `named`.
 #[expect(
     clippy::unwrap_in_result,
     reason = "the Result is the procedure's answer under test; the set-up may panic"
@@ -345,7 +355,7 @@ fn bring_to_main_over(
     env: &Env,
     catalog: &Arc<Catalog>,
     over: &dyn CommitTable,
-    wap_id: &str,
+    named: Named<'_>,
 ) -> Result<(i64, i64), KrishivError> {
     let table = env
         .rt
@@ -358,7 +368,10 @@ fn bring_to_main_over(
         clock: clock.as_ref(),
         max_metadata_bytes: 1 << 24,
     };
-    env.rt.block_on(cherrypick::publish(over, cx, wap_id))
+    match named {
+        Named::Wap(wap_id) => env.rt.block_on(cherrypick::publish(over, cx, wap_id)),
+        Named::Id(id) => env.rt.block_on(cherrypick::pick(over, cx, id)),
+    }
 }
 
 /// Two runs of one write stage at once. On an empty table nothing refuses the second (no head to assert, no parent
@@ -477,9 +490,102 @@ fn a_wap_id_staged_again_during_the_call_is_refused() {
             catalog: Arc::clone(&catalog),
             after: Mutex::new(Some(after)),
         };
-        let e = bring_to_main_over(&env, &catalog, &over, "w1").unwrap_err();
+        let e = bring_to_main_over(&env, &catalog, &over, Named::Wap("w1")).unwrap_err();
         assert!(e.to_string().contains("non-unique WAP ID"), "{what}: {e}");
         assert_eq!(head_id(&catalog, "main"), main, "{what}");
+    }
+}
+
+/// The catalog with other writers' commits landing right before the first request, which is then answered as the
+/// table is, or not at all and never arrives.
+struct LandsBeforeRequest {
+    catalog: Arc<Catalog>,
+    before: Mutex<Option<(TableMetadata, String)>>,
+    lost: bool,
+    requests: AtomicUsize,
+}
+
+#[async_trait]
+impl CommitTable for LandsBeforeRequest {
+    fn name(&self) -> String {
+        self.catalog.name()
+    }
+
+    async fn commit(
+        &self,
+        requirements: Vec<TableRequirement>,
+        updates: Vec<TableUpdate>,
+    ) -> CommitOutcome {
+        self.requests.fetch_add(1, Ordering::SeqCst);
+        let before = self.before.lock().unwrap().take();
+        if let Some(before) = before {
+            self.catalog.restore(before);
+            if self.lost {
+                return CommitOutcome::Unknown("503".to_owned());
+            }
+        }
+        self.catalog.commit(requirements, updates).await
+    }
+
+    async fn load(&self, all_snapshots: bool) -> Result<TableMetadata, KrishivError> {
+        self.catalog.load(all_snapshots).await
+    }
+}
+
+/// The picked snapshot expires while its copy is sent, also with its WAP id given to a new snapshot. The expiry may
+/// have deleted the files the copy names, so nothing is sent again: refused when the request met a conflict, unknown
+/// when it had no answer (it may still arrive).
+#[test]
+fn a_snapshot_expired_during_the_call_is_not_copied() {
+    for lost in [false, true] {
+        for (by_id, staged_again) in [(true, false), (false, false), (false, true)] {
+            let what = format!("lost {lost}, by id {by_id}, staged again {staged_again}");
+            let env = env();
+            let catalog = table(&env);
+            append(&env, &catalog, &staged("w1"), 10..20, None);
+            let id = staged_snapshot(&catalog, "w1").snapshot_id();
+            // `main` moves, so the snapshot has to be copied.
+            append(&env, &catalog, &existing("main"), 50..55, None);
+            let before = catalog.state();
+            let expired = TableUpdate::RemoveSnapshots {
+                snapshot_ids: vec![id],
+            };
+            let outcome = env.rt.block_on(catalog.commit(vec![], vec![expired]));
+            assert!(matches!(outcome, CommitOutcome::Committed(_)), "{what}");
+            if staged_again {
+                append(&env, &catalog, &staged("w1"), 20..30, None);
+            }
+            if !lost {
+                append(&env, &catalog, &existing("main"), 60..65, None);
+            }
+            let main = head_id(&catalog, "main");
+            let held = snapshots(&catalog);
+            let after = catalog.state();
+            catalog.restore(before);
+            let over = LandsBeforeRequest {
+                catalog: Arc::clone(&catalog),
+                before: Mutex::new(Some(after)),
+                lost,
+                requests: AtomicUsize::new(0),
+            };
+            let named = if by_id {
+                Named::Id(id)
+            } else {
+                Named::Wap("w1")
+            };
+            let e = bring_to_main_over(&env, &catalog, &over, named).unwrap_err();
+            let text = format!("Cannot cherry-pick unknown snapshot ID: {id}");
+            assert!(e.to_string().contains(&text), "{what}: {e}");
+            let class = if lost {
+                ErrorClass::KrishivIcebergCommitStateUnknown
+            } else {
+                ErrorClass::KrishivIcebergProcedureArgument
+            };
+            assert_eq!(e.error_class(), class, "{what}: {e}");
+            assert_eq!(over.requests.load(Ordering::SeqCst), 1, "{what}");
+            assert_eq!(head_id(&catalog, "main"), main, "{what}");
+            assert_eq!(snapshots(&catalog), held, "{what}");
+        }
     }
 }
 

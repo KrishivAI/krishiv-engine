@@ -8,8 +8,9 @@
 //!   ones, are committed as a new snapshot through `commit.rs`'s loop, with `source-snapshot-id`
 //!   and, for a staged write, `published-wap-id` in its summary. Any other operation is refused.
 //! - **Checks.** [`Pick::check`] runs on the base and again on every rebase (`validate.rs`): the
-//!   snapshot, or a copy of it, must not be on `main` already, its WAP id must not be published,
-//!   and a dynamic overwrite's partitions must have no file added since its parent.
+//!   snapshot must still be in the table, it or a copy of it must not be on `main` already, its
+//!   WAP id must not be published, and a dynamic overwrite's partitions must have no file added
+//!   since its parent. A request without an answer is sent again only while the snapshot is there.
 //!
 //! The picked snapshot's data files stay referenced by that snapshot, so a failed copy must never
 //! delete them: they are not handed to the loop as files of this write.
@@ -19,14 +20,19 @@
 //!
 //! [`publish`] also refuses a WAP id of several snapshots, on every metadata it reads: the one it
 //! takes the snapshot from, and the one each request is built on. A second snapshot staged after
-//! the last of these is not seen. Bringing that one to `main` later is refused as published already,
-//! within the limit below.
+//! the last of these is not seen, by a copy or by a fast-forward: no requirement of a commit can
+//! name a WAP id. Bringing that one to `main` later is refused as published already, within the
+//! limit below.
+//!
+//! The same goes for an expiry of the picked snapshot after the last load: a request asserts only
+//! where `main` is, so a copy then names files the expiry may have deleted.
 //!
 //! A limit, in Java too (`WapUtil.isWapIdPublished`, `lookupAncestorBySourceSnapshot`): the checks
 //! look at the snapshots of `main` the table still holds. A copy leaves the picked snapshot where it
 //! is, so once the copy has expired and the picked snapshot has not, a repeated call is not noticed.
 
 use std::collections::{BTreeSet, HashSet};
+use std::sync::Arc;
 
 use iceberg::io::FileIO;
 use iceberg::spec::{
@@ -65,7 +71,15 @@ pub(crate) struct Pick {
 }
 
 impl Pick {
-    /// Java's `CherryPickOperation.validate` on `m`.
+    /// The picked snapshot is still in `m`: once it expired, its files may be deleted.
+    ///
+    /// # Errors
+    /// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` when it is not.
+    pub(crate) fn check_held(&self, m: &TableMetadata) -> Result<(), KrishivError> {
+        held(m, self.snapshot_id).map(|_| ())
+    }
+
+    /// [`Self::check_held`], then Java's `CherryPickOperation.validate` on `m`.
     ///
     /// # Errors
     /// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` with Java's text; read failures.
@@ -76,6 +90,7 @@ impl Pick {
         max_bytes: u64,
     ) -> Result<(), KrishivError> {
         let id = self.snapshot_id;
+        self.check_held(m)?;
         if self.by_wap_id
             && let Some(wap_id) = &self.wap_id
         {
@@ -138,6 +153,14 @@ impl Pick {
             }
         }
         Ok(())
+    }
+}
+
+/// The snapshot `id` of `m`.
+fn held(m: &TableMetadata, id: i64) -> Result<&Arc<Snapshot>, KrishivError> {
+    match m.snapshot_by_id(id) {
+        Some(s) => Ok(s),
+        None => refused(format!("Cannot cherry-pick unknown snapshot ID: {id}")),
     }
 }
 
@@ -352,9 +375,7 @@ async fn pick_from(
     id: i64,
     by_wap_id: bool,
 ) -> Result<(i64, i64), KrishivError> {
-    let Some(picked) = meta.snapshot_by_id(id).cloned() else {
-        return refused(format!("Cannot cherry-pick unknown snapshot ID: {id}"));
-    };
+    let picked = Arc::clone(held(&meta, id)?);
     let main = ancestors(&meta, meta.current_snapshot_id());
     let summary = picked.summary();
     let overwrite = summary.operation == Operation::Overwrite
@@ -384,6 +405,7 @@ async fn pick_from(
         }
         // `main` moved first: go on from where it is now.
         meta = table.load(true).await?;
+        held(&meta, id)?;
     }
     if !copies {
         return refused(format!(

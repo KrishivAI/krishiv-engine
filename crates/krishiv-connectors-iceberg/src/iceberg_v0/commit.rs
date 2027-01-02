@@ -812,6 +812,10 @@ impl Loop<'_> {
             if matches!(self.head(&m), Some(head) if head != base) {
                 return Ok(Probe::Moved(m));
             }
+            // The same request may be sent again without a rebase's checks.
+            if let Some(pick) = &self.validation.cherry_pick {
+                pick.check_held(&m).map_err(End::Error)?;
+            }
         }
         if self.ids.staged.is_some() && !checked {
             return Err(End::HistoryGap(format!(
@@ -1006,7 +1010,8 @@ impl Loop<'_> {
     /// added since the attempt's base therefore ends the write as unknown too.
     ///
     /// Known limit: when such a snapshot was itself expired before the look, the metadata no longer
-    /// shows it, and numbers that were given out again look whole.
+    /// shows it, and numbers that were given out again look whole. If this write's snapshot had been
+    /// applied and expired as well, the next attempt then names files that expiry deleted.
     fn check_staged(&self, m: &TableMetadata, base: Option<i64>) -> Result<(), End> {
         if self.ids.staged.is_none() {
             return Ok(());
