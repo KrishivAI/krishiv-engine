@@ -92,19 +92,23 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     let analysis = df.analysis().await?;
     let mut uses = analysis.analyzed.securables.clone();
     let plan = session.physical_stream(&analysis.analyzed, &analysis.env)?;
-    let mut facts = None;
+    let mut facts = Vec::new();
+    let mut described = Vec::new();
     let lowered = lower(
         &plan,
         &session.stream_worker(&analysis.env),
         sink_mode(request.mode),
         |scan| {
-            let (binding, found, description) = source(&session, scan)?;
-            facts = Some((found, description));
+            // As in Spark, a source's id is its place among the plan's sources.
+            let id = u32::try_from(facts.len()).map(SourceId).map_err(|_| {
+                crate::partitions::internal("a query has too many sources to number".into())
+            })?;
+            let (binding, found, description) = source(&session, id, scan)?;
+            facts.push(found);
+            described.push((id, description));
             Ok(binding)
         },
     )?;
-    let (facts, described) =
-        facts.ok_or_else(|| crate::partitions::internal("a lowered query has no source".into()))?;
     let schema = Arc::clone(lowered.schema());
     let shown = matches!(request.target, Target::Memory)
         .then(|| request.name.clone())
@@ -135,7 +139,7 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
         Starting {
             name: request.name,
             lowered,
-            source: facts,
+            sources: facts,
             limit: ReadLimit::SourceDefault,
             sink,
             guarantee: DeliveryGuarantee::AtLeastOnce,
@@ -246,9 +250,9 @@ fn recheck(df: &DataFrame, reads: &Arc<OnceLock<Vec<SecurableUse>>>) -> Recheck 
 /// The running source of a scan. A source this build cannot run is refused by its name.
 fn source(
     session: &Session,
+    id: SourceId,
     scan: &StreamSourcePlan,
 ) -> Result<(SourceBinding, SourceFacts, String), KrishivError> {
-    let id = SourceId(0);
     let bound = |source: Arc<dyn StreamSource>, format: &str, description: String| {
         (
             SourceBinding {

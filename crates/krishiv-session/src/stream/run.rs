@@ -73,7 +73,8 @@ pub(super) enum Checkpoint {
 pub(super) struct Starting {
     pub(super) name: Option<String>,
     pub(super) lowered: LoweredQuery,
-    pub(super) source: SourceFacts,
+    /// In plan order.
+    pub(super) sources: Vec<SourceFacts>,
     pub(super) limit: ReadLimit,
     pub(super) sink: SinkFactory,
     pub(super) guarantee: DeliveryGuarantee,
@@ -146,7 +147,7 @@ fn spill_manager(state: &SessionState) -> Result<SpillManager, KrishivError> {
 
 /// The recovery settings of a query started through the Spark API: unset, `onCorruptCheckpoint`
 /// is `fail` and the two limits are off, as Spark behaves.
-fn start_config(config: &Config, started_at_ms: i64) -> StartConfig {
+fn start_config(config: &Config, started_at_ms: i64, sources: usize) -> StartConfig {
     let count = |entry: &ConfigEntry| {
         config
             .get(entry)
@@ -179,8 +180,8 @@ fn start_config(config: &Config, started_at_ms: i64) -> StartConfig {
         key_group_hash: 1,
         key_groups: KEY_GROUPS,
         plan_features: ReaderFeatures::all(),
-        // The query has one source, and the API has no source names yet.
-        sources: PlanSources::Unnamed(1),
+        // The API has no source names yet.
+        sources: PlanSources::Unnamed(sources),
         started_at_ms,
         claim: writer_claim(config),
     }
@@ -221,7 +222,7 @@ pub(super) async fn start(
     let Starting {
         name,
         lowered,
-        source,
+        sources,
         limit,
         sink,
         guarantee,
@@ -274,7 +275,7 @@ pub(super) async fn start(
         .conf
         .value(FORCE_DELETE_TEMP)
         .is_some_and(|v| v.eq_ignore_ascii_case("true"));
-    let mut start = start_config(&config, started_at_ms);
+    let mut start = start_config(&config, started_at_ms, sources.len());
     let operators = lowered.stateful();
     let (parallelism, state_start) = if operators.is_empty() {
         let parallelism = u32::try_from(executor.parallelism()).unwrap_or(u32::MAX);
@@ -334,7 +335,7 @@ pub(super) async fn start(
             sink: sink(&launch)?,
             sink_id: SinkId::default_single(),
             trigger,
-            source,
+            sources,
             limit,
             parallelism,
             settings,

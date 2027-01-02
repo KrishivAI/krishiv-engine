@@ -238,6 +238,10 @@ name = "streaming_dedup_goldens"
 required-features = ["streaming"]
 
 [[test]]
+name = "streaming_join_goldens"
+required-features = ["streaming-state"]
+
+[[test]]
 name = "vortex_goldens"
 required-features = ["vortex"]
 

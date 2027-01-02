@@ -32,6 +32,7 @@ use krishiv_plan::{
     JoinStrategy, LogicalPlan, PlanNode, ResolvedExpr, ResolvedFunction,
 };
 
+use super::aggregate::reads_stream;
 use super::build::{Planned, Planner, internal, unsupported};
 use super::build_project::Request;
 use super::eval::canonical_carrier;
@@ -100,6 +101,9 @@ impl Planner<'_> {
         request: Option<Request>,
     ) -> Result<Planned> {
         let logical = (Arc::clone(logical.0), Arc::clone(logical.1));
+        if reads_stream(&planned.0.node) && reads_stream(&planned.1.node) {
+            return self.stream_join((&logical.0, &logical.1), planned, kind, on);
+        }
         let (left, right) = planned;
         let left_ids: HashSet<AttrId> = left.layout.iter().copied().collect();
         let right_ids: HashSet<AttrId> = right.layout.iter().copied().collect();
@@ -697,7 +701,7 @@ impl Planner<'_> {
     /// Arrow encodings: the side already there is kept, the other is
     /// projected through an ANSI cast. Pairs of equal or of different Spark
     /// types are untouched (the join builder rejects the latter as before).
-    fn unify_join_keys(
+    pub(super) fn unify_join_keys(
         &mut self,
         mut probe: Planned,
         mut probe_keys: Vec<usize>,
@@ -1050,7 +1054,7 @@ fn text(exprs: &[Arc<Expr>]) -> String {
         .join(", ")
 }
 
-fn builtin(e: &Expr) -> Option<(Builtin, &[Arc<Expr>])> {
+pub(super) fn builtin(e: &Expr) -> Option<(Builtin, &[Arc<Expr>])> {
     match &e.node {
         ExprNode::Resolved(ResolvedExpr::Function(ResolvedFunction {
             id: FunctionId::Builtin(b),
@@ -1072,7 +1076,7 @@ pub(super) fn conjuncts_of(e: &Arc<Expr>, out: &mut Vec<Arc<Expr>>) {
     }
 }
 
-fn split_and<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
+pub(super) fn split_and<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
     match builtin(e) {
         Some((Builtin::And, [l, r])) => {
             split_and(l, out);
@@ -1116,7 +1120,7 @@ fn split_or<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
 }
 
 /// `l = r` or `l <=> r` (null-safe).
-fn equality(e: &Expr) -> Option<(&Arc<Expr>, &Arc<Expr>, bool)> {
+pub(super) fn equality(e: &Expr) -> Option<(&Arc<Expr>, &Arc<Expr>, bool)> {
     match builtin(e)? {
         (Builtin::Eq, [l, r]) => Some((l, r, false)),
         (Builtin::EqNullSafe, [l, r]) => Some((l, r, true)),
@@ -1156,7 +1160,7 @@ pub(super) fn reads(e: &Expr, out: &mut HashSet<AttrId>) {
 
 /// `(probe side, build side)` of an equality, when each operand reads only
 /// one side.
-fn sides(
+pub(super) fn sides(
     l: &Arc<Expr>,
     r: &Arc<Expr>,
     probe: &HashSet<AttrId>,

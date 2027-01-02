@@ -1,7 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The join's state over restarts, more tasks, a hot key and a long run.
 
+use krishiv_exec::physical::{
+    OperatorId, PhysNode, Residual, StreamJoinBound, StreamJoinConditions, StreamJoinRange,
+    StreamJoinSide, StreamSymmetricJoinPlan, WorkerContext,
+};
+use krishiv_exec::planner::MemoryTables;
+use krishiv_plan::{
+    AttrId, BoundColumn, Builtin, Expr, ExprNode, FunctionId, FunctionKind, ResolvedExpr,
+    ResolvedFunction,
+};
+
 use super::*;
+use crate::ivm::tests::expr_env;
 use crate::state_layout::RestoreFrom;
 
 /// The key group a row's key is in, which decides the task that gets it.
@@ -263,5 +274,100 @@ async fn fewer_tasks_take_over_the_state_of_more() {
         let expected: Vec<_> = (0..40).map(|k| (k, matched + k)).collect();
         assert_eq!(got, expected, "{new} tasks");
         matched += 1000;
+    }
+}
+
+/// `r.t < current_timestamp()` of the pairs of [`interval`].
+fn before_now() -> StreamJoinConditions {
+    let call = |id, args, data_type| {
+        Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
+            ResolvedFunction {
+                id,
+                kind: FunctionKind::Scalar,
+                args,
+                distinct: false,
+                filter: None,
+                within_group: Vec::new(),
+                data_type,
+                nullable: true,
+                deterministic: true,
+            },
+        ))))
+    };
+    let time = Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Column(
+        BoundColumn {
+            id: AttrId(4),
+            name: "t".to_owned(),
+            data_type: DataType::Timestamp,
+            nullable: true,
+        },
+    ))));
+    let now = FunctionId::Registry {
+        name: "current_timestamp".to_owned(),
+        id: 0,
+    };
+    let now = call(now, Vec::new(), DataType::Timestamp);
+    let less = FunctionId::Builtin(Builtin::Lt);
+    let residual = Residual {
+        layout: (0..6).map(AttrId).collect(),
+        conjuncts: vec![call(less, vec![time, now], DataType::Boolean)],
+    };
+    let side = || StreamJoinSide {
+        input: Box::new(PhysNode::OneRow),
+        time: None,
+        predicate: None,
+    };
+    let unbounded = StreamJoinRange {
+        lower: None,
+        upper: None,
+    };
+    let plan = StreamSymmetricJoinPlan {
+        operator_id: OperatorId(3),
+        join_type: StreamJoinType::Inner,
+        left: side(),
+        right: side(),
+        keys: Vec::new(),
+        bound: StreamJoinBound::Time {
+            left: unbounded,
+            right: unbounded,
+        },
+        residual: Some(residual),
+    };
+    let schema = side_schema(time_type());
+    let worker = WorkerContext::new(Arc::new(MemoryTables::new()));
+    StreamJoinConditions::new(&plan, &schema, &schema, &expr_env(), &worker).expect("conditions")
+}
+
+/// An epoch that runs again has the time it had before, which is before the restart's.
+#[tokio::test]
+async fn a_condition_on_the_current_time_follows_each_epoch_and_a_restart() {
+    let backend = Arc::new(MemoryBackend::new());
+    let spec = || SymmetricJoinSpec {
+        conditions: Some(before_now()),
+        ..interval(&backend)
+    };
+    let watermark = WatermarkView {
+        for_late_events_us: NO_WATERMARK,
+        for_eviction_us: NO_WATERMARK,
+    };
+    let mut run = Run::new(spec()).await;
+    run.begin_at(10 * S, watermark).await;
+    run.push(JoinSide::Left, &batch(&[row(1, 15, 10)])).await;
+    let early = run.push(JoinSide::Right, &batch(&[row(1, 20, 20)])).await;
+    assert_eq!(early, []);
+    run.checkpoint().await;
+    run.begin_at(30 * S, watermark).await;
+    let later = run.push(JoinSide::Right, &batch(&[row(1, 20, 21)])).await;
+    assert_eq!(later, [(10, 21)]);
+
+    let mut restart = spec();
+    restart.restore = RestoreFrom::for_tests(&run.checkpoint().await);
+    let mut again = Run::new(restart).await;
+    again.epoch = run.epoch;
+    for (now, id, expected) in [(20, 22, vec![]), (21, 23, vec![(10, 23)])] {
+        again.begin_at(now * S, watermark).await;
+        let pairs = again.push(JoinSide::Right, &batch(&[row(1, 20, id)])).await;
+        assert_eq!(pairs, expected, "at {now} seconds");
+        again.checkpoint().await;
     }
 }

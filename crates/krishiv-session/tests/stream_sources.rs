@@ -15,7 +15,7 @@ use krishiv_common::secret::OptionValue;
 use krishiv_session::stream_sources::{
     BuiltStreamSource, StreamSourceDeps, StreamSourceFactory, exposed_options,
 };
-use krishiv_session::{DataFrame, EngineRuntime, Session};
+use krishiv_session::{DataFrame, EngineRuntime, JoinType, Session};
 use krishiv_stream::sources::memory::MemorySource;
 use krishiv_types::stream::SourceId;
 use krishiv_types::{DataType, StructField, StructType};
@@ -186,6 +186,30 @@ fn a_query_reads_the_columns_of_the_source_by_name() {
             .await?;
         assert_eq!(rows.count().await?, 2);
         assert_eq!(s.sql("SELECT * FROM rows").await?.count().await?, 2);
+        Ok::<_, KrishivError>(())
+    })
+    .unwrap();
+}
+
+/// The refusal comes before the sink, which starts a new table.
+#[test]
+fn a_refused_join_leaves_the_memory_table_of_an_earlier_query() {
+    let s = session();
+    block_on(async {
+        let frame = || s.read_stream().format("fake").load();
+        let writer = |frame: DataFrame| frame.write_stream().format("memory").query_name("kept");
+        let query = writer(frame()?).start().await?;
+        filled(&s, "kept", 3).await?;
+        query.stop().await?;
+
+        let (left, right) = (
+            frame()?.select_expr(["a AS x", "b AS y"])?,
+            frame()?.select_expr(["a AS z", "b AS w"])?,
+        );
+        let joined = left.join(&right, s.expr("x = z")?, JoinType::Inner);
+        let e = writer(joined).start().await.unwrap_err();
+        assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
+        assert_eq!(s.sql("SELECT * FROM kept").await?.count().await?, 3);
         Ok::<_, KrishivError>(())
     })
     .unwrap();

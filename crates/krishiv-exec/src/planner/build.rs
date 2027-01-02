@@ -255,6 +255,8 @@ pub(crate) struct Planner<'a> {
     pub(super) unobserved: u32,
     /// How many watermarks the plan has so far: the id of the next one.
     pub(super) watermarks: u32,
+    /// How many stateful operators of a stream the plan has so far: the id of the last one.
+    pub(super) stream_operators: u32,
     /// The rank the next observing node takes (`PhysNode::CollectMetrics::instance`), in plan
     /// order.
     pub(super) observers: u32,
@@ -314,6 +316,7 @@ impl<'a> Planner<'a> {
             unseeded_samples: 0,
             unobserved: 0,
             watermarks: 0,
+            stream_operators: 0,
             observers: 0,
             shared_reads: super::observe::SharedReads::default(),
             referenced: referenced_attrs(root),

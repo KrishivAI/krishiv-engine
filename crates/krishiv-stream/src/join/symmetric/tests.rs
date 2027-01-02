@@ -129,6 +129,7 @@ fn interval(backend: &Arc<MemoryBackend>) -> SymmetricJoinSpec {
             },
         },
         residual: None,
+        conditions: None,
         bucket_us: Some(S),
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
         layout: test_layout(&names),
@@ -220,14 +221,20 @@ impl Run {
 
     /// Starts the next epoch: rows are late at `late` seconds and evicted at `eviction`.
     async fn begin_with(&mut self, late: i64, eviction: i64) {
+        let watermark = WatermarkView {
+            for_late_events_us: late.saturating_mul(S),
+            for_eviction_us: eviction.saturating_mul(S),
+        };
+        self.begin_at(0, watermark).await;
+    }
+
+    /// Starts the next epoch, whose time is `batch_timestamp_us`.
+    async fn begin_at(&mut self, batch_timestamp_us: i64, watermark: WatermarkView) {
         self.epoch += 1;
         let context = EpochContext {
             epoch: EpochId(self.epoch),
-            batch_timestamp_us: 0,
-            watermark: WatermarkView {
-                for_late_events_us: late.saturating_mul(S),
-                for_eviction_us: eviction.saturating_mul(S),
-            },
+            batch_timestamp_us,
+            watermark,
         };
         let step = self.emit(EmitTrigger::EpochStart(Arc::new(context))).await;
         assert!(matches!(step, Ok(EmitStep::Done(None))));
@@ -559,6 +566,18 @@ async fn a_watermarked_key_is_evicted_at_the_watermark() {
     }
 }
 
+/// Spark's `shouldRunAnotherBatch`: only a watermark that expires rows is worth an epoch of its own.
+#[test]
+fn a_watermark_that_expires_rows_gets_an_epoch_without_data() {
+    let backend = Arc::new(MemoryBackend::new());
+    let asked = |spec| SymmetricJoin::new(spec).unwrap().no_data_epoch();
+    assert_eq!(asked(interval(&backend)), NoDataEpoch::OnWatermarkAdvance);
+    assert_eq!(
+        asked(time_key(&backend, true)),
+        NoDataEpoch::OnWatermarkAdvance
+    );
+}
+
 /// Spark evicts row by row; a bucket wider than the step of the watermark still holds rows that are evicted.
 #[tokio::test]
 async fn an_old_row_of_a_side_without_a_watermark_finds_no_evicted_row() {
@@ -756,7 +775,9 @@ fn a_join_that_cannot_run_is_refused() {
     assert!(
         refusal(&|s| s.left.keys[0].data_type = DataType::Timestamp).contains("differ in type")
     );
-    assert!(refusal(&|s| s.bounds.left = SideBound::None).contains("not supported yet"));
+    assert!(
+        refusal(&|s| s.bounds.left = SideBound::None).contains("without a time bound on both ends")
+    );
     for left in [true, false] {
         let one_watermark = refusal(&|s| {
             let side = if left { &mut s.left } else { &mut s.right };

@@ -321,3 +321,212 @@ async fn more_tasks_return_the_unmatched_rows_of_one() {
     expected.extend(unmatched.map(|k| (k, NONE)));
     assert_eq!(rows, expected);
 }
+
+/// Why a new task over the state of `run`'s checkpoint does not start.
+async fn refused(run: &mut Run, mut spec: SymmetricJoinSpec) -> String {
+    spec.restore = RestoreFrom::for_tests(&run.checkpoint().await);
+    let op = SymmetricJoin::new(spec).expect("a join");
+    error(op.local_state(&context(None)).await)
+}
+
+/// The rows an inner join kept have no marker, so an outer join would return the matched ones again.
+#[tokio::test]
+async fn a_join_that_needs_the_matched_rows_does_not_start_without_them() {
+    use StreamJoinType::{FullOuter, Inner, LeftOuter, LeftSemi, RightOuter};
+    for (first, second) in [
+        (Inner, LeftOuter),
+        (Inner, RightOuter),
+        (Inner, FullOuter),
+        (Inner, LeftSemi),
+        (LeftOuter, FullOuter),
+        (LeftOuter, RightOuter),
+        (LeftOuter, LeftSemi),
+        (LeftSemi, Inner),
+        (LeftSemi, LeftOuter),
+    ] {
+        let backend = Arc::new(MemoryBackend::new());
+        let mut run = Run::new(join(first, &backend, 1)).await;
+        run.begin(NO_WATERMARK).await;
+        run.push(Left, &batch(&[row(1, 1, 10)])).await;
+        let error = refused(&mut run, join(second, &backend, 1)).await;
+        assert!(
+            error.contains("another join type"),
+            "{first:?} {second:?}: {error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_inner_join_goes_on_from_an_outer_one_and_not_back() {
+    let backend = Arc::new(MemoryBackend::new());
+    let spec = |how| join(how, &backend, 1);
+    let mut run = Run::new(spec(StreamJoinType::LeftOuter)).await;
+    run.begin(NO_WATERMARK).await;
+    run.push(Left, &batch(&[row(1, 1, 10), row(1, 4, 11)]))
+        .await;
+    let first = batch(&[row(1, 3, 20)]);
+    assert_eq!(run.push(Right, &first).await, [(10, 20)]);
+
+    let mut run = restored(&mut run, spec(StreamJoinType::Inner)).await;
+    run.begin(NO_WATERMARK).await;
+    let second = batch(&[row(1, 5, 21)]);
+    assert_eq!(run.push(Right, &second).await, [(10, 21), (11, 21)]);
+    // The match of this run left no marker.
+    let error = refused(&mut run, spec(StreamJoinType::LeftOuter)).await;
+    assert!(error.contains("another join type"), "{error}");
+}
+
+/// The bucket an eviction falls into keeps its rows in the store; a restart must not read them as held again.
+#[tokio::test]
+async fn a_restart_with_a_wider_interval_does_not_bring_evicted_rows_back() {
+    for how in [StreamJoinType::Inner, StreamJoinType::LeftOuter] {
+        let backend = Arc::new(MemoryBackend::new());
+        let mut run = Run::new(join(how, &backend, 5)).await;
+        run.begin(NO_WATERMARK).await;
+        // A left row goes when the watermark passes its time by more than 10 seconds: 12 goes and 14 stays, both in
+        // the bucket of 10 to 15.
+        run.push(Left, &batch(&[row(1, 12, 10), row(1, 14, 11)]))
+            .await;
+        run.begin(23).await;
+        let mut wider = join(how, &backend, 5);
+        wider.bounds = JoinStateBounds {
+            left: SideBound::Interval {
+                lower: TimeEnd::inclusive(-60 * S),
+                upper: TimeEnd::inclusive(0),
+            },
+            right: SideBound::Interval {
+                lower: TimeEnd::inclusive(0),
+                upper: TimeEnd::inclusive(60 * S),
+            },
+        };
+        let mut again = restored(&mut run, wider).await;
+        let outer = how == StreamJoinType::LeftOuter;
+        let gone = if outer { vec![(10, NONE)] } else { Vec::new() };
+        assert_eq!(returned(&mut run), gone, "{how:?}");
+
+        again.begin(23).await;
+        let matched = again.push(Right, &batch(&[row(1, 30, 20)])).await;
+        assert_eq!(matched, [(11, 20)], "{how:?}");
+        again.checkpoint().await;
+        assert_eq!(returned(&mut again), [], "{how:?}");
+    }
+}
+
+/// The left rows `lower..=upper` seconds away from a right row match it.
+fn within(lower: i64, upper: i64) -> JoinStateBounds {
+    let range = |lower, upper| SideBound::Interval {
+        lower: TimeEnd::inclusive(lower * S),
+        upper: TimeEnd::inclusive(upper * S),
+    };
+    JoinStateBounds {
+        left: range(lower, upper),
+        right: range(-upper, -lower),
+    }
+}
+
+/// The old run's bound is for the old run's rows: what a run with a wider interval stores below it follows its own.
+#[tokio::test]
+async fn rows_after_a_restart_follow_the_new_interval_and_the_old_ones_stay_gone() {
+    for how in [StreamJoinType::Inner, StreamJoinType::LeftOuter] {
+        // At a watermark of 10 a left row before 18 or 20 is gone: a part of the bucket from 15 to 20, or all of it.
+        for (lower, first) in [
+            (8, BarrierKind::EpochOnly),
+            (8, BarrierKind::Checkpoint),
+            (10, BarrierKind::EpochOnly),
+            (10, BarrierKind::Checkpoint),
+        ] {
+            let case = format!("{how:?}, {lower}, {first:?}");
+            let outer = how == StreamJoinType::LeftOuter;
+            let alone = |id| if outer { vec![(id, NONE)] } else { Vec::new() };
+            let backend = Arc::new(MemoryBackend::new());
+            let spec = |bounds| {
+                let mut spec = join(how, &backend, 5);
+                spec.bounds = bounds;
+                spec
+            };
+            let mut run = Run::new(spec(within(lower, 20))).await;
+            run.begin(NO_WATERMARK).await;
+            run.push(Left, &batch(&[row(1, 17, 10), row(1, 20, 11)]))
+                .await;
+            run.begin(10).await;
+            let mut again = restored(&mut run, spec(within(-10, 0))).await;
+            assert_eq!(returned(&mut run), alone(10), "{case}");
+
+            // On time, and below the old bound: in a bucket it passed, and in the one it fell into.
+            again.begin(10).await;
+            let rows = [row(1, 14, 12), row(1, 16, 13), row(2, 14, 14)];
+            again.push(Left, &batch(&rows)).await;
+            again.barrier(first).await;
+            again.begin(10).await;
+            let matched = again.push(Right, &batch(&[row(1, 20, 20)])).await;
+            assert_eq!(matched, [(11, 20), (12, 20), (13, 20)], "{case}");
+
+            for id in [21, 22] {
+                again = restored(&mut again, spec(within(-10, 0))).await;
+                // The inner join's old row stays in its bucket, noted as gone.
+                let held = if outer { 4 } else { 5 };
+                assert_eq!(again.committed(Left).await, held, "{case}");
+                again.begin(10).await;
+                let matched = again.push(Right, &batch(&[row(1, 20, id)])).await;
+                assert_eq!(matched, [(11, id), (12, id), (13, id)], "{case}");
+                assert_eq!(returned(&mut again), [], "{case}");
+            }
+
+            // The rows leave by the new interval, and only the one without a match is returned.
+            again.begin(40).await;
+            again.checkpoint().await;
+            assert_eq!(returned(&mut again), alone(14), "{case}");
+            assert_eq!(again.committed(Left).await, 0, "{case}");
+        }
+    }
+}
+
+/// Many old rows in the bucket the old bound fell into need no memory when a run with a wider interval takes over.
+#[tokio::test]
+async fn a_restart_with_a_wider_interval_fits_a_small_memory_limit() {
+    const ROWS: i64 = 4_000;
+    let backend = Arc::new(MemoryBackend::new());
+    let spec = |bounds| {
+        let mut spec = join(StreamJoinType::Inner, &backend, 100);
+        spec.bounds = bounds;
+        spec
+    };
+    let mut run = Run::new(spec(within(10, 60))).await;
+    run.begin(NO_WATERMARK).await;
+    let old: Vec<_> = (0..ROWS).map(|id| row(1, 25, id)).collect();
+    run.push(Left, &batch(&old)).await;
+    run.push(Left, &batch(&[row(1, 50, ROWS)])).await;
+    // The rows at 25 go; their bucket, up to 100, stays.
+    run.begin(20).await;
+    let snapshots = run.checkpoint().await;
+
+    let mut wider = spec(within(-40, 60));
+    wider.restore = RestoreFrom::for_tests(&snapshots);
+    let mut again = Run::with_memory(wider, Some(64 << 10)).await;
+    again.epoch = run.epoch;
+    again.budget = 16 << 10;
+    again.begin(20).await;
+    again.push(Left, &batch(&[row(1, 25, 9_000)])).await;
+    let snapshots = again.checkpoint().await;
+    again.begin(20).await;
+    let right = batch(&[row(1, 30, 9_100)]);
+    assert_eq!(
+        again.push(Right, &right).await,
+        [(ROWS, 9_100), (9_000, 9_100)]
+    );
+
+    // Wider once more: what either run evicted stays gone.
+    let mut widest = spec(within(-90, 60));
+    widest.restore = RestoreFrom::for_tests(&snapshots);
+    let mut last = Run::with_memory(widest, Some(64 << 10)).await;
+    last.epoch = again.epoch;
+    last.budget = 16 << 10;
+    last.begin(20).await;
+    assert_eq!(
+        last.push(Right, &right).await,
+        [(ROWS, 9_100), (9_000, 9_100)]
+    );
+    last.begin(200).await;
+    last.checkpoint().await;
+    assert_eq!(last.committed(Left).await, 0);
+}

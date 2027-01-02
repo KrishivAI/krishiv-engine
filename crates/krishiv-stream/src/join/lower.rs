@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use arrow_schema::SchemaRef;
+use arrow_schema::{DataType as ArrowType, SchemaRef};
 use krishiv_exec::Result;
 use krishiv_exec::physical::{
     StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinPredicates,
@@ -17,11 +17,9 @@ use super::bounds::{JoinStateBounds, SideBound, TimeEnd};
 use super::config::state_bucket_us;
 use super::symmetric::{
     JoinKeyPart, JoinSideSpec, NullTime, SideTime, SymmetricJoin, SymmetricJoinSpec, internal,
+    unbounded,
 };
 use crate::state_layout::{OperatorLayout, RestoreFrom};
-
-/// The field of a window that is its event time: Spark's window is `struct<start, end>`.
-const WINDOW_END: usize = 1;
 
 /// The state a join's task opens.
 #[derive(Debug, Clone)]
@@ -30,7 +28,7 @@ pub struct JoinState {
     pub backend: Arc<dyn StateBackend>,
     /// The places of the join's states ([`join_state_names`]).
     pub layout: OperatorLayout,
-    /// The snapshots to start from; empty for new state.
+    /// The checkpoint to start from; `None` for new state.
     pub restore: Option<RestoreFrom>,
 }
 
@@ -44,7 +42,7 @@ pub fn join_state_names(plan: &StreamSymmetricJoinPlan) -> Result<[String; 3]> {
 }
 
 /// The spec of the operator that runs `plan`, whose inputs have the schemas `left` and `right`. `predicates` are its
-/// conditions (`krishiv_exec::physical::stream_join_predicates`) and `conf` the run's fixed confs.
+/// conditions (`krishiv_exec::physical::StreamJoinConditions`) and `conf` the run's fixed confs.
 ///
 /// # Errors
 /// An internal error for a plan that is no join ([`StreamSymmetricJoinPlan::fault`]) or is bounded by a
@@ -60,22 +58,8 @@ pub fn join_spec(
     if let Some(fault) = plan.fault() {
         return Err(internal(fault));
     }
-    let bounds = match plan.bound {
-        StreamJoinBound::Key(ordinal) => {
-            check_time_key(plan, ordinal)?;
-            let ordinal = u32::try_from(ordinal)
-                .map_err(|_| internal("a stream join's key position does not fit 32 bits"))?;
-            let bound = SideBound::KeyWatermark { ordinal };
-            JoinStateBounds {
-                left: bound,
-                right: bound,
-            }
-        }
-        StreamJoinBound::Time { left, right } => JoinStateBounds {
-            left: side_bound(left),
-            right: side_bound(right),
-        },
-    };
+    check_time_key(plan, &left, &right)?;
+    let bounds = join_bounds(plan)?;
     Ok(SymmetricJoinSpec {
         join_type: plan.join_type,
         operator: StateOperatorId(plan.operator_id.0),
@@ -93,6 +77,7 @@ pub fn join_spec(
         },
         bounds,
         residual: predicates.residual,
+        conditions: None,
         bucket_us: state_bucket_us(conf)?,
         backend: state.backend,
         layout: state.layout,
@@ -100,21 +85,76 @@ pub fn join_spec(
     })
 }
 
+/// How long the join `plan` keeps its rows.
+fn join_bounds(plan: &StreamSymmetricJoinPlan) -> Result<JoinStateBounds> {
+    Ok(match plan.bound {
+        StreamJoinBound::Key(ordinal) => {
+            let ordinal = u32::try_from(ordinal)
+                .map_err(|_| internal("a stream join's key position does not fit 32 bits"))?;
+            let bound = SideBound::KeyWatermark { ordinal };
+            JoinStateBounds {
+                left: bound,
+                right: bound,
+            }
+        }
+        StreamJoinBound::Time { left, right } => JoinStateBounds {
+            left: side_bound(left),
+            right: side_bound(right),
+        },
+    })
+}
+
+/// Refuses a join that [`SymmetricJoin::new`] does not run, before its query has touched anything. `left` and `right`
+/// are the schemas of its inputs.
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE` without a time bound on both ends; [`join_spec`]'s errors for a bad key.
+pub(crate) fn check_bounds(
+    plan: &StreamSymmetricJoinPlan,
+    left: &SchemaRef,
+    right: &SchemaRef,
+) -> Result<()> {
+    check_time_key(plan, left, right)?;
+    let bounds = join_bounds(plan)?;
+    match (bounds.left, bounds.right) {
+        (SideBound::KeyWatermark { .. }, SideBound::KeyWatermark { .. })
+        | (SideBound::Interval { .. }, SideBound::Interval { .. }) => Ok(()),
+        _ => Err(unbounded()),
+    }
+}
+
 /// State bounded by a key is laid out and evicted by each side's event time, which is right only when the key is that
-/// time: a window's start alone is not, as windows of two lengths can share it.
-fn check_time_key(plan: &StreamSymmetricJoinPlan, ordinal: usize) -> Result<()> {
+/// time: a window's start alone is not, as windows of two lengths can share it. A window's event time is its field
+/// `end`, at whatever position, as the operator reads it.
+fn check_time_key(
+    plan: &StreamSymmetricJoinPlan,
+    left: &SchemaRef,
+    right: &SchemaRef,
+) -> Result<()> {
+    let StreamJoinBound::Key(ordinal) = plan.bound else {
+        return Ok(());
+    };
     let key = plan.keys.get(ordinal);
-    let is_time = |side: &StreamJoinSide, column: StreamJoinColumn| {
+    let is_time = |side: &StreamJoinSide, schema: &SchemaRef, column: StreamJoinColumn| {
         side.time.is_some_and(|time| {
-            time.column == column.column && column.field == time.window.then_some(WINDOW_END)
+            let end = || match schema.fields().get(time.column)?.data_type() {
+                ArrowType::Struct(fields) => fields.iter().position(|f| f.name() == "end"),
+                _ => None,
+            };
+            time.column == column.column
+                && if time.window {
+                    column.field.is_some() && column.field == end()
+                } else {
+                    column.field.is_none()
+                }
         })
     };
     let timestamp = |t: &DataType| matches!(t, DataType::Timestamp | DataType::TimestampNtz);
     match key {
         Some(key)
             if timestamp(&key.data_type)
-                && is_time(&plan.left, key.left)
-                && is_time(&plan.right, key.right) =>
+                && is_time(&plan.left, left, key.left)
+                && is_time(&plan.right, right, key.right) =>
         {
             Ok(())
         }

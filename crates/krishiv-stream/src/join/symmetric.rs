@@ -15,9 +15,11 @@ use arrow_array::{Array, ArrayRef, BooleanArray, RecordBatch, UInt32Array};
 use arrow_schema::{FieldRef, Schema, SchemaRef};
 use bytes::Bytes;
 use futures::future::{BoxFuture, try_join_all};
-use krishiv_common::error::{CannotLoadStateStoreUncategorized, InternalError, KrishivError};
+use krishiv_common::error::{
+    CannotLoadStateStoreUncategorized, InternalError, KrishivError, KrishivUnsupportedFeature,
+};
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
-use krishiv_exec::physical::StreamJoinType;
+use krishiv_exec::physical::{StreamJoinConditions, StreamJoinPredicates, StreamJoinType};
 use krishiv_exec::rows::norm_key::{NormKeyEncoder, check_state_key_len};
 use krishiv_exec::rows::row_value::{ROW_VALUE_V1, decode_row_bodies, encode_row_body};
 use krishiv_exec::{LocalState, OperatorOutput, Predicate, Result};
@@ -27,10 +29,10 @@ use krishiv_state::{
 };
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::{EpochContext, EpochId, WatermarkView};
+use krishiv_types::stream::{EpochContext, EpochId, NoDataEpoch, WatermarkView};
 
 use super::bounds::{JoinSide, JoinStateBounds, SideBound, state_watermark};
-use super::layout::{Buckets, JoinMeta, NULL_TIME, RowKey, marker_key, probe_scan};
+use super::layout::{Buckets, JoinMeta, MatchedRows, NULL_TIME, RowKey, marker_key, probe_scan};
 use super::overlay::{Overlay, Span};
 use crate::context::StreamTaskContext;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
@@ -39,6 +41,7 @@ use crate::state_layout::{OperatorLayout, RestoreFrom, StatePlace, open_state};
 
 mod input;
 mod outer;
+mod restored;
 
 use input::{Input, InputRow};
 pub use input::{JoinKeyPart, JoinSideSpec, NullTime, SideTime};
@@ -46,7 +49,45 @@ use outer::{Eviction, preserves};
 
 /// Reads see the newest committed epoch; what came after it is in the overlay.
 const LAST_COMMIT: EpochId = EpochId(u64::MAX);
-const META: &str = "join_meta";
+/// The state that holds a [`JoinMeta`] per side and key group.
+pub(crate) const META: &str = "join_meta";
+
+/// The state that holds the rows of `side`, whose keys `encoder` writes.
+pub(crate) fn rows_state(encoder: &NormKeyEncoder, side: JoinSide) -> String {
+    encoder.state_name(match side {
+        JoinSide::Left => "left_rows",
+        JoinSide::Right => "right_rows",
+    })
+}
+
+/// The columns of a pair: the left ones, then the right ones, nullable where the join returns the other side's rows
+/// without a match.
+fn joined_schema(join: StreamJoinType, left: &SchemaRef, right: &SchemaRef) -> SchemaRef {
+    let sides = [(JoinSide::Left, left), (JoinSide::Right, right)];
+    let fields = sides.into_iter().flat_map(|(side, schema)| {
+        let nulls = preserves(join, side.other());
+        schema.fields().iter().map(move |field| {
+            if nulls && !field.is_nullable() {
+                Arc::new(field.as_ref().clone().with_nullable(true))
+            } else {
+                Arc::clone(field)
+            }
+        })
+    });
+    Arc::new(Schema::new(fields.collect::<Vec<FieldRef>>()))
+}
+
+/// The columns a join of `left` and `right` returns.
+pub(crate) fn output_schema(
+    join: StreamJoinType,
+    left: &SchemaRef,
+    right: &SchemaRef,
+) -> SchemaRef {
+    match join {
+        StreamJoinType::LeftSemi => Arc::clone(left),
+        _ => joined_schema(join, left, right),
+    }
+}
 
 /// What a [`SymmetricJoin`] joins and where it keeps its rows.
 #[derive(Debug)]
@@ -64,6 +105,8 @@ pub struct SymmetricJoinSpec {
     /// The conditions over both sides that keys and time bounds do not cover, over the left columns, then the
     /// right ones.
     pub residual: Option<Arc<dyn Predicate>>,
+    /// The conditions to compile for each epoch, in place of [`Self::residual`] and the sides' predicates.
+    pub conditions: Option<StreamJoinConditions>,
     /// The bucket width for new state, microseconds; the interval's quarter when unset.
     pub bucket_us: Option<i64>,
     /// Where the state lives.
@@ -125,6 +168,7 @@ struct JoinTask {
     handle: Box<dyn StateHandle>,
     memory: Reservation,
     epoch: Option<EpochId>,
+    predicates: StreamJoinPredicates,
     watermark: WatermarkView,
     cursor: Option<Cursor>,
     /// The barrier under way.
@@ -139,7 +183,8 @@ struct SideState {
     overlay: Overlay,
     /// By key group.
     meta: BTreeMap<KeyGroup, JoinMeta>,
-    /// The groups whose `evicted_us` moved since the last checkpoint, which deletes their rows and stores the record.
+    /// The groups whose `evicted_us` moved since the last checkpoint, by an eviction or a restart: the next one deletes
+    /// their rows and stores the record.
     moved: BTreeSet<KeyGroup>,
     /// The groups the overlay may hold rows of.
     held: BTreeSet<KeyGroup>,
@@ -217,6 +262,14 @@ pub(super) fn internal(message: impl Into<String>) -> KrishivError {
     .into()
 }
 
+/// The refusal of a join whose state has no bound on both ends.
+pub(super) fn unbounded() -> KrishivError {
+    KrishivUnsupportedFeature {
+        feature: "a stream join without a time bound on both ends".to_owned(),
+    }
+    .into()
+}
+
 fn corrupt(message: String) -> KrishivError {
     KrishivError::from(CannotLoadStateStoreUncategorized {}).with_cause(internal(message))
 }
@@ -241,19 +294,12 @@ fn groups(range: &Range<u32>) -> Result<Vec<KeyGroup>> {
         .collect()
 }
 
-fn rows_name(encoder: &NormKeyEncoder, side: JoinSide) -> String {
-    encoder.state_name(match side {
-        JoinSide::Left => "left_rows",
-        JoinSide::Right => "right_rows",
-    })
-}
-
 /// The layout records' state, then the left and the right rows'.
 fn names_of(encoder: &NormKeyEncoder) -> [String; 3] {
     [
         META.to_owned(),
-        rows_name(encoder, JoinSide::Left),
-        rows_name(encoder, JoinSide::Right),
+        rows_state(encoder, JoinSide::Left),
+        rows_state(encoder, JoinSide::Right),
     ]
 }
 
@@ -264,7 +310,8 @@ impl SymmetricJoin {
     /// Checks the spec and builds the operator.
     ///
     /// # Errors
-    /// An internal error when the sides do not fit together or the join needs a state layout that is not built.
+    /// An internal error when the sides do not fit together. `KRISHIV_UNSUPPORTED_FEATURE` when the join has no time bound
+    /// on both ends: it needs a state layout that is not built.
     pub fn new(spec: SymmetricJoinSpec) -> Result<Self> {
         let types = spec.left.key_types();
         if types != spec.right.key_types() {
@@ -300,41 +347,19 @@ impl SymmetricJoin {
                 let interval = upper.offset_us.saturating_sub(lower.offset_us);
                 width(spec.bucket_us, Buckets::for_interval(interval))?
             }
-            _ => {
-                return Err(internal(
-                    "a stream join without a time bound on both ends is not supported yet",
-                ));
-            }
+            _ => return Err(unbounded()),
         };
-        let fields = [JoinSide::Left, JoinSide::Right]
-            .into_iter()
-            .flat_map(|side| {
-                let spec = match side {
-                    JoinSide::Left => &spec.left,
-                    JoinSide::Right => &spec.right,
-                };
-                spec.schema.fields().iter().map(move |field| (side, field))
-            });
-        let fields: Vec<FieldRef> = fields
-            .map(|(side, field)| {
-                if preserves(spec.join_type, side.other()) && !field.is_nullable() {
-                    Arc::new(field.as_ref().clone().with_nullable(true))
-                } else {
-                    Arc::clone(field)
-                }
-            })
-            .collect();
-        let joined = Arc::new(Schema::new(fields));
         let encoder = NormKeyEncoder::new(&types)?;
-        let [meta, left, right] = names_of(&encoder);
+        let [meta, left_rows, right_rows] = names_of(&encoder);
+        let (left, right) = (&spec.left.schema, &spec.right.schema);
         Ok(Self {
+            schema: output_schema(spec.join_type, left, right),
+            joined: joined_schema(spec.join_type, left, right),
             meta: spec.layout.place(&meta)?,
-            rows: [spec.layout.place(&left)?, spec.layout.place(&right)?],
-            schema: match spec.join_type {
-                StreamJoinType::LeftSemi => Arc::clone(&spec.left.schema),
-                _ => Arc::clone(&joined),
-            },
-            joined,
+            rows: [
+                spec.layout.place(&left_rows)?,
+                spec.layout.place(&right_rows)?,
+            ],
             encoder,
             buckets,
             spec,
@@ -366,7 +391,18 @@ impl SymmetricJoin {
     }
 
     fn state_name(&self, side: JoinSide) -> String {
-        rows_name(&self.encoder, side)
+        rows_state(&self.encoder, side)
+    }
+
+    /// How the join keeps the matched rows of `side`.
+    fn matched_rows(&self, side: JoinSide) -> MatchedRows {
+        if self.returned_at_match(side) {
+            MatchedRows::Dropped
+        } else if preserves(self.spec.join_type, side) {
+            MatchedRows::Marked
+        } else {
+            MatchedRows::Unmarked
+        }
     }
 
     async fn start(&self, ctx: &StreamTaskContext) -> Result<JoinTask> {
@@ -390,6 +426,11 @@ impl SymmetricJoin {
             handle,
             memory: ctx.exec.consumer().reservation(),
             epoch: None,
+            predicates: StreamJoinPredicates {
+                left: spec.left.predicate.clone(),
+                right: spec.right.predicate.clone(),
+                residual: spec.residual.clone(),
+            },
             watermark: WatermarkView {
                 for_late_events_us: i64::MIN,
                 for_eviction_us: i64::MIN,
@@ -408,14 +449,17 @@ impl SymmetricJoin {
         store: &mut Box<dyn StateHandle>,
     ) -> Result<SideState> {
         let mut meta = BTreeMap::new();
+        let matched = self.matched_rows(side);
         if (self.spec.restore.as_ref()).is_none_or(|r| r.snapshots.is_empty()) {
             let new = JoinMeta {
                 buckets: self.buckets,
                 evicted_us: i64::MIN,
+                matched,
+                gone: Vec::new(),
             };
             for &group in owned {
                 store.put(JoinMeta::key(group, self.meta.slot, side), new.encode());
-                meta.insert(group, new);
+                meta.insert(group, new.clone());
             }
         } else {
             let keys: Vec<Bytes> = owned
@@ -431,11 +475,25 @@ impl SymmetricJoin {
                     matches!(m.buckets, Buckets::WindowEnd)
                         == matches!(self.buckets, Buckets::WindowEnd)
                 });
-                let stored = stored.ok_or_else(|| {
+                let mut stored = stored.ok_or_else(|| {
                     corrupt(format!(
                         "the join's layout record of key group {group:?} is missing or unreadable"
                     ))
                 })?;
+                if !matched.goes_on_from(stored.matched) {
+                    return Err(KrishivUnsupportedFeature {
+                        feature: format!(
+                            "restarting a stream join as another join type whose {side:?} rows without a match \
+                             cannot be told from the checkpoint's state"
+                        ),
+                    }
+                    .into());
+                }
+                // Rows this run adds have no marker, so a later run must not take the state for a marked one.
+                if stored.matched != matched {
+                    stored.matched = matched;
+                    store.put(JoinMeta::key(group, self.meta.slot, side), stored.encode());
+                }
                 meta.insert(group, stored);
             }
         }
@@ -531,6 +589,10 @@ impl SymmetricJoin {
             None => {
                 let input = self.side(side).rows(
                     batch.data(),
+                    match side {
+                        JoinSide::Left => task.predicates.left.as_ref(),
+                        JoinSide::Right => task.predicates.right.as_ref(),
+                    },
                     &self.encoder,
                     task.watermark.for_late_events_us,
                     preserves(self.spec.join_type, side),
@@ -633,6 +695,9 @@ impl SymmetricJoin {
                     let row = cursor.rows.get(probe.at);
                     row.is_some_and(|row| row.event_us <= expired)
                 });
+                let meta = (cursor.rows.get(probe.at))
+                    .and_then(|row| task.sides[other].meta.get(&row.group));
+                let gone = |row: &RowKey<'_>| meta.is_some_and(|meta| meta.is_gone(row));
                 counters.scans += 1;
                 cursor.work = cursor.work.saturating_add(chunk.read + SCAN_BYTES);
                 let mut entries = chunk.entries.into_iter().peekable();
@@ -640,7 +705,10 @@ impl SymmetricJoin {
                     counters.probed_rows += 1;
                     // A read never parts a row from the marker behind it.
                     let marker = entries.next_if(|(next, _)| next.starts_with(&key));
-                    if passed && RowKey::decode(&key).is_none_or(|row| Some(row.epoch) == epoch) {
+                    let row = RowKey::decode(&key);
+                    if passed && row.as_ref().is_none_or(|row| Some(row.epoch) == epoch)
+                        || row.as_ref().is_some_and(gone)
+                    {
                         continue;
                     }
                     cursor.pinned.push(Pinned {
@@ -681,7 +749,12 @@ impl SymmetricJoin {
     }
 
     /// The pinned pairs that pass the residual condition.
-    fn join(&self, batch: &RecordBatch, cursor: &Cursor) -> Result<Joined> {
+    fn join(
+        &self,
+        batch: &RecordBatch,
+        cursor: &Cursor,
+        residual: Option<&Arc<dyn Predicate>>,
+    ) -> Result<Joined> {
         if cursor.pinned.is_empty() {
             return Ok(Joined::default());
         }
@@ -703,7 +776,7 @@ impl SymmetricJoin {
             arrow_array::RecordBatchOptions::new().with_row_count(Some(cursor.pinned.len()));
         let joined = RecordBatch::try_new_with_options(Arc::clone(&self.joined), columns, &options)
             .map_err(|e| internal(format!("a stream join built a bad batch: {e}")))?;
-        let passed = match &self.spec.residual {
+        let passed = match residual {
             Some(residual) => Some(residual.evaluate(&joined)?),
             None => None,
         };
@@ -877,8 +950,7 @@ impl SymmetricJoin {
             };
             let state = &mut task.sides[index(side)];
             for (&group, meta) in &mut state.meta {
-                if expired > meta.evicted_us {
-                    meta.evicted_us = expired;
+                if meta.evict(expired) {
                     state.moved.insert(group);
                 }
             }
@@ -1030,7 +1102,7 @@ impl StreamStateOp for SymmetricJoin {
         }
         let last = cursor.scans.is_empty() && cursor.at >= cursor.rows.len();
         let (side, own) = (cursor.side, index(cursor.side));
-        let joined = self.join(batch.data(), cursor)?;
+        let joined = self.join(batch.data(), cursor, task.predicates.residual.as_ref())?;
         let mut matched = cursor.matched.clone();
         for at in joined.matched {
             if let Some(matched) = matched.get_mut(at) {
@@ -1119,13 +1191,35 @@ impl StreamStateOp for SymmetricJoin {
         Box::pin(async move {
             let task = task_of(local)?;
             match trigger {
-                EmitTrigger::EpochStart(epoch) => task.begin(epoch),
+                EmitTrigger::EpochStart(epoch) => {
+                    if let Some(conditions) = &self.spec.conditions {
+                        task.predicates = conditions.at(epoch.batch_timestamp_us)?;
+                    }
+                    let first = task.epoch.is_none();
+                    task.begin(epoch);
+                    if first {
+                        self.restart(task, epoch.epoch.0);
+                    }
+                }
                 EmitTrigger::Watermark(view) => task.watermark = *view,
                 EmitTrigger::Barrier(frame) => return self.barrier(*frame, task).await,
                 EmitTrigger::ProcessingTime { .. } => {}
             }
             Ok(EmitStep::Done(None))
         })
+    }
+
+    /// As in Spark, a watermark that moved gets an epoch of its own when it expires rows of either side: outer joins
+    /// return their unmatched rows then.
+    fn no_data_epoch(&self) -> NoDataEpoch {
+        let expires = [JoinSide::Left, JoinSide::Right]
+            .into_iter()
+            .any(|side| state_watermark(&self.spec.bounds, side, 0).is_some());
+        if expires {
+            NoDataEpoch::OnWatermarkAdvance
+        } else {
+            NoDataEpoch::Never
+        }
     }
 
     /// Frees nothing: rows wait in memory for the next checkpoint, which empties the overlays.

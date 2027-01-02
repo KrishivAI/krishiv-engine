@@ -47,9 +47,12 @@ pub(super) fn marked(env: &Env, sql: &str, delay_ms: i64) -> Plan {
             if let PlanNode::Read(ReadSource::Table { .. }) = &p.node {
                 return Ok(stream(env, &mut next));
             }
-            let PlanNode::SubqueryAlias { .. } = &p.node else {
-                return Ok::<_, Infallible>(p);
-            };
+            // A subquery without an alias gets a generated one, and no watermark.
+            match &p.node {
+                PlanNode::SubqueryAlias { alias, .. }
+                    if alias != "__auto_generated_subquery_name" => {}
+                _ => return Ok::<_, Infallible>(p),
+            }
             p.map_children(&mut |input| {
                 Ok(Arc::new(LogicalPlan::new(PlanNode::EventTimeWatermark {
                     input,

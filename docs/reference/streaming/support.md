@@ -177,7 +177,7 @@ checkpoint that holds state is refused for a query that keeps none.
 | Projection with another output schema | allowed if the sink accepts it | not checked: the sink gets the new schema | `krishiv-session/tests/streaming_queries.rs::a_restart_takes_a_projection_with_another_schema` |
 | A stateful operator added, removed or of another kind | not allowed | refused: `STREAMING_STATEFUL_OPERATOR_NOT_MATCH_IN_STATE_METADATA` | `plan_check/tests.rs::spark_api_restarts_match_spark_4_2_0` |
 | Number or types of grouping, aggregate, deduplication or join columns | not allowed | refused: `STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE` or `STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE` | `plan_check/tests.rs::spark_api_restarts_match_spark_4_2_0` |
-| Join type or condition, with the same state schema | not allowed or not defined | no checkpoint holds the state of a join: a join of two streams does not start | `krishiv-session/tests/streaming_queries.rs::a_join_of_two_streams_does_not_start` |
+| Join type or condition, with the same state schema | not allowed or not defined | as in Spark: a changed type or condition goes on where Spark's run does and fails where it fails | `krishiv-session/tests/streaming_join_goldens.rs::a_join_restarted_with_another_definition_does_what_spark_did` |
 
 ## Error conditions
 

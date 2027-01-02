@@ -16,6 +16,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   late rows; a window key is its start and end columns, and so must the exchange in front of it be keyed).
   `symmetric/outer.rs`: the matched markers' use at a barrier, which rows of a preserved side are returned with NULLs
   before they are evicted (in steps: the driver calls `emit` again after `Batch` and `Continue`).
+  `symmetric/restored.rs`: at a run's first epoch, notes in the layout record (`JoinMeta::gone`, by epoch and time) the
+  rows of earlier runs that the restored cutoff had passed and this run's has not, so that new rows follow the new
+  interval alone. Nothing is deleted there: deletions wait in memory, and a bucket can hold any number of such rows.
   `symmetric/tests/goldens.rs` replays the runs of `tests/spark-golden/streaming/join/spark-4.2.0.json` batch by
   batch (rows, late, stored, removed); the key-first conditions are skipped by name until that layout exists.
   `symmetric/tests/outer.rs`: outer and semi joins over barriers, restores, more tasks and a full pool.
@@ -249,6 +252,12 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   code. The size and start of a tumbling window are in the `detail` of the first operator that reads it (a key, a call, an
   event time or a filter below), not in the `lineage`: Spark restarts with another one, so it warns or is refused under `error`; a sliding window's sizes count in both. A stage added with `LoweredQuery::then` ends it. The values are stored: the pinned test fails when they change, and then
   `LINEAGE_VERSION` must rise.
+- `lower/join.rs` (S13): `lower_join`, the join of two streams at the end of a query. Both inputs are lowered as fragments
+  (`Feed`) whose rows reach the join's one task over an exchange edge each; the edge has the number of the fragment that
+  writes it, so a fragment's own edges move up when it is added. Two watermarks with one id are an error. The descriptor
+  names both row states and `join_meta`, because a restart restores declared states only.
+- `definition/join.rs` (+ `definition/join/tests.rs`, S13): `Definition::join`. The inputs and the keys are the lineage; the
+  join type, the bound, the one-sided conditions and the residual are the detail. The values are stored and pinned by a test.
 - `local.rs` (+ `local/tests.rs`, DS-2b): `LocalQuery` runs a lowered query's tasks in this process, `LocalIo` is their
   `CoordinatorIo` and `CheckpointStore`, `LocalCancel` stops it; epoch-batched and triggered profiles only. Its manifests
   name the plan's operators (an ack with other state is refused) and carry the source's `source_identities` and `high_water`, and the loop's `EpochFacts` (`epoch_facts`, told just before
@@ -429,9 +438,6 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `ivm_state.rs`: what these share: `Table` (a state's place and its overlay, entries whose value is a weight), and the changes of
   an epoch as one set of columns (`concat`). The task owns the state handle and lends it to its tables: at a checkpoint
   every table stages its writes, then one commit takes them all.
-- `join_bounds.rs` (+ `join_bounds/tests.rs`): `Conjunct`, `TimeTerm`, `JoinInputs`, `StateCleanup`, `state_value_watermark`,
-  `state_cleanup`, `watermark_bound` (S13 part A; Spark's `StreamingJoinHelper` and `getStateWatermarkPredicates` over a
-  summary of the analyzed join condition; tested against every join plan of `tests/spark-golden/streaming/join/`).
 - `join_key_first.rs` (+ `join_key_first/tests.rs`): `KeyFirstSide`, `KeyFirstSnapshot` (design 0.4-S8, D7; a join side
   stored key first on `krishiv_state::wide`, read and evicted in chunks so a wide key does not grow the memory in use).
 - `columns.rs`: what the stateful operators read from a batch: key columns (a window by its fields) and event times.

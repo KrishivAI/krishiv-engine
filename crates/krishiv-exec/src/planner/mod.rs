@@ -61,6 +61,7 @@ mod runtime_filter;
 mod scan_facts;
 mod source_filter;
 mod stream_dedup;
+mod stream_join;
 pub(crate) mod subquery;
 mod table;
 mod table_base;

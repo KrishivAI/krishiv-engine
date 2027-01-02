@@ -13,6 +13,7 @@ use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
 use krishiv_memory::{Clock, SystemClock};
 use krishiv_stream::coordinator::drive::{DriverEnv, OperatorNoData, Progress};
+use krishiv_types::stream::SourceId;
 
 use super::registry::Launch;
 use super::rights::Rights;
@@ -24,9 +25,10 @@ pub(super) struct Env {
     pub(super) reported: Reported,
 }
 
-/// What progress reports say about the query's source and sink.
+/// What progress reports say about the query's sources and sink.
 pub(super) struct Reported {
-    source: String,
+    /// Each source's description, in the order of the plan.
+    sources: Vec<(SourceId, String)>,
     sink: String,
     /// Spark does not count the rows given to `foreachBatch`.
     sink_counts: bool,
@@ -35,9 +37,9 @@ pub(super) struct Reported {
 }
 
 impl Reported {
-    pub(super) fn new(source: String, sink: String, sink_counts: bool) -> Self {
+    pub(super) fn new(sources: Vec<(SourceId, String)>, sink: String, sink_counts: bool) -> Self {
         Self {
-            source,
+            sources,
             sink,
             sink_counts,
             previous_ms: AtomicI64::new(i64::MIN),
@@ -47,21 +49,32 @@ impl Reported {
 
 impl Env {
     /// Reports one epoch, or with no duration and no rows, one check that found nothing.
-    fn report(&self, batch_id: u64, at_ms: i64, duration_ms: Option<i64>, rows: Option<EpochRows>) {
+    fn report(
+        &self,
+        batch_id: u64,
+        at_ms: i64,
+        duration_ms: Option<i64>,
+        rows: Option<&EpochRows>,
+    ) {
         let reported = &self.reported;
         let previous = reported.previous_ms.swap(at_ms, Ordering::Relaxed);
         let written = rows
             .filter(|_| reported.sink_counts)
             .map_or(-1, |rows| i64::try_from(rows.rows_out).unwrap_or(i64::MAX));
+        let sources = (reported.sources.iter())
+            .map(|(id, description)| SourceProgress {
+                description: description.clone(),
+                num_input_rows: rows
+                    .and_then(|rows| rows.by_source.get(id))
+                    .map_or(0, |n| *n),
+            })
+            .collect();
         self.launch.progress(
             batch_id,
             at_ms,
             duration_ms,
             (previous != i64::MIN).then_some(previous),
-            SourceProgress {
-                description: reported.source.clone(),
-                num_input_rows: rows.map_or(0, |rows| rows.rows_in),
-            },
+            sources,
             SinkProgress {
                 description: reported.sink.clone(),
                 num_output_rows: written,
@@ -112,7 +125,7 @@ impl DriverEnv for Env {
                 epoch.0,
                 started_ms,
                 Some(ended_ms.saturating_sub(started_ms)),
-                Some(rows),
+                Some(&rows),
             ),
             Progress::Idle { pending, at_ms } => self.report(pending.0, at_ms, None, None),
         }

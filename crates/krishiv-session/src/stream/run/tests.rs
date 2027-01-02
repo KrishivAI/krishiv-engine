@@ -76,9 +76,9 @@ fn lowered(source: Arc<MemorySource>) -> LoweredQuery {
         env,
     );
     let worker = WorkerContext::new(Arc::new(MemoryTables::new()));
-    lower(&plan, &worker, OutputMode::Append, |_| {
+    lower(&plan, &worker, OutputMode::Append, move |_| {
         Ok(SourceBinding {
-            source,
+            source: Arc::<MemorySource>::clone(&source),
             columns: vec![0],
         })
     })
@@ -97,12 +97,12 @@ fn starting(
     Starting {
         name: None,
         lowered: lowered(source),
-        source: SourceFacts {
+        sources: vec![SourceFacts {
             id: SourceId(0),
             name: "memory".to_owned(),
             supports_available_now: true,
             read_limit: None,
-        },
+        }],
         limit: ReadLimit::SourceDefault,
         sink: Box::new(move |_| {
             Ok(Arc::new(ForeachBatchSink::new(
@@ -125,7 +125,11 @@ fn starting(
         plan: "the plan".to_owned(),
         checkpoint,
         rights: Arc::new(Gate::default()).rights(Duration::from_secs(3_600)),
-        reported: Reported::new("source".to_owned(), "sink".to_owned(), true),
+        reported: Reported::new(
+            vec![(SourceId(0), "source".to_owned())],
+            "sink".to_owned(),
+            true,
+        ),
     }
 }
 
@@ -339,7 +343,7 @@ fn a_refused_trigger_creates_nothing() {
 
 #[test]
 fn unset_recovery_settings_behave_as_spark() {
-    let c = start_config(&Config::default(), 5);
+    let c = start_config(&Config::default(), 5, 1);
     assert_eq!(c.on_corrupt_checkpoint, OnCorruptCheckpoint::Fail);
     assert_eq!(c.verify_state, VerifyDepth::Structure);
     assert_eq!((c.max_failed_starts, c.max_ancestors), (0, 0));
@@ -360,7 +364,7 @@ fn set_recovery_settings_reach_the_start() {
             ("krishiv.stream.recovery.maxAncestors", "4"),
         ],
     );
-    let c = start_config(&s.state.conf.snapshot(), 5);
+    let c = start_config(&s.state.conf.snapshot(), 5, 1);
     assert_eq!(c.on_corrupt_checkpoint, OnCorruptCheckpoint::Previous);
     assert_eq!(c.verify_state, VerifyDepth::Full);
     assert_eq!((c.max_failed_starts, c.max_ancestors), (3, 4));
@@ -382,7 +386,7 @@ fn the_sessions_writer_settings_reach_the_start() {
                 ("krishiv.stream.stateFormatUpgrade", choice),
             ],
         );
-        let claim = start_config(&s.state.conf.snapshot(), 5).claim;
+        let claim = start_config(&s.state.conf.snapshot(), 5, 1).claim;
         assert_eq!(
             claim,
             WriterClaim {

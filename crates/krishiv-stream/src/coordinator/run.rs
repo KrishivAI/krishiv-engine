@@ -83,13 +83,15 @@ pub enum EpochOutcome {
     Cancelled,
 }
 
-/// The rows of an epoch, summed over its tasks' acks. With one stage, `rows_in` is what the
-/// sources read and `rows_out` what went to the sink.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// The rows of an epoch at the query's two ends. The rows its tasks give to each other over
+/// exchange edges count at neither.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EpochRows {
-    /// Rows the tasks read.
+    /// Rows the source tasks read.
     pub rows_in: u64,
-    /// Rows the tasks wrote.
+    /// Of `rows_in`, the rows of each source whose tasks [`LoopConfig::task_sources`] names.
+    pub by_source: BTreeMap<SourceId, u64>,
+    /// Rows written to the sink.
     pub rows_out: u64,
 }
 
@@ -269,6 +271,8 @@ pub struct EpochBatchedLoop<'a> {
     /// The next epoch to cut.
     next: EpochId,
     last_rows: EpochRows,
+    /// The tasks whose rows go to other tasks ([`Self::with_inner_tasks`]).
+    inner_tasks: BTreeSet<TaskId>,
     /// The epoch the next record follows (its `prev_epoch`): the last one opened or replayed here,
     /// at first the restored one.
     prev_epoch: Option<EpochId>,
@@ -343,6 +347,7 @@ impl<'a> EpochBatchedLoop<'a> {
             last_eviction_us: 0,
             open_in_group: 0,
             last_rows: EpochRows::default(),
+            inner_tasks: BTreeSet::new(),
             last_durable: None,
             poisoned: false,
             profile: ProfileKind::EpochBatched,
@@ -369,6 +374,14 @@ impl<'a> EpochBatchedLoop<'a> {
         self
     }
 
+    /// The tasks that write to an exchange edge and not to the sink: [`EpochRows::rows_out`]
+    /// leaves their rows out.
+    #[must_use]
+    pub fn with_inner_tasks(mut self, tasks: BTreeSet<TaskId>) -> Self {
+        self.inner_tasks = tasks;
+        self
+    }
+
     /// Sets what bounds the cuts from the next one on (S4 §3).
     pub fn set_bound(&mut self, bound: CutBound) {
         self.bound = bound;
@@ -377,7 +390,7 @@ impl<'a> EpochBatchedLoop<'a> {
     /// The rows of the last epoch that ran (zero before the first).
     #[must_use]
     pub fn last_rows(&self) -> EpochRows {
-        self.last_rows
+        self.last_rows.clone()
     }
 
     /// The epoch the next cut takes.
@@ -951,8 +964,15 @@ impl<'a> EpochBatchedLoop<'a> {
         }
         let mut rows = EpochRows::default();
         for ack in self.core.tracker.acks(epoch) {
-            rows.rows_in += ack.rows_in;
-            rows.rows_out += ack.rows_out;
+            if !self.core.config.aligned_tasks.contains(&ack.task) {
+                rows.rows_in += ack.rows_in;
+                if let Some(source) = self.core.config.task_sources.get(&ack.task) {
+                    *rows.by_source.entry(*source).or_default() += ack.rows_in;
+                }
+            }
+            if !self.inner_tasks.contains(&ack.task) {
+                rows.rows_out += ack.rows_out;
+            }
         }
         self.last_rows = rows;
         self.core.note_ended(epoch);

@@ -64,6 +64,7 @@ mod split_order;
 mod splits;
 mod stream_aggregate;
 mod stream_dedup;
+mod stream_join;
 mod stream_watermark;
 mod string_encoding;
 mod subquery_sinks;

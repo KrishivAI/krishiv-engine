@@ -57,6 +57,7 @@ impl StreamStateOp for RunningSum {
                 backend,
                 layout,
                 restore,
+                ..
             } = &self.state;
             let handle = open_state(&**backend, ctx, *operator, layout, restore.as_ref()).await?;
             let key = key();
@@ -138,20 +139,20 @@ fn descriptor() -> OperatorDescriptor {
 }
 
 /// What outlives one run: the state backend and what a start reserves from.
-struct Process {
-    state: QueryState,
+pub(super) struct Process {
+    pub(super) state: QueryState,
     budget: Arc<InstanceBudget>,
     pool: Arc<dyn MemoryPool>,
 }
 
 impl Process {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::with(QueryState::memory(), 1)
     }
 
     /// Durable state over an in-memory object store, in a process that may hold `instances`.
     #[cfg(all(feature = "slatedb", feature = "test-store"))]
-    fn durable(instances: usize) -> Self {
+    pub(super) fn durable(instances: usize) -> Self {
         use krishiv_state::slate::{SlateDbBackend, SlateDbOptions, StateStore};
         let backend = SlateDbBackend::new(
             StateStore::for_tests(Arc::new(object_store::memory::InMemory::new())),
@@ -177,9 +178,14 @@ impl Process {
     }
 
     fn checks(&self) -> StateStart {
+        self.checks_of(vec![descriptor()])
+    }
+
+    /// The start of a query with the stateful `operators`.
+    pub(super) fn checks_of(&self, operators: Vec<OperatorDescriptor>) -> StateStart {
         let plan = StatePlan {
             query: QueryId(7),
-            operators: vec![descriptor()],
+            operators,
             matching: Matching::Ordinal,
             schema_check: true,
             on_definition_change: OnDefinitionChange::Spark,
