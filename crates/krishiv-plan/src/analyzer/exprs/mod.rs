@@ -377,6 +377,11 @@ fn is_builtin_entry(entry: &FunctionEntry) -> bool {
     )
 }
 
+/// Whether `id` is the built-in `array` constructor: a session function may take its name.
+fn is_array_constructor(id: &FunctionId) -> bool {
+    id.name() == "array" && !matches!(id, FunctionId::Udf { .. } | FunctionId::WasmUdf { .. })
+}
+
 /// A bound argument as coercion sees it.
 fn arg_of(b: &Bound) -> Arg<'_> {
     let literal = match &b.expr.node {
@@ -790,7 +795,7 @@ fn array_elements(e: &Arc<Expr>) -> Option<Vec<Arc<Expr>>> {
     loop {
         match &e.node {
             ExprNode::Cast { expr, .. } => e = expr,
-            ExprNode::Resolved(ResolvedExpr::Function(f)) if f.id.name() == "array" => {
+            ExprNode::Resolved(ResolvedExpr::Function(f)) if is_array_constructor(&f.id) => {
                 return Some(f.args.clone());
             }
             _ => return None,

@@ -676,7 +676,8 @@ impl Resolver<'_> {
     }
 
     /// For an element read of an `array(..)` call, whether each element can be NULL: none when
-    /// the array holds no NULL, else every element that is not a constant with a value.
+    /// the array holds no NULL, else what each element's type says, as Spark's `CreateArray`
+    /// reads them (`try_cast('1' AS INT)` can be, although it never is).
     fn created_element_nullability(
         &self,
         entry: &FunctionEntry,
@@ -697,19 +698,13 @@ impl Resolver<'_> {
         let Some(DataType::Array(ty)) = &array.ty.data_type else {
             return None;
         };
-        if f.id.name() != "array" {
+        if !super::is_array_constructor(&f.id) {
             return None;
         }
         Some(
             f.args
                 .iter()
-                .map(|e| {
-                    ty.contains_null()
-                        && matches!(
-                            self.fold(e, self.ctx.conf.ansi),
-                            None | Some(Constant::Null | Constant::Error(_))
-                        )
-                })
+                .map(|e| ty.contains_null() && element_nullable(e))
                 .collect(),
         )
     }
@@ -1424,5 +1419,30 @@ impl Resolver<'_> {
             lateral: arg.lateral,
             shown: None,
         })
+    }
+}
+
+/// Whether the resolved value `e` may be NULL by its type, as Spark's `Expression.nullable`
+/// says (true when it cannot tell).
+fn element_nullable(e: &Expr) -> bool {
+    match &e.node {
+        ExprNode::Resolved(
+            ResolvedExpr::Column(c) | ResolvedExpr::OuterColumn(c) | ResolvedExpr::LambdaVar(c),
+        ) => c.nullable,
+        ExprNode::Resolved(ResolvedExpr::Function(f)) => f.nullable,
+        ExprNode::Resolved(ResolvedExpr::Field { nullable, .. }) => *nullable,
+        ExprNode::Resolved(ResolvedExpr::Alias { output, .. }) => output.nullable,
+        ExprNode::Literal(l) => matches!(l, Literal::Null(_)),
+        ExprNode::Cast { expr, to, mode } => {
+            element_nullable(expr)
+                || expr.resolved_type().is_none_or(|from| {
+                    if *mode == CastMode::Try {
+                        coerce::try_nullable(&from, to)
+                    } else {
+                        coerce::force_nullable(&from, to)
+                    }
+                })
+        }
+        _ => true,
     }
 }

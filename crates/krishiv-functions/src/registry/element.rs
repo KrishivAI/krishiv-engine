@@ -51,6 +51,12 @@ fn array_element_nullable(
     if c.foldable(1) {
         match c.constant(1) {
             Some(Constant::Null) => {}
+            // Spark reads the position only of an index that cannot be NULL by its type.
+            Some(Constant::Integral(_)) if c.args().get(1).is_some_and(|a| a.nullable) => {
+                return !raises
+                    || c.args().first().is_none_or(|a| a.nullable)
+                    || array.contains_null();
+            }
             Some(Constant::Integral(index)) => {
                 return c
                     .array_elements()
