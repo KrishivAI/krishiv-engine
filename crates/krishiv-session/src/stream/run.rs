@@ -25,11 +25,14 @@ use krishiv_stream::checkpoint_log::CheckpointLog;
 use krishiv_stream::checkpoint_root::CheckpointRoot;
 use krishiv_stream::coordinator::drive::{DriveEnd, SourceFacts};
 use krishiv_stream::generation::{OnCorruptCheckpoint, VerifyDepth};
+use krishiv_stream::local::LocalCancel;
 use krishiv_stream::lower::LoweredQuery;
 use krishiv_stream::metadata::{CheckpointMetadata, new_query_id};
+use krishiv_stream::plan_check::{Matching, OnDefinitionChange};
 use krishiv_stream::query::{QueryRun, Stateless, run_query_observed};
 use krishiv_stream::recovery::{
-    StartConfig, StartObserver, StateFormatUpgrade, Unobserved, WriterClaim,
+    CheckpointLocation, FallBackFacts, QueryState, StartConfig, StartObserver, StateFormatUpgrade,
+    StatePlan, StateStart, Unobserved, WriterClaim, instance_budget,
 };
 use krishiv_stream::source_ids::PlanSources;
 use krishiv_stream::trigger::StreamTrigger;
@@ -50,6 +53,9 @@ use crate::streams::DeliveryGuarantee;
 /// Deletes a temporary checkpoint even when its query failed.
 const FORCE_DELETE_TEMP: &str = "spark.sql.streaming.forceDeleteTempCheckpointLocation";
 
+/// Whether a restart checks the state's schema against the checkpoint's (default `true`).
+const STATE_SCHEMA_CHECK: &str = "spark.sql.streaming.stateStore.stateSchemaCheck";
+
 /// Makes the sink on the query's thread, where a `foreachBatch` function can be told whose thread
 /// it runs on ([`Launch::enter`]).
 pub(super) type SinkFactory =
@@ -63,6 +69,8 @@ pub(super) enum Checkpoint {
         /// The whole location, with its scheme: a pipeline run records it, and `root` alone names only the path in its
         /// store.
         location: String,
+        /// The same place for the query's state.
+        place: CheckpointLocation,
     },
     /// A folder of the session's scratch space, for sinks that need no location.
     Temporary,
@@ -237,16 +245,22 @@ pub(super) async fn start(
     let settings: BTreeMap<String, String> = state.conf.explicit_entries().into_iter().collect();
     // Before the checkpoint is touched; the run checks it again.
     trigger.check_at_start(&settings)?;
+    lowered.check_at_start(&settings)?;
     let started_at_ms = crate::system::now_ms();
     let run_id = new_query_id().to_string();
     let executor = Arc::clone(state.runtime.executor());
 
-    let (temp, root, location) = match checkpoint {
-        Checkpoint::At { root, location } => (None, root, location),
+    let (temp, root, location, place) = match checkpoint {
+        Checkpoint::At {
+            root,
+            location,
+            place,
+        } => (None, root, location, Some(place)),
         Checkpoint::Temporary => {
             let (temp, root) = TempCheckpoint::create(state, &run_id)?;
             let location = format!("file:{}", temp.dir.display());
-            (Some(temp), root, location)
+            // No place for state: a query that cannot be restarted keeps its state in memory.
+            (Some(temp), root, location, None)
         }
     };
     // The checkpoint knows the query's id: a restart from it is the same query.
@@ -269,9 +283,8 @@ pub(super) async fn start(
         query_id,
         WorkloadClass::Interactive,
         ExecConfig::from_config(&state.conf.effective()),
-        pool,
+        Arc::clone(&pool),
     );
-    let parallelism = u32::try_from(executor.parallelism()).unwrap_or(u32::MAX);
     let force_delete = state
         .conf
         .value(FORCE_DELETE_TEMP)
@@ -280,6 +293,36 @@ pub(super) async fn start(
     if let Some(flow) = &flow {
         start.claim = flow.claim(&start.claim);
     }
+    let operators = lowered.stateful();
+    let (parallelism, state_start) = if operators.is_empty() {
+        let parallelism = u32::try_from(executor.parallelism()).unwrap_or(u32::MAX);
+        (parallelism, None)
+    } else {
+        // After the metadata is written: the state store opens a directory that exists.
+        let query_state =
+            QueryState::choose(place.as_ref(), true, &config, &state.runtime.state_cache)?;
+        start.state_backends = query_state.names();
+        let plan = StatePlan {
+            query: metadata.query_id,
+            operators,
+            matching: Matching::Ordinal,
+            schema_check: state
+                .conf
+                .value(STATE_SCHEMA_CHECK)
+                .is_none_or(|v| !v.eq_ignore_ascii_case("false")),
+            on_definition_change: OnDefinitionChange::from_config(&config),
+            partitions: 1,
+            fall_back: FallBackFacts::default(),
+            // `run_query` compares the source with the checkpoint's itself.
+            sources: Vec::new(),
+        };
+        let budget = instance_budget(&config);
+        // One task owns every key group until the driver has a keyed exchange.
+        (
+            1,
+            Some(StateStart::new(query_state, plan, budget, pool, None)),
+        )
+    };
     let spark_line = state.conf.profile().line().to_owned();
     let streams = Arc::clone(&state.streams);
 
@@ -338,7 +381,8 @@ pub(super) async fn start(
             root,
             metadata,
             start,
-            // Without state no key group has an owner to look up; the manifest still names them.
+            // With state the one task owns them all. Without state no key group has an owner to
+            // look up; the manifest still names them.
             key_group_ranges: parallelism.clamp(1, KEY_GROUPS),
             plan_features: BTreeSet::new(),
             query: Arc::clone(&query),
@@ -351,20 +395,21 @@ pub(super) async fn start(
             reported,
         };
         let started = Cell::new(false);
-        let ended = executor.io_handle().block_on(run_query_observed(
-            run,
-            &Stateless,
-            &env,
-            observer,
-            |cancel| {
-                // Before the hook below: a stop between the two still reaches it, because a hook
-                // added after a stop runs at once.
-                tasks_run.store(true, Ordering::Release);
-                launch.on_stop(move || cancel.cancel());
-                started.set(true);
-                launch.started();
-            },
-        ));
+        let on_started = |cancel: LocalCancel| {
+            // Before the hook below: a stop between the two still reaches it, because a hook
+            // added after a stop runs at once.
+            tasks_run.store(true, Ordering::Release);
+            launch.on_stop(move || cancel.cancel());
+            started.set(true);
+            launch.started();
+        };
+        let io = executor.io_handle();
+        let ended = match &state_start {
+            Some(state) => io.block_on(run_query_observed(run, state, &env, observer, on_started)),
+            None => io.block_on(run_query_observed(
+                run, &Stateless, &env, observer, on_started,
+            )),
+        };
         // The run aborted its tasks, which end at their next await; work between two awaits looks
         // at the query.
         query.cancel();

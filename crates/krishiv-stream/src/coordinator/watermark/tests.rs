@@ -243,6 +243,11 @@ fn restarts_seed_only_the_global() {
     assert_eq!(t.global_ms(), 60 * S);
     let record = t.next_record_view();
     let manifest_global = t.global_ms();
+    // The manifest holds the global under both ids, not B's own 90 s.
+    assert_eq!(
+        t.manifest_values(),
+        BTreeMap::from([(A, 60 * S_US), (B, 60 * S_US)])
+    );
 
     let mut newest = record;
     for b_max_s in [130, 160] {

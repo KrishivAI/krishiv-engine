@@ -16,6 +16,11 @@
       "svelte": "./src/components/*/index.ts",
       "default": "./src/components/*/index.ts"
     },
+    "./views/*": {
+      "types": "./src/views/*/index.ts",
+      "svelte": "./src/views/*/index.ts",
+      "default": "./src/views/*/index.ts"
+    },
     "./data/*": {
       "types": "./src/data/*.ts",
       "default": "./src/data/*.ts"

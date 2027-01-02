@@ -145,6 +145,14 @@ SQLSTATE `0A000`.
 The catalog <catalog> serves <relationName> with <feature>, which Krishiv does not support yet, so the table was not read.
 ~~~
 
+## KRISHIV_CLOUD_FILES_QUEUE_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The queue of file notifications could not <operation>: <reason>. Check 'cloudFiles.queueUrl' or 'cloudFiles.queueName' and that the service can be reached; the log has the details.
+~~~
+
 ## KRISHIV_COMMITTED_FILE_MISSING
 
 SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -1036,6 +1044,14 @@ SQLSTATE `XX000`. Only operators see its details: a server sends a client the me
 The stored record of a materialized view cannot be read: <reason>. If a newer Krishiv version wrote the record, use that version or a later one; otherwise restore the record from a backup.
 ~~~
 
+## KRISHIV_MV_CONCURRENT_EXTERNAL_WRITE
+
+SQLSTATE `40001`.
+
+~~~text
+The refresh of the materialized view <mvName> wrote nothing: another writer changed the view's table after the last refresh (<change>). Refresh <mvName> again; that refresh recomputes the whole view and replaces the other writer's change.
+~~~
+
 ## KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR
 
 SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -1058,6 +1074,14 @@ SQLSTATE `0A000`.
 
 ~~~text
 The materialized view <mvName> is declared INCREMENTAL ALWAYS, but its definition cannot be refreshed incrementally: <reason>. Change the definition, or declare INCREMENTAL AUTO or INCREMENTAL NEVER.
+~~~
+
+## KRISHIV_MV_TABLE_HISTORY_EXPIRED
+
+SQLSTATE `55000`.
+
+~~~text
+The refresh of the materialized view <mvName> wrote nothing: the view's table no longer keeps the version the last refresh made, so changes by other writers cannot be ruled out. Refresh <mvName> again; that refresh recomputes the whole view. To avoid this, keep the table's history for longer than the time between two refreshes.
 ~~~
 
 ## KRISHIV_MV_TABLE_METADATA_UNSUPPORTED
@@ -2025,7 +2049,7 @@ The streaming query refused to start: checkpoint <file> was written by Krishiv <
 SQLSTATE `55000`.
 
 ~~~text
-Batch <batch> of streaming source <sourceId> has columns its schema does not have: <columns>. They are now part of the schema stored in <location>. Start the query again to continue: it reads the batch again with the new columns. Krishiv does not restart the query itself.
+Batch <batch> of streaming source <sourceId> has columns its schema does not have, or that need a wider type: <columns>. The schema stored in <location> now has them. Start the query again to continue: it reads the batch again with the new schema. Krishiv does not restart the query itself.
 ~~~
 
 ## KRISHIV_STREAM_COLUMNS_NOT_ADDABLE
@@ -2090,6 +2114,14 @@ SQLSTATE `22000`.
 
 ~~~text
 The inbox of the streaming source <source> lost data: segment <segment> <problem>. Its messages were already confirmed to the sender, which does not send them again. Restore the file from a backup of the checkpoint, or start the query with a new checkpoint to continue without them.
+~~~
+
+## KRISHIV_STREAM_KEYS_EMPTY
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: The expressions for hash of a StatefulOpClusteredDistribution should not be Nil. An AllTuples should be used to represent a distribution that only has a single partition.
 ~~~
 
 ## KRISHIV_STREAM_KEY_HASH_MISMATCH
@@ -2410,6 +2442,14 @@ SQLSTATE `0A000`.
 
 ~~~text
 The feature <feature> is not supported by Krishiv yet.
+~~~
+
+## KRISHIV_WATERMARK_DELAY_NEGATIVE
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: delay threshold (<delay>) should not be negative.
 ~~~
 
 ## KRISHIV_WEBHOOK_ADDRESS_REFUSED

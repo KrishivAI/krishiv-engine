@@ -17,12 +17,15 @@
 //! each partition of a stream, which may take rows back, under `stream_topn_v1`. [`StreamWindowPlan`] is every other
 //! window function over the partitions of a stream (P4-T034), under `stream_window_v1`.
 //!
+//! [`StreamWatermarkPlan`] is the `withWatermark` of a stream (0.4 S1), under `stream_watermark_v1`.
+//!
 //! [`StreamLookupJoinPlan`] (0.4 S18 part B, codec feature `lookup_join_v1`) is a stream node too: a
 //! processing-time join of each input row with the rows an external lookup source answers for its key.
 
 use arrow_schema::SchemaRef;
 use krishiv_plan::{BoundColumn, ReadSource, TableVersion};
 use krishiv_types::DataType;
+use krishiv_types::stream::WatermarkId;
 
 use super::data::plan_data;
 use super::{AggregatePlan, PhysNode, Residual, ScanNode};
@@ -131,6 +134,20 @@ pub struct StreamAggregatePlan {
     pub operator_id: OperatorId,
     /// Keys and aggregates, as the batch aggregate has them.
     pub aggregate: AggregatePlan,
+    /// The event time among the grouping keys, if the input has a watermark on one of them: the watermark closes the
+    /// groups. Always absent in an incremental refresh.
+    pub time: Option<StreamDedupTime>,
+}
+
+impl StreamAggregatePlan {
+    /// Why the plan is no aggregate an operator can run, if it is not: its event time is no grouping key. The plan
+    /// codec refuses such a plan both ways.
+    #[must_use]
+    pub fn fault(&self) -> Option<&'static str> {
+        self.time
+            .is_some_and(|time| !self.aggregate.group_by.contains(&time.column))
+            .then_some("a stream aggregate whose event time is no grouping key")
+    }
 }
 
 /// Weight counts per distinct row, emitting on zero crossings (`SELECT DISTINCT`, `UNION`, DISTINCT aggregate
@@ -300,7 +317,7 @@ pub struct StreamDedupKey {
     pub data_type: DataType,
 }
 
-/// The event time of a stream deduplication's input.
+/// The event time of the input of a stream deduplication or a stream aggregate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamDedupTime {
     /// The input column.
@@ -338,7 +355,8 @@ pub struct StreamDedupPlan {
 
 impl StreamDedupPlan {
     /// Why the plan is no deduplication an operator can run, if it is not: it has no key, or it is within the
-    /// watermark and has no event time or a negative delay. The plan codec refuses such a plan both ways.
+    /// watermark and has no event time or a negative delay. The plan codec refuses such a plan both ways. The planner
+    /// makes the one without a key for `dropDuplicates([])`, whose query fails in its first batch.
     #[must_use]
     pub fn fault(&self) -> Option<&'static str> {
         if self.keys.is_empty() {
@@ -353,6 +371,28 @@ impl StreamDedupPlan {
             }
             StreamDedupKind::Keys | StreamDedupKind::WithinWatermark { .. } => None,
         }
+    }
+}
+
+/// The event time of a stream and how late its rows may come (`withWatermark`, 0.4 S1). The rows pass unchanged; the
+/// task keeps the greatest event time it saw, from which the driver moves the watermark between epochs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamWatermarkPlan {
+    /// Which of the query's watermarks it is: they are numbered from 0 in plan order.
+    pub id: WatermarkId,
+    /// The input stream.
+    pub input: Box<PhysNode>,
+    /// The event-time column's position in the input: a timestamp, or a window whose end is the event time.
+    pub column: usize,
+    /// How far the watermark stays behind the greatest event time, in microseconds.
+    pub delay_us: i64,
+}
+
+impl StreamWatermarkPlan {
+    /// Why the plan is no watermark a task can keep, if it is not. The plan codec refuses such a plan both ways.
+    #[must_use]
+    pub fn fault(&self) -> Option<&'static str> {
+        (self.delay_us < 0).then_some("a watermark with a negative delay")
     }
 }
 
@@ -582,7 +622,7 @@ plan_data!(struct StreamDeltaScanPlan { scan, from, to });
 plan_data!(struct DeltaJoinInput { input, keys, projection });
 plan_data!(struct StreamDeltaJoinPlan { operator_id, inputs, null_safe, residual });
 plan_data!(struct StreamMatchJoinPlan { operator_id, inputs, join_type, null_safe, residual });
-plan_data!(struct StreamAggregatePlan { input, operator_id, aggregate });
+plan_data!(struct StreamAggregatePlan { input, operator_id, aggregate, time });
 plan_data!(struct StreamDistinctPlan { input, operator_id, keys, args });
 plan_data!(
     enum StreamJoinType {
@@ -604,6 +644,7 @@ plan_data!(struct StreamSymmetricJoinPlan { operator_id, join_type, left, right,
 plan_data!(struct StreamDedupKey { column, field, data_type });
 plan_data!(struct StreamDedupTime { column, window });
 plan_data!(enum StreamDedupKind { Keys, WithinWatermark { delay_us } });
+plan_data!(struct StreamWatermarkPlan { id, input, column, delay_us });
 plan_data!(struct StreamDedupPlan { operator_id, input, keys, time, kind });
 plan_data!(struct StreamLimitPlan { operator_id, input, limit });
 plan_data!(

@@ -478,3 +478,26 @@ fn a_missing_grouped_aggregate_column_proposes_the_closest_five() {
     assert!(text.contains("[`name`, "), "{text}");
     assert!(!text.contains("`c5`"), "{text}");
 }
+
+#[test]
+fn a_watermark_over_a_table_changes_nothing() {
+    use krishiv_common::error::ErrorClass;
+
+    let t = session().table("t").drop(["l", "x"]);
+    // Spark drops the node over a batch input before it looks at the column.
+    for column in ["id", "`name`", "nope"] {
+        same(
+            &t.with_watermark(column, "10 minutes").unwrap(),
+            "SELECT id, name FROM t",
+        );
+    }
+    // The delay is read by the call itself, before the column.
+    for (column, delay, class) in [
+        ("`id", "soon", ErrorClass::CannotParseInterval),
+        ("id", "-1 second", ErrorClass::KrishivWatermarkDelayNegative),
+        ("`id", "1 second", ErrorClass::InvalidAttributeNameSyntax),
+    ] {
+        let error = t.with_watermark(column, delay).err().unwrap();
+        assert_eq!(error.error_class(), class, "{column}, {delay}");
+    }
+}

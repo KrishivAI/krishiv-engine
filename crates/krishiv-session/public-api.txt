@@ -933,6 +933,7 @@ pub krishiv_session::catalog_decl::CatalogAuth::ClientCredentials::token_endpoin
 pub krishiv_session::catalog_decl::CatalogAuth::Delegated
 pub krishiv_session::catalog_decl::CatalogAuth::Delegated::actor: core::option::Option<krishiv_session::catalog_decl::ActorClient>
 pub krishiv_session::catalog_decl::CatalogAuth::Delegated::audience: alloc::string::String
+pub krishiv_session::catalog_decl::CatalogAuth::Delegated::client: core::option::Option<krishiv_session::catalog_decl::ActorClient>
 pub krishiv_session::catalog_decl::CatalogAuth::Delegated::delegation: krishiv_session::catalog_decl::Delegation
 pub krishiv_session::catalog_decl::CatalogAuth::Delegated::scope: core::option::Option<alloc::string::String>
 pub krishiv_session::catalog_decl::CatalogAuth::Delegated::token_endpoint: core::option::Option<alloc::string::String>
@@ -2409,6 +2410,21 @@ impl serde_core::ser::Serialize for krishiv_session::mv::store::RefreshTrigger
 pub fn krishiv_session::mv::store::RefreshTrigger::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for krishiv_session::mv::store::RefreshTrigger
 pub fn krishiv_session::mv::store::RefreshTrigger::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct krishiv_session::mv::store::AbandonedRoot
+pub krishiv_session::mv::store::AbandonedRoot::abandoned_us: i64
+pub krishiv_session::mv::store::AbandonedRoot::query_id: alloc::string::String
+impl core::clone::Clone for krishiv_session::mv::store::AbandonedRoot
+pub fn krishiv_session::mv::store::AbandonedRoot::clone(&self) -> krishiv_session::mv::store::AbandonedRoot
+impl core::cmp::Eq for krishiv_session::mv::store::AbandonedRoot
+impl core::cmp::PartialEq for krishiv_session::mv::store::AbandonedRoot
+pub fn krishiv_session::mv::store::AbandonedRoot::eq(&self, &krishiv_session::mv::store::AbandonedRoot) -> bool
+impl core::fmt::Debug for krishiv_session::mv::store::AbandonedRoot
+pub fn krishiv_session::mv::store::AbandonedRoot::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::mv::store::AbandonedRoot
+impl serde_core::ser::Serialize for krishiv_session::mv::store::AbandonedRoot
+pub fn krishiv_session::mv::store::AbandonedRoot::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for krishiv_session::mv::store::AbandonedRoot
+pub fn krishiv_session::mv::store::AbandonedRoot::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct krishiv_session::mv::store::CheckRecord
 pub krishiv_session::mv::store::CheckRecord::duration_us: u64
 pub krishiv_session::mv::store::CheckRecord::outcome: krishiv_session::mv::store::CheckOutcome
@@ -2510,11 +2526,17 @@ pub fn krishiv_session::mv::store::MvOwner::serialize<__S>(&self, __S) -> core::
 impl<'de> serde_core::de::Deserialize<'de> for krishiv_session::mv::store::MvOwner
 pub fn krishiv_session::mv::store::MvOwner::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct krishiv_session::mv::store::MvState
+pub krishiv_session::mv::store::MvState::abandoned_roots: alloc::vec::Vec<krishiv_session::mv::store::AbandonedRoot>
 pub krishiv_session::mv::store::MvState::data_time_us: core::option::Option<i64>
 pub krishiv_session::mv::store::MvState::epoch: u64
+pub krishiv_session::mv::store::MvState::pending_root: core::option::Option<krishiv_session::mv::store::PendingRoot>
 pub krishiv_session::mv::store::MvState::plan_fp: core::option::Option<alloc::string::String>
 pub krishiv_session::mv::store::MvState::refreshed_def: core::option::Option<alloc::string::String>
+pub krishiv_session::mv::store::MvState::root: core::option::Option<krishiv_session::mv::store::RootRef>
+pub krishiv_session::mv::store::MvState::row_sum: core::option::Option<alloc::string::String>
 pub krishiv_session::mv::store::MvState::source_commit_time_us: core::option::Option<i64>
+pub krishiv_session::mv::store::MvState::source_reads: alloc::collections::btree::map::BTreeMap<alloc::string::String, krishiv_session::mv::store::SourceMark>
+pub krishiv_session::mv::store::MvState::source_tables: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub krishiv_session::mv::store::MvState::source_versions: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub krishiv_session::mv::store::MvState::table_version: core::option::Option<i64>
 impl core::clone::Clone for krishiv_session::mv::store::MvState
@@ -2531,12 +2553,33 @@ impl serde_core::ser::Serialize for krishiv_session::mv::store::MvState
 pub fn krishiv_session::mv::store::MvState::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for krishiv_session::mv::store::MvState
 pub fn krishiv_session::mv::store::MvState::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct krishiv_session::mv::store::PendingRoot
+pub krishiv_session::mv::store::PendingRoot::def_fp: alloc::string::String
+pub krishiv_session::mv::store::PendingRoot::deployment_version: core::option::Option<u64>
+pub krishiv_session::mv::store::PendingRoot::location: alloc::string::String
+pub krishiv_session::mv::store::PendingRoot::overwrite: bool
+pub krishiv_session::mv::store::PendingRoot::query_id: alloc::string::String
+pub krishiv_session::mv::store::PendingRoot::reasons: alloc::vec::Vec<alloc::string::String>
+pub krishiv_session::mv::store::PendingRoot::source_reads: alloc::collections::btree::map::BTreeMap<alloc::string::String, krishiv_session::mv::store::SourceMark>
+impl core::clone::Clone for krishiv_session::mv::store::PendingRoot
+pub fn krishiv_session::mv::store::PendingRoot::clone(&self) -> krishiv_session::mv::store::PendingRoot
+impl core::cmp::Eq for krishiv_session::mv::store::PendingRoot
+impl core::cmp::PartialEq for krishiv_session::mv::store::PendingRoot
+pub fn krishiv_session::mv::store::PendingRoot::eq(&self, &krishiv_session::mv::store::PendingRoot) -> bool
+impl core::fmt::Debug for krishiv_session::mv::store::PendingRoot
+pub fn krishiv_session::mv::store::PendingRoot::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::mv::store::PendingRoot
+impl serde_core::ser::Serialize for krishiv_session::mv::store::PendingRoot
+pub fn krishiv_session::mv::store::PendingRoot::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for krishiv_session::mv::store::PendingRoot
+pub fn krishiv_session::mv::store::PendingRoot::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct krishiv_session::mv::store::RefreshRecord
 pub krishiv_session::mv::store::RefreshRecord::data_time_after_us: core::option::Option<i64>
 pub krishiv_session::mv::store::RefreshRecord::data_time_before_us: core::option::Option<i64>
 pub krishiv_session::mv::store::RefreshRecord::duration_us: u64
 pub krishiv_session::mv::store::RefreshRecord::outcome: krishiv_session::mv::store::RefreshOutcome
 pub krishiv_session::mv::store::RefreshRecord::reasons: alloc::vec::Vec<alloc::string::String>
+pub krishiv_session::mv::store::RefreshRecord::rows_are_a_sum: bool
 pub krishiv_session::mv::store::RefreshRecord::source_versions: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub krishiv_session::mv::store::RefreshRecord::started_us: i64
 pub krishiv_session::mv::store::RefreshRecord::trigger: krishiv_session::mv::store::RefreshTrigger
@@ -2555,6 +2598,37 @@ impl serde_core::ser::Serialize for krishiv_session::mv::store::RefreshRecord
 pub fn krishiv_session::mv::store::RefreshRecord::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for krishiv_session::mv::store::RefreshRecord
 pub fn krishiv_session::mv::store::RefreshRecord::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct krishiv_session::mv::store::RootRef
+pub krishiv_session::mv::store::RootRef::epoch: u64
+pub krishiv_session::mv::store::RootRef::location: alloc::string::String
+pub krishiv_session::mv::store::RootRef::query_id: alloc::string::String
+impl core::clone::Clone for krishiv_session::mv::store::RootRef
+pub fn krishiv_session::mv::store::RootRef::clone(&self) -> krishiv_session::mv::store::RootRef
+impl core::cmp::Eq for krishiv_session::mv::store::RootRef
+impl core::cmp::PartialEq for krishiv_session::mv::store::RootRef
+pub fn krishiv_session::mv::store::RootRef::eq(&self, &krishiv_session::mv::store::RootRef) -> bool
+impl core::fmt::Debug for krishiv_session::mv::store::RootRef
+pub fn krishiv_session::mv::store::RootRef::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::mv::store::RootRef
+impl serde_core::ser::Serialize for krishiv_session::mv::store::RootRef
+pub fn krishiv_session::mv::store::RootRef::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for krishiv_session::mv::store::RootRef
+pub fn krishiv_session::mv::store::RootRef::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct krishiv_session::mv::store::SourceMark
+pub krishiv_session::mv::store::SourceMark::table_id: alloc::string::String
+pub krishiv_session::mv::store::SourceMark::version: u64
+impl core::clone::Clone for krishiv_session::mv::store::SourceMark
+pub fn krishiv_session::mv::store::SourceMark::clone(&self) -> krishiv_session::mv::store::SourceMark
+impl core::cmp::Eq for krishiv_session::mv::store::SourceMark
+impl core::cmp::PartialEq for krishiv_session::mv::store::SourceMark
+pub fn krishiv_session::mv::store::SourceMark::eq(&self, &krishiv_session::mv::store::SourceMark) -> bool
+impl core::fmt::Debug for krishiv_session::mv::store::SourceMark
+pub fn krishiv_session::mv::store::SourceMark::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::mv::store::SourceMark
+impl serde_core::ser::Serialize for krishiv_session::mv::store::SourceMark
+pub fn krishiv_session::mv::store::SourceMark::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for krishiv_session::mv::store::SourceMark
+pub fn krishiv_session::mv::store::SourceMark::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct krishiv_session::mv::store::StoredMv
 pub krishiv_session::mv::store::StoredMv::entry: krishiv_session::mv::store::MvEntry
 pub krishiv_session::mv::store::StoredMv::revision: u64
@@ -4084,6 +4158,7 @@ impl krishiv_session::DataFrame
 pub async fn krishiv_session::DataFrame::columns(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, krishiv_common::error::KrishivError>
 pub fn krishiv_session::DataFrame::drop(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> Self
 pub fn krishiv_session::DataFrame::drop_duplicates(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> Self
+pub fn krishiv_session::DataFrame::drop_duplicates_within_watermark(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> Self
 pub fn krishiv_session::DataFrame::dropna(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>, core::option::Option<u32>) -> Self
 pub async fn krishiv_session::DataFrame::dtypes(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String)>, krishiv_common::error::KrishivError>
 pub fn krishiv_session::DataFrame::fillna(&self, krishiv_session::Column, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> Self
@@ -4103,6 +4178,7 @@ pub fn krishiv_session::DataFrame::union_all(&self, &Self) -> Self
 pub fn krishiv_session::DataFrame::with_column_renamed(&self, &str, &str) -> Self
 pub fn krishiv_session::DataFrame::with_columns<'a>(&self, impl core::iter::traits::collect::IntoIterator<Item = (&'a str, krishiv_session::Column)>) -> Self
 pub fn krishiv_session::DataFrame::with_columns_renamed<'a>(&self, impl core::iter::traits::collect::IntoIterator<Item = (&'a str, &'a str)>) -> Self
+pub fn krishiv_session::DataFrame::with_watermark(&self, &str, &str) -> core::result::Result<Self, krishiv_common::error::KrishivError>
 impl krishiv_session::DataFrame
 pub async fn krishiv_session::DataFrame::corr(&self, &str, &str) -> core::result::Result<f64, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::DataFrame::cov(&self, &str, &str) -> core::result::Result<f64, krishiv_common::error::KrishivError>
@@ -4935,6 +5011,27 @@ impl core::clone::Clone for krishiv_session::StageWatch
 pub fn krishiv_session::StageWatch::clone(&self) -> krishiv_session::StageWatch
 impl core::fmt::Debug for krishiv_session::StageWatch
 pub fn krishiv_session::StageWatch::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+#[non_exhaustive] pub struct krishiv_session::StateSample
+pub krishiv_session::StateSample::bytes: u64
+pub krishiv_session::StateSample::bytes_read: u64
+pub krishiv_session::StateSample::events: u64
+pub krishiv_session::StateSample::keys: u64
+pub krishiv_session::StateSample::list_expires: bool
+pub krishiv_session::StateSample::max_list_entries: core::option::Option<u64>
+pub krishiv_session::StateSample::operator: alloc::string::String
+pub krishiv_session::StateSample::output_bytes: u64
+impl krishiv_session::StateSample
+pub fn krishiv_session::StateSample::new(impl core::convert::Into<alloc::string::String>) -> Self
+impl core::clone::Clone for krishiv_session::StateSample
+pub fn krishiv_session::StateSample::clone(&self) -> krishiv_session::StateSample
+impl core::cmp::Eq for krishiv_session::StateSample
+impl core::cmp::PartialEq for krishiv_session::StateSample
+pub fn krishiv_session::StateSample::eq(&self, &krishiv_session::StateSample) -> bool
+impl core::default::Default for krishiv_session::StateSample
+pub fn krishiv_session::StateSample::default() -> krishiv_session::StateSample
+impl core::fmt::Debug for krishiv_session::StateSample
+pub fn krishiv_session::StateSample::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::StateSample
 pub struct krishiv_session::StatementContext
 impl krishiv_session::StatementContext
 pub fn krishiv_session::StatementContext::class(&self) -> &'static str
@@ -5002,6 +5099,7 @@ impl core::fmt::Debug for krishiv_session::StoredProfile
 pub fn krishiv_session::StoredProfile::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::StoredProfile
 #[non_exhaustive] pub struct krishiv_session::StreamInfo
+pub krishiv_session::StreamInfo::backfill_ratio: core::option::Option<f64>
 pub krishiv_session::StreamInfo::backpressure_ratio: core::option::Option<f64>
 pub krishiv_session::StreamInfo::checkpoint_alignment_ms: core::option::Option<i64>
 pub krishiv_session::StreamInfo::checkpoint_duration_ms: core::option::Option<i64>
@@ -5009,6 +5107,8 @@ pub krishiv_session::StreamInfo::checkpoint_size_bytes: core::option::Option<i64
 pub krishiv_session::StreamInfo::delivery_guarantee: krishiv_session::DeliveryGuarantee
 pub krishiv_session::StreamInfo::epoch_latency_ms: core::option::Option<i64>
 pub krishiv_session::StreamInfo::error: core::option::Option<alloc::string::String>
+pub krishiv_session::StreamInfo::error_class: core::option::Option<alloc::string::String>
+pub krishiv_session::StreamInfo::freshness_ms: core::option::Option<i64>
 pub krishiv_session::StreamInfo::input_rows_per_sec: core::option::Option<f64>
 pub krishiv_session::StreamInfo::last_checkpoint_ms: core::option::Option<i64>
 pub krishiv_session::StreamInfo::last_progress_ms: core::option::Option<i64>
@@ -5018,12 +5118,16 @@ pub krishiv_session::StreamInfo::principal: alloc::string::String
 pub krishiv_session::StreamInfo::source_lag: core::option::Option<i64>
 pub krishiv_session::StreamInfo::started_ms: i64
 pub krishiv_session::StreamInfo::state: krishiv_session::StreamState
+pub krishiv_session::StreamInfo::state_hint: core::option::Option<alloc::string::String>
 pub krishiv_session::StreamInfo::state_size_bytes: core::option::Option<i64>
 pub krishiv_session::StreamInfo::stream_id: alloc::string::String
 pub krishiv_session::StreamInfo::watermark_lag_ms: core::option::Option<i64>
 impl krishiv_session::StreamInfo
 pub fn krishiv_session::StreamInfo::is_owned_by(&self, &krishiv_common::principal::Principal) -> bool
 pub fn krishiv_session::StreamInfo::new(impl core::convert::Into<alloc::string::String>, &krishiv_common::principal::Principal, i64, krishiv_session::DeliveryGuarantee) -> Self
+pub fn krishiv_session::StreamInfo::record_backfill(&mut self, u64, u64)
+pub fn krishiv_session::StreamInfo::record_commit(&mut self, i64, i64)
+pub fn krishiv_session::StreamInfo::record_state(&mut self, &[krishiv_session::StateSample])
 impl core::clone::Clone for krishiv_session::StreamInfo
 pub fn krishiv_session::StreamInfo::clone(&self) -> krishiv_session::StreamInfo
 impl core::cmp::PartialEq for krishiv_session::StreamInfo

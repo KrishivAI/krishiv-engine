@@ -105,6 +105,32 @@ fn map_signatures() {
     )
     .unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::DatatypeMismatchNullType);
+    // `element_at` refuses a key of another family and an untyped null index.
+    for name in ["element_at", "try_element_at"] {
+        let e = result(
+            name,
+            &[map(DataType::String, DataType::Integer, false), i.clone()],
+            &[],
+        )
+        .unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::DatatypeMismatchMapFunctionDiffTypes
+        );
+        // Spark names `element_at` in the errors of both.
+        let message = e.to_string();
+        assert!(message.contains("`element_at`"), "{message}");
+        assert!(!message.contains("try_element_at"), "{message}");
+        let array = ArgType::new(ArrayType::new(DataType::Integer, false).into(), false);
+        let e = result(name, &[array, null_ty()], &[]).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::DatatypeMismatchUnexpectedInputType
+        );
+        let message = e.to_string();
+        assert!(message.contains("element_at("), "{message}");
+        assert!(!message.contains("try_element_at"), "{message}");
+    }
     // `map_keys`, `map_values`, `map_entries`: the projections.
     let m = ArgType::new(
         MapType::new(DataType::Integer, DataType::String, true).into(),

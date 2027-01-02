@@ -5,7 +5,7 @@
 use object_store::path::Path;
 
 use super::IoContext;
-use crate::error::write_failed;
+use crate::error::store_write_failed;
 
 /// Whether the local store of a server refused `e`'s path because it is outside the allowed roots.
 pub(super) fn is_refusal(e: &object_store::Error) -> bool {
@@ -50,6 +50,6 @@ impl IoContext {
         if is_refusal(e) {
             return self.refused(path, "MODIFY", e);
         }
-        write_failed(display, &e.to_string())
+        store_write_failed(display, e)
     }
 }
