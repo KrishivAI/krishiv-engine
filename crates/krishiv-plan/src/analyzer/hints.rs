@@ -12,8 +12,9 @@
 //! removed; what Spark only logs comes back as warnings. A partitioning
 //! hint (`COALESCE`, `REPARTITION`, ...), its parameters checked by the
 //! resolver, is dropped with a warning: a single-node plan has no
-//! partitions to set. The exception is one partition ([`single_partition`]):
-//! a write of such a plan is one task, so one file.
+//! partitions to set. The exception is one partition: the hint becomes a
+//! [`PlanNode::Repartition`] without expressions, and a write of such a plan
+//! ([`single_partition`]) is one task, so one file.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -25,7 +26,10 @@ use super::AnalysisError;
 use super::bind::addr;
 use super::exprs::pretty;
 use crate::walk::{Node, visit_distinct};
-use crate::{Expr, ExprNode, Grouping, JoinStrategy, Literal, LogicalPlan, PlanNode, ReadSource};
+use crate::{
+    Expr, ExprNode, Grouping, JoinStrategy, Literal, LogicalPlan, PlanNode, ReadSource,
+    ResolvedExpr,
+};
 
 type R<T> = Result<T, AnalysisError>;
 
@@ -171,10 +175,23 @@ impl Hints {
         );
         if super::setops::PARTITIONING_HINTS.contains(&name.to_ascii_uppercase().as_str()) {
             // Checked by the resolver; one node has no partitions to set, except
-            // that one partition shapes a write ([`single_partition`]).
-            if !asks_one(params) {
-                self.warnings
-                    .push(format!("Hint {shown} has no effect in a single-node plan."));
+            // one: code that runs once per partition must then run once, and a
+            // write is one file ([`single_partition`]).
+            // A repartition shuffles, so it drops the repartitions under it;
+            // `COALESCE` keeps them, as Spark's `CollapseRepartition` does.
+            let spread = if name.eq_ignore_ascii_case("COALESCE") {
+                None
+            } else {
+                unshuffled(input)?
+            };
+            if asks_one(params) {
+                return Ok(gathered(spread.as_ref().unwrap_or(input), root));
+            }
+            self.warnings
+                .push(format!("Hint {shown} has no effect in a single-node plan."));
+            // `REPARTITION(3)` over one partition makes several again.
+            if let Some(spread) = spread {
+                return Ok(spread);
             }
             return Ok(Arc::clone(input));
         }
@@ -311,6 +328,40 @@ fn hinted(input: &Arc<LogicalPlan>, strategy: JoinStrategy) -> Arc<LogicalPlan> 
             strategy,
         })
         .with_origin(input.origin),
+    )
+}
+
+/// `p` without the repartitions under it ([`gathered`]'s and `DISTRIBUTE BY`'s),
+/// through aliases and column selections: Spark's `CollapseRepartition` drops
+/// them under a repartition that shuffles. `None` if there is none.
+fn unshuffled(p: &Arc<LogicalPlan>) -> R<Option<Arc<LogicalPlan>>> {
+    let column = |e: &Arc<Expr>| matches!(e.node, ExprNode::Resolved(ResolvedExpr::Column(_)));
+    let below = match &p.node {
+        PlanNode::Repartition { input, .. } => {
+            return Ok(Some(
+                unshuffled(input)?.unwrap_or_else(|| Arc::clone(input)),
+            ));
+        }
+        PlanNode::SubqueryAlias { input, .. } => input,
+        PlanNode::Project { input, exprs } if exprs.iter().all(column) => input,
+        _ => return Ok(None),
+    };
+    let Some(spread) = unshuffled(below)? else {
+        return Ok(None);
+    };
+    Arc::clone(p)
+        .map_children(|_| Ok(Arc::clone(&spread)))
+        .map(Some)
+}
+
+/// `input` brought to one partition: a `DISTRIBUTE BY` without expressions.
+fn gathered(input: &Arc<LogicalPlan>, hint: &Arc<LogicalPlan>) -> Arc<LogicalPlan> {
+    Arc::new(
+        LogicalPlan::new(PlanNode::Repartition {
+            input: Arc::clone(input),
+            exprs: Vec::new(),
+        })
+        .with_origin(hint.origin),
     )
 }
 

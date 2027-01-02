@@ -1604,3 +1604,132 @@ fn a_cogroup_on_keys_of_different_types_is_refused() {
     assert_eq!(err.error_class(), ErrorClass::KrishivUnsupportedFeature);
     assert!(err.to_string().contains("keys of different types"), "{err}");
 }
+
+/// `SELECT` over 1,000 rows in 8 partitions, brought to one partition as `hint` says.
+fn one_partition(env: &Env, hint: &str) -> (Arc<LogicalPlan>, Vec<BoundColumn>) {
+    input(
+        env,
+        &format!("SELECT /*+ {hint} */ id FROM range(0, 1000, 1, 8)"),
+    )
+}
+
+/// `input` through a `mapInArrow` function that yields one row per task: its rows.
+fn count_per_task(input: Arc<LogicalPlan>) -> LogicalPlan {
+    LogicalPlan::new(PlanNode::MapPartitions {
+        input,
+        udf: udf("count", PythonEvalType::MapArrowIter),
+        output: counted(),
+        barrier: false,
+    })
+}
+
+#[test]
+fn a_map_over_one_partition_runs_once() {
+    let env = env();
+    for hint in ["REPARTITION(1)", "COALESCE(1)"] {
+        let (input, _) = one_partition(&env, hint);
+        let rt = Arc::new(Runtime::default());
+        let out = run_with(&env, count_per_task(input), Some(Arc::clone(&rt))).unwrap();
+        assert_eq!(lines(&out), ["1000"], "{hint}");
+        assert_eq!(rt.per_task.lock().unwrap().len(), 1, "{hint}");
+    }
+}
+
+/// The filter and the projection between the exchange and the function stay in the one partition.
+#[test]
+fn a_map_over_a_filter_of_one_partition_runs_once() {
+    let env = env();
+    let (input, _) = input(
+        &env,
+        "SELECT id + 1 AS id FROM (SELECT /*+ REPARTITION(1) */ id FROM range(0, 1000, 1, 8)) \
+         WHERE id < 500",
+    );
+    let out = run_with(&env, count_per_task(input), Some(Arc::default())).unwrap();
+    assert_eq!(lines(&out), ["500"]);
+}
+
+/// Each branch of a union has a pipeline of its own; in one partition they are still one task.
+#[test]
+fn a_map_over_a_union_in_one_partition_runs_once() {
+    let env = env();
+    let (input, _) = input(
+        &env,
+        "SELECT /*+ COALESCE(1) */ id FROM (SELECT id FROM range(0, 600, 1, 4) \
+         UNION ALL SELECT id FROM range(600, 1000, 1, 4))",
+    );
+    let rt = Arc::new(Runtime::default());
+    let out = run_with(&env, count_per_task(input), Some(Arc::clone(&rt))).unwrap();
+    assert_eq!(lines(&out), ["1000"]);
+    assert_eq!(rt.per_task.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_limit_over_one_partition_has_one_partition_id() {
+    let env = env();
+    let (node, _) = input(
+        &env,
+        "SELECT DISTINCT spark_partition_id() FROM (SELECT * FROM \
+         (SELECT /*+ COALESCE(1) */ id FROM range(0, 1000, 1, 8)) LIMIT 900)",
+    );
+    let out = run_with(&env, (*node).clone(), None).unwrap();
+    assert_eq!(lines(&out), ["0"]);
+}
+
+#[test]
+fn a_coalesce_above_a_global_limit_has_one_partition_id() {
+    let env = env();
+    for sql in [
+        "SELECT DISTINCT spark_partition_id() FROM (SELECT /*+ COALESCE(1) */ id FROM \
+         (SELECT id FROM range(0, 1000, 1, 8) LIMIT 900))",
+        // Every `COALESCE(1)` goes under a later `REPARTITION`.
+        "SELECT DISTINCT spark_partition_id() FROM (SELECT /*+ COALESCE(1) */ id FROM \
+         (SELECT /*+ REPARTITION(1) */ id FROM range(0, 1000, 1, 8)))",
+    ] {
+        let (node, _) = input(&env, sql);
+        let out = run_with(&env, (*node).clone(), None).unwrap();
+        assert_eq!(lines(&out), ["0"], "{sql}");
+    }
+}
+
+#[test]
+fn a_map_over_a_union_probing_a_join_in_one_partition_runs_once() {
+    let env = env();
+    let (input, _) = input(
+        &env,
+        "SELECT /*+ COALESCE(1) */ l.id FROM (SELECT id FROM range(0, 600, 1, 4) \
+         UNION ALL SELECT id FROM range(600, 1000, 1, 4)) l \
+         JOIN range(0, 1000, 1, 1) r ON l.id = r.id",
+    );
+    let rt = Arc::new(Runtime::default());
+    let out = run_with(&env, count_per_task(input), Some(Arc::clone(&rt))).unwrap();
+    assert_eq!(lines(&out), ["1000"]);
+    assert_eq!(rt.per_task.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_repartition_drops_every_gather_under_it() {
+    let env = env();
+    let (node, _) = input(
+        &env,
+        "SELECT DISTINCT spark_partition_id() FROM (SELECT /*+ REPARTITION(3) */ id FROM \
+         (SELECT /*+ COALESCE(1) */ id FROM (SELECT /*+ COALESCE(1) */ id FROM range(0, 1000, 1, 8))))",
+    );
+    let out = run_with(&env, (*node).clone(), None).unwrap();
+    assert!(lines(&out).len() > 1, "{:?}", lines(&out));
+}
+
+#[test]
+fn one_partition_has_one_partition_id() {
+    let env = env();
+    for hint in ["REPARTITION(1)", "COALESCE(1)"] {
+        let (node, _) = input(
+            &env,
+            &format!(
+                "SELECT DISTINCT spark_partition_id() FROM \
+                 (SELECT /*+ {hint} */ id FROM range(0, 1000, 1, 8))"
+            ),
+        );
+        let out = run_with(&env, (*node).clone(), None).unwrap();
+        assert_eq!(lines(&out), ["0"], "{hint}");
+    }
+}

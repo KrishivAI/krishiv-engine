@@ -3,6 +3,7 @@
 //! arguments compiled over the input and its UDF prepared by the worker's
 //! [`UdfRuntime`].
 
+use super::one_partition::gathered;
 use super::*;
 use krishiv_common::config::ARROW_MAX_RECORDS_PER_BATCH;
 use krishiv_common::error::{KrishivError, KrishivUdfNotAvailable};
@@ -72,7 +73,7 @@ impl Instantiation<'_> {
         if calls.iter().any(|c| scalar_iter(&c.call)) {
             return self.python_scalar_iter(node, ordered, range_ordered);
         }
-        let mut input = self.node(input)?;
+        let mut input = gathered(input, self.node(input)?, self.spill.as_ref());
         if range_ordered {
             input.node = Arc::new(OrderedNode { inner: input.node });
         }

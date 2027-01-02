@@ -196,17 +196,18 @@ fn the_goldens_errors() -> R {
 }
 
 #[test]
-fn the_result_does_not_depend_on_partitions() -> R {
+fn one_partition_updates_one_sketch_as_spark_does() -> R {
     let s = Session::new()?;
-    let q = |n: u32| {
-        format!(
-            "SELECT hll_sketch_estimate(hll_sketch_agg(id % 997)) FROM (SELECT /*+ REPARTITION({n}) */ id FROM range(0, 20000))"
-        )
-    };
-    let (a, b) = (rows(&s, &q(1))?, rows(&s, &q(8))?);
-    assert_eq!(a, b);
-    let est: i64 = a[0].parse()?;
-    assert!((est - 997).abs() <= 997 / 50, "{est}");
+    // Spark 4.2.0: one partition updates one sketch (993); merging eight gives 984. The second query
+    // has nothing between the repartition and the aggregate.
+    for q in [
+        "SELECT hll_sketch_estimate(hll_sketch_agg(id % 997)) FROM \
+         (SELECT /*+ REPARTITION(1) */ id FROM range(0, 20000))",
+        "SELECT hll_sketch_estimate(hll_sketch_agg(m)) FROM \
+         (SELECT /*+ REPARTITION(1) */ id % 997 AS m FROM range(0, 20000))",
+    ] {
+        assert_eq!(rows(&s, q)?, ["993"], "{q}");
+    }
     Ok(())
 }
 

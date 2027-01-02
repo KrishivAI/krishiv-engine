@@ -18,9 +18,18 @@ pub(crate) fn collapse(node: Arc<LogicalPlan>) -> Arc<LogicalPlan> {
     let PlanNode::Repartition { input, exprs } = &node.node else {
         return node;
     };
-    let PlanNode::Repartition { input: below, .. } = &input.node else {
+    let PlanNode::Repartition {
+        input: below,
+        exprs: inner,
+    } = &input.node
+    else {
         return node;
     };
+    // One partition (no expressions) is what `coalesce(1)` asks too, which shuffles nothing: a
+    // `DISTRIBUTE BY` below it still evaluates its expressions, as in Spark.
+    if exprs.is_empty() && !inner.is_empty() {
+        return node;
+    }
     let mut out = LogicalPlan::clone(&node);
     out.node = PlanNode::Repartition {
         input: Arc::clone(below),

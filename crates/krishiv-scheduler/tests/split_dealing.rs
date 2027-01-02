@@ -460,3 +460,15 @@ fn a_task_without_rows_has_an_empty_entry() {
         );
     }
 }
+
+/// A reduce task reads the one partition of `repartition(1)` with several drivers: to its
+/// functions it is still one partition, numbered 0.
+#[test]
+fn one_partition_of_a_distributed_plan_has_one_partition_id() {
+    let f = fixture();
+    let plan = f.plan(
+        "SELECT spark_partition_id() FROM (SELECT /*+ REPARTITION(1) */ id FROM range(0, 8000, 1, 8))",
+    );
+    let many = StageRunner::new(Arc::clone(&f.executor) as _, 4).unwrap();
+    assert_eq!(f.run(&many, &plan), vec![0; 8000]);
+}
