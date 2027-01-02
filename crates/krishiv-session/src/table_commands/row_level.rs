@@ -238,7 +238,24 @@ impl Session {
     /// Runs `op` on the table `quoted` if its provider offers a row-level table for it; `None`
     /// leaves the statement to the caller's refusal. `alias` is the statement's alias, else the
     /// table's own last name part; `condition` and the assignments are SQL text of the statement.
+    /// Its queries (find, rewrite) share one query start.
     pub(crate) async fn run_row_level(
+        &self,
+        op: RowLevelOperation,
+        quoted: &str,
+        alias: &str,
+        condition: Option<&str>,
+        assignments: &[Assignment],
+    ) -> Result<Option<DataFrame>, KrishivError> {
+        let done = self
+            .at_one_start()
+            .run_row_level_queries(op, quoted, alias, condition, assignments)
+            .await?;
+        Ok(done.map(|frame| self.hand_back(frame)))
+    }
+
+    /// [`Self::run_row_level`] on a session whose query start is fixed.
+    async fn run_row_level_queries(
         &self,
         op: RowLevelOperation,
         quoted: &str,
@@ -340,28 +357,7 @@ impl Session {
                 .into());
             }
         }
-        let mut with_row_id = columns.clone();
-        // Read only when the statement names them; what is written lists the table's own columns.
-        for field in table.hidden_columns() {
-            with_row_id.push(TableColumn {
-                name: field.name().clone(),
-                data_type: DataType::from_arrow_field(&field)?,
-                nullable: field.is_nullable(),
-                char_varchar: None,
-            });
-        }
-        with_row_id.push(TableColumn {
-            name: ROW_FILE_COLUMN.to_owned(),
-            data_type: DataType::Binary,
-            nullable: false,
-            char_varchar: None,
-        });
-        with_row_id.push(TableColumn {
-            name: ROW_POSITION_COLUMN.to_owned(),
-            data_type: DataType::Long,
-            nullable: false,
-            char_varchar: None,
-        });
+        let with_row_id = hidden_columns::with_row_id(&columns, &*table)?;
         // A table may refuse a subquery in the condition (delta-spark does, after resolution:
         // `PreprocessTableDelete.scala:35-45`, `PreprocessTableUpdate.scala:44`).
         let subquery = match condition {
@@ -502,6 +498,13 @@ impl Session {
                 };
                 select.push(value.alias(&c.name));
             }
+            let changed = Some(crate::functions::lit(true));
+            select.extend(hidden_columns::carried(
+                caps.row_lineage,
+                alias,
+                changed,
+                false,
+            )?);
             select.push(column_of(ROW_FILE_COLUMN)?.alias(ROW_FILE_COLUMN));
             select.push(column_of(ROW_POSITION_COLUMN)?.alias(ROW_POSITION_COLUMN));
             select.push(
@@ -556,6 +559,17 @@ impl Session {
             };
             select.push(value.alias(&c.name));
         }
+        // The rows a `DELETE` writes are the ones it keeps.
+        let changed = match op {
+            RowLevelOperation::Delete => None,
+            _ => Some(crate::functions::expr_with(&hit, parser)?),
+        };
+        select.extend(hidden_columns::carried(
+            caps.row_lineage,
+            alias,
+            changed,
+            false,
+        )?);
         let mut rewrite = self
             .hidden_frame(&part, part_entry, &with_row_id)
             .alias(alias);
@@ -969,6 +983,12 @@ impl Session {
                 };
                 select.push(value.alias(&c.name));
             }
+            select.extend(hidden_columns::carried(
+                table.capabilities().row_lineage,
+                alias,
+                Some(crate::functions::lit(true)),
+                false,
+            )?);
         }
         select.push(column_of(ROW_FILE_COLUMN)?.alias(ROW_FILE_COLUMN));
         select.push(column_of(ROW_POSITION_COLUMN)?.alias(ROW_POSITION_COLUMN));
@@ -1382,6 +1402,7 @@ fn the_delta_connector_reads_the_same_option_keys() {
     assert_eq!("userMetadata", d::USER_METADATA_OPTION);
 }
 
+pub(super) mod hidden_columns;
 mod nested;
 pub(crate) mod rewrite_files;
 pub(super) mod rewrite_scan;

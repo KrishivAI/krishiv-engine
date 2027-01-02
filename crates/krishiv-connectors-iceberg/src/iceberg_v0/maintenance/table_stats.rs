@@ -99,7 +99,7 @@ fn resolve(
             .as_struct()
             .fields()
             .iter()
-            .filter(|f| f.field_type.is_primitive())
+            .filter(|f| matches!(f.field_type.as_ref(), Type::Primitive(p) if iceberg_type(p).is_ordered()))
             .map(Arc::clone)
             .collect(),
         Some(names) => {
@@ -119,6 +119,13 @@ fn resolve(
                         "Can't compute stats on non-primitive type column: {name} ({})",
                         type_text(&field.field_type)
                     )));
+                }
+                if matches!(field.field_type.as_ref(), Type::Primitive(p) if !iceberg_type(p).is_ordered())
+                {
+                    return Err(unsupported(
+                        table,
+                        "statistics of an unknown, geometry or geography column",
+                    ));
                 }
                 found.push(Arc::clone(field));
             }

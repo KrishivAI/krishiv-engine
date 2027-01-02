@@ -236,7 +236,11 @@ impl FileFormat for IcebergFiles {
             req.mapping,
             FieldMapping::FieldIdOr(WithoutFieldIds::Position)
         );
-        if by_position && !has_field_ids(m.schema().fields()) {
+        // A file of no columns (an ORC file of a table whose columns are all
+        // `unknown`) has none to read wrongly: every column is missing in it.
+        let schema = m.schema();
+        let fields = schema.fields();
+        if by_position && !fields.is_empty() && !has_field_ids(fields) {
             return Err(FormatError::Other(unsupported(format!(
                 "reading the {kind:?} file of an Iceberg table that has neither field ids nor a \
                  table name mapping (schema.name-mapping.default)"
