@@ -120,6 +120,14 @@ impl CheckpointLog {
         self.root.found().await
     }
 
+    /// Those a start's entry speaks of ([`CheckpointRoot::found_for_entry`]).
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn found_for_entry(&self) -> Result<Vec<FoundFile>, KrishivError> {
+        self.root.found_for_entry().await
+    }
+
     /// Makes durable what a start `found` under the root ([`CheckpointRoot::sync_all_found`]):
     /// `synced` when every run that wrote there is known to have synced its files. `true` when the
     /// caller has to read everything again.

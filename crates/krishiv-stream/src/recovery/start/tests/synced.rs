@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use super::operator::{Written, entry, on_disk};
 use super::*;
 use crate::checkpoint_level::SYNCED_LEVEL;
+use crate::checkpoint_log::hint_path;
 
 /// `ran(&[1])` by a build of `level`.
 async fn ran_at(level: u16) -> Arc<InMemory> {
@@ -113,15 +114,21 @@ async fn a_run_of_an_older_build_that_starts_meanwhile_is_noticed() {
     }
 }
 
-/// The entry of `slot`, which is the checkpoint of the epoch with its number, and the epoch's record, by
-/// the live run that started at slot 0.
+/// The files of one checkpoint by the live run that started at slot 0: the source's entry, the epoch's
+/// record, the log entry of `slot` with the checkpoint of the epoch of that number, the commit marker
+/// and the hint.
 fn live_checkpoint(store: &Arc<InMemory>, slot: u64) -> Vec<Written> {
     let epochs: Vec<u64> = (1..=slot).collect();
     let body = EntryBody::Checkpoint(Box::new(manifest(slot, 0)));
     let entry = encode_entry(headers(&epochs).last().unwrap(), &body, W).unwrap();
+    let marker = crate::marker::encode_marker(EpochId(slot), W).unwrap();
+    let file = |rel: String, bytes| (Arc::clone(store), rel, bytes);
     vec![
+        file(format!("sources/0/{slot}"), b"x".to_vec()),
         live_record(store, slot),
-        (Arc::clone(store), entry_path(slot), entry),
+        file(entry_path(slot), entry),
+        file(format!("commits/{slot}"), marker),
+        file(hint_path(slot), Vec::new()),
     ]
 }
 
@@ -131,8 +138,8 @@ fn live_record(store: &Arc<InMemory>, epoch: u64) -> Written {
     (Arc::clone(store), record_path(EpochId(epoch)), record)
 }
 
-/// A live run of an older build that writes a checkpoint in the time it takes to sync a few files: the
-/// start syncs them all once, and then only what was added.
+/// A live run of an older build that writes a checkpoint in the time it takes to sync the five files of
+/// one: the start syncs them all once, and then, until it has the slot, only what its entry speaks of.
 #[tokio::test]
 async fn a_live_run_of_an_older_build_does_not_hold_the_start_up() {
     let store = ran_at(SYNCED_LEVEL - 1).await;
@@ -144,14 +151,16 @@ async fn a_live_run_of_an_older_build_does_not_hold_the_start_up() {
     let s = start(&log, &config(), &Fake::default()).await.unwrap();
     assert_eq!((s.generation, s.start_slot), (1, 3));
     assert_eq!(s.restored.map(|m| m.epoch), Some(EpochId(2)));
-    assert_eq!(
-        synced.live.lock().unwrap().len(),
-        4,
-        "one sync of all files"
-    );
+    // The rest is not forgotten.
     let got = synced.take();
-    for file in [entry(2), format!("q/{}", record_path(EpochId(2)))] {
-        assert!(got.contains(&file), "{file}: {got:?}");
+    for rel in [
+        entry_path(2),
+        record_path(EpochId(2)),
+        "sources/0/2".to_owned(),
+        "commits/2".to_owned(),
+        hint_path(2),
+    ] {
+        assert!(got.contains(&format!("q/{rel}")), "{rel}: {got:?}");
     }
 }
 
@@ -164,11 +173,12 @@ async fn a_record_that_the_start_does_not_read_is_synced_before_its_entry() {
     // Enough files that syncing them leaves the time for the next checkpoint.
     let mut first = live_checkpoint(&store, 2);
     for n in 0..3 {
-        first.push((Arc::clone(&store), format!("sources/0/{n}"), b"x".to_vec()));
+        first.push((Arc::clone(&store), format!("epochs/x{n}"), b"x".to_vec()));
     }
     let mut second = live_checkpoint(&store, 3);
     second.push(live_record(&store, 4));
     synced.live.lock().unwrap().extend([first, second]);
+    *synced.entry.lock().unwrap() = Some((Arc::clone(&store), entry(4)));
     let s = start(&log, &config(), &Fake::default()).await.unwrap();
     assert_eq!((s.generation, s.start_slot), (1, 4));
     assert_eq!(s.restored.map(|m| m.epoch), Some(EpochId(3)));
@@ -178,6 +188,16 @@ async fn a_record_that_the_start_does_not_read_is_synced_before_its_entry() {
         let times = got.iter().filter(|f| **f == file).count();
         assert_eq!(times, 1, "{file}: {got:?}");
     }
+    // In time: a record synced after the entry could be lost while the entry stays.
+    let mut late = synced.after_entry.lock().unwrap().clone();
+    late.sort_unstable();
+    let want = ["commits/2", "commits/3"]
+        .map(str::to_owned)
+        .into_iter()
+        .chain([hint_path(2), hint_path(3)])
+        .chain(["sources/0/2", "sources/0/3"].map(str::to_owned));
+    let want: Vec<String> = want.map(|rel| format!("q/{rel}")).collect();
+    assert_eq!(late, want);
 }
 
 /// A run of this build and its checkpoint, then a run of an older one that died before its first: only

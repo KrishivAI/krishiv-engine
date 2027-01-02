@@ -364,15 +364,17 @@ async fn attempt<C: StartChecks + Sync>(
     let mut synced = false;
     let mut exclusive = false;
     loop {
-        // Listed before the look, which then sees the run behind each of these. A file that comes
-        // later is not in the list, so its bytes are synced below.
-        let found = log.found().await?;
-        if synced {
+        let found = if synced {
             // Another run took the slot, or may have while the files were synced, and it can be of a
             // build that does not sync them. Before the look, which reads the log: from there on
             // little is left to sync, and the entry is written before the other run's next one.
-            log.sync_added(&found).await?;
-        }
+            log.sync_added(&log.found_for_entry().await?).await?;
+            None
+        } else {
+            // Listed before the look, which then sees the run behind each of these. A file that
+            // comes later is not in the list, so its bytes are synced below.
+            Some(log.found().await?)
+        };
         let look = match look(log, config, checks).await {
             Ok(look) => look,
             Err(Stop::Moved) => continue,
@@ -383,15 +385,16 @@ async fn attempt<C: StartChecks + Sync>(
             }
         };
         // The start entry must not outlive a power failure that takes back a file it rests on.
-        if !synced {
+        if let Some(found) = found {
             synced = true;
             if log.sync_all_found(found, look.synced).await? {
                 continue;
             }
         }
         // Nor one that came since and that the look had no need to read, as the restored epoch's
-        // record: a run writes it before the checkpoint, so it is in this list.
-        log.sync_added(&log.found().await?).await?;
+        // record: a run writes it before the checkpoint, so it is in this list. Only what the entry
+        // speaks of: each file more gives a live run the time to take the slot once again.
+        log.sync_added(&log.found_for_entry().await?).await?;
         let body = EntryBody::Start(StartBody {
             update_id: claim.update_id.clone(),
             expected_checkpoint: claim.expected_checkpoint,
@@ -433,6 +436,12 @@ async fn attempt<C: StartChecks + Sync>(
                 VerifyOutcome::NotNeeded
             },
         };
+        // The entry has stopped the run before, so what that one added besides is synced now, before
+        // the restore relies on it: the sources' entries, the commit markers, the hints.
+        let rest = async { log.sync_added(&log.found().await?).await };
+        if let Err(e) = rest.await {
+            return Err(refusal.failed(e).await);
+        }
         let slot = look.slot;
         return match restore_point(log, config, checks, look).await {
             Ok(started) => Ok(Attempt::Started(Box::new(started))),
@@ -455,6 +464,9 @@ async fn look<C: StartChecks + Sync>(
     config: &StartConfig,
     checks: &C,
 ) -> Result<Look, Stop> {
+    // Before the log: a live older run writes a checkpoint's entry first and then its marker, so the view has the
+    // entry of every marker in this list.
+    let marked = log.commit_epochs().await?.into_iter().max();
     let mut view = log.view().await?;
     if !log.has_metadata().await? && (view.head_slot().is_some() || log.has_epoch_records().await?)
     {
@@ -480,7 +492,7 @@ async fn look<C: StartChecks + Sync>(
     };
 
     let b_max = view.highest_epoch().map_err(KrishivError::from)?;
-    if let Some(c) = log.commit_epochs().await?.into_iter().max()
+    if let Some(c) = marked
         && b_max.is_none_or(|b| c > b.0)
     {
         let newest = b_max.map_or_else(|| "none".to_owned(), |b| b.0.to_string());

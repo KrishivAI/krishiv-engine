@@ -29,12 +29,15 @@ use crate::metadata::METADATA_PATH;
 /// a name that is not ours (`lost+found`) is left alone.
 const DIRS: [&str; 6] = [
     LOG_DIR,
-    HINT_DIR,
     "epochs",
     "generations",
+    HINT_DIR,
     "commits",
     "sources",
 ];
+
+/// How many of [`DIRS`], from the first on, hold what a start's log entry speaks of.
+const ENTRY_DIRS: usize = 3;
 
 /// A store whose files can be in place and still be lost in a power failure: a local directory.
 pub trait SyncFound: std::fmt::Debug + Send + Sync {
@@ -140,11 +143,27 @@ impl CheckpointRoot {
     /// # Errors
     /// The store's error.
     pub async fn found(&self) -> Result<Vec<FoundFile>, KrishivError> {
+        self.found_in(&DIRS).await
+    }
+
+    /// Of [`Self::found`], the files that a start's log entry speaks of: the entries below it, the
+    /// epoch and generation records, and the metadata. A power failure that took one of them and left
+    /// the entry would make the log contradict itself. Losing another file does no more harm with the
+    /// entry than without it, so those can be synced once the entry has stopped the run that may
+    /// still be writing them.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn found_for_entry(&self) -> Result<Vec<FoundFile>, KrishivError> {
+        self.found_in(&DIRS[..ENTRY_DIRS]).await
+    }
+
+    async fn found_in(&self, dirs: &[&str]) -> Result<Vec<FoundFile>, KrishivError> {
         let mut found = Vec::new();
         if self.sync.is_none() {
             return Ok(found);
         }
-        for dir in DIRS {
+        for dir in dirs {
             found.extend(self.list_below(&format!("{dir}/")).await?);
         }
         match self.store.head(&self.path(METADATA_PATH)).await {
