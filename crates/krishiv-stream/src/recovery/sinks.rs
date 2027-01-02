@@ -300,6 +300,7 @@ impl SinkLedger {
                         generation: self.generation,
                         writer,
                         committed_through: *through,
+                        closed_through: *through,
                         floor,
                         keep,
                         writers: &writers,

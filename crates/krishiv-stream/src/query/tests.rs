@@ -699,6 +699,8 @@ struct Staging {
     commits: Mutex<Vec<(StreamCommit, usize)>>,
     /// The transactions each start had to keep.
     kept: Mutex<Vec<Vec<PreparedTxn>>>,
+    /// The newest closed group each start was told of.
+    closed: Mutex<Vec<Option<EpochId>>>,
     /// Gets a row more after each one up to 3, so that every epoch has one row.
     feed: Option<Arc<MemorySource>>,
 }
@@ -798,6 +800,7 @@ impl StreamSink for Staging {
         cleanup: StagedCleanup<'a>,
     ) -> BoxFuture<'a, Result<LeftStaged, KrishivError>> {
         self.kept.lock().unwrap().push(cleanup.keep.to_vec());
+        self.closed.lock().unwrap().push(cleanup.closed_through);
         async { Ok(LeftStaged::default()) }.boxed()
     }
 
@@ -946,8 +949,11 @@ async fn a_sink_of_another_kind_starts_without_the_commits_of_the_one_before() {
         assert!(mark.is_some());
         assert_eq!(through(&new), (mark, false));
 
-        // And back: what the newer sink committed is not in the older one's target.
+        // And back: what the newer sink committed is not in the older one's target. The start says
+        // that the older one's own commits may be, for a target that lost its mark since.
         run(&old, 5).await.unwrap();
+        let closed = *old.closed.lock().unwrap().last().unwrap();
+        assert!(closed >= new.tables.lock().unwrap().mark, "{closed:?}");
         assert_eq!(through(&old), (None, false));
         assert_eq!(old.rows(), vec![1, 2, 5]);
         assert_eq!(new.rows(), vec![3, 4]);

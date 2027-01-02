@@ -121,9 +121,11 @@ pub(super) async fn sweep(
     if base.uuid() != target.metadata.uuid() {
         return Ok(left);
     }
-    // A table that holds a later mark than the checkpoint knows has those epochs' files too.
+    // A table that holds a later mark than the checkpoint knows has those epochs' files too. One
+    // whose mark expired may have those of every closed group, also when another sink came between.
     let committed = cleanup
         .committed_through
+        .max(cleanup.closed_through)
         .map(|e| e.0)
         .max(committer.stored_epoch(&base));
     let sweep = Sweep {

@@ -7,7 +7,7 @@
 //! Stateless chains over one source only: an ack with state or watermarks is refused, since this
 //! writer would leave them out of the manifest. A sink whose tasks commit themselves
 //! ([`crate::marked`]) acks its marks, which the manifest keeps. Staged output is kept inline, and
-//! only of a sink that refuses an older run's commit ([`commits_staged`]): a start deletes what the
+//! only of a sink that refuses an older run's commit (`commits_staged`): a start deletes what the
 //! runs before staged before this run has a manifest.
 //! A batch-scoped sink may stage too: it gets its transactions at the barrier step, before the
 //! manifest, which names none of them.

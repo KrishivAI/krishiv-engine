@@ -230,7 +230,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   For staged sinks `local_start` splits the restored manifest's transactions by the newest marker: those above it are
   committed again, all of them are kept by `recover`; a rolled back checkpoint is refused for such a sink. A sink that
   stages nothing is refused (`KRISHIV_STREAM_SINK_CHANGED`) while the checkpoint holds uncommitted staged rows of the one before.
-  After a change to another kind of staging sink (`goes_on`: the newest transactions are not its own), `committed_through` is `None`.
+  After a change to another kind of staging sink (`goes_on`: the newest transactions are not its own), `committed_through` is `None`; `StagedCleanup::closed_through` still
+  names the newest closed group, so that `recover` deletes no file that the sink committed before the change.
 - `stateful/` (G19, T033): the operator of `transformWithState` and `applyInPandasWithState`; the user's code is behind
   `ProcessorCaller` (`mod.rs`). `operator.rs` buffers an epoch's rows and calls the code at the barrier (initial state,
   data by key, timers or timed-out groups, complete), `server.rs` answers the code's state requests (value, list, map),

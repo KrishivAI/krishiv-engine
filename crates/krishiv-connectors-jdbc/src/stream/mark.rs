@@ -229,8 +229,9 @@ pub enum Refusal {
 /// The rows that wait when a run claims the mark row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Waiting {
-    /// The newest epoch of those staged for this mark.
-    pub here: Option<i64>,
+    /// The newest epoch of all that are not known to be committed, whichever mark they were staged
+    /// for: the row may be that mark's under another address.
+    pub newest: Option<i64>,
     /// The newest epoch of those that do not say which mark they were staged for, and that only a
     /// row which holds it can answer for.
     pub unsaid: Option<i64>,
@@ -256,7 +257,7 @@ pub fn claim(
     if waiting.unsaid.is_some() && epoch_of(mark, ours) < waiting.unsaid {
         return Err(Refusal::Unproven);
     }
-    let (Some(found), Some(epoch)) = (mark.replaced(ours), waiting.here) else {
+    let (Some(found), Some(epoch)) = (mark.replaced(ours), waiting.newest) else {
         return Ok(None);
     };
     match on_lost {

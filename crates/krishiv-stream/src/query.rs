@@ -349,13 +349,14 @@ async fn run_generation(
         Vec::new()
     };
     let mut start = local_start(restored, &run.sink_id, &counted, stored.committed);
+    let closed_through = start.committed_through.max(stored.committed);
     if staged && !goes_on(&named, run.sink.as_ref()) {
         // It is the newest commit in another sink's target.
         start.committed_through = None;
     }
     if !staged {
         // `start` counts no staged group here, and the marker may know more than the manifest.
-        refuse_dropped_rows(&named, start.committed_through.max(stored.committed))?;
+        refuse_dropped_rows(&named, closed_through)?;
     }
     // No task runs yet: this drops the rows that a failed run staged and no manifest names, before
     // their epochs are replayed.
@@ -369,6 +370,7 @@ async fn run_generation(
                 generation: started.generation,
                 writer: log.writer(),
                 committed_through: start.committed_through,
+                closed_through,
                 floor: None,
                 // Not the closed groups: they wait for nothing, and after a change of the sink this
                 // one cannot read them.

@@ -819,14 +819,13 @@ impl StreamSink for PostgresSink {
                 else {
                     continue;
                 };
-                match staged_for {
-                    StagedFor::Here if Some(txn.epoch) > cleanup.committed_through => {
-                        waiting.here = waiting.here.max(Some(number(txn.epoch)?));
-                    }
-                    StagedFor::Unsaid(epoch) if shared.options.on_lost_mark == OnLostMark::Fail => {
-                        waiting.unsaid = waiting.unsaid.max(Some(epoch));
-                    }
-                    _ => {}
+                if Some(txn.epoch) > cleanup.committed_through {
+                    waiting.newest = waiting.newest.max(Some(number(txn.epoch)?));
+                }
+                if let StagedFor::Unsaid(epoch) = staged_for
+                    && shared.options.on_lost_mark == OnLostMark::Fail
+                {
+                    waiting.unsaid = waiting.unsaid.max(Some(epoch));
                 }
                 keep.push(staged);
             }

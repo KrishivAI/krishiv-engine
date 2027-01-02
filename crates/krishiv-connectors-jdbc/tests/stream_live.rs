@@ -377,6 +377,7 @@ async fn a_new_run_fences_the_old_one_off() {
         generation: 1,
         writer: WriterId([2; 16]),
         committed_through: Some(EpochId(1)),
+        closed_through: Some(EpochId(1)),
         floor: None,
         keep: &[],
         writers: &writers,

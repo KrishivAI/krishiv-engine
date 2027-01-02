@@ -17,7 +17,8 @@ use crate::marked::MarkedSink;
 
 /// Which staged objects of a sink a recovery deletes: those of a writer in `writers`, of a
 /// generation before `generation`, in an epoch above `committed_through`, that are neither in
-/// `keep` nor under `floor`.
+/// `keep` nor under `floor`. A sink whose staged objects become part of its target where they are
+/// (data files of a table) must also keep those of the epochs up to `closed_through`.
 #[derive(Debug, Clone, Copy)]
 pub struct StagedCleanup<'a> {
     /// The generation that recovers.
@@ -26,6 +27,10 @@ pub struct StagedCleanup<'a> {
     pub writer: WriterId,
     /// The newest epoch the sink is known to have committed.
     pub committed_through: Option<EpochId>,
+    /// The newest epoch whose commit group this checkpoint closed, by whichever sink the query had
+    /// then. It can be above `committed_through`, which is `None` after a change to another kind of
+    /// sink: this sink's target may still hold what it committed before the change.
+    pub closed_through: Option<EpochId>,
     /// Staged data of a generation `<= floor.0` at an epoch `<= floor.1` stays.
     pub floor: Option<(u32, EpochId)>,
     /// The transactions a manifest still holds.

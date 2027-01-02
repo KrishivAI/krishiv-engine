@@ -251,6 +251,7 @@ fn cleanup(writers: &BTreeSet<WriterId>) -> StagedCleanup<'_> {
         generation: 1,
         writer: WriterId([2; 16]),
         committed_through: Some(EpochId(1)),
+        closed_through: Some(EpochId(1)),
         floor: None,
         keep: &[],
         writers,
@@ -1217,6 +1218,46 @@ async fn deployed(
     asked.token = Some(token);
     asked.scope = Some("sales".into());
     PostgresSink::start(asked).await.unwrap()
+}
+
+/// The start that leaves the rows out reaches the same database by another name and stops before its
+/// commit. The next one uses the old name again and must not find an empty mark of its own.
+#[tokio::test]
+async fn skipped_rows_stay_out_when_the_server_is_named_differently_in_between() {
+    const OTHER: QueryId = QueryId(8);
+    for deleted in [false, true] {
+        let server = Server::new();
+        let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let old = deployed(&server, &store, (QUERY, 1), &[]).await;
+        let waiting = stage(&old, 2, Some(rows(&[(1, None, None)]))).await;
+        old.commit(group(2, None), vec![waiting.clone()])
+            .await
+            .unwrap();
+        let once = applied(&server);
+        if deleted {
+            server.with(|database| database.mark = None);
+        } else {
+            let new = deployed(&server, &store, (OTHER, 2), &[]).await;
+            new.recover(OTHER, &sink_id(), cleanup(&BTreeSet::new()))
+                .await
+                .unwrap();
+        }
+
+        let more = [&KEYED[..], &[("onLostCommitMark", "skip")]].concat();
+        let mut asked = again(&server, &store, &more);
+        asked.token = Some(3);
+        asked.scope = Some("sales".into());
+        asked.place = "postgresql://alias:5432/app".into();
+        let alias = PostgresSink::start(asked).await.unwrap();
+        meet(&alias, &waiting, true).await.unwrap();
+        let (query, epoch, _) = marked(&server).unwrap();
+        assert_eq!((query, epoch.as_deref()), (QUERY.to_string(), Some("2")));
+
+        let back = deployed(&server, &store, (QUERY, 3), &[]).await;
+        meet(&back, &waiting, true).await.unwrap();
+        meet(&back, &waiting, false).await.unwrap();
+        assert_eq!(applied(&server), once, "{deleted}");
+    }
 }
 
 /// What the mark row says: its query, its epoch and its token.

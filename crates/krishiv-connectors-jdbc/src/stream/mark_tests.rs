@@ -260,8 +260,11 @@ fn a_replaced_mark_stops_a_recovered_group_unless_the_user_chose() {
 
 #[test]
 fn a_claim_of_a_replaced_mark_answers_for_the_rows_that_wait() {
-    let claim = |mark: &Mark, here, on_lost| {
-        let waiting = Waiting { here, unsaid: None };
+    let claim = |mark: &Mark, newest, on_lost| {
+        let waiting = Waiting {
+            newest,
+            unsaid: None,
+        };
         claim(mark, &ours(), &RUNS, waiting, on_lost)
     };
     let all = [OnLostMark::Fail, OnLostMark::Skip, OnLostMark::Commit];

@@ -170,12 +170,25 @@ impl Fixture {
         committed_through: Option<u64>,
         keep: &[PreparedTxn],
     ) -> LeftStaged {
+        let through = (committed_through, committed_through);
+        self.recover_after(sink, generation, through, keep)
+    }
+
+    /// As `recover`, with the newest epoch the sink committed and the newest one that is closed.
+    fn recover_after(
+        &self,
+        sink: &IcebergStreamSink,
+        generation: u32,
+        (committed, closed): (Option<u64>, Option<u64>),
+        keep: &[PreparedTxn],
+    ) -> LeftStaged {
         let writers = BTreeSet::from([WRITER]);
         let sink_id = SinkId::default_single();
         let cleanup = StagedCleanup {
             generation,
             writer: WRITER,
-            committed_through: committed_through.map(EpochId),
+            committed_through: committed.map(EpochId),
+            closed_through: closed.map(EpochId),
             floor: None,
             keep,
             writers: &writers,
@@ -1028,6 +1041,35 @@ fn an_expired_mark_does_not_stop_a_new_epoch() {
     let done = f.commit(&sink, 1, false, &[next]).unwrap();
     assert_eq!(done, StreamCommitOutcome::Committed);
     assert_eq!(f.rows(), expected(0..30));
+}
+
+/// The query wrote to another sink in between, and the snapshot with the mark expired: the start
+/// knows no commit of this sink, but its files are still in the table.
+#[test]
+fn a_start_after_another_sink_keeps_the_files_of_closed_epochs_without_a_mark() {
+    let f = Fixture::new(false);
+    let first = f.sink(options());
+    let txn = f.prepare(&first, 1, 0, (0, 10));
+    f.commit(&first, 0, false, &[txn]).unwrap();
+    let marked = f.catalog.metadata().current_snapshot_id().unwrap();
+    append_as_another(&f, 0, (10, 20));
+    let (metadata, location) = f.catalog.state();
+    f.catalog.restore((without(metadata, marked), location));
+    // Nothing closed epoch 3, so its file goes.
+    let ctx = context(1);
+    ctx.released.raise(EpochId(2));
+    let mut writer = first.writer(&ctx).unwrap();
+    f.env.rt.block_on(async {
+        writer.write(&Batch::new(range(90, 99))).await.unwrap();
+        writer.prepare(EpochId(3)).await.unwrap()
+    });
+    let files = f.files();
+
+    let back = f.sink(options());
+    let left = f.recover_after(&back, 4, (None, Some(2)), &[]);
+    assert_eq!(left, LeftStaged::default());
+    assert_eq!(f.files(), files - 1);
+    assert_eq!(f.rows(), expected(0..20));
 }
 
 /// A restart knows the sink's files by name in the table's format too: it commits the ones of the

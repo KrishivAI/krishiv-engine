@@ -494,6 +494,7 @@ fn cleanup(keep: &[PreparedTxn]) -> StagedCleanup<'_> {
         generation: 0,
         writer: WriterId([1; 16]),
         committed_through: None,
+        closed_through: None,
         floor: None,
         keep,
         writers: &WRITERS,

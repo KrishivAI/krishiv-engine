@@ -286,7 +286,10 @@ async fn a_claim_gives_the_epoch_and_touches_no_row_of_the_target() {
 }
 
 fn unsaid(unsaid: Option<i64>) -> Waiting {
-    Waiting { here: None, unsaid }
+    Waiting {
+        newest: unsaid,
+        unsaid,
+    }
 }
 
 /// Claims the row of a mark table that the sink checked as `oid`.
