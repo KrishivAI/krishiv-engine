@@ -390,7 +390,7 @@ const ZONE_PROBES: &[(&str, &str)] = &[(
     "TimeZone::try_system(",
 )];
 
-/// Whether `pattern` in `file` is one of [`ZONE_PROBES`].
+/// Whether `pattern` in `file` is one of `ZONE_PROBES`.
 #[must_use]
 pub fn is_zone_probe(file: &str, pattern: &str) -> bool {
     ZONE_PROBES.contains(&(file, pattern))
