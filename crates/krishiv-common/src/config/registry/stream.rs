@@ -36,6 +36,7 @@ pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
     &STREAM_SINK_COMMIT_RETRY_TIMEOUT,
     &STREAM_WRITER_TOKEN,
     &STREAM_WRITER_SCOPE,
+    &PIPELINES_REQUEST_ID,
     &STREAM_STATE_FORMAT_UPGRADE,
     &STREAM_JOIN_STATE_BUCKET_MS,
     &STREAM_EPOCH_INTERVAL,
@@ -372,25 +373,44 @@ pub static STREAM_WRITER_TOKEN: ConfigEntry = per_query(
     "A number that whoever starts a streaming query raises with every new deployment of it. The \
      checkpoint location stores the highest one it has seen: a start with a lower number is \
      refused, and an older run of the query stops at its next checkpoint. An equal number is a \
-     restart of the same deployment. Once a location has a token, every start needs one. Unset, \
+     restart of the same deployment; when both starts have a `krishiv.pipelines.requestId`, the \
+     two must be the same. Once a location has a token, every start needs one. Unset, \
      the later of two runs replaces the earlier one, as in Spark. An Iceberg table the query \
      writes (`toTable`) stores the number too, and refuses the commits of a run with a lower one \
      under the same `krishiv.stream.writerScope`. The mark row of a `postgresql` sink does the same.",
     None,
 );
 
-/// The scope a streaming query's writer token holds in on the table it writes.
+/// The pipeline a writer token belongs to, and the scope it holds in on a table a query writes.
 pub static STREAM_WRITER_SCOPE: ConfigEntry = per_query(
     "krishiv.stream.writerScope",
-    // Part of the same fence as the token.
+    // As the token: it belongs to one start, and a pipeline must not store one.
     ConfigGroup::Security,
     ValueType::String,
     None,
-    "The name that `krishiv.stream.writerToken` is ordered under in a table a streaming query \
-     writes: letters, digits, `_` and `-`, at most 128. A pipeline sets its own id, so that a run \
-     with a new query id (after a full refresh) still refuses the commits of the run before it. \
-     Unset, the query's id is the scope. Read by a streaming query that writes an Iceberg table \
-     (`toTable`) or a PostgreSQL table (`format(\"postgresql\")`).",
+    "What `krishiv.stream.writerToken` counts the starts of: the id of the pipeline that is \
+     started. The first start of a pipeline chooses the id: a UUID in lower case that no pipeline \
+     has. A pipeline run is refused when it names another pipeline, and when only some of the \
+     token, this key and `krishiv.pipelines.requestId` are set. A streaming query that writes an \
+     Iceberg table (`toTable`) or a PostgreSQL table (`format(\"postgresql\")`) orders its token \
+     under this name in the table, so that a run with a new query id (after a full refresh) still \
+     refuses the commits of the run before it: letters, digits, `_` and `-`, at most 128. Unset, \
+     the query's id is the scope there.",
+    None,
+);
+
+/// The request that starts a pipeline run.
+pub static PIPELINES_REQUEST_ID: ConfigEntry = per_query(
+    "krishiv.pipelines.requestId",
+    // As the token: it belongs to one start, and a pipeline must not store one.
+    ConfigGroup::Security,
+    ValueType::String,
+    None,
+    "An id that whoever starts a pipeline run makes for each start. A repeat with the same id, \
+     for example after a lost answer, returns the run that exists instead of starting another; \
+     the same id with another `krishiv.stream.writerToken` is refused, and so is a repeat after \
+     the run left the history (`krishiv.pipeline.historyRetention`). Set together with the token \
+     and `krishiv.stream.writerScope`.",
     None,
 );
 
