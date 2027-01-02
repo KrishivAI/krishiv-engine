@@ -22,7 +22,7 @@ plans partitions, reads Arrow batches and may write (append, overwrite). Local e
   `arrow-schema`, `futures-core` and nothing else.
 - Typed Arrow at the workspace major (re-exported); a trait or Arrow-major change bumps `0.0.x`. No semver promise.
 - Every public struct and enum is `#[non_exhaustive]`, built through constructors.
-- `Secret` has no `Display`; `Debug` is `Secret(..)`; a `Table`'s `Debug` prints option keys only.
+- `Secret` has no `Display`; `Debug` is `Secret(..)`; a `Table`'s `Debug` prints option keys only. The types that carry connector bytes (pushdown state, scan plans, partitions, write handles, commit messages) print lengths only.
 - `#![forbid(unsafe_code)]`; no `unwrap`/`expect`/`panic` in library code.
 
 ## ADRs (in `../krishiv-internal/adr/`)

@@ -150,7 +150,9 @@ Paths are relative to this crate.
   close), so another session cannot see one. `spark.sql` inside a query function (a `PipelineAnalysisContext`
   extension) is answered without analysis. `auth.rs` classes these commands `Check::OwnSession` and `start_run`
   `Check::SideEffect`; the others stay `Check::Unsupported` (56K00). `start_run` is checked under the statement gate
-  (`PipelineStart`, then `HeldGraph::start`: a graph starts once until it is dropped, a dry run included); the deploy
+  (`PipelineStart`, then `HeldGraph::start`: a graph starts once until it is dropped, a dry run included; only a start
+  that names the same `RunWriter` as the first passes again, and the pipeline answers it with the first run, or refuses
+  it when it may have forgotten the request: `HeldGraph::first_sent`); the deploy
   and the run are the encoder's work (`Answer::Run`), like a query's, so events stream and an interrupt drops them.
   They change tables, not session state. End to end: `tests/pipelines.rs`
 - `src/udf.rs` (P3-T014, PR-26d part 1) Python UDFs: `UdfHost` (the server's one pool, `krishiv_udf_pool::Pool` on

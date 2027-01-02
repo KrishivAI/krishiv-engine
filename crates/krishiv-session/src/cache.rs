@@ -311,6 +311,9 @@ pub(crate) struct CacheEntry {
     /// The versions of the tables it was filled from: a query matches it only
     /// when its own pins of those tables are the same.
     pins: BTreeMap<PinKey, Pin>,
+    /// The ids of those tables, compared as the pins are: a table dropped and created again
+    /// can be at the same version.
+    table_ids: Vec<String>,
     /// Which version of which table its rows came from, for the events of the queries that read it.
     reads: Arc<[crate::events::ReadIdentity]>,
 }
@@ -318,17 +321,18 @@ pub(crate) struct CacheEntry {
 impl CacheEntry {
     /// Whether the entry holds the data of `key`: filled from the versions it pins.
     fn holds(&self, key: &CacheKey) -> bool {
-        self.pins == key.pins
+        self.pins == key.pins && self.table_ids == key.table_ids
     }
 }
 
-/// The registry's key of `key`: the same without the table versions.
+/// The registry's key of `key`: the same without the table versions and ids.
 /// Registrations, entries and hidden names are kept under it, so a write to a
 /// cached table keeps the registration (Spark's `recacheByPlan`, design §3.1);
 /// the versions an entry was filled from stay on the entry.
 fn unpinned(key: &CacheKey) -> CacheKey {
     CacheKey {
         pins: BTreeMap::new(),
+        table_ids: Vec::new(),
         ..key.clone()
     }
 }
@@ -356,6 +360,7 @@ pub(crate) fn key_of(node: &Arc<LogicalPlan>, analyzed: &AnalyzedPlan) -> CacheK
     CacheKey {
         plan: unversioned_subtree_hash(node),
         pins,
+        table_ids: krishiv_plan::cache::table_ids(node),
         principal: analyzed.context.principal.clone(),
         policy: analyzed.context.policy,
         conf: analyzed.context.conf,
@@ -952,6 +957,7 @@ impl RelationCache {
     /// resolved) and returns the hidden name.
     fn install(&self, state: &mut CacheState, key: &CacheKey, entry: Placed) -> String {
         let pins = key.pins.clone();
+        let table_ids = key.table_ids.clone();
         let key = unpinned(key);
         if let Some(old) = state.entries.get(&key) {
             state.used = state.used.saturating_sub(old.bytes);
@@ -982,6 +988,7 @@ impl RelationCache {
                 reads_files: entry.reads_files,
                 tables: entry.tables,
                 pins,
+                table_ids,
                 reads: entry.reads,
             }),
         );
@@ -1052,6 +1059,7 @@ impl RelationCache {
                         reads_files: entry.reads_files,
                         tables: entry.tables.clone(),
                         pins: entry.pins.clone(),
+                        table_ids: entry.table_ids.clone(),
                         reads: Arc::clone(&entry.reads),
                     });
                     state.entries.insert(key, disk);
@@ -1404,6 +1412,7 @@ impl RelationCache {
                         },
                         output,
                         version: None,
+                        identity: None,
                     }))
                     .with_origin(node.origin),
                 ))

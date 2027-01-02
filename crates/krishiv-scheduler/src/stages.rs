@@ -31,10 +31,11 @@ use futures::future::{BoxFuture, Either};
 use futures::stream::BoxStream;
 use futures::stream::FuturesUnordered;
 use krishiv_common::error::{InternalError, KrishivError, OperationCanceled};
+use krishiv_exec::connector::plan_connector_scans;
 use krishiv_exec::exchange::reduce_partitions;
 use krishiv_exec::physical::{
-    ExchangeInput, MarksId, PhysicalPlan, ScanId, ScanSplits, TaskSpec, ValueId, WorkerContext,
-    instantiate_task, plan_schemas,
+    ExchangeInput, MarksId, PhysicalPlan, ScanId, ScanSplits, TaskSecrets, TaskSpec, ValueId,
+    WorkerContext, instantiate_task, plan_schemas,
 };
 use krishiv_exec::physical::{Partitioning, PhysNode};
 use krishiv_exec::values::{BuildMarks, LocalValues, Value, ValueService};
@@ -46,6 +47,7 @@ use krishiv_shuffle::LocalShuffle;
 use krishiv_types::bad_record::BadRecords;
 use krishiv_types::batch::Batch;
 
+use crate::connectors::ConnectorDealer;
 use crate::fragment::{Stage, fragment};
 use crate::split::{plan_data_schemas, published_marks, split_nested_loops};
 
@@ -73,6 +75,16 @@ pub trait StageSplits: Send + Sync + fmt::Debug {
         fragment: &PhysicalPlan,
         tasks: u32,
     ) -> Result<Option<Vec<BTreeMap<ScanId, ScanSplits>>>>;
+
+    /// What every task of a stage running `fragment` reads of the scans it
+    /// is not dealt: the whole of each, named split by split. A scan not
+    /// named here plans its own splits in the task, so this names those
+    /// that must not (a connector is asked for its partitions once a
+    /// query). None by default.
+    fn whole(&self, fragment: &PhysicalPlan) -> BTreeMap<ScanId, ScanSplits> {
+        let _ = fragment;
+        BTreeMap::new()
+    }
 }
 
 /// The in-process stage scheduler (see the module docs). The worker it is
@@ -124,6 +136,9 @@ struct Plan {
     writes: u32,
     /// Each task's scan splits (empty: read whole).
     splits: Vec<BTreeMap<ScanId, ScanSplits>>,
+    /// What every task reads of the scans `splits` does not name for it
+    /// ([`StageSplits::whole`]).
+    whole: BTreeMap<ScanId, ScanSplits>,
 }
 
 impl StageRunner {
@@ -214,6 +229,7 @@ fn plans(stages: &[Stage], partitions: u32, splits: Option<&dyn StageSplits>) ->
                     Partitioning::Hash { .. } | Partitioning::RoundRobin
                 )
         });
+        let whole = splits.map_or_else(BTreeMap::new, |s| s.whole(&stage.plan));
         let (tasks, splits) =
             if stage.output.is_none() || stage.single || (reads_hash && stage.scans) {
                 (1, Vec::new())
@@ -269,6 +285,7 @@ fn plans(stages: &[Stage], partitions: u32, splits: Option<&dyn StageSplits>) ->
                 tasks,
                 writes,
                 splits,
+                whole,
             });
         }
     }
@@ -302,21 +319,26 @@ fn spec(stage: &Stage, plans: &[Plan], partition: u32) -> Result<TaskSpec> {
             },
         );
     }
+    let mut scans = plan.whole.clone();
+    scans.extend(
+        plan.splits
+            .get(partition as usize)
+            .cloned()
+            .unwrap_or_default(),
+    );
     Ok(TaskSpec {
         stage: u32::try_from(stage.id).map_err(|_| internal(format!("stage {}", stage.id)))?,
         stage_attempt: 0,
         partition,
         partitions: plan.tasks,
         attempt: 0,
-        scans: plan
-            .splits
-            .get(partition as usize)
-            .cloned()
-            .unwrap_or_default(),
+        scans,
         exchanges,
         output: stage.output.as_ref().map(|_| plan.writes),
         filters: BTreeMap::new(),
         marks: BTreeMap::new(),
+        // The fragment is handed over as it is, its options' values in it.
+        secrets: TaskSecrets::default(),
     })
 }
 
@@ -370,6 +392,7 @@ impl StageRunner {
         if let Some(budget) = query.read_budget() {
             task.set_read_budget(Arc::clone(budget));
         }
+        task.set_task(&spec);
         // And its drivers run on the query's cores (`krishiv.query.maxCores`), not on their own.
         if let Some(budget) = query.core_budget() {
             task.set_core_budget(Arc::clone(budget));
@@ -429,13 +452,19 @@ impl StageRunner {
         worker: WorkerContext,
         query: Arc<QueryContext>,
     ) -> Result<BoxStream<'static, Result<Batch>>> {
-        // One scope for the query: its shuffle and every task spill there.
-        let (worker, shuffle) = match worker.spill_scope()? {
+        // One scope for the query: its shuffle and every task spill there. A spill directory
+        // that cannot be made (RS-29) leaves the shuffle in memory, charged to the query's
+        // pool, and the query running; an
+        // operator that then needs to spill fails with its memory error.
+        let (worker, shuffle) = match worker.spill_scope_if_available() {
             Some(scope) => (
                 worker.with_spill(scope.clone()),
                 LocalShuffle::on_disk(scope),
             ),
-            None => (worker, LocalShuffle::in_memory()),
+            None => (
+                worker,
+                LocalShuffle::in_memory_charged(Arc::clone(query.pool())),
+            ),
         };
         // The plan's own schemas; a plan written without them is
         // instantiated, unrun, to learn them.
@@ -466,7 +495,16 @@ impl StageRunner {
             plan
         };
         let stages = fragment(&plan, &schemas.exchanges)?;
-        let tasks = stage_tasks(&stages, self.partitions, self.splits.as_deref())?;
+        // The connectors are asked here, once a scan; no task asks again.
+        let planned =
+            plan_connector_scans(&plan, worker.tables().as_ref(), &query, &self.executor).await?;
+        let connectors =
+            (!planned.is_empty()).then(|| ConnectorDealer::new(planned, self.splits.clone()));
+        let splits = connectors
+            .as_ref()
+            .map(|c| c as &dyn StageSplits)
+            .or(self.splits.as_deref());
+        let tasks = stage_tasks(&stages, self.partitions, splits)?;
         // One worker: the query's broadcast builds are shared by all its
         // tasks, reserving from its pool (design P2-T177 unit 3), up to the
         // runner's cap or else the query's

@@ -75,6 +75,7 @@ use krishiv_exec::planner::{
 };
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN};
 use krishiv_plan::analyzer::TableColumn;
+use krishiv_sql::ast::{DdlName, TableOption};
 use krishiv_types::DataType;
 
 use super::row_level::{
@@ -892,7 +893,9 @@ impl Session {
             (!(spark_rule && insert_only))
                 .then(|| ReadContext::new(read_filter, ReadFiles::Unknown)),
         );
-        request = conflict.on(request, by_source || rereads_target);
+        // An older worker does not read the filter: the commit then takes every row as read.
+        let unread = !self.every_worker_reads(krishiv_plan_codec::Feature::TableWriteConflict);
+        request = conflict.on(request, by_source || rereads_target || unread);
         #[cfg(test)]
         super::row_level::tests::READ_FILTERS
             .lock()
@@ -1086,6 +1089,20 @@ impl Session {
     ) -> std::pin::Pin<Box<dyn Future<Output = Result<DataFrame, KrishivError>> + Send + 'a>> {
         Box::pin(async move { self.sql(query).await })
     }
+}
+
+/// The query a `MERGE` from the table `name` reads, whose spans index `text`: a plain read with its own
+/// `WITH (...)` options, each as written, as Spark reads it (AstBuilder.scala 1286-1290 at v4.3.0).
+/// A statement check analyzes the same query.
+pub(crate) fn table_source_text(name: &DdlName, options: &[TableOption], text: &str) -> String {
+    let slice = |span: krishiv_sql::ast::Span| text.get(span.start..span.end).unwrap_or_default();
+    let with = if options.is_empty() {
+        String::new()
+    } else {
+        let written: Vec<&str> = options.iter().map(|o| slice(o.span)).collect();
+        format!(" WITH ({})", written.join(", "))
+    };
+    format!("SELECT * FROM {}{with}", slice(name.span()))
 }
 
 /// The scan of the table `name`, depth first. Looked up in the logical plan: a physical plan may
@@ -1364,16 +1381,8 @@ impl Session {
                     }
                     other => slice(other.span()),
                 };
-                // The source is a plain read with its own `WITH (...)` options, as Spark reads it
-                // (AstBuilder.scala 1286-1290 at v4.3.0): each option as written.
-                let with = if options.is_empty() {
-                    String::new()
-                } else {
-                    let written: Vec<String> = options.iter().map(|o| slice(o.span)).collect();
-                    format!(" WITH ({})", written.join(", "))
-                };
                 (
-                    format!("SELECT * FROM {}{with}", slice(name.span())),
+                    table_source_text(name, options, original),
                     alias.as_ref().map_or(last, |a| a.value.clone()),
                 )
             }

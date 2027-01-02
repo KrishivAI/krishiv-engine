@@ -53,7 +53,7 @@ use krishiv_udf_sdk::UdfLibrary;
 use super::{
     AggregatePlan, ExchangeId, ExchangePlan, HashJoinPlan, Partitioning, PhysNode, PhysicalPlan,
     Residual, ScanId, ScanNode, ScanSplits, SharedPlan, SortMergeJoinPlan, StreamExchangePlan,
-    SubqueryPlan, ValueId, Version, WritePlan, files_of, partitions_of,
+    SubqueryPlan, TaskSecrets, ValueId, Version, WritePlan, files_of, partitions_of,
 };
 use crate::aggregate::{AggInput, AggregateExpr, AggregateOutput, CollectMetrics, HashAggregate};
 use crate::error::{Result, internal};
@@ -67,7 +67,7 @@ use crate::loops::UnionLoopSource;
 use crate::operator::{Operator, Sink, Source};
 use crate::operators::{
     FileWrite, FileWriteSink, FilterPushdown, KeyedMerge, LateFetch, Predicate, RuntimeFilters,
-    Sample, ScanPushdown, ScanPushdowns, Sort, SortKey,
+    Sample, ScanPushdown, ScanPushdowns, Sort,
 };
 use crate::pipeline::{ExecNode, PipelineBuilder};
 use crate::planner::TableProviderResolver;
@@ -120,7 +120,9 @@ use distributed::planned_schema_holds;
 pub(crate) use expand::expand_op;
 pub(crate) use join::{hash_join, sort_merge_join};
 pub(crate) use observe::collect_metrics_op;
-use order::{limit_reads_in_order, range_ordered_evals, reads_range_in_order};
+use order::{
+    hash_buckets, limit_reads_in_order, range_ordered_evals, reads_range_in_order, sampled_scans,
+};
 
 /// Creates the spill scope of one instantiation: the query's own spill
 /// directory on this worker, removed when the scope's last holder (the
@@ -211,6 +213,9 @@ pub struct TaskSpec {
     /// 2026-11-06). Unlike a filter, a bitmap is never optional: the rows
     /// depend on it, so a missing one fails the instantiation.
     pub marks: BTreeMap<crate::physical::MarksId, Vec<u8>>,
+    /// The values of the secret slots of the plan's bytes, for the worker
+    /// that decodes them. The plan the task runs already holds them.
+    pub secrets: TaskSecrets,
 }
 
 /// What one task reads from one exchange of another stage.
@@ -240,6 +245,7 @@ impl TaskSpec {
             output: None,
             filters: BTreeMap::new(),
             marks: BTreeMap::new(),
+            secrets: TaskSecrets::default(),
         }
     }
 }
@@ -265,6 +271,12 @@ impl WorkerContext {
             execution_reads: None,
             fuse_aggregates: true,
         }
+    }
+
+    /// Where the plan's scans find their tables.
+    #[must_use]
+    pub fn tables(&self) -> &Arc<dyn TableProviderResolver> {
+        &self.tables
     }
 
     /// The same context invoking session UDFs from `udfs`. A plan calling
@@ -1663,6 +1675,7 @@ impl Instantiation<'_> {
                 let batches = store.resolve(&relation.hash, range.clone())?;
                 factory.with_memory_batches(batches)
             }
+            ScanSplits::Connector(splits) => factory.with_connector_splits(splits),
         }
     }
 
@@ -1911,27 +1924,6 @@ fn operator(input: Built, op: Arc<dyn Operator>) -> Built {
     }
 }
 
-/// The hash keys of the exchange below a sort by those keys first (the
-/// sort below a window with partitioning): the sort's buckets, which the
-/// exchange lowers into on one worker (design P2-T055 4a).
-fn hash_buckets<'p>(input: &'p PhysNode, keys: &[SortKey]) -> Option<&'p [usize]> {
-    // A reduce task's sort reads a hash exchange's partition: the buckets
-    // split it again by the sort's own table hash (P2-T176 unit 1).
-    let partitioning = match input {
-        PhysNode::Exchange(e) => &e.partitioning,
-        PhysNode::ExchangeSource { partitioning, .. } => partitioning,
-        _ => return None,
-    };
-    let Partitioning::Hash { keys: hash, .. } = partitioning else {
-        return None;
-    };
-    let mut lead: Vec<usize> = keys.get(..hash.len())?.iter().map(|k| k.column).collect();
-    let mut want = hash.clone();
-    lead.sort_unstable();
-    want.sort_unstable();
-    (!hash.is_empty() && lead == want).then_some(hash.as_slice())
-}
-
 /// A bucketed sort's breaker: its buckets are read by several drivers, so
 /// the order holds within each bucket only.
 fn bucketed(input: Built, sort: Arc<Sort>) -> Built {
@@ -1965,26 +1957,6 @@ pub(crate) struct Unbuilt;
 impl ExecNode for Unbuilt {
     fn build_pipelines(self: Arc<Self>, _b: &mut PipelineBuilder) -> Result<()> {
         Err(internal("a validation-only plan node was run".to_owned()))
-    }
-}
-
-/// The scans `input` (a sample's input) reads through nodes that keep each
-/// batch's split: a sample's draws follow those scans' partitions.
-fn sampled_scans(input: &PhysNode, out: &mut HashSet<ScanId>) {
-    match input {
-        PhysNode::Scan(s) => {
-            out.insert(s.id);
-        }
-        // The operators that tag their output with the input batch's split
-        // (`with_split(input.split())`); an `Expand` or anything past an
-        // exchange or a breaker numbers its own partitions.
-        PhysNode::Filter { input, .. }
-        | PhysNode::Project { input, .. }
-        | PhysNode::Generate { input, .. }
-        | PhysNode::ReplicateRows { input, .. }
-        | PhysNode::Sample { input, .. } => sampled_scans(input, out),
-        PhysNode::Union { inputs } => inputs.iter().for_each(|i| sampled_scans(i, out)),
-        _ => {}
     }
 }
 

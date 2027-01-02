@@ -79,7 +79,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `parse_limited`, `http/error.rs` `HttpError` (what the layer fails with; each catalog converts it, a status answer stays a response);
   `auth/tokens.rs` `RestAuth` and `Tokens`, the token source per request (static, or client-credentials reused until a tenth of its
   lifetime is left, the lifetime capped at a day, a 401 dropping only the token it refused; the default endpoint and scope come from the
-  catalog), `auth/delegated.rs` (described under `iceberg_rest`), `auth/oauth.rs` the token response and the OAuth `error` code.
+  catalog), `auth/delegated.rs` (described under `iceberg_rest`; `client`: the login of the exchange request itself, for Keycloak), `auth/oauth.rs` the token response and the OAuth `error` code.
 - `src/iceberg_sql/` (feature `sqlite`; IF-2a PR 1; no new dependency, the `rusqlite` of `sqlite`) Iceberg's JDBC ("SQL") catalog on a SQLite file, the one
   PyIceberg's `SqlCatalog` and Java's `JdbcCatalog` read: `views.rs` its views (rows with `iceberg_type = 'VIEW'`, V1 files only; a version 0 file has none): list, load (the row's metadata location, never the document) and drop, apart from tables, and `register_view`, `commit_view` (the row moves only when it still names the file the change was made from) and `rename_view`; `mod.rs` `IcebergSqlCatalog` (`open` / `open_read_only` / `open_in_memory`; namespaces as levels
   joined with `.`, a level with `.` refused, existence by a property row or a table at or below it, matched in Rust and never with `LIKE`; the reserved
@@ -180,7 +180,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `src/declared/unity.rs` (features `session` + `unity`, together `unity-session`; design `0.4-unity.md` §2, §3, UC-1) `UnityFactory`, the
   registry's `unity` factory (`krishiv-cli` feature `catalog-unity`): the UC catalog is the declared name, `warehouse` is ignored (as Spark), `storage = vended` (UC-3) builds a
   `VendedRead` per loaded table (keyed as Iceberg REST's, with the catalog's `Instance`) whose first answer is fetched at the first open, auth as `iceberg-rest` (`rest_auth`), `load_table` and the schema/table listings per caller with
-  no cache, time travel refused by name. `declared/unity_scan.rs` `UnityScan` (the `DeclaredTable`): `DELTA` through
+  no cache, time travel refused by name. `declared/unity_scan.rs` `UnityScan` (the `DeclaredTable`): `DELTA` through A load inside a query (inputs present) also reads the Delta log, so the plan carries the table's version and identity (best-effort: a failed read never fails the load, so `DESCRIBE` still works).
   `krishiv-connectors-delta` at the latest version (no snapshot cache; log columns other than UC's are refused; catalog-managed tables by
   the connector's gate), unpartitioned `PARQUET` as a `FileTable`; CSV, partitioned Parquet and locations with glob characters are
   `UNSUPPORTED_FEATURE.TABLE_OPERATION`. Locations are placed by the query's (confined) paths, or with `storage = vended` by the vended paths (kept on the scan while the query holds it: they own the query's store registry). A scan's provider is read-only (`unity_scan.rs` `ReadOnly`: a `READ` answer never serves a write; it passes on what the table changed, for materialized views). Writes (UC-6,

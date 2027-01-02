@@ -12,10 +12,14 @@ use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_common::principal::{Principal, PrincipalKind};
 use krishiv_common::secret::SecretString;
 use krishiv_exec::files::{LocatedPath, PathLocator};
-use krishiv_session::catalog_registry::IdentityKey;
+use krishiv_session::auth::{CredentialKind, ExchangeClaims, InboundCredential, Method};
+use krishiv_session::catalog_registry::{CatalogCaller, IdentityKey};
 use krishiv_store::CacheScope;
 
-use super::{Key, VendedAnswer, VendedCache, VendedOp, VendedPaths, cache_identity, cache_scope};
+use super::{
+    CacheIdentity, Key, VendedAnswer, VendedCache, VendedOp, VendedPaths, cache_identity,
+    cache_scope,
+};
 use crate::iceberg_rest::vended::VendedPrefix;
 
 fn user(name: &str, tenant: Option<&str>) -> Principal {
@@ -32,7 +36,10 @@ fn key(identity: IdentityKey, table: &str) -> Key {
 fn key_of(instance: u64, identity: IdentityKey, table: &str) -> Key {
     (
         instance,
-        identity,
+        CacheIdentity {
+            identity,
+            claims: None,
+        },
         vec!["db".to_owned()],
         table.to_owned(),
         VendedOp::Read,
@@ -285,7 +292,8 @@ fn scope_text(s: CacheScope) -> String {
 #[test]
 fn two_actors_of_one_person_share_a_cache_entry() {
     let ana = user("ana", None).with_delegator("svc");
-    let of = |p: &Principal| cache_identity(&IdentityKey::of("cat", p), "cat", true);
+    let caller = |p: &Principal| CatalogCaller::new(IdentityKey::of("cat", p), None, None);
+    let of = |p: &Principal| cache_identity(&caller(p), "cat", true);
     let plain = of(&ana);
     assert_eq!(plain, of(&ana.clone().with_actor("agent-1")));
     assert_eq!(plain, of(&ana.clone().with_actor("agent-2")));
@@ -293,9 +301,47 @@ fn two_actors_of_one_person_share_a_cache_entry() {
     assert_ne!(plain, of(&user("ana", None)));
     assert_ne!(plain, of(&user("bob", None).with_delegator("svc")));
     assert_eq!(
-        cache_identity(&IdentityKey::of("cat", &ana), "cat", false),
-        IdentityKey::server("cat")
+        cache_identity(&caller(&ana), "cat", false),
+        cache_identity(&CatalogCaller::server("cat"), "cat", false)
     );
+}
+
+/// A vended answer is kept per user and token claims: a refreshed token with the same claims shares it, one with
+/// another audience does not. A catalog that is not delegated has one entry.
+#[test]
+fn a_cache_entry_belongs_to_the_claims_of_its_token() {
+    let caller = |token: &str, audience: &str| {
+        CatalogCaller::new(
+            IdentityKey::of("cat", &user("ana", None)),
+            Some(Method::Oidc),
+            Some(InboundCredential::new(
+                CredentialKind::Oidc,
+                SecretString::new(token),
+                ExchangeClaims::with_audiences(vec![audience.to_owned()]),
+                SystemTime::now() + TTL,
+            )),
+        )
+    };
+    let of = |c: &CatalogCaller, delegated| {
+        let identity = cache_identity(c, "cat", delegated);
+        (
+            1,
+            identity,
+            vec!["db".to_owned()],
+            "t".to_owned(),
+            VendedOp::Read,
+        )
+    };
+    let (first, refreshed, other) = (
+        caller("t1", "lake"),
+        caller("t2", "lake"),
+        caller("t3", "krishiv"),
+    );
+    let cache = test_cache();
+    cache.put(of(&first, true), answer("s3://b/t"), TTL, 10);
+    assert!(cache.get(&of(&refreshed, true)).is_some());
+    assert!(cache.get(&of(&other, true)).is_none());
+    assert_eq!(of(&first, false), of(&other, false));
 }
 
 #[test]

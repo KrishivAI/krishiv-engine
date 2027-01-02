@@ -344,3 +344,61 @@ fn a_new_group_is_projected_at_least_at_its_real_charge() {
     a.resize(100);
     assert!(a.size() <= want, "{} > {want}", a.size());
 }
+
+/// The serialized sketch of `values`, at `lg_k`.
+fn sketch_of(lg_k: u8, values: std::ops::Range<i64>) -> Vec<u8> {
+    let mut a = HllSketchAcc::new(HllSketchOp::Sketch(lg_k)).unwrap();
+    a.resize(1);
+    let values: Vec<_> = values.map(Some).collect();
+    a.update(&vec![0; values.len()], &longs(&values), |_| true)
+        .unwrap();
+    state_of(&a)
+}
+
+fn state_of(a: &HllSketchAcc) -> Vec<u8> {
+    let st = a.state(&[0]).unwrap();
+    let st = st[0].as_any().downcast_ref::<BinaryArray>().unwrap();
+    st.value(0).to_vec()
+}
+
+/// The final sketch of `parts` merged in the order given.
+fn merged(op: HllSketchOp, parts: &[&Vec<u8>]) -> HllSketchAcc {
+    let mut f = HllSketchAcc::new(op).unwrap();
+    f.resize(1);
+    for p in parts {
+        f.merge(&[0], &BinaryArray::from(vec![p.as_slice()]))
+            .unwrap();
+    }
+    f
+}
+
+/// The merge order the breaker keeps (`is_order_sensitive`) is what makes an HLL
+/// result repeatable: one order gives one result, byte for byte, in every mode
+/// (a list, a set, registers) and across `lgK`. The other order counts the same
+/// values, within the sketch's error.
+#[test]
+fn one_merge_order_gives_one_hll_sketch_across_modes_and_lg_k() {
+    // Values per part: list, set and register mode at lgK 10 and 12.
+    for (na, nb) in [(3, 4), (40, 50), (3, 40), (5000, 3), (5000, 6000)] {
+        for (ka, kb) in [(12, 12), (10, 12), (12, 10)] {
+            let a = sketch_of(ka, 0..na);
+            let b = sketch_of(kb, na - 1..na - 1 + nb);
+            let distinct = na + nb - 1;
+            for union in [false, true] {
+                let op = || match union {
+                    true => HllSketchOp::Union(true),
+                    false => HllSketchOp::Sketch(12),
+                };
+                let label = format!("{na}@{ka} + {nb}@{kb}, union {union}");
+                let ab = merged(op(), &[&a, &b]);
+                assert_eq!(state_of(&ab), state_of(&merged(op(), &[&a, &b])), "{label}");
+                let ba = merged(op(), &[&b, &a]);
+                for f in [&ab, &ba] {
+                    let off = (estimate(f, 0) - distinct).abs();
+                    // Five standard errors at lgK 10 (1.04 / 32 each), exact when small.
+                    assert!(off * 100 <= distinct * 17, "{label}: off by {off}");
+                }
+            }
+        }
+    }
+}

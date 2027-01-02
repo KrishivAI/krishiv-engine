@@ -826,8 +826,18 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "python_udtf"
             | "python_eval_types"
             | "table_write"
+            | "connector_scan"
+            | "connector_scan_declared"
+            | "connector_write"
             | "table_write_by_filter"
             | "table_write_row_level"
+            | "identity_iceberg_branch"
+            | "identity_iceberg_snapshot"
+            | "identity_iceberg_no_snapshot"
+            | "identity_iceberg_no_uuid"
+            | "identity_delta"
+            | "identity_vended"
+            | "identity_merge"
             | "table_write_conflict"
             | "table_write_base_iceberg"
             | "table_delete_where"
@@ -854,6 +864,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "ivm_delta_scan_whole_table"
             | "ivm_delta_join"
             | "ivm_inc_aggregate"
+            | "stream_aggregate_time"
             | "ivm_recompute_groups"
             | "ivm_match_join"
             | "ivm_distinct"
@@ -1635,10 +1646,11 @@ fn limits_bound_size_and_depth() {
         max_depth: 2000,
         ..Limits::default()
     };
-    assert_eq!(
-        decode_with(&bytes, &roomy, &ReaderFeatures::all()).unwrap(),
-        deep
-    );
+    // Decoded and dropped on this thread's small stack. Comparing recurses with a debug frame of about 2 KiB
+    // a level, and the engine's threads have 8 MiB and more where a test's has 2.
+    let decoded = decode_with(&bytes, &roomy, &ReaderFeatures::all()).unwrap();
+    let same = krishiv_common::stack::on_big_stack(|| decoded == deep);
+    assert_eq!(same, Some(true));
 }
 
 #[test]

@@ -5,7 +5,8 @@
 
 use std::collections::HashSet;
 
-use crate::physical::PhysNode;
+use crate::operators::SortKey;
+use crate::physical::{Partitioning, PhysNode, ScanId};
 
 /// Whether `n` streams a `range` through row-wise nodes only (filters,
 /// projections, limits and Python UDF calls), so its rows reach a `LIMIT` or
@@ -96,4 +97,45 @@ pub(super) fn range_ordered_evals<'a>(
         }
     }
     out
+}
+
+/// The hash keys of the exchange below a sort by those keys first (the
+/// sort below a window with partitioning): the sort's buckets, which the
+/// exchange lowers into on one worker (design P2-T055 4a).
+pub(super) fn hash_buckets<'p>(input: &'p PhysNode, keys: &[SortKey]) -> Option<&'p [usize]> {
+    // A reduce task's sort reads a hash exchange's partition: the buckets
+    // split it again by the sort's own table hash (P2-T176 unit 1).
+    let partitioning = match input {
+        PhysNode::Exchange(e) => &e.partitioning,
+        PhysNode::ExchangeSource { partitioning, .. } => partitioning,
+        _ => return None,
+    };
+    let Partitioning::Hash { keys: hash, .. } = partitioning else {
+        return None;
+    };
+    let mut lead: Vec<usize> = keys.get(..hash.len())?.iter().map(|k| k.column).collect();
+    let mut want = hash.clone();
+    lead.sort_unstable();
+    want.sort_unstable();
+    (!hash.is_empty() && lead == want).then_some(hash.as_slice())
+}
+
+/// The scans `input` (a sample's input) reads through nodes that keep each
+/// batch's split: a sample's draws follow those scans' partitions.
+pub(super) fn sampled_scans(input: &PhysNode, out: &mut HashSet<ScanId>) {
+    match input {
+        PhysNode::Scan(s) => {
+            out.insert(s.id);
+        }
+        // The operators that tag their output with the input batch's split
+        // (`with_split(input.split())`); an `Expand` or anything past an
+        // exchange or a breaker numbers its own partitions.
+        PhysNode::Filter { input, .. }
+        | PhysNode::Project { input, .. }
+        | PhysNode::Generate { input, .. }
+        | PhysNode::ReplicateRows { input, .. }
+        | PhysNode::Sample { input, .. } => sampled_scans(input, out),
+        PhysNode::Union { inputs } => inputs.iter().for_each(|i| sampled_scans(i, out)),
+        _ => {}
+    }
 }

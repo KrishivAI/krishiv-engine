@@ -20,14 +20,16 @@ use krishiv_plan::analyzer::{
     AccessDecision, AccessPolicy, AnalyzedPlan, PolicyVersion, Privilege, Securable, SecurableUse,
     SparkProfile,
 };
-use krishiv_sql::ast::Statement;
-use krishiv_sql::{CheckRule, IncompleteReason, OwnOptions, check_rule};
+use krishiv_sql::ast::{CacheKind, DdlName, MergeSource, Statement};
+use krishiv_sql::{CheckRule, IncompleteReason, OwnOptions, StatementClass, check_rule};
 use sha2::{Digest as _, Sha256};
 
 use crate::Session;
-use crate::access::calls_secret;
+use crate::access::{StatementParts, calls_secret, ddl_parts};
 use crate::analyze::Analysis;
-use crate::session::QueryEnv;
+use crate::command::quoted_name;
+use crate::session::{QueryEnv, sql_context};
+use crate::table_commands::table_source_text;
 
 /// The longest statement text a check takes.
 const MAX_SQL_BYTES: usize = 1 << 20;
@@ -254,28 +256,25 @@ impl Check {
                 .map_err(|e| CheckRefused::Request(e.to_string()))?;
         }
         let env = self.session.query_env();
-        let redacted = krishiv_sql::redact_sql(&request.sql);
-        let sql = self
-            .session
-            .substituted(&request.sql)
-            .map_err(CheckRefused::Statement)?;
-        let redacted = if *sql == request.sql {
-            redacted
-        } else {
-            krishiv_sql::redact_sql(&sql)
+        let (class, found) = match self.read_text(&request.sql, &env).await {
+            Ok(read) => {
+                let class = self.session.statement_class(&read.statement, &env);
+                let found = match self.enter(&request.catalog, &request.namespace).await {
+                    Ok(()) => self.find(read).await,
+                    Err(e) => Err(e),
+                };
+                (class, found)
+            }
+            // The class of a text that is not known: a `${env:..}` left as written may not parse.
+            Err(e) => (StatementClass::Admin, Err(e)),
         };
-        let statement = krishiv_sql::parse_statement(&sql, &env.parser)
-            .map_err(|e| crate::session::sql_context(e.error, &redacted, e.span.start, e.span.end))
-            .map_err(CheckRefused::Statement)?;
-        let class = self.session.statement_class(&statement, &env).name();
-        let found = match self.enter(&request.catalog, &request.namespace).await {
-            Ok(()) => self.find(statement, &sql).await,
-            Err(e) => self.failed(e).map(|reasons| Found {
-                incomplete: reasons,
+        let found = match found {
+            Ok(found) => found,
+            Err(e) => Found {
+                incomplete: self.failed(e).map_err(CheckRefused::Statement)?,
                 ..Found::default()
-            }),
-        }
-        .map_err(CheckRefused::Statement)?;
+            },
+        };
         Ok(StatementCheckAnswer {
             sha256: Sha256::digest(request.sql.as_bytes())
                 .iter()
@@ -285,7 +284,7 @@ impl Check {
             namespace: request.namespace,
             profile,
             settings: request.settings,
-            class,
+            class: class.name(),
             objects: found.objects,
             incomplete: found.incomplete,
             warnings: found.warnings,
@@ -299,15 +298,57 @@ impl Check {
         current.set_current_database(namespace).await
     }
 
-    /// What `statement` needs; its spans index `text`.
-    async fn find(&self, statement: Statement, text: &str) -> Result<Found, KrishivError> {
-        // `EXPLAIN` asks what the statement it holds asks.
-        let mut statement = statement;
-        while let Statement::Explain(e) = statement {
-            statement = *e.statement;
+    /// `sql` as a run reads it: its variables are replaced, then its `IDENTIFIER(..)` names, then it is parsed.
+    async fn read_text(&self, sql: &str, env: &QueryEnv) -> Result<ReadText, KrishivError> {
+        let sql = self.session.substituted(sql)?;
+        self.read_substituted(&sql, env).await
+    }
+
+    /// [`Self::read_text`] of a text whose variables are replaced. Only a literal name is put into the text:
+    /// a check evaluates nothing.
+    async fn read_substituted(&self, sql: &str, env: &QueryEnv) -> Result<ReadText, KrishivError> {
+        let named = self
+            .session
+            .substitute_literal_clauses(sql, &env.parser)
+            .await?;
+        let (text, computed) = (named.text.into_owned(), named.computed);
+        let redacted = krishiv_sql::redact_sql(&text);
+        let statement = krishiv_sql::parse_statement(&text, &env.parser)
+            .map_err(|e| sql_context(e.error, &redacted, e.span.start, e.span.end))?;
+        Ok(ReadText {
+            statement,
+            text,
+            computed,
+        })
+    }
+
+    /// Whether the run of a `MERGE` reads another text than the one parsed: it replaces the variables of its
+    /// target's name and of a source that is a subquery once more.
+    fn merge_changes(&self, statement: &Statement, text: &str) -> Result<bool, KrishivError> {
+        let Statement::Merge(m) = statement else {
+            return Ok(false);
+        };
+        let Some(target) = text.get(m.target.span().start..m.target.span().end) else {
+            return Ok(true);
+        };
+        if *self.session.substituted(target)? != *target {
+            return Ok(true);
         }
+        let MergeSource::Query { query, .. } = &m.source else {
+            return Ok(false);
+        };
+        let Some(source) = text.get(query.span.start..query.span.end) else {
+            return Ok(true);
+        };
+        Ok(*self.session.substituted(source)? != *source)
+    }
+
+    /// What the statement of `read` needs.
+    async fn find(&self, read: ReadText) -> Result<Found, KrishivError> {
+        // `EXPLAIN` asks what the statement it holds asks.
+        let statement = explained(read.statement);
         let env = self.session.query_env();
-        let (statement, text) = match &statement {
+        let (statement, text, computed) = match &statement {
             Statement::ExecuteImmediate(e) if e.using.is_empty() => {
                 let inner = krishiv_sql::immediate_text(e)
                     .zip(krishiv_sql::immediate_statement(e, &env.parser))
@@ -317,16 +358,13 @@ impl Check {
                     None | Some((Statement::ExecuteImmediate(_) | Statement::Script(_), _)) => {
                         return self.targets_only(&statement, &env, IncompleteReason::DynamicSql);
                     }
-                    Some((Statement::Explain(mut e), text)) => {
-                        while let Statement::Explain(inner) = *e.statement {
-                            e = inner;
-                        }
-                        (*e.statement, text)
+                    Some((_, text)) => {
+                        let inner = self.read_substituted(&text, &env).await?;
+                        (explained(inner.statement), inner.text, inner.computed)
                     }
-                    Some(inner) => inner,
                 }
             }
-            _ => (statement, text.to_owned()),
+            _ => (statement, read.text, read.computed),
         };
         let reason = match check_rule(&statement) {
             CheckRule::Analyze(options) => {
@@ -339,21 +377,27 @@ impl Check {
         };
         // Under a changed store setting a run asks about the cluster for every write.
         let changed_store = self.session.store_options_asked(std::iter::empty());
-        if let Some(reason) = reason.or(changed_store.then_some(IncompleteReason::Other)) {
+        let reason = reason.or(changed_store.then_some(IncompleteReason::Other));
+        // A name to compute, or a text that is not final, is known only when the statement runs.
+        let dynamic =
+            computed || self.merge_changes(&statement, &text)? || self.names_environment();
+        if let Some(reason) = reason.or(dynamic.then_some(IncompleteReason::DynamicSql)) {
             return self.targets_only(&statement, &env, reason);
         }
-        let mut targets = Vec::new();
         let redacted = krishiv_sql::redact_sql(&text);
         let analyzed = self
             .session
             .parts_of_statement(statement.clone(), &text, &redacted)
             .await;
-        let parts = match analyzed {
-            Ok(parts) => parts,
+        let targets = self.session.asked_targets(&statement, &env)?;
+        let analyzed = match analyzed {
+            Ok(parts) => self.as_run(parts, &targets, &statement, &text, &env).await,
+            Err(e) => Err(e),
+        };
+        let (parts, named, targets, computed) = match analyzed {
+            Ok(found) => found,
             Err(e) => {
                 let incomplete = self.failed(e)?;
-                self.session
-                    .add_targets(&mut targets, &statement, &env, true)?;
                 return Ok(Found {
                     objects: listed(&targets),
                     incomplete,
@@ -361,9 +405,13 @@ impl Check {
                 });
             }
         };
-        self.session
-            .add_targets(&mut targets, &statement, &env, true)?;
         let mut incomplete = self.policy.notes().refused;
+        if computed || self.names_environment() {
+            incomplete.insert(IncompleteReason::DynamicSql);
+        }
+        if self.session.changes_path_table(&statement, &env)? {
+            incomplete.insert(IncompleteReason::PathRead);
+        }
         if self.delegated() {
             incomplete.insert(IncompleteReason::CatalogIdentity);
         }
@@ -381,7 +429,7 @@ impl Check {
             });
         }
         let mut objects = BTreeSet::new();
-        for plan in &parts.analyzed {
+        for plan in parts.analyzed.iter().chain(&named) {
             read_objects(plan, &mut objects, &mut incomplete);
         }
         for (function, privilege) in self.policy.notes().functions {
@@ -412,6 +460,47 @@ impl Check {
         })
     }
 
+    /// What a run asks beyond the analysis of the statement's own queries: the analysis of a relation it reads
+    /// by name alone, and each write of a branch as the write of its table. The statement's spans index `text`.
+    /// Last, whether that relation has a name to compute.
+    async fn as_run(
+        &self,
+        mut parts: StatementParts,
+        targets: &[SecurableUse],
+        statement: &Statement,
+        text: &str,
+        env: &QueryEnv,
+    ) -> Result<AsRun, KrishivError> {
+        let mut computed = false;
+        let named = match named_read(statement, text) {
+            Some(NamedRead::Table(name)) => {
+                let name = quoted_name(&ddl_parts(name, env)?);
+                let analysis = self.session.table(&name).analysis().await?;
+                vec![Arc::clone(&analysis.analyzed)]
+            }
+            Some(NamedRead::Query(sql)) => {
+                let read = self.read_text(&sql, env).await?;
+                computed = read.computed;
+                if computed {
+                    Vec::new()
+                } else {
+                    let redacted = krishiv_sql::redact_sql(&read.text);
+                    let parts =
+                        (self.session).parts_of_statement(read.statement, &read.text, &redacted);
+                    parts.await?.analyzed
+                }
+            }
+            None => Vec::new(),
+        };
+        let used = std::mem::take(&mut parts.info.securables);
+        parts.info.securables = self.session.place_branch_writes(used, env).await?;
+        let targets = self
+            .session
+            .place_branch_writes(targets.to_vec(), env)
+            .await?;
+        Ok((parts, named, targets, computed))
+    }
+
     /// The answer of a statement that is not analyzed: what its text says it changes.
     fn targets_only(
         &self,
@@ -419,9 +508,7 @@ impl Check {
         env: &QueryEnv,
         reason: IncompleteReason,
     ) -> Result<Found, KrishivError> {
-        let mut targets = Vec::new();
-        self.session
-            .add_targets(&mut targets, statement, env, true)?;
+        let targets = self.session.asked_targets(statement, env)?;
         Ok(Found {
             objects: listed(&targets),
             incomplete: BTreeSet::from([reason]),
@@ -438,10 +525,23 @@ impl Check {
             .is_some_and(|notes| notes.named_delegated())
     }
 
+    /// Whether the statement names a variable of the process environment that its run reads: the check, which
+    /// reads none, has another text.
+    fn names_environment(&self) -> bool {
+        self.session
+            .state
+            .check
+            .as_ref()
+            .is_some_and(|notes| notes.named_environment())
+    }
+
     /// The reasons an analysis failed for when the check itself is the cause; otherwise the error, which a run
     /// gives too.
     fn failed(&self, error: KrishivError) -> Result<BTreeSet<IncompleteReason>, KrishivError> {
         let mut reasons = self.policy.notes().refused;
+        if self.names_environment() {
+            reasons.insert(IncompleteReason::DynamicSql);
+        }
         // With no refusal of the check's own policy, a denial is a catalog's answer to the service.
         if self.delegated()
             || (reasons.is_empty()
@@ -453,6 +553,60 @@ impl Check {
             return Err(error);
         }
         Ok(reasons)
+    }
+}
+
+/// A text as its run reads it.
+struct ReadText {
+    /// Its spans index `text`.
+    statement: Statement,
+    text: String,
+    /// Whether an `IDENTIFIER(..)` name that must be computed stands in it.
+    computed: bool,
+}
+
+/// What [`Check::as_run`] finds: the statement's parts, the analyses of what it reads by name alone, its
+/// targets, and whether such a name must be computed.
+type AsRun = (
+    StatementParts,
+    Vec<Arc<AnalyzedPlan>>,
+    Vec<SecurableUse>,
+    bool,
+);
+
+/// The statement that `EXPLAIN` holds, else `statement`.
+fn explained(mut statement: Statement) -> Statement {
+    while let Statement::Explain(e) = statement {
+        statement = *e.statement;
+    }
+    statement
+}
+
+/// A relation that a statement reads by its name alone, as its run reads it.
+enum NamedRead<'s> {
+    /// Always the name of a table or view, never a file.
+    Table(&'s DdlName),
+    /// This query.
+    Query(String),
+}
+
+/// The relation `statement` (whose spans index `text`) reads by its name alone. Its run analyzes it as a query:
+/// a view there is read through to its tables, and a `MERGE` source may be a file (``csv.`/path` ``).
+fn named_read<'s>(statement: &'s Statement, text: &str) -> Option<NamedRead<'s>> {
+    match statement {
+        Statement::Cache(c) => match &c.kind {
+            CacheKind::Cache {
+                name, query: None, ..
+            } => Some(NamedRead::Table(name)),
+            _ => None,
+        },
+        Statement::Merge(m) => match &m.source {
+            MergeSource::Table { name, options, .. } => {
+                Some(NamedRead::Query(table_source_text(name, options, text)))
+            }
+            _ => None,
+        },
+        _ => None,
     }
 }
 
