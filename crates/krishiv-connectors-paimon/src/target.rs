@@ -14,6 +14,7 @@ use crate::error::{from_paimon, internal, unsupported};
 use crate::sink::{Job, Mode, PaimonWrite};
 use crate::stored::StoredRows;
 use crate::table::PaimonTable;
+use crate::zoned::check_write;
 
 /// A [`PaimonTable`] that takes writes: `INSERT INTO`, `INSERT OVERWRITE` of the whole table and
 /// of the partitions the new rows belong to. On a primary-key table an inserted row replaces the
@@ -100,6 +101,7 @@ impl TableProvider for WritablePaimonTable {
         let Some(table) = &inner.latest else {
             return Err(internal("a Paimon snapshot takes no writes"));
         };
+        check_write(&request.table_name)?;
         let hidden = hidden_until_compacted(table, &request.table_name)?;
         let mode = match request.mode {
             WriteMode::Append => Mode::Append,

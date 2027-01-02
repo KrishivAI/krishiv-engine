@@ -25,6 +25,9 @@ bytes.workspace = true
 crc32fast.workspace = true
 futures = { workspace = true, features = ["std"] }
 jiff = { workspace = true, features = ["std", "tz-system"] }
+# The jiff the Paimon library finds the host's zone with. The bundled database is for a machine
+# without /usr/share/zoneinfo.
+jiff02 = { workspace = true, features = ["std", "tz-system"] }
 krishiv-arrow-bridge = { path = "../krishiv-arrow-bridge", version = "=0.3.0", features = ["arrow-59"] }
 krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
 krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0" }

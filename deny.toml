@@ -242,10 +242,12 @@ deny = [
     # The second: Vortex 0.93 requires jiff 0.2 for its own temporal extension types (ADR 0088 update
     # 2026-12-31); Krishiv reads and writes those through Arrow and takes no time zone result from it.
     # The third: the Paimon library and the opendal-core it stands on require jiff 0.2 (ADR 0087).
+    # The connector links it to bundle its database and to see which zone the library finds.
     { crate = "jiff@0.2", wrappers = [
         "k8s-openapi",
         "kube-client",
         "kube-core",
+        "krishiv-connectors-paimon",
         "krishiv-format-vortex",
         "opendal-core",
         "paimon",

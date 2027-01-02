@@ -5265,6 +5265,7 @@ dependencies = [
  "bytes",
  "crc32fast",
  "futures",
+ "jiff 0.2.38",
  "jiff 1.1.1",
  "krishiv-arrow-bridge",
  "krishiv-common",

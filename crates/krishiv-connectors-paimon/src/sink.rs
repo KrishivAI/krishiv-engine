@@ -31,6 +31,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use crate::error::{from_paimon, internal};
 use crate::stored::StoredRows;
+use crate::zoned::check_history;
 
 /// The snapshot property with the idempotency key of a write.
 const IDEMPOTENCY_PROPERTY: &str = "krishiv.write.idempotencyKey";
@@ -154,6 +155,13 @@ impl Job {
             return Ok(());
         }
         let commit = self.committer()?;
+        // A compaction reads older files, which may need a conversion we refuse.
+        if self.hidden
+            && let Err(error) = check_history(&self.table, &self.name).await
+        {
+            commit.abort(&written).await.map_err(|e| self.error(&e))?;
+            return Err(error);
+        }
         // Nothing has seen the files yet, so they may go when this fails or finds a repeat.
         match self.repeated().await {
             Ok(None) => self.send(&commit, written).await,

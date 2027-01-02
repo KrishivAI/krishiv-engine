@@ -166,7 +166,7 @@ pub(crate) fn millis(text: &str) -> Option<i64> {
 }
 
 /// The host's zone. Where the host names it, its rules are the bundled database's (ADR 0028).
-fn host_zone() -> Option<TimeZone> {
+pub(crate) fn host_zone() -> Option<TimeZone> {
     let tz = std::env::var_os("TZ");
     let localtime = Path::new("/etc/localtime");
     if let Some(rules) = unnamed_zone(tz.as_deref(), localtime, Path::new("/etc/timezone")) {
@@ -235,25 +235,31 @@ pub(crate) enum Unit {
 }
 
 impl Unit {
+    /// The splits it reads.
+    pub(crate) fn splits(&self) -> Vec<&DataSplit> {
+        match self {
+            Self::Rows(split) => vec![split],
+            Self::Changes(plan) => {
+                let mut splits = Vec::new();
+                for split in plan.splits() {
+                    match split {
+                        IncrementalSplit::Data(split) => splits.push(split),
+                        IncrementalSplit::DiffPair { before, after } => {
+                            splits.extend(before.iter().chain(after));
+                        }
+                    }
+                }
+                splits
+            }
+        }
+    }
+
     /// The bytes of its data files.
     pub(crate) fn bytes(&self) -> u64 {
-        fn sum<'a>(splits: impl IntoIterator<Item = &'a DataSplit>) -> u64 {
-            splits
-                .into_iter()
-                .flat_map(DataSplit::data_files)
-                .fold(0, |sum, file| {
-                    sum.saturating_add(u64::try_from(file.file_size).unwrap_or(0))
-                })
-        }
-        match self {
-            Self::Rows(split) => sum([split]),
-            Self::Changes(plan) => plan.splits().iter().fold(0, |total, split| {
-                total.saturating_add(match split {
-                    IncrementalSplit::Data(split) => sum([split]),
-                    IncrementalSplit::DiffPair { before, after } => sum(before.iter().chain(after)),
-                })
-            }),
-        }
+        let splits = self.splits().into_iter();
+        splits.flat_map(DataSplit::data_files).fold(0, |sum, file| {
+            sum.saturating_add(u64::try_from(file.file_size).unwrap_or(0))
+        })
     }
 }
 

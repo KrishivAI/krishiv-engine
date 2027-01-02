@@ -40,6 +40,7 @@ mod stream;
 mod table;
 mod target;
 mod types;
+mod zoned;
 
 #[cfg(all(test, unix))]
 mod tests;

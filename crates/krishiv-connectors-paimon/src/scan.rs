@@ -37,6 +37,7 @@ use crate::provider::PaimonFiles;
 use crate::raw::{RawFile, RawScan};
 use crate::table::Inner;
 use crate::types::{engine_schema, to_engine};
+use crate::zoned::check_read;
 
 /// The most a split counts for before its first batch is measured.
 const READ_AHEAD: u64 = 64 << 20;
@@ -308,6 +309,7 @@ impl PaimonSource {
                 });
             }
         }
+        check_read(&planned.table, &unit.splits(), &self.table.opener.name).await?;
         let ahead = usize::try_from(unit.bytes().min(READ_AHEAD)).unwrap_or(usize::MAX);
         share.resize(ahead).await?;
         let names: Vec<&str> = self.schemas.fields.iter().map(DataField::name).collect();

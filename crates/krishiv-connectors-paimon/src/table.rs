@@ -23,7 +23,7 @@ use paimon::table::{DataSplit, SchemaManager, Table};
 use url::Url;
 
 use crate::error::{from_paimon, unsupported};
-use crate::incremental::{Between, BetweenOptions, Changes, Unit, units};
+use crate::incremental::{Between, BetweenOptions, Changes, Unit, millis, units};
 use crate::scan::PaimonScan;
 use crate::types::engine_schema;
 use crate::{ElsewhereCheck, PaimonFiles};
@@ -96,7 +96,15 @@ impl PaimonReadOptions {
             if !whole {
                 return Err(invalid(&key, text, "expected a whole number"));
             }
-            if read.at.replace((key, text.to_owned())).is_some() {
+            // The library would read a text in the zone it finds itself, which may be another.
+            let (key, text) = if key == "scan.timestamp" {
+                let time = text.parse::<i64>().is_err().then(|| millis(text)).flatten();
+                let time = time.ok_or_else(|| invalid(&key, text, "it is not a time"))?;
+                ("scan.timestamp-millis".to_owned(), time.to_string())
+            } else {
+                (key, text.to_owned())
+            };
+            if read.at.replace((key, text)).is_some() {
                 return Err(MultipleTimeTravelSpec {}.into());
             }
         }

@@ -18,10 +18,8 @@ pub(crate) fn from_paimon(error: &paimon::Error, table: &str) -> KrishivError {
         return ours.clone();
     }
     match error {
-        // The pinned library reports a branch that is not there as invalid data.
-        paimon::Error::DataInvalid { message, .. }
-            if message.starts_with("Branch '") && message.ends_with("does not exist.") =>
-        {
+        // The pinned library reports a branch, tag or time that finds nothing as invalid data.
+        paimon::Error::DataInvalid { message, .. } if finds_nothing(message) => {
             KrishivTimeTravelNotFound {
                 message: cut(&format!("{table}: {message}")),
             }
@@ -42,6 +40,14 @@ pub(crate) fn from_paimon(error: &paimon::Error, table: &str) -> KrishivError {
         }
         _ => internal(&error.to_string()),
     }
+}
+
+/// Whether `message` says that a branch or a time travel selector found no snapshot.
+fn finds_nothing(message: &str) -> bool {
+    (message.starts_with("Branch '") && message.ends_with("does not exist."))
+        || (message.starts_with("Tag '") && message.ends_with("doesn't exist."))
+        || message.starts_with("No snapshot found with timestamp")
+        || message.starts_with("There is currently no snapshot later than or equal to watermark")
 }
 
 /// `operation` on `table` is not supported.

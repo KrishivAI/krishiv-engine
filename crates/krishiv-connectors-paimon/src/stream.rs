@@ -30,6 +30,7 @@ use crate::error::internal;
 use crate::incremental::{Changes, Unit, millis, units};
 use crate::table::{Opener, PaimonReadOptions, invalid, plan};
 use crate::types::{engine_schema, to_engine};
+use crate::zoned::check_read;
 
 const OFFSET_VERSION: u16 = 1;
 const UNIT_VERSION: u16 = 1;
@@ -605,6 +606,7 @@ impl Inner {
         let unit = usize::try_from(at.units).ok().and_then(|i| planned.get(i));
         let unit = unit.ok_or_else(|| internal("a stream unit is not in its snapshot"))?;
         let names: Vec<&str> = self.fields.iter().map(DataField::name).collect();
+        check_read(&self.table, &unit.splits(), &self.opener.name).await?;
         let mut read = self.table.new_read_builder();
         read.with_projection(&names).map_err(|e| self.error(&e))?;
         let batches = read

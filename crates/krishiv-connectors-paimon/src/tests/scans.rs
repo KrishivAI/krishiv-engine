@@ -26,6 +26,7 @@ use crate::{PaimonReadOptions, PaimonTable};
 mod changes;
 mod stream;
 mod writes;
+mod zones;
 
 struct Leaf(Arc<dyn Source>);
 
@@ -219,6 +220,18 @@ async fn an_option_names_an_older_snapshot() {
         ErrorClass::KrishivTimeTravelNotFound,
         "{missing}"
     );
+    for selector in [
+        ("scan.tag-name", "nope"),
+        ("scan.timestamp-millis", "0"),
+        ("scan.watermark", "9223372036854775807"),
+    ] {
+        let missing = open("pk", &[selector]).await.unwrap_err();
+        assert_eq!(
+            missing.error_class(),
+            ErrorClass::KrishivTimeTravelNotFound,
+            "{missing}"
+        );
+    }
     let branch = open("pk", &[("branch", "nope")]).await.unwrap_err();
     assert_eq!(
         branch.error_class(),

@@ -24,6 +24,8 @@ merge; the library still reads and merges the others and writes the data files.
 - `src/scan.rs` the scan source: splits planned again with the pushed filters, drivers take them in turn
 - `src/stream.rs` `PaimonStreamSource`: the streaming source; an offset is a snapshot and a count of its units, and an
   expired one is an error. Not in the session yet
+- `src/zoned.rs`: refuses reads and compactions that would convert a column in the library's time zone, and writes
+  while that zone is not the host's
 - `src/predicate.rs`: pushed filters as the library's. May keep more rows, never fewer
 - `src/catalog.rs` `PaimonWarehouse`: databases and tables of a warehouse folder, in the layout of Paimon's
   filesystem catalog; an empty folder counts as nothing, so our databases hold a marker file
