@@ -1104,6 +1104,39 @@
     ],
     "sqlState" : "42501"
   },
+  "KRISHIV_PIPELINE_WRITER_INVALID" : {
+    "message" : [
+      "The run was not started, because of the writer it names:"
+    ],
+    "subClass" : {
+      "INCOMPLETE" : {
+        "message" : [
+          "it is named only in part. Missing or empty: <missing>. Set `krishiv.stream.writerToken`, `krishiv.stream.writerScope` and `krishiv.pipelines.requestId`, or none of them."
+        ]
+      },
+      "REQUEST_EXPIRED" : {
+        "message" : [
+          "the request id <requestId> was already used for a start of this pipeline, which the history no longer has. Use a new request id for a new start."
+        ]
+      },
+      "REQUEST_IN_USE" : {
+        "message" : [
+          "the request id <requestId> was already used for a start of this pipeline with another writer token. Use a new request id for a new start."
+        ]
+      },
+      "SCOPE_MISMATCH" : {
+        "message" : [
+          "its scope <scope> is not the id of the pipeline <pipeline>. A writer token is valid for one pipeline, and its scope is that pipeline's id."
+        ]
+      },
+      "SCOPE_NOT_USABLE" : {
+        "message" : [
+          "the pipeline <pipeline> is new and takes the scope of its first writer as its id, but <scope> cannot be that id. It must be a UUID in lower case with hyphens that no other pipeline has."
+        ]
+      }
+    },
+    "sqlState" : "42501"
+  },
   "KRISHIV_POSTGRES_CDC_FAILED" : {
     "message" : [
       "Reading changes from PostgreSQL failed: <reason>. The query can be started again: it goes on from its last commit."
@@ -1764,6 +1797,11 @@
       "SEALED" : {
         "message" : [
           "the location is sealed, because the query moved to another one. Start the query on its new checkpoint location."
+        ]
+      },
+      "TOKEN_IN_USE" : {
+        "message" : [
+          "the writer token <token> already belongs to another request than <requestId>. Two requests cannot share a token: start with a higher \"krishiv.stream.writerToken\", or repeat the first request with its own \"krishiv.pipelines.requestId\"."
         ]
       },
       "TOKEN_REQUIRED" : {

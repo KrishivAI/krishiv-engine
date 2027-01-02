@@ -1990,6 +1990,11 @@ Krishiv raises.
 | [`KRISHIV_PIPELINE_STORAGE_REQUIRED`](krishiv.md#krishiv_pipeline_storage_required) | `22023` |
 | [`KRISHIV_PIPELINE_TARGET_EXISTS`](krishiv.md#krishiv_pipeline_target_exists) | `42P07` |
 | [`KRISHIV_PIPELINE_USER_CODE_REQUIRES_OWNER`](krishiv.md#krishiv_pipeline_user_code_requires_owner) | `42501` |
+| [`KRISHIV_PIPELINE_WRITER_INVALID.INCOMPLETE`](krishiv.md#krishiv_pipeline_writer_invalidincomplete) | `42501` |
+| [`KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_EXPIRED`](krishiv.md#krishiv_pipeline_writer_invalidrequest_expired) | `42501` |
+| [`KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_IN_USE`](krishiv.md#krishiv_pipeline_writer_invalidrequest_in_use) | `42501` |
+| [`KRISHIV_PIPELINE_WRITER_INVALID.SCOPE_MISMATCH`](krishiv.md#krishiv_pipeline_writer_invalidscope_mismatch) | `42501` |
+| [`KRISHIV_PIPELINE_WRITER_INVALID.SCOPE_NOT_USABLE`](krishiv.md#krishiv_pipeline_writer_invalidscope_not_usable) | `42501` |
 | [`KRISHIV_POSTGRES_CDC_FAILED`](krishiv.md#krishiv_postgres_cdc_failed) | `58000` |
 | [`KRISHIV_POSTGRES_CDC_GAP`](krishiv.md#krishiv_postgres_cdc_gap) | `55000` |
 | [`KRISHIV_POSTGRES_CDC_SCHEMA_CHANGED`](krishiv.md#krishiv_postgres_cdc_schema_changed) | `55000` |
@@ -2097,6 +2102,7 @@ Krishiv raises.
 | [`KRISHIV_STREAM_WRITER_FENCED.LOWER_TOKEN`](krishiv.md#krishiv_stream_writer_fencedlower_token) | `40001` |
 | [`KRISHIV_STREAM_WRITER_FENCED.REPLACED`](krishiv.md#krishiv_stream_writer_fencedreplaced) | `40001` |
 | [`KRISHIV_STREAM_WRITER_FENCED.SEALED`](krishiv.md#krishiv_stream_writer_fencedsealed) | `40001` |
+| [`KRISHIV_STREAM_WRITER_FENCED.TOKEN_IN_USE`](krishiv.md#krishiv_stream_writer_fencedtoken_in_use) | `40001` |
 | [`KRISHIV_STREAM_WRITER_FENCED.TOKEN_REQUIRED`](krishiv.md#krishiv_stream_writer_fencedtoken_required) | `40001` |
 | [`KRISHIV_SUBSCRIPTION_EXPIRED`](krishiv.md#krishiv_subscription_expired) | `55000` |
 | [`KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE`](krishiv.md#krishiv_substitution_circular_reference) | `22023` |

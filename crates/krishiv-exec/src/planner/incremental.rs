@@ -224,6 +224,7 @@ impl Planner<'_> {
             input,
             operator_id: OperatorId(0),
             aggregate,
+            time: None,
         });
         rename(
             &mut planned.explain,
