@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 
 /// The on-disk format of the database (`PRAGMA user_version`). A catalog reads its own version and refuses a newer one
 /// (ADR 0026: N reads N-1). Version 2 added `python_functions`,
-/// version 3 the materialized view tables; an older file is upgraded when opened.
-pub const FORMAT_VERSION: i64 = 3;
+/// version 3 the materialized view tables, version 4 `mv_schedule`; an older file is upgraded when opened.
+pub const FORMAT_VERSION: i64 = 4;
 
 /// Why a step failed: the database, or a rule of the catalog (already a Spark error).
 #[derive(Debug)]
@@ -37,8 +37,8 @@ impl From<KrishivError> for Failure {
     }
 }
 
-/// The tables of format version 3 (version 1 had no `python_functions`, version 2 no `mv_*`
-/// tables). `version` of a table is the catalog epoch of the change that made it what it is,
+/// The tables of format version 4 (version 1 had no `python_functions`, version 2 no `mv_*`
+/// tables, version 3 no `mv_schedule`). `version` of a table is the catalog epoch of the change that made it what it is,
 /// so a table dropped and created again, or altered, is never at the version a reader saw before.
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS epoch (
@@ -104,6 +104,12 @@ CREATE TABLE IF NOT EXISTS mv_checks (
     record BLOB NOT NULL
 );
 CREATE INDEX IF NOT EXISTS mv_checks_name ON mv_checks (name, seq);
+CREATE TABLE IF NOT EXISTS mv_schedule (
+    id INTEGER PRIMARY KEY CHECK (id = 0),
+    holder TEXT NOT NULL,
+    taken_us INTEGER NOT NULL,
+    until_us INTEGER NOT NULL
+);
 ";
 
 /// Creates the schema when the database is new and refuses one written by a newer format. Run in an immediate

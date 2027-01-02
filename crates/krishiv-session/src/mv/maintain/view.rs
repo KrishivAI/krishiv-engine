@@ -139,7 +139,7 @@ impl Session {
         if reasons.is_empty() {
             // Its result may come from another plan than the one now chosen; nothing may go on with it.
             entry.state.abandon_pending(now_us());
-            let stopped = match self.rounds(view, &mut entry, &mut revision).await {
+            let stopped = match self.rounds(view, &mut entry, &mut revision, false).await {
                 Ok(done) => return Ok(done),
                 Err(stopped) => stopped,
             };
@@ -169,6 +169,51 @@ impl Session {
         revision = self
             .view_table(&mut entry, revision, view.location, &view.schema)
             .await?;
+        let stopped = match self
+            .recompute(view, &mut entry, &mut revision, reasons, false)
+            .await
+        {
+            Ok(done) => return Ok(done),
+            Err(stopped) => stopped,
+        };
+        // Read in parts, an expression above an aggregate or an outer join also runs on what those give for the
+        // first parts alone, rows the query does not have. Whether it is one of them that failed shows when the
+        // sources are read whole.
+        let stopped = if !stopped.cancelled
+            && self.snapshot_part().is_some()
+            && may_be_of_a_row(&stopped.error)
+        {
+            tracing::info!(target: "krishiv::mv", view = %name, error = %stopped.error,
+                "the recompute of a materialized view failed on a row: it reads its sources again, not in parts");
+            entry.state.abandon_pending(now_us());
+            match self
+                .recompute(view, &mut entry, &mut revision, reasons, true)
+                .await
+            {
+                Ok(done) => return Ok(done),
+                Err(stopped) => stopped,
+            }
+        } else {
+            stopped
+        };
+        // As above: the next refresh reads the sources anew.
+        if !stopped.cancelled && entry.state.pending_root.is_some() {
+            entry.state.abandon_pending(now_us());
+            self.save_after_failure(entry, revision);
+        }
+        Err(stopped.error)
+    }
+
+    /// Recomputes the view into the pending root, or into a new one when there is none; `whole` reads each source
+    /// in one step whatever its size.
+    async fn recompute(
+        &self,
+        view: &View<'_>,
+        entry: &mut MvEntry,
+        revision: &mut u64,
+        reasons: &RefreshReasons,
+        whole: bool,
+    ) -> Result<Refreshed, Stopped> {
         // `VACUUM` keeps the versions noted here until the run is recorded.
         if entry.state.pending_root.is_some() {
             entry.state.take_over_pending(view.maintained.reads());
@@ -187,18 +232,8 @@ impl Session {
             };
             entry.state.begin_pending(pending, now_us());
         }
-        revision = self.save(entry.clone(), revision)?;
-        match self.rounds(view, &mut entry, &mut revision).await {
-            Ok(done) => Ok(done),
-            Err(stopped) => {
-                // As above: the next refresh reads the sources anew.
-                if !stopped.cancelled && entry.state.pending_root.is_some() {
-                    entry.state.abandon_pending(now_us());
-                    self.save_after_failure(entry, revision);
-                }
-                Err(stopped.error)
-            }
-        }
+        *revision = self.save(entry.clone(), *revision)?;
+        self.rounds(view, entry, revision, whole).await
     }
 
     /// Whether a refresh failed with `error` because files of the saved state are gone. Damaged files are not: the
@@ -225,11 +260,12 @@ impl Session {
         view: &View<'_>,
         entry: &mut MvEntry,
         revision: &mut u64,
+        whole: bool,
     ) -> Result<Refreshed, Stopped> {
         let mut rows = 0_u64;
         let mut rows_are_a_sum = false;
         for round in 0..ROUNDS {
-            let ran = self.round(view, entry, revision).await?;
+            let ran = self.round(view, entry, revision, whole).await?;
             rows_are_a_sum |= round > 0 && ran.rows > 0;
             rows = rows.saturating_add(ran.rows);
             // Another process can have read a source further than this refresh saw it.
@@ -254,6 +290,7 @@ impl Session {
         view: &View<'_>,
         entry: &mut MvEntry,
         revision: &mut u64,
+        whole: bool,
     ) -> Result<Ran, Stopped> {
         let state = &entry.state;
         let (root, query_id, checked) = match (&state.pending_root, &state.root) {
@@ -271,12 +308,14 @@ impl Session {
         let table = Arc::new(self.view_sink(&view.analysis.env.catalog.delta, view.location)?);
         let job = Job {
             mv: quoted(&entry.name),
+            name: &entry.name,
             root,
             query_id,
             schema: Arc::clone(&view.schema),
             table: Arc::clone(&table) as Arc<dyn MvSink>,
             table_id,
             checked,
+            whole,
         };
         let ran = {
             let _written = ViewWritten::new(self, &entry.name);
@@ -340,6 +379,17 @@ impl Session {
                 "a failed refresh of a materialized view did not record that its state is of no use");
         }
     }
+}
+
+/// Whether the values of the rows can have made an expression fail. Spark's SQLSTATEs do not say it: text that does not
+/// match the format of `to_number` is a syntax error (42). So every error may be one but those that the machine, the
+/// stores, other writers, limits on the run, a cancel or a fault of the engine give, by the class of the SQLSTATE.
+/// Spark's older errors (`_LEGACY_ERROR_TEMP_3243`, the bounds of `sequence`) have no SQLSTATE and may be one too.
+fn may_be_of_a_row(error: &KrishivError) -> bool {
+    const NEVER: [&str; 13] = [
+        "08", "2D", "40", "53", "55", "56", "57", "58", "82", "HV", "HY", "KD", "XX",
+    ];
+    (error.sql_state()).is_none_or(|state| !NEVER.iter().any(|class| state.starts_with(class)))
 }
 
 /// Why the changes of the sources do not lead from what the saved state read to the versions of this refresh, if they do

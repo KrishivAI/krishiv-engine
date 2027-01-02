@@ -38,6 +38,8 @@ REFRESH MATERIALIZED VIEW daily_sales;
   again.
 - `REFRESH` does nothing when no source changed. `REFRESH MATERIALIZED VIEW daily_sales FULL` always computes every row
   again.
+- A view keeps the Spark version, the SQL path, the time zone and the other settings that say what its query means, as
+  they were at `CREATE`. Every refresh uses them, whatever the session that asks has set.
 - A refresh applies only what changed when Krishiv is built with the `delta` and `streaming-state` features. The
   released packages do not have `streaming-state`: there every refresh that finds a change recomputes the whole view,
   and with `INCREMENTAL ALWAYS` it fails, so use `INCREMENTAL AUTO`.
@@ -51,8 +53,40 @@ REFRESH MATERIALIZED VIEW daily_sales;
   its definition and refresh history.
 - Without one of these clauses the statement is Spark's own, which only runs inside a [pipeline](pipelines.md).
 
-`CREATE OR REPLACE`, `REFRESH EVERY`, `USING iceberg`, a column list, `PARTITIONED BY`, `CLUSTER BY`, `LOCATION` and
+`CREATE OR REPLACE`, `USING iceberg`, a column list, `PARTITIONED BY`, `CLUSTER BY`, `LOCATION` and
 `TBLPROPERTIES` are refused for now.
+
+## Refreshing on a schedule
+
+`krishiv server` refreshes a view with `REFRESH EVERY` by itself:
+
+<!-- no-run: needs a Delta table named sales and a server -->
+```sql
+CREATE MATERIALIZED VIEW hourly_sales
+  REFRESH EVERY '1 hour'
+  AS SELECT day, sum(amount) AS total FROM sales GROUP BY day;
+```
+
+- The next refresh starts one interval after the start of the last one, also when that one failed or was a
+  `REFRESH MATERIALIZED VIEW`. Refreshes missed while the server was down, or while one ran longer than the interval,
+  are made up by a single one.
+- The interval is at least `krishiv.ivm.minRefreshInterval`, one minute by default. Months are calendar months in UTC.
+- A scheduled refresh runs as the owner of the view, with the owner's privileges at that moment. When it fails, the
+  view keeps its rows, and it is tried again one interval later. Other views are not held up.
+- At most four scheduled refreshes run at once.
+- Of the servers that share one `krishiv.materializedViews.catalog` file, one at a time runs the schedule. When it
+  stops, another goes on at once; when it crashes, about half a minute later.
+- After a restart, tables of `spark_catalog` are unknown until they are created again. A view that reads one by name
+  fails to refresh until then; one that reads by path or from an external catalog goes on.
+
+The clause is refused where nothing would refresh the view:
+
+- on a server with authentication, unless `krishiv.access.provider` is `external`: with role-based access the role
+  comes with the owner's token, and a scheduled refresh has no token;
+- on a server with `krishiv.ivm.sessionStatements.enabled=false`;
+- in Krishiv as a library, unless the program calls `Session::start_view_schedule`.
+
+There, use `REFRESH MANUAL` and run `REFRESH MATERIALIZED VIEW` from your own scheduler.
 
 ## Keeping views across restarts
 
@@ -69,6 +103,17 @@ The file keeps what `REFRESH MATERIALIZED VIEW` needs. The table name of a view,
 
 This needs a `krishiv` binary built with the `catalog-sql` and `delta` features. A file written by a newer
 Krishiv version is refused.
+
+## Leaving views to pipelines
+
+The operator of a server can refuse `CREATE MATERIALIZED VIEW`, `REFRESH MATERIALIZED VIEW` and
+`CREATE STREAMING TABLE` in every session, whatever client it comes from:
+
+```bash
+krishiv server --conf krishiv.ivm.sessionStatements.enabled=false
+```
+
+A session cannot change this. [Pipelines](pipelines.md), queries over existing views and `DROP` keep working.
 
 ## The INCREMENTAL clause
 
@@ -188,6 +233,10 @@ by default 30 percent of the view, or 80 percent when its largest source did not
 `krishiv.ivm.recomputeThreshold.mixedPercent` and `krishiv.ivm.recomputeThreshold.dimensionPercent` move these
 limits; at 100 the changes are always applied. When a source does not record how many rows it changed, the refresh
 applies the changes. `INCREMENTAL ALWAYS` views are never recomputed for their cost.
+
+The first refresh of an incremental view reads its sources in steps of `krishiv.ivm.snapshotBytesPerEpoch` bytes of data
+files each (1 GiB by default; 0 reads them in one step). The view's table is written once, after the last step, so
+readers never see a part of the view. When a refresh is interrupted, the next one goes on after the last finished step.
 
 In a view with a `PRIMARY KEY`, columns outside the key may call non-deterministic functions. `rand(<seed>)` restarts
 its sequence at every refresh, so its values can repeat between refreshes; use `rand()` without a seed, or `uuid()`,

@@ -214,6 +214,16 @@ impl Session {
     }
 }
 
+impl Session {
+    /// Checks what the SQL statement `sql` needs, for work that does what it would without running it.
+    pub(crate) async fn authorize_as(&self, sql: &str) -> Result<(), KrishivError> {
+        let env = self.query_env();
+        let statement = krishiv_sql::parse_statement(sql, &env.parser).map_err(|e| e.error)?;
+        let class = krishiv_sql::classify(&statement);
+        self.authorize_statement(&statement, class, &env).await
+    }
+}
+
 impl Catalog<'_> {
     async fn run(&self, sql: &str) -> Result<(), KrishivError> {
         // Boxed as `Send`: a caller deep in other futures (a pipeline's run) that is spawned would otherwise make the
@@ -226,12 +236,7 @@ impl Catalog<'_> {
     /// `Session::sql` does before it runs one: the same policy, denial and audit record, so the catalog API
     /// shows a principal no more than `SHOW TABLES` or `DESCRIBE` would.
     async fn authorize_as(&self, sql: &str) -> Result<(), KrishivError> {
-        let env = self.session.query_env();
-        let statement = krishiv_sql::parse_statement(sql, &env.parser).map_err(|e| e.error)?;
-        let class = krishiv_sql::classify(&statement);
-        self.session
-            .authorize_statement(&statement, class, &env)
-            .await
+        self.session.authorize_as(sql).await
     }
 
     fn case_sensitive(&self) -> bool {

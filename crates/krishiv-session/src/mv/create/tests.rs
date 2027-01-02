@@ -13,31 +13,43 @@ use crate::mv::store::{CheckRecord, MemoryMvStore, MvState, RefreshRecord, Store
 
 /// A session of its own process, as far as its catalog goes, over the warehouse in `dir` and the view records `store`.
 fn session_on(dir: &Path, store: Arc<dyn MvStore>) -> Session {
-    let runtime = crate::EngineRuntime::builder()
+    session_with(dir, store, &[])
+}
+
+/// [`session_on`] on a server started with `settings`.
+fn session_with(dir: &Path, store: Arc<dyn MvStore>, settings: &[(&str, &str)]) -> Session {
+    let mut runtime = crate::EngineRuntime::builder()
         .config("spark.sql.warehouse.dir", dir.join("wh").to_str().unwrap())
-        .mv_store(store)
-        .build()
-        .unwrap();
+        .mv_store(store);
+    for (key, value) in settings {
+        runtime = runtime.config(*key, *value);
+    }
+    let runtime = runtime.build().unwrap();
     Session::builder().runtime(runtime).build().unwrap()
 }
 
-struct World {
-    dir: tempfile::TempDir,
-    session: Session,
+pub(in crate::mv) struct World {
+    pub(in crate::mv) dir: tempfile::TempDir,
+    pub(in crate::mv) session: Session,
 }
 
 impl World {
     /// A session with its own warehouse and the Delta table `src (a INT, b STRING)` of two rows.
-    fn new() -> Self {
+    pub(in crate::mv) fn new() -> Self {
+        Self::with(&[])
+    }
+
+    /// [`Self::new`] on a server started with `settings`.
+    pub(in crate::mv) fn with(settings: &[(&str, &str)]) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let session = session_on(dir.path(), Arc::new(MemoryMvStore::new()));
+        let session = session_with(dir.path(), Arc::new(MemoryMvStore::new()), settings);
         let w = Self { dir, session };
         w.ok("CREATE TABLE src (a INT, b STRING) USING delta");
         w.ok("INSERT INTO src VALUES (1, 'x'), (2, 'y')");
         w
     }
 
-    fn ok(&self, text: &str) -> usize {
+    pub(in crate::mv) fn ok(&self, text: &str) -> usize {
         sql(&self.session, text)
             .unwrap_or_else(|e| panic!("{text}: {e}"))
             .iter()
@@ -45,25 +57,25 @@ impl World {
             .sum()
     }
 
-    fn err(&self, text: &str) -> KrishivError {
+    pub(in crate::mv) fn err(&self, text: &str) -> KrishivError {
         match sql(&self.session, text) {
             Ok(_) => panic!("{text}: expected an error"),
             Err(e) => e,
         }
     }
 
-    fn class(&self, text: &str) -> ErrorClass {
+    pub(in crate::mv) fn class(&self, text: &str) -> ErrorClass {
         self.err(text).error_class()
     }
 
-    fn definition(&self, view: &str) -> Option<MvDefinition> {
+    pub(in crate::mv) fn definition(&self, view: &str) -> Option<MvDefinition> {
         let name = self.session.mv_name(&[view.to_owned()]);
         let store = &self.session.runtime().mvs.store;
         store.get(&name).unwrap().map(|s| s.entry.definition)
     }
 
     /// Neither the catalog, the view store nor the warehouse knows `view`.
-    fn assert_absent(&self, view: &str) {
+    pub(in crate::mv) fn assert_absent(&self, view: &str) {
         let store = &self.session.state.catalog.store;
         assert!(store.table("default", view).is_none(), "{view}");
         assert!(self.definition(view).is_none(), "{view}");
@@ -90,6 +102,49 @@ fn a_view_is_created_filled_and_refreshed_by_name() {
     assert_eq!(w.ok("SELECT * FROM v"), 2);
     w.ok("REFRESH MATERIALIZED VIEW v");
     assert_eq!(w.ok("SELECT * FROM v"), 3);
+}
+
+#[test]
+fn a_server_can_leave_views_to_its_pipelines() {
+    const KEY: &str = "krishiv.ivm.sessionStatements.enabled";
+    let w = World::with(&[(KEY, "false")]);
+    for (text, statement) in [
+        (
+            "CREATE MATERIALIZED VIEW v INCREMENTAL AUTO AS SELECT a FROM src",
+            "CREATE MATERIALIZED VIEW",
+        ),
+        (
+            "CREATE MATERIALIZED VIEW v AS SELECT a FROM src",
+            "CREATE MATERIALIZED VIEW",
+        ),
+        (
+            "CREATE STREAMING TABLE v AS SELECT a FROM src",
+            "CREATE STREAMING TABLE",
+        ),
+        ("REFRESH MATERIALIZED VIEW v", "REFRESH MATERIALIZED VIEW"),
+    ] {
+        let e = w.err(text);
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivMvSessionStatementsDisabled,
+            "{text}: {e}"
+        );
+        assert!(e.to_string().contains(statement), "{e}");
+    }
+    w.assert_absent("v");
+
+    // A session cannot lift it.
+    for text in [format!("SET {KEY} = true"), format!("RESET {KEY}")] {
+        assert_eq!(
+            w.class(&text),
+            ErrorClass::CannotModifyStaticConfig,
+            "{text}"
+        );
+    }
+    assert_eq!(
+        w.class("REFRESH MATERIALIZED VIEW v"),
+        ErrorClass::KrishivMvSessionStatementsDisabled
+    );
 }
 
 #[test]

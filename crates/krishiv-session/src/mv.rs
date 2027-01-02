@@ -10,6 +10,8 @@ mod cost;
 pub(crate) mod create;
 #[cfg(feature = "delta")]
 pub(crate) mod data_time;
+#[cfg(feature = "delta")]
+mod lease;
 #[cfg(all(feature = "delta", feature = "streaming-state"))]
 mod maintain;
 #[cfg(feature = "delta")]
@@ -24,6 +26,8 @@ mod plan_reasons;
 mod refresh;
 #[cfg(feature = "delta")]
 mod refresher;
+#[cfg(feature = "delta")]
+mod schedule;
 pub mod store;
 #[cfg(feature = "delta")]
 pub(crate) mod upkeep;
@@ -32,6 +36,9 @@ pub(crate) mod upkeep;
 /// also in a build that writes none. Its name starts with `_`, so neither a reader nor `VACUUM` of the table takes the
 /// files for the table's.
 pub(crate) const STATE_DIR: &str = "_krishiv_state";
+
+#[cfg(feature = "delta")]
+pub use schedule::{OwnerSessions, ViewSchedule};
 
 #[cfg(feature = "delta")]
 use std::collections::HashMap;
@@ -47,6 +54,10 @@ use store::{MemoryMvStore, MvName, MvStore};
 pub(crate) struct Mvs {
     pub(crate) store: Arc<dyn MvStore>,
     locks: Mutex<HashMap<MvName, Arc<tokio::sync::Mutex<()>>>>,
+    /// Held by a view's run on the I/O runtime until that run ends, also when its refresh was dropped before.
+    writing: Mutex<HashMap<MvName, Arc<tokio::sync::Mutex<()>>>>,
+    /// Whether a schedule refreshes the views that have an interval.
+    scheduled: std::sync::atomic::AtomicBool,
     /// Held while a view's table and its record come or go together.
     names: Mutex<()>,
 }
@@ -57,6 +68,8 @@ impl Mvs {
         Self {
             store,
             locks: Mutex::default(),
+            writing: Mutex::default(),
+            scheduled: std::sync::atomic::AtomicBool::new(false),
             names: Mutex::default(),
         }
     }
@@ -75,6 +88,15 @@ impl Mvs {
     fn lock_of(&self, name: &MvName) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
         Arc::clone(locks.entry(name.clone()).or_default())
+    }
+
+    /// Waits until no run writes the view `name`, and keeps others from starting until the guard is dropped.
+    async fn writing_of(&self, name: &MvName) -> tokio::sync::OwnedMutexGuard<()> {
+        let writing = {
+            let mut runs = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+            Arc::clone(runs.entry(name.clone()).or_default())
+        };
+        writing.lock_owned().await
     }
 }
 

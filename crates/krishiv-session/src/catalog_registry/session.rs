@@ -5,6 +5,21 @@
 use super::*;
 
 impl crate::Session {
+    /// How the request that this handle runs for authenticated, with its user token.
+    pub(crate) fn inbound(&self) -> Option<Inbound> {
+        // The statement's own request first, else the session's latest RPC. A statement handle
+        // that outlives its RPC (a long operation) keeps that token, secret-typed and wiped on
+        // drop, until the handle goes: the snapshot is the design's (one credential per query),
+        // and once the token expires no new exchange is made with it.
+        self.request_inbound.clone().or_else(|| {
+            self.state
+                .inbound
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        })
+    }
+
     /// [`Self::declared_catalogs`] for a statement on views, which runs outside a query: with what a
     /// catalog reads and writes a view's metadata file with.
     pub(crate) fn declared_view_catalogs(&self) -> DeclaredView {
@@ -14,17 +29,7 @@ impl crate::Session {
 
     /// The declared catalogs as this session's principal sees them.
     pub(crate) fn declared_catalogs(&self) -> DeclaredView {
-        // The statement's own request first, else the session's latest RPC. A statement handle
-        // that outlives its RPC (a long operation) keeps that token, secret-typed and wiped on
-        // drop, until the handle goes: the snapshot is the design's (one credential per query),
-        // and once the token expires no new exchange is made with it.
-        let inbound = self.request_inbound.clone().or_else(|| {
-            self.state
-                .inbound
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone()
-        });
+        let inbound = self.inbound();
         DeclaredView::new(
             Arc::clone(&self.state.runtime.catalogs),
             Arc::clone(&self.state.principal),

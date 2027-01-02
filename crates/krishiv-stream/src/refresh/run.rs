@@ -6,6 +6,11 @@
 //! a crash left comes first, and is then all the refresh does: the table commit of an epoch whose checkpoint is
 //! durable, or the epoch that has a record but no checkpoint, at the versions that record names. The caller refreshes
 //! again for the versions it wanted ([`RefreshEnd::finished_open`]).
+//!
+//! The first refresh reads whole tables, so it may take several epochs, each of at most
+//! [`snapshot_bytes`](RefreshRun::snapshot_bytes) of every table. They only move the state: their rows stay staged
+//! in the checkpoint, and one table commit after the last epoch writes them. The first of them fixes the versions,
+//! and a refresh after a crash reads on at those.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -20,7 +25,7 @@ use krishiv_plan::TableVersion;
 use krishiv_state::{InstanceBudget, MemoryBackend};
 use krishiv_types::stream::{EpochId, SinkId, SourceId};
 
-use super::io::{RefreshIo, SinkState};
+use super::io::{RefreshIo, SinkState, is_part};
 use super::lower::{
     ChangeBinding, LoweredRefresh, RefreshState, SourceRange, lower_refresh, unsupported,
 };
@@ -34,7 +39,7 @@ use crate::coordinator::drive::DriverEnv;
 use crate::coordinator::io::Offsets;
 use crate::coordinator::run::{EpochBatchedLoop, EpochOutcome, LoopConfig};
 use crate::coordinator::sweep::RunSweep;
-use crate::delta_scan::version_of;
+use crate::delta_scan::Position;
 use crate::generation::EndReason;
 use crate::ivm_state::internal;
 use crate::local::{LocalCancel, LocalInput, LocalQuery, ManifestFacts};
@@ -86,6 +91,8 @@ pub struct RefreshRun {
     /// Keep the changes in the checkpoint and do not touch the table; the next refresh that may commits them with
     /// its own, in one table commit.
     pub hold: bool,
+    /// The most bytes of each table one epoch of the first refresh reads; `None` reads all in one epoch.
+    pub snapshot_bytes: Option<u64>,
     /// The tasks of a fragment, and the state partitions of a new checkpoint.
     pub parallelism: u32,
     /// The session's settings.
@@ -248,6 +255,8 @@ enum Work {
     FinishCommit,
     /// An epoch has a record and no checkpoint.
     FinishEpoch,
+    /// The first refresh ended inside the snapshots of its tables.
+    FinishSnapshot,
     /// Nothing was left, and a table has a version the checkpoint has not read.
     New,
     /// Nothing was left and no table has a newer version: only held changes may need their table commit.
@@ -257,24 +266,33 @@ enum Work {
 impl Work {
     /// Whether it is what a crash left, at the versions of the refresh that crashed.
     const fn is_left_over(self) -> bool {
-        matches!(self, Self::FinishCommit | Self::FinishEpoch)
+        matches!(
+            self,
+            Self::FinishCommit | Self::FinishEpoch | Self::FinishSnapshot
+        )
     }
 }
 
-/// The versions each scan reads: from where the checkpoint is, to `ends`, or to the asked version when `None`.
+/// The versions each scan reads: from where the checkpoint is, to `ends`, or to the asked version when `None`. A
+/// scan that starts inside a snapshot has no version it reads from.
 fn ranges(
     sources: &[(SourceId, RefreshSource)],
     restored: Option<&Offsets>,
     ends: Option<&Offsets>,
 ) -> Result<Vec<SourceRange>> {
-    let at = |offsets: Option<&Offsets>, id: SourceId| -> Result<Option<TableVersion>> {
+    let at = |offsets: Option<&Offsets>, id: SourceId| {
         let offset = offsets.and_then(|o| o.iter().find(|(split, _)| split.source == id));
-        offset.map_or(Ok(None), |(_, offset)| version_of(offset))
+        offset.map_or(Ok(Position::Start), |(_, offset)| Position::of(offset))
     };
     let range = |(id, source): &(SourceId, RefreshSource)| {
-        let from = at(restored, *id)?.or(source.range.from);
+        let from = match at(restored, *id)? {
+            Position::Start => source.range.from,
+            Position::Part(_) => None,
+            Position::At(version) => Some(version),
+        };
         let to = match ends {
             Some(_) => at(ends, *id)?
+                .version()
                 .ok_or_else(|| internal("an epoch of a refresh does not name all its tables"))?,
             None => source.range.to,
         };
@@ -361,6 +379,8 @@ async fn run_generation(
     let offsets = restored.map(|m| &m.source_offsets);
     let (work, ends) = match started.replay.chain.as_slice() {
         _ if sink_state.has_group() => (Work::FinishCommit, offsets),
+        // The rows of one table at a newer version than the first epoch read of another are no view of either.
+        [] if offsets.map(is_part).transpose()? == Some(true) => (Work::FinishSnapshot, offsets),
         [] => (Work::New, None),
         [_] => {
             let ends = stored.newest().and_then(|r| r.end_offsets.as_ref());
@@ -378,9 +398,14 @@ async fn run_generation(
             "a refresh that leaves the table alone while the commit of the one before it is not finished",
         ));
     }
-    // An epoch after the first holds only changes, which must never replace the whole table.
-    let first_commit = work == Work::FinishCommit && durable == Some(EpochId::FIRST);
-    if matches!(run.sink.write, MvWrite::Overwrite) && restored.is_some() && !first_commit {
+    // An epoch after the first commit holds only changes, which must never replace the whole table.
+    let first_commit = match work {
+        Work::FinishCommit => sink_state.never_committed(stored.committed),
+        Work::FinishSnapshot => true,
+        // The epoch may go on from one that ended inside the snapshots.
+        _ => offsets.map(is_part).transpose()?.unwrap_or(true),
+    };
+    if matches!(run.sink.write, MvWrite::Overwrite) && !first_commit {
         return Err(unsupported(
             "a refresh that replaces the table from a checkpoint that already has its first refresh",
         ));
@@ -472,9 +497,12 @@ async fn run_generation(
         sources: started.sources.clone(),
         tasks: task_sources.keys().copied().collect(),
         task_sources: task_sources.clone(),
-        limit: ReadLimit::All,
+        limit: run
+            .snapshot_bytes
+            .map_or(ReadLimit::All, ReadLimit::MaxBytes),
         conf,
-        commit_every: if run.hold { u32::MAX } else { 1 },
+        // `finish` closes the group: only then are the tables of a first refresh known to be read to their end.
+        commit_every: u32::MAX,
         close_timeout: cadence.close_timeout,
         // A commit is tried again by the next refresh, which looks at the table first.
         commit_retry: Duration::ZERO,
@@ -535,7 +563,7 @@ async fn run_generation(
         .with_profile(Profile::Triggered(TriggeredKind::Once).kind())
         .with_retention(retention(log, &settings).await?)
         .resume(stored.resume(&io.inner, restored, &started.replay).await?)?;
-        let result = run_epoch(&mut epochs, &io, work, env).await;
+        let result = finish(&mut epochs, &io, work, env).await;
         epochs.wait_straggler().await;
         result
     };
@@ -556,8 +584,8 @@ async fn run_generation(
     }))
 }
 
-/// Does the work and ends the tasks: the epoch that ran, or `None` when the refresh was cancelled.
-async fn run_epoch(
+/// Does the work and ends the tasks: the last epoch that ran, or `None` when the refresh was cancelled.
+async fn finish(
     epochs: &mut EpochBatchedLoop<'_>,
     io: &RefreshIo,
     work: Work,
@@ -566,13 +594,25 @@ async fn run_epoch(
     let ran = match work {
         Work::FinishCommit => io.restored,
         Work::NoNewVersion => None,
-        Work::FinishEpoch | Work::New => {
+        Work::FinishEpoch | Work::FinishSnapshot | Work::New => {
             let now_us = env.now_ms().saturating_mul(1000);
-            match epochs.run_epoch(now_us, &[]).await? {
-                EpochOutcome::Ran(epoch) => Some(epoch),
-                EpochOutcome::NoData => None,
-                EpochOutcome::Stopped | EpochOutcome::Cancelled => return Ok(None),
+            let mut ran = None;
+            loop {
+                match epochs.run_epoch(now_us, &[]).await? {
+                    EpochOutcome::Ran(epoch) => ran = Some(epoch),
+                    EpochOutcome::NoData => break,
+                    EpochOutcome::Stopped | EpochOutcome::Cancelled => return Ok(None),
+                }
+                if !io.is_part() {
+                    break;
+                }
             }
+            if io.is_part() {
+                return Err(internal(
+                    "a first refresh ended before its tables were read to their end",
+                ));
+            }
+            ran
         }
     };
     // Also without a new version: an earlier refresh may have left its changes for this one to commit.

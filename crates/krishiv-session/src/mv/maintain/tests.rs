@@ -4,6 +4,7 @@
 
 use arrow_array::RecordBatch;
 use arrow_cast::display::{ArrayFormatter, FormatOptions};
+use krishiv_common::error::ErrorClass;
 
 use super::STATE_DIR;
 use crate::mv::refresh::tests::sql;
@@ -236,6 +237,68 @@ fn rows_removed_without_a_change_data_feed_are_recomputed() {
     assert_eq!(w.refresh(query), ["expired_source_snapshot"]);
     w.ok("INSERT INTO p VALUES (1, 13)");
     assert_eq!(w.refresh(query), [""; 0]);
+}
+
+/// The session's step size reaches the first refresh: the table `s` has two data files, one per partition.
+#[test]
+fn the_first_refresh_reads_its_sources_in_steps() {
+    let last_epoch = |bytes: Option<&str>| {
+        let w = World::new();
+        if let Some(bytes) = bytes {
+            w.ok(&format!("SET krishiv.ivm.snapshotBytesPerEpoch = {bytes}"));
+        }
+        w.create("INCREMENTAL AUTO", GROUPED);
+        w.assert_holds(GROUPED);
+        let epoch = root(&w.state()).epoch;
+        w.ok("INSERT INTO s VALUES (2, 21)");
+        assert_eq!(w.refresh(GROUPED), [""; 0], "{bytes:?}");
+        epoch
+    };
+    let whole = last_epoch(None);
+    assert_eq!(last_epoch(Some("0")), whole);
+    assert_eq!(last_epoch(Some("1")), whole + 1);
+}
+
+/// Whichever part comes first has sums the query never sees: a division by zero, a map with one key twice, text that
+/// does not match a format, each with an SQLSTATE of another class, and the bounds of a sequence, without an SQLSTATE.
+#[test]
+fn a_first_refresh_that_fails_on_a_part_reads_its_sources_whole() {
+    let zero = ["(1, 5), (1, -5), (2, 1)", "(2, 5), (2, -5), (1, 1)"];
+    let long = ["(1, 100), (2, -99)", "(2, 100), (1, -99)"];
+    let six = ["(1, 6), (2, 10)", "(1, 6)"];
+    for (files, value) in [
+        (zero, "100 / sum(v)"),
+        (zero, "size(map(sum(v), 1, 0L, 2))"),
+        (long, "to_number(CAST(sum(v) AS STRING), '99')"),
+        (six, "size(sequence(10L, sum(v), 1L))"),
+    ] {
+        let w = World::new();
+        w.ok("SET krishiv.ivm.snapshotBytesPerEpoch = 1");
+        w.ok("CREATE TABLE z1 (k INT, v INT) USING delta");
+        // One file a statement, read one a step, in any order.
+        for rows in files {
+            w.ok(&format!("INSERT INTO z1 VALUES {rows}"));
+        }
+        let query = format!("SELECT k, {value} AS x FROM z1 GROUP BY k");
+        w.create("INCREMENTAL ALWAYS", &query);
+        w.assert_holds(&query);
+        let state = w.state();
+        assert_eq!(state.abandoned_roots.len(), 1, "{value}");
+        assert!(state.pending_root.is_none());
+        w.ok("INSERT INTO z1 VALUES (1, 1)");
+        assert_eq!(w.refresh(&query), [""; 0], "{value}");
+    }
+
+    // A row the query does have fails the view.
+    let w = World::new();
+    w.ok("SET krishiv.ivm.snapshotBytesPerEpoch = 1");
+    w.ok("CREATE TABLE z2 (v INT) USING delta");
+    w.ok("INSERT INTO z2 VALUES (0)");
+    let refused = sql(
+        &w.session,
+        "CREATE MATERIALIZED VIEW u INCREMENTAL ALWAYS AS SELECT 100 / sum(v) AS share FROM z2",
+    );
+    assert_eq!(refused.unwrap_err().error_class(), ErrorClass::DivideByZero);
 }
 
 #[test]

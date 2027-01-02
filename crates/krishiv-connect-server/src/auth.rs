@@ -584,6 +584,35 @@ pub fn provider_sessions(
     ))
 }
 
+/// Opens a session for a principal that no request brought: the owner of a materialized view whose
+/// scheduled refresh runs.
+pub type OwnerSessionFactory = dyn Fn(Principal) -> Result<Session, KrishivError> + Send + Sync;
+
+/// The sessions of an authenticated server for a principal known by name only, under the policy
+/// [`provider_sessions`] gives the same principal; `None` when that policy also takes the caller's
+/// role, which comes with a token and is not known here.
+///
+/// # Errors
+/// As [`role_sessions`].
+pub fn owner_sessions(
+    base: Session,
+    config: &Config,
+    denials: Arc<DeniedCounts>,
+    extra: Option<ExtraProvider>,
+) -> Result<Option<Arc<OwnerSessionFactory>>, KrishivError> {
+    let Some(extra) = extra.filter(|e| !e.roles_decide_data) else {
+        return Ok(None);
+    };
+    let policy = caller_policy(&base, config, Some(extra));
+    policy(None)?;
+    Ok(Some(Arc::new(move |principal: Principal| {
+        // Without a role the server's own objects are refused; the provider decides the data.
+        let session = base.new_session_as(principal, Arc::new(policy(None)?));
+        session.count_denials(Arc::clone(&denials), Surface::Connect);
+        Ok(session)
+    })))
+}
+
 /// What a Connect session is bound to (module docs): the session manager's key.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SessionOwner {

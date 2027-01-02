@@ -47,12 +47,20 @@ impl Session {
         env: &QueryEnv,
         redacted: &RedactedSql,
     ) -> Result<DataFrame, KrishivError> {
+        self.check_view_statement("CREATE MATERIALIZED VIEW")?;
         let (Some(maintenance), Some(query)) = (&c.maintenance, &c.table.as_query) else {
             return Err(unsupported("a materialized view without a query"));
         };
         if let Some(clause) = refused_clause(&c.table, maintenance) {
             return Err(unsupported(format!("{clause} on a materialized view")));
         }
+        let every = match &maintenance.refresh {
+            Some(RefreshSchedule::Every(every)) => {
+                self.check_schedule(every)?;
+                Some(every.clone())
+            }
+            _ => None,
+        };
         self.check_incremental_always(c, env, redacted).await?;
 
         let name = self.table_name(&c.table.name, env)?;
@@ -87,8 +95,9 @@ impl Session {
                 &analysis.analyzed,
                 env.analysis.conf.case_sensitive,
             )?,
-            every: None,
+            every,
             incremental: mode_text(maintenance.incremental)?.to_owned(),
+            settings: self.meaning_settings(),
         };
 
         let warehouse = self.warehouse_dir()?;
@@ -298,11 +307,14 @@ fn refused_clause(t: &CreateTable, m: &ViewMaintenance) -> Option<&'static str> 
     let delta = t.using.as_ref().is_none_or(
         |u| matches!(u.parts.as_slice(), [p] if p.value.eq_ignore_ascii_case(crate::delta::DELTA)),
     );
-    let manual = matches!(m.refresh, None | Some(RefreshSchedule::Manual));
+    let known_schedule = matches!(
+        m.refresh,
+        None | Some(RefreshSchedule::Manual | RefreshSchedule::Every(_))
+    );
     [
         (t.or_replace || t.replace_only, "OR REPLACE"),
         (m.on_definition_change_error, "ON DEFINITION CHANGE ERROR"),
-        (!manual, "REFRESH EVERY"),
+        (!known_schedule, "this REFRESH schedule"),
         (!delta, "USING with a format other than delta"),
         (t.temporary, "TEMPORARY"),
         (t.external, "EXTERNAL"),
@@ -410,4 +422,4 @@ fn catalog_table(
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::mv) mod tests;

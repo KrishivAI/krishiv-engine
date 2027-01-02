@@ -9,7 +9,7 @@ use super::*;
 use crate::mv::store::{RefreshOutcome, RefreshRecord};
 
 /// A Delta write uses Tokio's blocking pool, so these tests need its runtime.
-pub(super) fn block_on<T>(f: impl Future<Output = T>) -> T {
+pub(in crate::mv) fn block_on<T>(f: impl Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -26,6 +26,7 @@ fn definition(session: &Session, query: &str, incremental: &str) -> MvDefinition
         primary_key: Vec::new(),
         every: None,
         incremental: incremental.to_owned(),
+        settings: std::collections::BTreeMap::default(),
     }
 }
 

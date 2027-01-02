@@ -12,7 +12,7 @@ use krishiv_plan::ivm::reason::{RefreshReason, RefreshReasons};
 use crate::mv::choose::asked;
 use crate::mv::data_time::now_us;
 use crate::mv::refresh::{HISTORY_KEEP, Refreshed, internal, quoted, recorded_error, unsupported};
-use crate::mv::store::{MvName, RefreshOutcome, RefreshRecord, RefreshTrigger};
+use crate::mv::store::{MvEntry, MvName, RefreshOutcome, RefreshRecord, RefreshTrigger, StoredMv};
 use crate::session::Session;
 
 /// The text a skipped refresh has in the history in place of refresh reasons.
@@ -100,12 +100,57 @@ impl MvRefresher {
         let session = &self.session;
         let lock = session.runtime().mvs.lock_of(mv);
         let _held = lock.lock().await;
-        let store = Arc::clone(&session.runtime().mvs.store);
-        let stored = store
+        // What an abandoned refresh still writes belongs to the state this one starts from.
+        drop(session.runtime().mvs.writing_of(mv).await);
+        let stored = (session.runtime().mvs.store)
             .get(mv)?
             // The caller found the owner's view: one of another owner took its name since.
             .filter(|s| session.owns(&s.entry))
             .ok_or_else(|| internal("the materialized view was removed during its refresh"))?;
+        self.run(mv, stored, request).await
+    }
+
+    /// The scheduled refresh of the view `entry`, chosen when its newest refresh had started at `newest`.
+    /// `None`, doing nothing, when that no longer holds once the refreshes running on the view have ended: it
+    /// was refreshed since, or dropped, and maybe another view has its name.
+    ///
+    /// # Errors
+    /// As [`Self::refresh`].
+    pub(crate) async fn refresh_due(
+        &self,
+        entry: &MvEntry,
+        newest: Option<i64>,
+    ) -> Result<Option<RefreshResult>, KrishivError> {
+        let (session, mv) = (&self.session, &entry.name);
+        let mvs = &session.runtime().mvs;
+        let lock = mvs.lock_of(mv);
+        let _held = lock.lock().await;
+        drop(mvs.writing_of(mv).await);
+        let Some(stored) = (mvs.store.get(mv)?).filter(|s| s.entry.id == entry.id) else {
+            return Ok(None);
+        };
+        if mvs.store.history(mv)?.last().map(|r| r.started_us) != newest {
+            return Ok(None);
+        }
+        let request = RefreshRequest::new(RefreshTrigger::Schedule, RefreshMode::Auto);
+        self.run(mv, stored, request).await.map(Some)
+    }
+
+    /// Runs the refresh of `stored`, whose lock the caller holds.
+    async fn run(
+        &self,
+        mv: &MvName,
+        stored: StoredMv,
+        request: RefreshRequest,
+    ) -> Result<RefreshResult, KrishivError> {
+        // The query means what it did at `CREATE`, whoever refreshes the view.
+        let settings = &stored.entry.definition.settings;
+        let session = &if settings.is_empty() {
+            self.session.clone()
+        } else {
+            self.session.with_meaning_settings(settings)?
+        };
+        let store = Arc::clone(&session.runtime().mvs.store);
         let id = stored.entry.id.clone();
         let data_time_before_us = stored.entry.state.data_time_us;
         let recorded_version = stored.entry.state.table_version;

@@ -83,6 +83,7 @@ fn entry() -> MvEntry {
             primary_key: Vec::new(),
             every: None,
             incremental: "AUTO".to_owned(),
+            settings: std::collections::BTreeMap::default(),
         },
         storage: MvStorage::Lake {
             format: MvFormat::Delta,

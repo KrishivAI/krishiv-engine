@@ -820,6 +820,18 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_MV_REFRESH_INTERVAL_TOO_SHORT" : {
+    "message" : [
+      "The materialized view cannot be refreshed every <interval>: the shortest interval on this server is <minimum> (\"krishiv.ivm.minRefreshInterval\")."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_MV_SESSION_STATEMENTS_DISABLED" : {
+    "message" : [
+      "<statement> is not allowed in a session on this server. Define the dataset in a pipeline, or ask the operator to allow the statement with \"krishiv.ivm.sessionStatements.enabled\"."
+    ],
+    "sqlState" : "0A000"
+  },
   "KRISHIV_MV_TABLE_HISTORY_EXPIRED" : {
     "message" : [
       "The refresh of the materialized view <mvName> wrote nothing: the view's table no longer keeps the version the last refresh made, so changes by other writers cannot be ruled out. Refresh <mvName> again; that refresh recomputes the whole view. To avoid this, keep the table's history for longer than the time between two refreshes."

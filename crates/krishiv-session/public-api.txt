@@ -2459,6 +2459,7 @@ pub fn krishiv_session::mv::store::MemoryMvStore::checks(&self, &[alloc::string:
 pub fn krishiv_session::mv::store::MemoryMvStore::create(&self, krishiv_session::mv::store::MvEntry) -> core::result::Result<core::option::Option<u64>, krishiv_common::error::KrishivError>
 pub fn krishiv_session::mv::store::MemoryMvStore::get(&self, &[alloc::string::String]) -> core::result::Result<core::option::Option<krishiv_session::mv::store::StoredMv>, krishiv_common::error::KrishivError>
 pub fn krishiv_session::mv::store::MemoryMvStore::history(&self, &[alloc::string::String]) -> core::result::Result<alloc::vec::Vec<krishiv_session::mv::store::RefreshRecord>, krishiv_common::error::KrishivError>
+pub fn krishiv_session::mv::store::MemoryMvStore::lease_schedule(&self, &str, i64, i64) -> core::result::Result<bool, krishiv_common::error::KrishivError>
 pub fn krishiv_session::mv::store::MemoryMvStore::list(&self) -> core::result::Result<alloc::vec::Vec<krishiv_session::mv::store::StoredMv>, krishiv_common::error::KrishivError>
 pub fn krishiv_session::mv::store::MemoryMvStore::record(&self, &[alloc::string::String], &str, krishiv_session::mv::store::RefreshRecord, usize) -> core::result::Result<(), krishiv_common::error::KrishivError>
 pub fn krishiv_session::mv::store::MemoryMvStore::record_check(&self, &[alloc::string::String], &str, krishiv_session::mv::store::CheckRecord, usize) -> core::result::Result<(), krishiv_common::error::KrishivError>
@@ -2471,6 +2472,7 @@ pub krishiv_session::mv::store::MvDefinition::every: core::option::Option<alloc:
 pub krishiv_session::mv::store::MvDefinition::incremental: alloc::string::String
 pub krishiv_session::mv::store::MvDefinition::primary_key: alloc::vec::Vec<alloc::string::String>
 pub krishiv_session::mv::store::MvDefinition::query: alloc::string::String
+pub krishiv_session::mv::store::MvDefinition::settings: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 impl core::clone::Clone for krishiv_session::mv::store::MvDefinition
 pub fn krishiv_session::mv::store::MvDefinition::clone(&self) -> krishiv_session::mv::store::MvDefinition
 impl core::cmp::Eq for krishiv_session::mv::store::MvDefinition
@@ -2652,6 +2654,20 @@ impl serde_core::ser::Serialize for krishiv_session::mv::store::RootRef
 pub fn krishiv_session::mv::store::RootRef::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for krishiv_session::mv::store::RootRef
 pub fn krishiv_session::mv::store::RootRef::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct krishiv_session::mv::store::ScheduleLease
+pub krishiv_session::mv::store::ScheduleLease::holder: alloc::string::String
+pub krishiv_session::mv::store::ScheduleLease::taken_us: i64
+pub krishiv_session::mv::store::ScheduleLease::until_us: i64
+impl krishiv_session::mv::store::ScheduleLease
+pub fn krishiv_session::mv::store::ScheduleLease::take(core::option::Option<&Self>, &str, i64, i64) -> core::option::Option<Self>
+impl core::clone::Clone for krishiv_session::mv::store::ScheduleLease
+pub fn krishiv_session::mv::store::ScheduleLease::clone(&self) -> krishiv_session::mv::store::ScheduleLease
+impl core::cmp::Eq for krishiv_session::mv::store::ScheduleLease
+impl core::cmp::PartialEq for krishiv_session::mv::store::ScheduleLease
+pub fn krishiv_session::mv::store::ScheduleLease::eq(&self, &krishiv_session::mv::store::ScheduleLease) -> bool
+impl core::fmt::Debug for krishiv_session::mv::store::ScheduleLease
+pub fn krishiv_session::mv::store::ScheduleLease::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::mv::store::ScheduleLease
 pub struct krishiv_session::mv::store::SourceMark
 pub krishiv_session::mv::store::SourceMark::table_id: alloc::string::String
 pub krishiv_session::mv::store::SourceMark::version: u64
@@ -2684,6 +2700,7 @@ pub fn krishiv_session::mv::store::MvStore::checks(&self, &[alloc::string::Strin
 pub fn krishiv_session::mv::store::MvStore::create(&self, krishiv_session::mv::store::MvEntry) -> core::result::Result<core::option::Option<u64>, krishiv_common::error::KrishivError>
 pub fn krishiv_session::mv::store::MvStore::get(&self, &[alloc::string::String]) -> core::result::Result<core::option::Option<krishiv_session::mv::store::StoredMv>, krishiv_common::error::KrishivError>
 pub fn krishiv_session::mv::store::MvStore::history(&self, &[alloc::string::String]) -> core::result::Result<alloc::vec::Vec<krishiv_session::mv::store::RefreshRecord>, krishiv_common::error::KrishivError>
+pub fn krishiv_session::mv::store::MvStore::lease_schedule(&self, &str, i64, i64) -> core::result::Result<bool, krishiv_common::error::KrishivError>
 pub fn krishiv_session::mv::store::MvStore::list(&self) -> core::result::Result<alloc::vec::Vec<krishiv_session::mv::store::StoredMv>, krishiv_common::error::KrishivError>
 pub fn krishiv_session::mv::store::MvStore::record(&self, &[alloc::string::String], &str, krishiv_session::mv::store::RefreshRecord, usize) -> core::result::Result<(), krishiv_common::error::KrishivError>
 pub fn krishiv_session::mv::store::MvStore::record_check(&self, &[alloc::string::String], &str, krishiv_session::mv::store::CheckRecord, usize) -> core::result::Result<(), krishiv_common::error::KrishivError>
@@ -2694,6 +2711,7 @@ pub fn krishiv_session::mv::store::MemoryMvStore::checks(&self, &[alloc::string:
 pub fn krishiv_session::mv::store::MemoryMvStore::create(&self, krishiv_session::mv::store::MvEntry) -> core::result::Result<core::option::Option<u64>, krishiv_common::error::KrishivError>
 pub fn krishiv_session::mv::store::MemoryMvStore::get(&self, &[alloc::string::String]) -> core::result::Result<core::option::Option<krishiv_session::mv::store::StoredMv>, krishiv_common::error::KrishivError>
 pub fn krishiv_session::mv::store::MemoryMvStore::history(&self, &[alloc::string::String]) -> core::result::Result<alloc::vec::Vec<krishiv_session::mv::store::RefreshRecord>, krishiv_common::error::KrishivError>
+pub fn krishiv_session::mv::store::MemoryMvStore::lease_schedule(&self, &str, i64, i64) -> core::result::Result<bool, krishiv_common::error::KrishivError>
 pub fn krishiv_session::mv::store::MemoryMvStore::list(&self) -> core::result::Result<alloc::vec::Vec<krishiv_session::mv::store::StoredMv>, krishiv_common::error::KrishivError>
 pub fn krishiv_session::mv::store::MemoryMvStore::record(&self, &[alloc::string::String], &str, krishiv_session::mv::store::RefreshRecord, usize) -> core::result::Result<(), krishiv_common::error::KrishivError>
 pub fn krishiv_session::mv::store::MemoryMvStore::record_check(&self, &[alloc::string::String], &str, krishiv_session::mv::store::CheckRecord, usize) -> core::result::Result<(), krishiv_common::error::KrishivError>

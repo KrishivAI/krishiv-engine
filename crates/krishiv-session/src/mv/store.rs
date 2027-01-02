@@ -90,6 +90,11 @@ pub struct MvDefinition {
     pub every: Option<String>,
     /// `INCREMENTAL AUTO | ALWAYS | NEVER`, by its keyword.
     pub incremental: String,
+    /// The session settings at `CREATE` that say what `query` means, by key: every refresh runs under them. The SQL
+    /// path then is the value of `krishiv.sql.defaultPath`, and the session's Spark release that of `spark.version`.
+    /// Empty for a view recorded without them, which is refreshed under the settings of the session that asks.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, String>,
 }
 
 /// What the last refresh that wrote the table recorded.
@@ -558,6 +563,56 @@ pub trait MvStore: Send + Sync {
     /// # Errors
     /// The store cannot be read.
     fn checks(&self, name: &[String]) -> Result<Vec<CheckRecord>, KrishivError>;
+
+    /// Takes the lease of the refresh schedule for `holder`, or renews it, until `length_us` after
+    /// `now_us`; `false`, writing nothing, while another holder has it ([`ScheduleLease::take`]).
+    /// The holder gives it up with a length of 0.
+    ///
+    /// The lease only keeps two servers from doing the same work: it guards no commit. By default every
+    /// holder gets it, which is right for a store that one server uses.
+    ///
+    /// # Errors
+    /// The store cannot be written.
+    fn lease_schedule(
+        &self,
+        holder: &str,
+        now_us: i64,
+        length_us: i64,
+    ) -> Result<bool, KrishivError> {
+        let _ = (holder, now_us, length_us);
+        Ok(true)
+    }
+}
+
+/// Who runs the refresh schedule of a store's views, and until when (microseconds since the epoch).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduleLease {
+    /// The schedule that has the lease.
+    pub holder: String,
+    /// When it was taken or last renewed.
+    pub taken_us: i64,
+    /// When it ends unless it is renewed.
+    pub until_us: i64,
+}
+
+impl ScheduleLease {
+    /// The lease that `holder` gets at `now_us` when `held` is the stored one; `None` while another
+    /// holder has it. A lease that seems to come from the future by more than its own length was taken
+    /// before the clock was set back, and does not count.
+    #[must_use]
+    pub fn take(held: Option<&Self>, holder: &str, now_us: i64, length_us: i64) -> Option<Self> {
+        let free = held.is_none_or(|held| {
+            let length = held.until_us.saturating_sub(held.taken_us);
+            held.holder == holder
+                || now_us >= held.until_us
+                || held.taken_us.saturating_sub(now_us) > length
+        });
+        free.then(|| Self {
+            holder: holder.to_owned(),
+            taken_us: now_us,
+            until_us: now_us.saturating_add(length_us),
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -573,6 +628,7 @@ struct Views {
     /// The last revision given out. One counter for all views, so that a view re-created under a
     /// name never repeats a revision of the one before.
     revision: u64,
+    lease: Option<ScheduleLease>,
 }
 
 /// An [`MvStore`] that lives as long as the process.
@@ -711,6 +767,21 @@ impl MvStore for MemoryMvStore {
             .get(name)
             .map(|h| h.checks.iter().cloned().collect())
             .unwrap_or_default())
+    }
+
+    fn lease_schedule(
+        &self,
+        holder: &str,
+        now_us: i64,
+        length_us: i64,
+    ) -> Result<bool, KrishivError> {
+        let mut views = self.views();
+        let lease = ScheduleLease::take(views.lease.as_ref(), holder, now_us, length_us);
+        let held = lease.is_some();
+        if held {
+            views.lease = lease;
+        }
+        Ok(held)
     }
 }
 

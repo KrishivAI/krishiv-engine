@@ -47,7 +47,7 @@ use crate::commit::winner::{WinningCommit, read_one};
 use crate::engine::DeltaEngine;
 use crate::engine::relabel::relabel;
 use crate::table::scan::UnitReader;
-use crate::table::{DeltaScanSource, DeltaTable, hadoop_path};
+use crate::table::{DeltaScanSource, DeltaTable, ScanUnit, hadoop_path};
 
 /// The version of [`Unit`]'s form.
 const UNIT_VERSION: u16 = 1;
@@ -153,11 +153,12 @@ impl DeltaChanges {
     async fn plan(&self, from: Option<u64>, to: u64) -> Result<Vec<Unit>, KrishivError> {
         let Some(from) = from else {
             let table = self.table_at(to).await?;
-            let mut paths: Vec<_> = table.units().iter().map(|u| u.path.clone()).collect();
-            paths.sort_unstable();
-            return Ok(paths
+            return Ok(snapshot_files(&table)
                 .into_iter()
-                .map(|path| Unit::File { version: to, path })
+                .map(|file| Unit::File {
+                    version: to,
+                    path: file.path.clone(),
+                })
                 .collect());
         };
         if from > to {
@@ -269,6 +270,17 @@ impl ChangeSource for DeltaChanges {
         })
     }
 
+    fn snapshot_bytes(
+        &self,
+        to: TableVersion,
+    ) -> BoxFuture<'_, krishiv_exec::Result<Option<Vec<u64>>>> {
+        Box::pin(async move {
+            let table = self.table_at(unsigned(to)?).await?;
+            let files = snapshot_files(&table);
+            Ok(Some(files.into_iter().map(|file| file.size).collect()))
+        })
+    }
+
     fn change_counts(
         &self,
         from: TableVersion,
@@ -289,6 +301,13 @@ impl ChangeSource for DeltaChanges {
             Ok(reader)
         })
     }
+}
+
+/// The files of `table` in the order its snapshot is read, which a refresh that goes on in another process counts on.
+fn snapshot_files(table: &DeltaTable) -> Vec<&ScanUnit> {
+    let mut files: Vec<_> = table.units().iter().collect();
+    files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    files
 }
 
 /// Adds the units of `commit` to those of the commits before it. A file's version is its commit's.

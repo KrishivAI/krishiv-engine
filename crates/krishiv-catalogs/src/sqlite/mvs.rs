@@ -2,7 +2,9 @@
 //! Materialized views, their refresh history and their drift checks in the embedded catalog's file (ADR 0014 item 6).
 
 use krishiv_common::error::KrishivError;
-use krishiv_session::mv::store::{CheckRecord, MvEntry, MvStore, RefreshRecord, StoredMv};
+use krishiv_session::mv::store::{
+    CheckRecord, MvEntry, MvStore, RefreshRecord, ScheduleLease, StoredMv,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::SqliteCatalog;
@@ -148,6 +150,37 @@ impl MvStore for SqliteCatalog {
             .iter()
             .map(|bytes| CheckRecord::decode(bytes))
             .collect()
+    }
+
+    fn lease_schedule(
+        &self,
+        holder: &str,
+        now_us: i64,
+        length_us: i64,
+    ) -> Result<bool, KrishivError> {
+        self.change("", |c| {
+            let held = c
+                .query_row(
+                    "SELECT holder, taken_us, until_us FROM mv_schedule WHERE id = 0",
+                    [],
+                    |r| {
+                        Ok(ScheduleLease {
+                            holder: r.get(0)?,
+                            taken_us: r.get(1)?,
+                            until_us: r.get(2)?,
+                        })
+                    },
+                )
+                .optional()?;
+            let Some(lease) = ScheduleLease::take(held.as_ref(), holder, now_us, length_us) else {
+                return Ok((false, false));
+            };
+            c.execute(
+                "INSERT OR REPLACE INTO mv_schedule (id, holder, taken_us, until_us) VALUES (0, ?1, ?2, ?3)",
+                params![lease.holder, lease.taken_us, lease.until_us],
+            )?;
+            Ok((true, true))
+        })
     }
 }
 

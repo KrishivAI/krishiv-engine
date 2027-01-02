@@ -2,7 +2,7 @@
 //! Whole refreshes over tables, a checkpoint and a view table kept in memory: one after the other, and after a crash
 //! at each point where one leaves something behind.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{MutexGuard, PoisonError};
 
 use arrow_array::cast::AsArray;
@@ -45,6 +45,8 @@ const TABLE: &str = "table-1";
 struct Changes {
     inner: MemoryChanges,
     broken: AtomicBool,
+    /// How many units can still be read before the reads fail.
+    readable: AtomicUsize,
 }
 
 impl ChangeSource for Changes {
@@ -64,8 +66,15 @@ impl ChangeSource for Changes {
         self.inner.units(from, to)
     }
 
+    fn snapshot_bytes(&self, to: TableVersion) -> BoxFuture<'_, Result<Option<Vec<u64>>>> {
+        self.inner.snapshot_bytes(to)
+    }
+
     fn reader(&self, unit: ChangeUnit) -> BoxFuture<'_, Result<Box<dyn ChangeReader>>> {
-        if self.broken.load(Ordering::Relaxed) {
+        let left = (self.readable).try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+            left.checked_sub(1)
+        });
+        if self.broken.load(Ordering::Relaxed) || left.is_err() {
             return ready(Err(internal("the table cannot be read"))).boxed();
         }
         self.inner.reader(unit)
@@ -221,6 +230,7 @@ struct Mv {
     root: CheckpointRoot,
     state: QueryState,
     env: Env,
+    snapshot_bytes: Option<u64>,
 }
 
 /// What a refresh of the test asks for.
@@ -236,12 +246,13 @@ impl Mv {
     fn new(plan: fn() -> PhysNode, tables: usize) -> Self {
         let table = || {
             Arc::new(Changes {
-                inner: MemoryChanges::new(&[
+                inner: MemoryChanges::sized(&[
                     &[(1, 1), (2, 2), (3, 1)],
                     &[(2, -2), (4, 1)],
                     &[(5, 1)],
                 ]),
                 broken: AtomicBool::new(false),
+                readable: AtomicUsize::new(usize::MAX),
             })
         };
         Self {
@@ -251,6 +262,7 @@ impl Mv {
             root: CheckpointRoot::new(Arc::new(InMemory::new()), Path::from("q")),
             state: QueryState::memory(),
             env: Env::default(),
+            snapshot_bytes: None,
         }
     }
 
@@ -308,6 +320,7 @@ impl Mv {
                     .collect()
             }),
             hold: matches!(ask, Ask::Hold),
+            snapshot_bytes: self.snapshot_bytes,
             parallelism: 2,
             settings: BTreeMap::new(),
             spark_line: "4.2".to_owned(),
@@ -664,4 +677,62 @@ async fn a_plan_with_more_scans_than_sources_is_an_internal_error() {
     mv.try_refresh(Ask::Overwrite, 0).await.unwrap_err();
     let mv = Mv::new(distinct_values, 2);
     mv.try_refresh(Ask::Overwrite, 0).await.unwrap_err();
+}
+
+/// A first refresh in several epochs writes the table once, with the rows of one that reads all at once.
+#[tokio::test]
+async fn a_first_refresh_in_parts_is_one_table_commit() {
+    for (plan, tables) in [(distinct_values as fn() -> PhysNode, 1), (joined, 2)] {
+        let whole = Mv::new(plan, tables);
+        whole.refresh(Ask::Overwrite, 2).await;
+        let mut parts = Mv::new(plan, tables);
+        parts.snapshot_bytes = Some(10);
+        let end = parts.refresh(Ask::Overwrite, 2).await;
+        let last = EpochId(EpochId::FIRST.0 + 2);
+        assert_eq!((end.epoch, end.finished_open), (Some(last), false));
+        assert_eq!(parts.view.rows(), whole.view.rows());
+        let commits: Vec<u64> = parts.commits().iter().map(|(epoch, _)| *epoch).collect();
+        assert_eq!(commits, [last.0]);
+
+        // The state is that of the version, so changes go on from it.
+        parts.refresh(Ask::Delta, 2).await;
+        assert_eq!(parts.view.rows(), whole.view.rows());
+    }
+}
+
+/// What a crash left of the first refresh is read on at its version, and never shown before it is whole.
+#[tokio::test]
+async fn an_interrupted_first_refresh_goes_on_at_its_version() {
+    let mut mv = Mv::new(distinct_values, 1);
+    mv.snapshot_bytes = Some(10);
+    for readable in [1, 0] {
+        // The first run stops in its second epoch, the next before it reads anything more.
+        mv.tables[0].readable.store(readable, Ordering::Relaxed);
+        mv.try_refresh(Ask::Overwrite, 1).await.unwrap_err();
+        assert_eq!(mv.view.rows(), Rows::new());
+        assert_eq!(mv.commits(), []);
+    }
+    mv.tables[0].readable.store(1, Ordering::Relaxed);
+    let end = mv.refresh(Ask::Overwrite, 2).await;
+    assert!(end.finished_open, "version 2 is not read yet");
+    assert_eq!(mv.view.rows(), values(&[1, 3, 4]));
+    assert_eq!(mv.commits(), [commit(EpochId::FIRST.0 + 1, "t0@1")]);
+
+    mv.tables[0].readable.store(usize::MAX, Ordering::Relaxed);
+    mv.refresh(Ask::Delta, 2).await;
+    assert_eq!(mv.view.rows(), values(&[1, 3, 4, 5]));
+}
+
+/// The commit after the last part failed: the next refresh writes the rows of every part.
+#[tokio::test]
+async fn the_commit_of_a_first_refresh_in_parts_is_finished_by_the_next() {
+    let mut mv = Mv::new(distinct_values, 1);
+    mv.snapshot_bytes = Some(10);
+    mv.view.broken.store(true, Ordering::Relaxed);
+    mv.try_refresh(Ask::Overwrite, 2).await.unwrap_err();
+    mv.view.broken.store(false, Ordering::Relaxed);
+    let end = mv.refresh(Ask::Overwrite, 2).await;
+    assert!(end.finished_open);
+    assert_eq!(mv.view.rows(), values(&[1, 3, 4, 5]));
+    assert_eq!(mv.commits(), [commit(EpochId::FIRST.0 + 2, "t0@2")]);
 }

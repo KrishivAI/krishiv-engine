@@ -33,6 +33,7 @@ fn entry(id: &str, name: &[&str]) -> MvEntry {
             primary_key: Vec::new(),
             every: None,
             incremental: "AUTO".to_owned(),
+            settings: std::collections::BTreeMap::default(),
         },
         storage: MvStorage::Lake {
             format: MvFormat::Delta,
@@ -174,6 +175,41 @@ fn the_list_is_ordered_by_the_parts_of_the_name() {
         .map(|v| v.entry.id)
         .collect();
     assert_eq!(ids, ["a", "a b"]);
+}
+
+#[test]
+fn two_servers_over_one_file_share_one_schedule() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("catalog.db");
+    let (one, two) = (open(&path), open(&path));
+    let lease = |store: &SqliteCatalog, holder: &str, now, length| {
+        store.lease_schedule(holder, now, length).expect("lease")
+    };
+    assert!(lease(&one, "a", 0, 10));
+    assert!(!lease(&two, "b", 9, 10));
+    assert!(lease(&one, "a", 9, 10));
+    assert!(!lease(&two, "b", 18, 10));
+    assert!(lease(&two, "b", 19, 10));
+    assert!(!lease(&one, "a", 20, 0));
+    assert!(lease(&two, "b", 20, 0));
+    assert!(lease(&one, "a", 20, 10));
+}
+
+#[test]
+fn a_version_3_file_gains_the_schedule_and_keeps_its_views() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("catalog.db");
+    let v = entry("mv-1", &["c", "d", "v"]);
+    open(&path).create(v.clone()).expect("create");
+    let raw = Connection::open(&path).expect("raw");
+    raw.execute("DROP TABLE mv_schedule", []).expect("drop");
+    raw.pragma_update(None, "user_version", 3).expect("version");
+    drop(raw);
+
+    let store = open(&path);
+    assert!(store.lease_schedule("a", 0, 10).expect("lease"));
+    let held = store.get(&v.name).expect("get").expect("kept");
+    assert_eq!(held.entry, v);
 }
 
 #[test]

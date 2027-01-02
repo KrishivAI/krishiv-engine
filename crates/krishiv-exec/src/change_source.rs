@@ -33,6 +33,14 @@ pub trait ChangeSource: Send + Sync + fmt::Debug {
         to: TableVersion,
     ) -> BoxFuture<'_, Result<Vec<ChangeUnit>>>;
 
+    /// The bytes of each unit of `units(None, to)`, in the order of those units, from metadata only. A first
+    /// refresh reads the table in parts of a bounded size by them; `None`, when the source cannot tell, makes
+    /// it read the table as a whole.
+    fn snapshot_bytes(&self, to: TableVersion) -> BoxFuture<'_, Result<Option<Vec<u64>>>> {
+        let _ = to;
+        Box::pin(std::future::ready(Ok(None)))
+    }
+
     /// How many rows changed after `from` up to and including `to`, from metadata only: no data is read.
     /// `None` when the source cannot tell. It is an estimate for a cost rule: a row changed twice counts
     /// twice, and no answer may depend on it.

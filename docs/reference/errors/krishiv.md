@@ -1076,6 +1076,22 @@ SQLSTATE `0A000`.
 The materialized view <mvName> is declared INCREMENTAL ALWAYS, but its definition cannot be refreshed incrementally: <reason>. Change the definition, or declare INCREMENTAL AUTO or INCREMENTAL NEVER.
 ~~~
 
+## KRISHIV_MV_REFRESH_INTERVAL_TOO_SHORT
+
+SQLSTATE `22023`.
+
+~~~text
+The materialized view cannot be refreshed every <interval>: the shortest interval on this server is <minimum> ("krishiv.ivm.minRefreshInterval").
+~~~
+
+## KRISHIV_MV_SESSION_STATEMENTS_DISABLED
+
+SQLSTATE `0A000`.
+
+~~~text
+<statement> is not allowed in a session on this server. Define the dataset in a pipeline, or ask the operator to allow the statement with "krishiv.ivm.sessionStatements.enabled".
+~~~
+
 ## KRISHIV_MV_TABLE_HISTORY_EXPIRED
 
 SQLSTATE `55000`.

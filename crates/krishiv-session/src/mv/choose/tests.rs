@@ -20,6 +20,7 @@ fn refreshed(incremental: &str) -> MvEntry {
             primary_key: Vec::new(),
             every: None,
             incremental: incremental.to_owned(),
+            settings: std::collections::BTreeMap::default(),
         },
         storage: MvStorage::Lake {
             format: MvFormat::Delta,
