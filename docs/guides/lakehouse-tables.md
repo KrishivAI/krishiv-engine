@@ -366,12 +366,19 @@ caller also needs `SELECT` on the source: on the folder's path, or on the table.
 mask is refused as a source.
 
 `migrate`, which replaces a table of the session catalog with an Iceberg table in place, is not in 0.4.0: every call is
-refused, and the error names the alternative. To get an Iceberg table with the same rows, copy them with
-`CREATE TABLE ... AS SELECT` into a connected Iceberg catalog.
+refused, and the error names the alternatives. To get an Iceberg table with the same rows, copy them with
+`CREATE TABLE ... AS SELECT` into a connected Iceberg catalog, or use `snapshot` in an Iceberg REST catalog.
 
-`snapshot`, which makes a new Iceberg table over the files of a session catalog table, checks its arguments and is then
-refused with `KRISHIV_UNSUPPORTED_FEATURE`: no catalog can create a table and its files in one commit yet. The call
-leaves nothing behind.
+`snapshot` makes a new Iceberg table over the files of a Parquet, ORC or Avro table of the session catalog:
+`CALL lake.system.snapshot(source_table => 'raw.orders', table => 'lake.sales.orders')`. No file is copied and the
+source stays as it is. The table and its files appear in one commit, so a call that fails leaves no table behind. The
+new table gets `gc.enabled=false`, so that it does not delete files of the source; rows written to one table do not show
+in the other. It works in an Iceberg REST catalog; the other catalogs refuse it with `KRISHIV_UNSUPPORTED_FEATURE`. With
+vended credentials, the credentials the catalog gives for the new table must also cover the source's files, and the
+call must end before they expire. A folder that `properties` names for the new table's files (`write.data.path`,
+`write.metadata.path`) must be outside the source's folder and, with an access policy, needs `CREATE` on its path, as
+`location` does. A source whose files carry field ids of their own that are not the new table's is refused: copy its rows
+with `CREATE TABLE ... AS SELECT` instead.
 
 `compute_table_stats` reads one snapshot (the current one, unless `snapshot_id` names another) and stores the number of
 distinct values of each column in a statistics file, which the optimizer then uses to order joins. Without `columns` it
@@ -405,24 +412,6 @@ On a format version 3 table the call differs from Iceberg's Java library in two 
   together, even when `max-file-group-size-bytes` would split them.
 - If another writer adds a deletion vector to one of those data files while the call runs, the commit is refused with
   `KRISHIV_ICEBERG_COMMIT_CONFLICT`. Run the call again.
-
-`cherrypick_snapshot` applies one snapshot's changes to the `main` branch, and `publish_changes` does the same for the
-snapshot that was staged with that `wap.id`. If the snapshot follows the current one, `main` moves to it. Otherwise its
-changes are copied into a new snapshot, which works for an append and for a dynamic partition overwrite; any other
-snapshot is refused. A snapshot that was already applied is refused too, so running the call again adds no rows twice.
-
-`add_files` registers the Parquet, ORC or Avro files of a folder (``source_table => '`parquet`.`s3://lake/raw/orders`'``) or
-of a table where they are; it copies and deletes nothing. The target and the source then share the files, so do not run
-`expire_snapshots` or `remove_orphan_files` on the target while the source is still in use. With an access policy, the
-caller also needs `SELECT` on the source: on the folder's path, or on the table. A table with a row filter or a column
-mask is refused as a source.
-
-`migrate` replaces a table of the session catalog in place, so in a declared Iceberg catalog it is refused with Spark's
-error, `Cannot migrate a table from a non-Iceberg Spark Session Catalog`.
-
-`snapshot`, which makes a new Iceberg table over the files of a session catalog table, checks its arguments and is then
-refused with `KRISHIV_UNSUPPORTED_FEATURE`: no catalog can create a table and its files in one commit yet. The call
-leaves nothing behind.
 
 `register_table` adds a table to the catalog from an existing Iceberg `metadata.json`, and returns its current snapshot and
 row and data file counts. No file is copied: the new table uses the files the metadata names, so do not register the same

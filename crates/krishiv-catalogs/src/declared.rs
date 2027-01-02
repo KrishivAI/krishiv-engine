@@ -587,6 +587,8 @@ mod rewrite_sort_tests;
 #[cfg(test)]
 mod signed_write_tests;
 #[cfg(test)]
+mod snapshot_call_tests;
+#[cfg(test)]
 #[cfg(all(unix, feature = "sqlite"))]
 mod sql_ddl_tests;
 #[cfg(test)]

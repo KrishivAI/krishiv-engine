@@ -786,8 +786,7 @@ fn migrate_is_refused_outside_the_session_catalog() {
             let text = e.to_string();
             let named = !sql.contains("('')");
             assert_eq!(text.contains("CREATE TABLE ... AS SELECT"), named, "{e}");
-            // Not `snapshot`: no catalog can stage the table it makes.
-            assert!(!text.contains("`snapshot`"), "{e}");
+            assert_eq!(text.contains("`snapshot`"), named, "{e}");
         }
     }
 }

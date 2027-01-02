@@ -32,7 +32,7 @@ const DOC_ROOT: &str = "https://spark.apache.org/docs/latest";
 /// The refusal of Iceberg's `migrate` on the session catalog, the one catalog it is for. Spark without Iceberg's session
 /// catalog answers `MISSING_CATALOG_ABILITY.PROCEDURES`, which does not say what to use instead.
 const MIGRATE_REFUSED: &str = "This release has no `migrate`: use CREATE TABLE ... AS SELECT \
-     into a connected Iceberg catalog.";
+     into a connected Iceberg catalog, or the `snapshot` procedure of an Iceberg REST catalog.";
 
 fn quote(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
@@ -198,8 +198,12 @@ impl Session {
             )
             .await?;
         }
-        // A location given for the new table needs the create privilege on its path.
-        if let Some(location) = loaded.new_location(&args).filter(|l| !l.is_empty()) {
+        // Every location given for the new table and its files needs the create privilege on its path.
+        let locations = loaded
+            .new_location(&args)
+            .into_iter()
+            .chain(loaded.new_write_locations(&args));
+        for location in locations.filter(|l| !l.is_empty()) {
             let qualified = self.qualify_path(&location)?;
             self.authorize_privilege(
                 &krishiv_plan::analyzer::Securable::Path(

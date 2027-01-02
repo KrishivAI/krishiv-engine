@@ -157,6 +157,8 @@ impl Planner {
                 location: loaded.metadata.location().to_owned(),
                 _instance: instance,
             }),
+            // The catalog planned the scan, so it holds the table.
+            staged: false,
         };
         let paths = read
             .paths(

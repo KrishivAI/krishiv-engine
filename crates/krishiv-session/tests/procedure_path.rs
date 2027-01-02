@@ -27,7 +27,8 @@ use krishiv_session::{
 /// How often the procedure ran.
 type Calls = Arc<AtomicUsize>;
 
-/// `register(table, file)`: creates `table` from `file`.
+/// `register(table, file)`: creates `table` from `file`. A `file` that starts with `to:` names instead the folders the
+/// new table and its files go to, separated by commas.
 #[derive(Debug)]
 struct Register(Calls);
 
@@ -51,6 +52,12 @@ fn text(args: &[ProcedureValue], i: usize) -> Option<String> {
     }
 }
 
+fn folders(args: &[ProcedureValue]) -> Vec<String> {
+    let text = text(args, 1).unwrap_or_default();
+    let list = text.strip_prefix("to:").map(|l| l.split(','));
+    list.into_iter().flatten().map(str::to_owned).collect()
+}
+
 impl Procedure for Register {
     fn name(&self) -> &str {
         "register"
@@ -69,7 +76,15 @@ impl Procedure for Register {
     }
 
     fn read_path(&self, args: &[ProcedureValue]) -> Option<String> {
-        text(args, 1)
+        text(args, 1).filter(|t| !t.starts_with("to:"))
+    }
+
+    fn new_location(&self, args: &[ProcedureValue]) -> Option<String> {
+        folders(args).first().cloned()
+    }
+
+    fn new_write_locations(&self, args: &[ProcedureValue]) -> Vec<String> {
+        folders(args).into_iter().skip(1).collect()
     }
 
     fn table(&self, args: &[ProcedureValue]) -> Option<String> {
@@ -264,6 +279,28 @@ fn the_path_is_asked_after_the_namespace_and_in_the_qualified_form() {
         "{log:?}"
     );
     assert_eq!(s.calls.load(Ordering::SeqCst), 0);
+}
+
+/// Each folder the new table writes to needs `CREATE`, not only its location.
+#[test]
+fn every_folder_of_a_new_table_is_asked_for_create() {
+    let s = setup(&["/secret/"]);
+    for folders in ["'to:/secret/t'", "'to:/open/t,/open/d,/open/../secret/m'"] {
+        let e = s.register(folders).unwrap_err();
+        assert_eq!(e.sql_state(), Some("42501"), "{folders}: {e}");
+    }
+    assert_eq!(s.calls.load(Ordering::SeqCst), 0);
+
+    let s = setup(&[]);
+    s.register("'to:/open/t,/open/d'").unwrap();
+    let log = s.log.lock().unwrap().clone();
+    for folder in ["file:/open/t", "file:/open/d"] {
+        assert!(
+            log.iter()
+                .any(|(p, on)| *p == Privilege::Create && on.contains(folder)),
+            "{log:?}"
+        );
+    }
 }
 
 #[test]

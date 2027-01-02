@@ -83,6 +83,33 @@ pub(super) fn file_ids(schema: &ArrowSchemaRef) -> Option<Vec<MappedField>> {
         .then(|| mapped(struct_children(schema.fields())))
 }
 
+/// The first column, as a dotted path, of a file with the ids `own` ([`file_ids`]) that a table with `schema` would not
+/// read as the column its name has in `mapping`: its id is missing or another one, or the mapping lacks the name
+/// and the id is that of some other column.
+pub(super) fn other_id(
+    own: &[MappedField],
+    mapping: &[MappedField],
+    schema: &Schema,
+) -> Option<String> {
+    own.iter().find_map(|f| {
+        let name = f.names.first()?;
+        let expected = named(mapping, name).or_else(|| {
+            mapping
+                .iter()
+                .find(|m| m.names.iter().any(|n| n.eq_ignore_ascii_case(name)))
+        });
+        let differs = match expected {
+            Some(m) => m.id != f.id,
+            None => f.id.is_some_and(|id| schema.field_by_id(id).is_some()),
+        };
+        if differs {
+            return Some(name.clone());
+        }
+        let nested = expected.map_or(&[][..], |m| &m.fields);
+        other_id(&f.fields, nested, schema).map(|inner| format!("{name}.{inner}"))
+    })
+}
+
 fn id(f: &Field) -> Option<i32> {
     f.metadata().get(PARQUET_FIELD_ID)?.parse().ok()
 }
@@ -210,6 +237,34 @@ mod tests {
         );
         let empty = Schema::builder().build().unwrap();
         assert_eq!(mapping_json(&empty), "[ ]");
+    }
+
+    #[test]
+    fn a_file_id_that_is_not_the_tables_is_found_at_any_depth() {
+        let schema = schema();
+        let mapping = parse_name_mapping(&mapping_json(&schema)).unwrap();
+        let field = |name: &str, id: Option<i32>, fields: Vec<MappedField>| MappedField {
+            id,
+            names: vec![name.to_owned()],
+            fields,
+        };
+        let list = |element| vec![field("element", element, Vec::new())];
+        for (own, column) in [
+            (field("id", Some(1), Vec::new()), None),
+            (field("ID", Some(1), Vec::new()), None),
+            (field("id", Some(2), Vec::new()), Some("id")),
+            // The other columns have ids, so this one reads as NULL.
+            (field("id", None, Vec::new()), Some("id")),
+            (field("l", Some(2), list(Some(5))), None),
+            (field("l", Some(2), list(Some(6))), Some("l.element")),
+            // A column the table does not have is not read, unless it has the id of one.
+            (field("more", Some(99), list(Some(98))), None),
+            (field("more", Some(1), Vec::new()), Some("more")),
+            (field("more", Some(99), list(Some(5))), Some("more.element")),
+        ] {
+            let found = other_id(std::slice::from_ref(&own), mapping.fields(), &schema);
+            assert_eq!(found.as_deref(), column, "{own:?}");
+        }
     }
 
     #[test]

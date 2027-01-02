@@ -13,7 +13,7 @@ use krishiv_plan::{Canonical, Pin, TableVersion};
 use krishiv_session::catalog_registry::{CatalogCaller, LoadedDeclared};
 use serde_json::{Value, json};
 
-use super::{RestCatalog, RestCommitter, RestTable, VendedOp};
+use super::{RestCatalog, RestCommitter, RestTable, VendedOp, VendedRead};
 use crate::declared::rest_caller;
 use crate::iceberg_rest::LoadedTable;
 use crate::iceberg_rest::types::CatalogConfig;
@@ -108,6 +108,18 @@ fn create_updates(metadata: &Value) -> Option<Vec<Value>> {
     Some(updates)
 }
 
+/// `found`, a staged table's answer, with a metadata location: it has no metadata file, and only the
+/// directory of this one is used.
+pub(super) fn located(mut found: LoadedTable) -> LoadedTable {
+    found.metadata_location.get_or_insert_with(|| {
+        format!(
+            "{}/metadata/staged.metadata.json",
+            found.location.trim_end_matches('/')
+        )
+    });
+    found
+}
+
 impl RestCatalog {
     /// The table staged as `found`, loaded for writing its first rows: its committer makes the
     /// one commit that `commit` describes. Nothing of it is cached, as the catalog does not hold it yet.
@@ -120,17 +132,11 @@ impl RestCatalog {
         caller: &CatalogCaller,
         namespace: &[String],
         name: &str,
-        mut found: LoadedTable,
+        found: LoadedTable,
         server: Option<&CatalogConfig>,
         commit: StagedCommit,
     ) -> Result<LoadedDeclared, KrishivError> {
-        // A staged table has no metadata file; only its directory is used.
-        found.metadata_location.get_or_insert_with(|| {
-            format!(
-                "{}/metadata/staged.metadata.json",
-                found.location.trim_end_matches('/')
-            )
-        });
+        let found = located(found);
         let loaded =
             Arc::new(self.keep(namespace, name, found, server, self.vended.drops(), false)?);
         let mut columns = Vec::new();
@@ -165,7 +171,15 @@ impl RestCatalog {
             identity: None,
         };
         let relation = self.relation(namespace, name);
-        let access = |op| self.vended_access(caller, namespace, name, &loaded, op);
+        // A replaced table is in the catalog, which vends for it; a table to create is not.
+        let create = matches!(commit, StagedCommit::Create(_));
+        let access = |op| {
+            self.vended_access(caller, namespace, name, &loaded, op)
+                .map(|v| VendedRead {
+                    staged: create,
+                    ..v
+                })
+        };
         let committer = RestCommitter {
             client: Arc::clone(&self.client),
             caller: rest_caller(caller),

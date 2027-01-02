@@ -631,6 +631,7 @@ fn token_fixture_refreshing(
         default_ttl: TTL,
         skew: Duration::from_secs(300),
         refetch: Arc::new(refetch(&server, super::VendedOp::Read)),
+        staged: false,
         config: Arc::default(),
         options: StoreOptions::default(),
     };
@@ -828,6 +829,26 @@ fn a_held_write_answer_of_an_earlier_table_is_fetched_again() {
     assert!(Arc::ptr_eq(&fresh, &cache.get(&table.key).unwrap()));
 }
 
+/// A staged table's credential is given while it is good, also inside the refresh skew and when it was given before:
+/// the catalog, which does not hold the table, is asked for none. Once it expired the error says so.
+#[test]
+fn a_staged_credential_is_never_refreshed() {
+    let current = |s: &super::VendedSource| futures::executor::block_on(s.current());
+    let (server, cache, mut table, loaded) = token_fixture(1);
+    table.staged = true;
+    let source = table
+        .source("s3://bucket/wh/db/t", Some(Arc::new(loaded)))
+        .unwrap();
+    current(&source).unwrap();
+    cache.clock().advance(Duration::from_secs(3500));
+    current(&source).unwrap();
+    cache.clock().advance(Duration::from_secs(200));
+    let e = current(&source).unwrap_err().to_string();
+    assert!(e.contains("expired before its first commit"), "{e}");
+    assert_eq!(credential_bearers(&server), Vec::<Option<String>>::new());
+    assert!(cache.get(&table.key).is_none());
+}
+
 /// An S3 answer whose credential names `endpoint`.
 fn answer_at(endpoint: &str) -> VendedAnswer {
     let secret = |k: &str, v: &str| (k.to_owned(), SecretString::new(v));
@@ -988,6 +1009,7 @@ fn a_shared_s3_endpoint_refuses_only_s3_tables() {
             identity: IdentityKey::server("lake".to_owned()),
             delegated: false,
             refetch: Arc::clone(&table.refetch),
+            staged: false,
         };
         let opened = futures::executor::block_on(read.paths(
             &inputs,
@@ -1058,6 +1080,7 @@ fn a_write_key_for_another_scope_is_checked_against_the_loads_endpoint() {
             identity: IdentityKey::server("lake".to_owned()),
             delegated: false,
             refetch: Arc::new(S3Key),
+            staged: false,
         };
         // The second write finds the write key in the cache.
         for _ in 0..2 {

@@ -161,3 +161,23 @@ fn a_name_mapping_of_the_source_is_kept() {
     assert_eq!(table.properties[NAME_MAPPING], "[]");
     assert_eq!(table.properties["format-version"], "2");
 }
+
+#[test]
+fn the_write_paths_of_the_call_are_its_write_locations() {
+    let properties = [
+        ("write.data.path", "s3://b/d"),
+        ("location", "s3://b/t"),
+        ("write.metadata.path", "s3://b/m"),
+        ("write.format.default", "parquet"),
+    ]
+    .map(|(k, v)| (k.to_owned(), v.to_owned()));
+    let string = |s: &str| ProcedureValue::String(s.to_owned());
+    let args = [
+        string("src"),
+        string("c"),
+        ProcedureValue::Null,
+        ProcedureValue::StringMap(properties.to_vec()),
+    ];
+    assert_eq!(write_locations(&args), ["s3://b/d", "s3://b/m"]);
+    assert!(write_locations(&args[..3]).is_empty());
+}

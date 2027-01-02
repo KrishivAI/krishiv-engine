@@ -415,7 +415,8 @@ fn refuse_migrate(args: &[ProcedureValue], catalog: &str) -> KrishivError {
         Some(ProcedureValue::String(table)) if !table.is_empty() => format!(
             "Cannot migrate a table from a non-Iceberg Spark Session Catalog. Found {catalog} of \
              class org.apache.iceberg.spark.SparkCatalog as the source catalog. This release has no \
-             `migrate`: use CREATE TABLE ... AS SELECT into a connected Iceberg catalog."
+             `migrate`: use CREATE TABLE ... AS SELECT into a connected Iceberg catalog, or the \
+             `snapshot` procedure of an Iceberg REST catalog."
         ),
         _ => "Cannot handle an empty identifier for argument table".to_owned(),
     };
@@ -515,6 +516,14 @@ impl Procedure for Maintenance {
         (self.name == "snapshot")
             .then(|| snapshot::location(args))
             .flatten()
+    }
+
+    fn new_write_locations(&self, args: &[ProcedureValue]) -> Vec<String> {
+        if self.name == "snapshot" {
+            snapshot::write_locations(args)
+        } else {
+            Vec::new()
+        }
     }
 
     fn table(&self, args: &[ProcedureValue]) -> Option<String> {
@@ -635,6 +644,7 @@ impl Maintenance {
                 filter,
                 check_duplicates,
                 ignore_missing_files: false,
+                refuse_other_ids: false,
                 parallelism,
             },
         )

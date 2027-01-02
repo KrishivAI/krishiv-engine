@@ -193,6 +193,7 @@ impl UnityDeclared {
                     relation: relation.to_owned(),
                     location: table.location.clone(),
                 }),
+                staged: false,
             }
         })
     }

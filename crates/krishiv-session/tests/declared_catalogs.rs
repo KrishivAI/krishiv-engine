@@ -337,7 +337,7 @@ fn a_declared_catalog_without_procedures_refuses_call() {
 /// Iceberg's `migrate` is for the session catalog, which has no procedures: the refusal says what to use instead. Any
 /// other procedure there keeps Spark's class.
 #[test]
-fn migrate_on_the_session_catalog_names_the_alternative() {
+fn migrate_on_the_session_catalog_names_the_alternatives() {
     let rt = runtime(DeclMode::Server, &LAKE);
     let s = session_as(&rt, None, Role::Admin);
     run(&s, "USE spark_catalog").unwrap();
@@ -353,8 +353,7 @@ fn migrate_on_the_session_catalog_names_the_alternative() {
         );
         let text = e.to_string();
         assert!(text.contains("CREATE TABLE ... AS SELECT"), "{sql}: {e}");
-        // Not `snapshot`: no catalog can stage the table it makes.
-        assert!(!text.contains("`snapshot`"), "{sql}: {e}");
+        assert!(text.contains("`snapshot`"), "{sql}: {e}");
     }
     let e = run(&s, "CALL spark_catalog.system.expire_snapshots('db.t')").unwrap_err();
     assert_eq!(

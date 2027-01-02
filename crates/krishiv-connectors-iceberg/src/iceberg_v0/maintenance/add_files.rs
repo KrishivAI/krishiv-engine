@@ -130,6 +130,8 @@ pub(super) struct Request {
     pub(super) check_duplicates: bool,
     /// Skip a tracked partition without files instead of refusing it (`snapshot` only).
     pub(super) ignore_missing_files: bool,
+    /// Refuse a file whose own field ids are not the table's (`snapshot` only; `add_files` takes it as Java does).
+    pub(super) refuse_other_ids: bool,
     pub(super) parallelism: usize,
 }
 
@@ -717,6 +719,17 @@ async fn data_files(
                 )
                 .await
                 .map_err(|e| unreadable(file_format, &found.uri, &e))?;
+            if request.refuse_other_ids
+                && let Some(own) = name_mapping::file_ids(&footer.schema())
+                && let Some(column) =
+                    name_mapping::other_id(&own, mapping.fields(), schema)
+            {
+                return Err(argument(format!(
+                    "Cannot snapshot {}: the file {} has field ids of its own, and the one of its column {column} is \
+                     not the new table's. Copy the rows with CREATE TABLE ... AS SELECT instead",
+                    request.source, found.uri
+                )));
+            }
             let metrics = if file_format == DataFileFormat::Avro {
                 FileMetrics::default()
             } else {
