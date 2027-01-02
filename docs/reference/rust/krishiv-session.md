@@ -9022,6 +9022,7 @@ pub struct RefreshRecord {
     pub outcome: RefreshOutcome,
     pub data_time_before_us: Option<i64>,
     pub data_time_after_us: Option<i64>,
+    pub rows_are_a_sum: bool,
 }
 ```
 
@@ -9037,6 +9038,7 @@ pub struct RefreshRecord {
 | `outcome` | `RefreshOutcome` | How it ended. |
 | `data_time_before_us` | `Option<i64>` | The view's data time before it, in microseconds since the Unix epoch; `None` when unknown. |
 | `data_time_after_us` | `Option<i64>` | The view's data time after it; as before when it failed. |
+| `rows_are_a_sum` | `bool` | The refresh finished what an interrupted one had begun and then applied newer changes: the `rows` of its<br>outcome are those of all its commits, not the rows of the view. |
 
 ##### Implementations
 

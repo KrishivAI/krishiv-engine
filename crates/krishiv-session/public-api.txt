@@ -2561,6 +2561,7 @@ pub krishiv_session::mv::store::RefreshRecord::data_time_before_us: core::option
 pub krishiv_session::mv::store::RefreshRecord::duration_us: u64
 pub krishiv_session::mv::store::RefreshRecord::outcome: krishiv_session::mv::store::RefreshOutcome
 pub krishiv_session::mv::store::RefreshRecord::reasons: alloc::vec::Vec<alloc::string::String>
+pub krishiv_session::mv::store::RefreshRecord::rows_are_a_sum: bool
 pub krishiv_session::mv::store::RefreshRecord::source_versions: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub krishiv_session::mv::store::RefreshRecord::started_us: i64
 pub krishiv_session::mv::store::RefreshRecord::trigger: krishiv_session::mv::store::RefreshTrigger
