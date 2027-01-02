@@ -7882,6 +7882,7 @@ What the last refresh that wrote the table recorded.
 ```rust
 pub struct MvState {
     pub source_versions: std::collections::BTreeMap<String, String>,
+    pub source_tables: std::collections::BTreeMap<String, String>,
     pub table_version: Option<i64>,
     pub refreshed_def: Option<String>,
     pub epoch: u64,
@@ -7896,6 +7897,7 @@ pub struct MvState {
 | Name | Type | Documentation |
 |------|------|---------------|
 | `source_versions` | `std::collections::BTreeMap<String, String>` | The version each source was read at, by source name. |
+| `source_tables` | `std::collections::BTreeMap<String, String>` | Every Delta table that refresh read, in `source_versions`' shape. Kept also when the<br>versions are not (a clock function, a source that is not Delta): it is the view's lineage. |
 | `table_version` | `Option<i64>` | The view table's version that refresh committed; `None` before the first one. |
 | `refreshed_def` | `Option<String>` | The fingerprint of the definition that refresh ran (design M4 §3.1). |
 | `epoch` | `u64` | The number of the last sink commit: the next one is larger. |
@@ -16582,6 +16584,12 @@ pub use sessions::Transport;
 
 ```rust
 pub use streams::DeliveryGuarantee;
+```
+
+### Re-export `StateSample`
+
+```rust
+pub use streams::StateSample;
 ```
 
 ### Re-export `StreamInfo`
