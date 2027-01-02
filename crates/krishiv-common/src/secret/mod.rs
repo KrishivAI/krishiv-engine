@@ -192,6 +192,15 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     std::hint::black_box(diff) == 0
 }
 
+/// Whether `scope` can name a secret scope: `[A-Za-z0-9_-]+`, compared exactly.
+#[must_use]
+pub fn is_valid_scope(scope: &str) -> bool {
+    !scope.is_empty()
+        && scope
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
 /// A secret option value. Not `non_exhaustive`: every consumer (the plan
 /// encoding, connectors) must handle a new kind explicitly.
 #[derive(Debug, Clone, PartialEq, Eq)]

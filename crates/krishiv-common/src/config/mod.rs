@@ -124,6 +124,7 @@ const PREFIX_GROUPS: &[(&str, ConfigGroup)] = &[
     ("spark.sql.catalog.", ConfigGroup::CatalogConnection),
     ("spark.datasource.", ConfigGroup::Credential),
     ("krishiv.security.", ConfigGroup::Security),
+    ("krishiv.secrets.", ConfigGroup::Credential),
 ];
 
 /// The group of a key that has no registry entry, by its prefix. Letter case is ignored: object store settings
