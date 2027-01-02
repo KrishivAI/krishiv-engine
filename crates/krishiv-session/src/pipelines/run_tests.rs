@@ -1578,7 +1578,7 @@ async fn a_former_owners_run_is_not_queued_under_the_next_owner() {
                 .change_state("p", &eve, StateChange::Resume, none, 7)
                 .unwrap();
         });
-        let queued = queue(&f.session, &request, &target, &deployment, found).await;
+        let queued = queue(&f.session, &request, &target, &deployment, found, false).await;
         let error = queued.err().unwrap();
         assert_eq!(error.error_class(), ErrorClass::KrishivPipelineNotFound);
         store.pipelines(|catalog| assert!(catalog.runs_of("p").is_empty()));
