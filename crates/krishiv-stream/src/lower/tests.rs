@@ -513,7 +513,7 @@ fn an_aggregate_by_event_time_runs_in_append_mode() {
 /// modes a row comes again, and a second watermark would say something else about what is late.
 #[test]
 fn an_aggregate_reads_another_one_in_append_mode_only() {
-    let count = |input: PhysNode| {
+    let count_of = |input: PhysNode, window| {
         PhysNode::StreamIncAggregate(StreamAggregatePlan {
             input: Box::new(input),
             operator_id: krishiv_exec::physical::OperatorId(7),
@@ -526,21 +526,20 @@ fn an_aggregate_reads_another_one_in_append_mode_only() {
                 unique_keys: false,
                 sorted_key: None,
             },
-            time: Some(StreamDedupTime {
-                column: 0,
-                window: false,
-            }),
+            time: Some(StreamDedupTime { column: 0, window }),
         })
     };
-    let run = |root: PhysNode, mode| {
+    let count = |input| count_of(input, false);
+    let run_over = |column: ArrowType, root: PhysNode, mode| {
         let worker = WorkerContext::new(Arc::new(NoTables::new()));
         lower(&plan(root), &worker, mode, |_| {
             Ok(SourceBinding {
-                source: typed(micros()),
+                source: typed(column.clone()),
                 columns: vec![0],
             })
         })
     };
+    let run = |root, mode| run_over(micros(), root, mode);
     let first = || count(watermark(0, leaf(), 5));
     let both = run(count(first()), OutputMode::Append).unwrap();
     let stateful = both.stateful();
@@ -557,7 +556,7 @@ fn an_aggregate_reads_another_one_in_append_mode_only() {
         let again = run(root, OutputMode::Append).unwrap_err();
         assert_eq!(again.error_class().name(), "_LEGACY_ERROR_TEMP_3076");
     }
-    // An aggregate by session reads the rows of another aggregate in the same way, and so does one that reads its rows.
+    // An aggregate by session reads the rows of another aggregate in the same way.
     let by_session = |input: PhysNode| {
         let PhysNode::StreamIncAggregate(plan) = count(input) else {
             panic!("an aggregate");
@@ -570,9 +569,18 @@ fn an_aggregate_reads_another_one_in_append_mode_only() {
             watermark: true,
         })
     };
-    let error = run(by_session(first()), OutputMode::Complete).unwrap_err();
+    // Its session is a window, so the aggregate below counts windows here.
+    let window = || {
+        let bound = |name| Field::new(name, micros(), true);
+        ArrowType::Struct(vec![bound("start"), bound("end")].into())
+    };
+    let windows = || count_of(watermark(0, leaf(), 5), true);
+    let both = run_over(window(), by_session(windows()), OutputMode::Append).unwrap();
+    assert_eq!(both.stateful().len(), 2);
+    let error = run_over(window(), by_session(windows()), OutputMode::Complete).unwrap_err();
     assert!(error.to_string().contains("StreamIncAggregate"), "{error}");
-    let error = run(by_session(watermark(1, first(), 5)), OutputMode::Append).unwrap_err();
+    let again = by_session(watermark(1, windows(), 5));
+    let error = run_over(window(), again, OutputMode::Append).unwrap_err();
     assert_eq!(error.error_class().name(), "_LEGACY_ERROR_TEMP_3076");
 }
 

@@ -39,10 +39,10 @@ use krishiv_types::equals_ignore_case;
 
 use krishiv_common::error::{
     CannotParseInterval, DatatypeMismatchParameterConstraintViolation,
-    DatatypeMismatchValueOutOfRange, InternalError, LegacyErrorTemp1006, LegacyErrorTemp1039,
-    LegacyErrorTemp1207, LegacyErrorTemp3231, MissingAggregation,
-    MissingAttributesResolvedAttributeMissingFromInput, UnresolvedColumnWithSuggestion,
-    WrongNumArgsWithoutSuggestion,
+    DatatypeMismatchValueOutOfRange, InternalError, InvalidSqlSyntaxFunctionWithUnsupportedSyntax,
+    LegacyErrorTemp1006, LegacyErrorTemp1039, LegacyErrorTemp1207, LegacyErrorTemp3231,
+    MissingAggregation, MissingAttributesResolvedAttributeMissingFromInput,
+    NamedParametersNotSupported, UnresolvedColumnWithSuggestion, WrongNumArgsWithoutSuggestion,
 };
 use krishiv_types::DataType;
 use krishiv_types::interval_parse::parse_string;
@@ -478,6 +478,7 @@ fn rename_window_time(p: Arc<LogicalPlan>) -> Result<Arc<LogicalPlan>, AnalysisE
             ExprNode::Function(f)
                 if f.qualifier.is_empty() && f.name.eq_ignore_ascii_case(WINDOW_TIME) =>
             {
+                plain_window_time(f, x.origin)?;
                 let mut f = f.clone();
                 WINDOW_TIME_SCALAR.clone_into(&mut f.name);
                 Ok::<_, AnalysisError>(Arc::new(
@@ -1270,12 +1271,10 @@ fn time_window_input(
 }
 
 /// The column the window call `f` reads, itself or as its `window_time`, when it is a derived table's window column:
-/// the reference as written, which may name a DataFrame. A `window_time` with a clause (`DISTINCT`, `FILTER`, ..) is
-/// left to the check every scalar call gets.
+/// the reference as written, which may name a DataFrame.
 fn forwarded_window<'a>(base: &Arc<LogicalPlan>, f: &'a FunctionCall) -> Option<&'a Arc<Expr>> {
     let time = f.args.first()?;
     let read = match call_of(time, WINDOW_TIME_SCALAR) {
-        Some(call) if has_clauses(call) => return None,
         Some(call) => match call.args.as_slice() {
             [window] => window,
             _ => return None,
@@ -1288,6 +1287,28 @@ fn forwarded_window<'a>(base: &Arc<LogicalPlan>, f: &'a FunctionCall) -> Option<
     derived_column_name(base, &c.name)
         .is_some_and(|name| is_window_column(base, name))
         .then_some(read)
+}
+
+/// Refuses a `window_time` with argument names or a clause, as Spark does for a scalar function.
+fn plain_window_time(f: &FunctionCall, origin: crate::Origin) -> Result<(), AnalysisError> {
+    if !f.arg_names.iter().all(Option::is_none) {
+        let function_name = format!("`{WINDOW_TIME}`");
+        return Err(AnalysisError::new(
+            NamedParametersNotSupported { function_name },
+            origin,
+        ));
+    }
+    let syntax = match f {
+        f if f.distinct => "DISTINCT",
+        f if f.filter.is_some() => "FILTER CLAUSE",
+        f if !f.within_group.is_empty() => "WITHIN GROUP (ORDER BY ...)",
+        _ => return Ok(()),
+    };
+    let error = InvalidSqlSyntaxFunctionWithUnsupportedSyntax {
+        pretty_name: format!("`{WINDOW_TIME}`"),
+        syntax: syntax.to_owned(),
+    };
+    Err(AnalysisError::new(error, origin))
 }
 
 /// Whether the call has more than positional arguments.

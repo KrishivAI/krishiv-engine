@@ -848,7 +848,7 @@ fn a_window_over_another_data_frames_window_column_is_not_resolved() {
 
 /// The classes are those of Spark 4.2.0 (run on 2027-01-02).
 #[test]
-fn a_window_time_with_a_clause_is_refused_inside_a_window() {
+fn a_window_time_with_a_clause_is_refused() {
     const SYNTAX: &str = "INVALID_SQL_SYNTAX.FUNCTION_WITH_UNSUPPORTED_SYNTAX";
     let of = |change: fn(&mut FunctionCall)| {
         let mut time = f("window_time", vec![c("w")]);
@@ -857,7 +857,13 @@ fn a_window_time_with_a_clause_is_refused_inside_a_window() {
         };
         change(call);
         let window = f("window", vec![time, s("20 seconds")]);
-        class(&run(windows_of_t().project(vec![window])))
+        let alone = match &window.node {
+            ExprNode::Function(call) => Expr::clone(&call.args[0]),
+            _ => panic!("a call"),
+        };
+        let found = class(&run(windows_of_t().project(vec![window])));
+        assert_eq!(class(&run(windows_of_t().project(vec![alone]))), found);
+        found
     };
     assert_eq!(of(|_| ()), "OK");
     assert_eq!(of(|call| call.distinct = true), SYNTAX);
