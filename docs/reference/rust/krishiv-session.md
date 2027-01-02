@@ -728,6 +728,7 @@ pub struct Authenticated {
     pub no_paths: bool,
     pub program: Option<ConfirmedProgram>,
     pub data_only: bool,
+    pub platform_tags: PlatformTags,
 }
 ```
 
@@ -744,6 +745,7 @@ pub struct Authenticated {
 | `no_paths` | `bool` | Whether the caller asked for a session that runs reads, writes and DDL under its grants but<br>uses no path and no client code (WR-1). A read-only request wins over it. |
 | `program` | `Option<ConfirmedProgram>` | The program behind a certificate of a confirmed role. It has no role of its own and may only open sessions<br>that the platform's access check confirms. |
 | `data_only` | `bool` | Whether the operator lets this impersonated caller work with data only<br>(`krishiv.auth.principals.<name>.impersonationDataOnly` of the service acting for it): its session<br>refuses client code and the `Monitor`, `Operate` and `Manage` privileges, whatever its role. |
+| `platform_tags` | `PlatformTags` | What the request's statements are booked under: the tag a service set for the end user it<br>acts for (ADR 0075 part C), empty otherwise. It belongs to the request, never the session. |
 
 ##### Implementations
 
@@ -753,6 +755,11 @@ pub struct Authenticated {
   pub fn new(principal: Principal, role: Option<Role>, method: Method) -> Self { /* ... */ }
   ```
   An authentication result.
+
+- ```rust
+  pub fn with_platform_tags(self: Self, tags: PlatformTags) -> Self { /* ... */ }
+  ```
+  This result booking its statements under `tags`.
 
 - ```rust
   pub fn with_program(self: Self, program: ConfirmedProgram) -> Self { /* ... */ }
@@ -1249,6 +1256,36 @@ pub use mtls::PrincipalFrom;
 
 ```rust
 pub use oidc_config::OidcConfig;
+```
+
+#### Re-export `PLATFORM_TAG_HEADER`
+
+```rust
+pub use platform_tag::PLATFORM_TAG_HEADER;
+```
+
+#### Re-export `PlatformTagRequest`
+
+```rust
+pub use platform_tag::PlatformTagRequest;
+```
+
+#### Re-export `PlatformTags`
+
+```rust
+pub use platform_tag::PlatformTags;
+```
+
+#### Re-export `is_platform_reserved`
+
+```rust
+pub use platform_tag::is_platform_reserved;
+```
+
+#### Re-export `refuse_other_tag`
+
+```rust
+pub use platform_tag::refuse_other_tag;
 ```
 
 #### Re-export `ImpersonationTarget`
@@ -4090,6 +4127,7 @@ pub struct QueryRef {
     pub client_trace_id: Option<String>,
     pub client_span_id: Option<String>,
     pub tags: Vec<(String, String)>,
+    pub platform_tags: std::collections::BTreeMap<String, String>,
     pub stage_id: Option<u32>,
     pub task_id: Option<u32>,
     pub attempt: Option<u32>,
@@ -4113,6 +4151,7 @@ pub struct QueryRef {
 | `client_trace_id` | `Option<String>` | The caller's own W3C trace id, from the `traceparent` of the request or the session; kept<br>beside `trace_id` so a client's spans can be joined to this query. |
 | `client_span_id` | `Option<String>` | The caller's span that issued the query, from the same `traceparent`. |
 | `tags` | `Vec<(String, String)>` | The session's tags and the request's. |
+| `platform_tags` | `std::collections::BTreeMap<String, String>` | What the platform books the query under (`space_id`), checked by the authentication layer and<br>never mixed with `tags`; empty for a query that is not tagged (minor 7). |
 | `stage_id` | `Option<u32>` | The stage the event is about; `None` for an event of the whole query (every event in-process). |
 | `task_id` | `Option<u32>` | The task (partition) of that stage; `None` as `stage_id`. |
 | `attempt` | `Option<u32>` | The task's attempt; `None` as `stage_id`. |
@@ -4925,6 +4964,7 @@ pub struct UsageRecord {
     pub delegated_by: Option<String>,
     pub actor: Option<String>,
     pub acting_app: Option<String>,
+    pub platform_tags: std::collections::BTreeMap<String, String>,
     pub session_id: String,
     pub compute_id: String,
     pub workload_class: Option<String>,
@@ -4960,6 +5000,7 @@ pub struct UsageRecord {
 | `delegated_by` | `Option<String>` | The service acting for it. |
 | `actor` | `Option<String>` | The agent or token that acted for the principal, as the platform named it, if any (MCP-E3). |
 | `acting_app` | `Option<String>` | The app whose session it is, if any (DP-E1). |
+| `platform_tags` | `std::collections::BTreeMap<String, String>` | The platform tags the usage is booked under, as they were when the query was submitted; empty<br>for a query that is not tagged (minor 10). |
 | `session_id` | `String` | The session. |
 | `compute_id` | `String` | What the usage is billed to. |
 | `workload_class` | `Option<String>` | `interactive`, `batch` and so on, once the query ran. |
