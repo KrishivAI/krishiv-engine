@@ -23,7 +23,7 @@ use krishiv_common::error::{
     CannotLoadStateStoreUncategorized, InternalError, KrishivError, KrishivUnsupportedFeature,
 };
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
-use krishiv_exec::physical::StreamJoinType;
+use krishiv_exec::physical::{StreamJoinConditions, StreamJoinPredicates, StreamJoinType};
 use krishiv_exec::rows::norm_key::{NormKeyEncoder, check_state_key_len};
 use krishiv_exec::rows::row_value::{ROW_VALUE_V1, decode_row_bodies, encode_row_body};
 use krishiv_exec::{LocalState, OperatorOutput, Predicate, Result};
@@ -120,6 +120,8 @@ pub struct SymmetricJoinSpec {
     /// The conditions over both sides that keys and time bounds do not cover, over the left columns, then the
     /// right ones.
     pub residual: Option<Arc<dyn Predicate>>,
+    /// The conditions to compile for each epoch, in place of [`Self::residual`] and the sides' predicates.
+    pub conditions: Option<StreamJoinConditions>,
     /// The bucket width for new state, microseconds; the interval's quarter when unset. Unused without buckets.
     pub bucket_us: Option<i64>,
     /// Where a join that stores its rows key first puts an epoch's writes when memory runs out. Without it they wait in
@@ -198,6 +200,9 @@ struct JoinTask {
     handle: Box<dyn StateHandle>,
     memory: Reservation,
     epoch: Option<EpochId>,
+    /// The first epoch of this run: rows of earlier ones come from the checkpoint.
+    first: Option<EpochId>,
+    predicates: StreamJoinPredicates,
     watermark: WatermarkView,
     cursor: Option<Cursor>,
     /// The barrier under way.
@@ -212,6 +217,9 @@ struct SideState {
     overlay: Overlay,
     /// By key group.
     meta: BTreeMap<KeyGroup, JoinMeta>,
+    /// The `evicted_us` of each group's record at the start. The checkpoint's rows at or below it are gone for the run
+    /// that wrote it, and for this one whatever its interval, though the bucket the bound fell into still holds them.
+    restored_us: BTreeMap<KeyGroup, i64>,
     /// The groups whose `evicted_us` moved since the last checkpoint, which deletes their rows and stores the record.
     moved: BTreeSet<KeyGroup>,
     /// The groups the overlay may hold rows of.
@@ -491,6 +499,8 @@ impl SymmetricJoin {
             handle,
             memory: ctx.exec.consumer().reservation(),
             epoch: None,
+            first: None,
+            predicates: self.predicates(),
             watermark: WatermarkView {
                 for_late_events_us: i64::MIN,
                 for_eviction_us: i64::MIN,
@@ -510,6 +520,7 @@ impl SymmetricJoin {
         store: &mut Box<dyn StateHandle>,
     ) -> Result<SideState> {
         let mut meta = BTreeMap::new();
+        let mut restored_us = BTreeMap::new();
         let matched = self.matched_rows(side);
         if (self.spec.restore.as_ref()).is_none_or(|r| r.snapshots.is_empty()) {
             let new = JoinMeta {
@@ -551,6 +562,7 @@ impl SymmetricJoin {
                     stored.matched = matched;
                     store.put(JoinMeta::key(group, self.meta.slot, side), stored.encode());
                 }
+                restored_us.insert(group, stored.evicted_us);
                 meta.insert(group, stored);
             }
         }
@@ -558,6 +570,7 @@ impl SymmetricJoin {
             place: self.rows[index(side)],
             overlay: Overlay::default(),
             meta,
+            restored_us,
             moved: BTreeSet::new(),
             held: BTreeSet::new(),
             stored: HashMap::new(),
@@ -628,18 +641,23 @@ impl SymmetricJoin {
         &self,
         side: JoinSide,
         batch: &RecordBatch,
+        predicates: &StreamJoinPredicates,
         watermark: &WatermarkView,
         counters: &mut JoinCounters,
     ) -> Result<Pairs> {
         let late = watermark.for_late_events_us;
         let preserved = preserves(self.spec.join_type, side);
+        let predicate = match side {
+            JoinSide::Left => predicates.left.as_ref(),
+            JoinSide::Right => predicates.right.as_ref(),
+        };
         let Input {
             rows,
             late,
             rejected,
         } = self
             .side(side)
-            .rows(batch, &self.encoder, late, preserved)?;
+            .rows(batch, predicate, &self.encoder, late, preserved)?;
         counters.sides[index(side)].late_rows += late;
         Ok(Pairs {
             side,
@@ -662,7 +680,13 @@ impl SymmetricJoin {
             Some(cursor) if cursor.pairs.side == side => cursor,
             Some(_) => return Err(internal("a stream join's batch changed between slices")),
             None => {
-                let pairs = self.pairs(side, batch.data(), &task.watermark, &mut task.counters)?;
+                let pairs = self.pairs(
+                    side,
+                    batch.data(),
+                    &task.predicates,
+                    &task.watermark,
+                    &mut task.counters,
+                )?;
                 Cursor {
                     pairs,
                     at: 0,
@@ -696,6 +720,7 @@ impl SymmetricJoin {
         let late_us = task.watermark.for_late_events_us;
         let unstored = self.unstored_us(&task.watermark, side);
         let epoch = task.epoch.map(|epoch| epoch.0);
+        let first_epoch = task.first.map_or(0, |epoch| epoch.0);
         loop {
             if cursor.scans.is_empty() {
                 let next = self.next_scan(cursor, &task.sides[other], late_us)?;
@@ -754,6 +779,13 @@ impl SymmetricJoin {
                     let row = cursor.pairs.rows.get(probe.at);
                     row.is_some_and(|row| row.event_us <= expired)
                 });
+                let gone_us = (cursor.pairs.rows.get(probe.at))
+                    .and_then(|row| task.sides[other].restored_us.get(&row.group));
+                let gone = |row: &RowKey<'_>| {
+                    row.epoch < first_epoch
+                        && row.event_us != NULL_TIME
+                        && gone_us.is_some_and(|&at| row.event_us <= at)
+                };
                 counters.scans += 1;
                 cursor.work = cursor.work.saturating_add(chunk.read + SCAN_BYTES);
                 let mut entries = chunk.entries.into_iter().peekable();
@@ -761,7 +793,10 @@ impl SymmetricJoin {
                     counters.probed_rows += 1;
                     // A read never parts a row from the marker behind it.
                     let marker = entries.next_if(|(next, _)| next.starts_with(&key));
-                    if passed && RowKey::decode(&key).is_none_or(|row| Some(row.epoch) == epoch) {
+                    let row = RowKey::decode(&key);
+                    if passed && row.as_ref().is_none_or(|row| Some(row.epoch) == epoch)
+                        || row.as_ref().is_some_and(gone)
+                    {
                         continue;
                     }
                     cursor.pairs.pinned.push(Pinned {
@@ -801,8 +836,22 @@ impl SymmetricJoin {
             .map_err(|e| corrupt(format!("a stored join row is unreadable: {e}")))
     }
 
+    /// The conditions a task starts with; those of an epoch take their place where the spec has them.
+    fn predicates(&self) -> StreamJoinPredicates {
+        StreamJoinPredicates {
+            left: self.spec.left.predicate.clone(),
+            right: self.spec.right.predicate.clone(),
+            residual: self.spec.residual.clone(),
+        }
+    }
+
     /// The pinned pairs that pass the residual condition.
-    fn join(&self, batch: &RecordBatch, pairs: &Pairs) -> Result<Joined> {
+    fn join(
+        &self,
+        batch: &RecordBatch,
+        pairs: &Pairs,
+        residual: Option<&Arc<dyn Predicate>>,
+    ) -> Result<Joined> {
         if pairs.pinned.is_empty() {
             return Ok(Joined::default());
         }
@@ -824,7 +873,7 @@ impl SymmetricJoin {
             arrow_array::RecordBatchOptions::new().with_row_count(Some(pairs.pinned.len()));
         let joined = RecordBatch::try_new_with_options(Arc::clone(&self.joined), columns, &options)
             .map_err(|e| internal(format!("a stream join built a bad batch: {e}")))?;
-        let passed = match &self.spec.residual {
+        let passed = match residual {
             Some(residual) => Some(residual.evaluate(&joined)?),
             None => None,
         };
@@ -1105,7 +1154,8 @@ impl SymmetricJoin {
         }
         let last = cursor.scans.is_empty() && cursor.at >= cursor.pairs.rows.len();
         let (side, own) = (cursor.pairs.side, index(cursor.pairs.side));
-        let joined = self.join(batch.data(), &cursor.pairs)?;
+        let residual = task.predicates.residual.as_ref();
+        let joined = self.join(batch.data(), &cursor.pairs, residual)?;
         let matched = cursor.pairs.matched_with(&joined.matched);
         // What the matches change on the other side: rows to delete, or markers to put.
         let deletes = self.returned_at_match(side.other());
@@ -1322,6 +1372,7 @@ impl JoinTask {
 
     fn begin(&mut self, epoch: &EpochContext) {
         self.epoch = Some(epoch.epoch);
+        self.first.get_or_insert(epoch.epoch);
         self.watermark = epoch.watermark;
         for side in &mut self.sides {
             side.stored.clear();
@@ -1379,7 +1430,12 @@ impl StreamStateOp for SymmetricJoin {
             if let Layout::KeyFirst { .. } = self.layout {
                 let task: &mut KeyFirstTask = key_first::task_of(local)?;
                 match trigger {
-                    EmitTrigger::EpochStart(epoch) => task.begin(epoch),
+                    EmitTrigger::EpochStart(epoch) => {
+                        if let Some(conditions) = &self.spec.conditions {
+                            task.predicates = conditions.at(epoch.batch_timestamp_us)?;
+                        }
+                        task.begin(epoch);
+                    }
                     EmitTrigger::Watermark(view) => task.set_watermark(*view),
                     EmitTrigger::Barrier(frame) => {
                         return self.barrier_key_first(*frame, task).await;
@@ -1390,7 +1446,12 @@ impl StreamStateOp for SymmetricJoin {
             }
             let task = task_of(local)?;
             match trigger {
-                EmitTrigger::EpochStart(epoch) => task.begin(epoch),
+                EmitTrigger::EpochStart(epoch) => {
+                    if let Some(conditions) = &self.spec.conditions {
+                        task.predicates = conditions.at(epoch.batch_timestamp_us)?;
+                    }
+                    task.begin(epoch);
+                }
                 EmitTrigger::Watermark(view) => task.watermark = *view,
                 EmitTrigger::Barrier(frame) => return self.barrier(*frame, task).await,
                 EmitTrigger::ProcessingTime { .. } => {}

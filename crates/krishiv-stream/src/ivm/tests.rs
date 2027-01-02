@@ -59,7 +59,7 @@ impl ControlInput for Messages {
     }
 }
 
-fn expr_env() -> ExprEnv {
+pub(crate) fn expr_env() -> ExprEnv {
     ExprEnv {
         ansi: true,
         legacy_statistical_aggregate: false,

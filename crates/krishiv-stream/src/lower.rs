@@ -231,6 +231,7 @@ fn lower_chain(
         let lowered = match (node, mode) {
             (PhysNode::StreamIncAggregate(aggregate), Some(mode)) => {
                 let input = lower_chain(plan, &aggregate.input, worker, None, bind)?;
+                input.no_join_below("a streaming aggregation")?;
                 let (stage, schema, definition) =
                     aggregate_stage(plan, aggregate, worker, mode, &input)?;
                 LoweredQuery {
@@ -240,12 +241,14 @@ fn lower_chain(
             }
             (PhysNode::StreamDedup(dedup), _) if dedup.keys.is_empty() => {
                 let mut input = lower_chain(plan, &dedup.input, worker, mode, bind)?;
+                input.no_join_below("streaming deduplication")?;
                 let fails = NoKeys(Arc::clone(input.schema()));
                 input.stages.push(StagePlan::Stateless(Arc::new(fails)));
                 input
             }
             (PhysNode::StreamDedup(dedup), _) => {
                 let input = lower_chain(plan, &dedup.input, worker, mode, bind)?;
+                input.no_join_below("streaming deduplication")?;
                 let (stage, definition) = dedup_stage(dedup, &input)?;
                 let schema = Arc::clone(input.schema());
                 LoweredQuery {

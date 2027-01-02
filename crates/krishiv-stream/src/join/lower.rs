@@ -18,6 +18,7 @@ use super::bounds::{JoinStateBounds, SideBound, TimeEnd, key_first_expiry};
 use super::config::state_bucket_us;
 use super::symmetric::{
     JoinKeyPart, JoinSideSpec, NullTime, SideTime, SymmetricJoin, SymmetricJoinSpec, internal,
+    unbounded,
 };
 use crate::state_layout::{OperatorLayout, RestoreFrom};
 
@@ -59,7 +60,7 @@ pub(crate) fn state_expiry(plan: &StreamSymmetricJoinPlan) -> Result<[Option<i64
 }
 
 /// The spec of the operator that runs `plan`, whose inputs have the schemas `left` and `right`. `predicates` are its
-/// conditions (`krishiv_exec::physical::stream_join_predicates`) and `conf` the run's fixed confs.
+/// conditions (`krishiv_exec::physical::StreamJoinConditions`) and `conf` the run's fixed confs.
 ///
 /// # Errors
 /// An internal error for a plan that is no join ([`StreamSymmetricJoinPlan::fault`]) or is bounded by a
@@ -93,6 +94,7 @@ pub fn join_spec(
         },
         bounds,
         residual: predicates.residual,
+        conditions: None,
         bucket_us: state_bucket_us(conf)?,
         spill: state.spill,
         backend: state.backend,

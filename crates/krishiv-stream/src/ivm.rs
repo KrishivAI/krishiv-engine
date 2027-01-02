@@ -35,7 +35,7 @@ use crate::recompute::lower::{recompute_spec, recompute_state_names};
 use crate::state_layout::{OperatorLayout, RestoreFrom};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// What the incremental operators of one task share.
 #[derive(Debug, Clone)]

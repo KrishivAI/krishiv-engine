@@ -131,6 +131,7 @@ fn interval(backend: &Arc<MemoryBackend>) -> SymmetricJoinSpec {
             },
         },
         residual: None,
+        conditions: None,
         bucket_us: Some(S),
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
         layout: test_layout(&names),
@@ -226,14 +227,20 @@ impl Run {
 
     /// Starts the next epoch: rows are late at `late` seconds and evicted at `eviction`.
     async fn begin_with(&mut self, late: i64, eviction: i64) {
+        let watermark = WatermarkView {
+            for_late_events_us: late.saturating_mul(S),
+            for_eviction_us: eviction.saturating_mul(S),
+        };
+        self.begin_at(0, watermark).await;
+    }
+
+    /// Starts the next epoch, whose time is `batch_timestamp_us`.
+    async fn begin_at(&mut self, batch_timestamp_us: i64, watermark: WatermarkView) {
         self.epoch += 1;
         let context = EpochContext {
             epoch: EpochId(self.epoch),
-            batch_timestamp_us: 0,
-            watermark: WatermarkView {
-                for_late_events_us: late.saturating_mul(S),
-                for_eviction_us: eviction.saturating_mul(S),
-            },
+            batch_timestamp_us,
+            watermark,
         };
         let step = self.emit(EmitTrigger::EpochStart(Arc::new(context))).await;
         assert!(matches!(step, Ok(EmitStep::Done(None))));

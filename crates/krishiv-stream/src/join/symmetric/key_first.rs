@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
+use krishiv_exec::physical::StreamJoinPredicates;
 use krishiv_exec::rows::norm_key::check_state_key_len;
 use krishiv_exec::rows::row_value::{ROW_VALUE_V1, encode_row_body};
 use krishiv_exec::{LocalState, OperatorOutput, Result};
@@ -60,6 +61,7 @@ pub(super) struct KeyFirstTask {
     handle: Box<dyn StateHandle>,
     memory: Reservation,
     epoch: Option<EpochId>,
+    pub(super) predicates: StreamJoinPredicates,
     watermark: WatermarkView,
     cursor: Option<Cursor>,
     /// The place in [`SIDES`] of the side the barrier under way evicts from.
@@ -259,6 +261,7 @@ impl SymmetricJoin {
             handle,
             memory: ctx.exec.consumer().reservation(),
             epoch: None,
+            predicates: self.predicates(),
             watermark: WatermarkView {
                 for_late_events_us: i64::MIN,
                 for_eviction_us: i64::MIN,
@@ -363,7 +366,13 @@ impl SymmetricJoin {
             Some(cursor) if cursor.pairs.side == side => cursor,
             Some(_) => return Err(internal("a stream join's batch changed between slices")),
             None => Cursor {
-                pairs: self.pairs(side, batch.data(), &task.watermark, &mut task.counters)?,
+                pairs: self.pairs(
+                    side,
+                    batch.data(),
+                    &task.predicates,
+                    &task.watermark,
+                    &mut task.counters,
+                )?,
                 stored: Vec::new(),
                 at: 0,
                 next: None,
@@ -489,7 +498,7 @@ impl SymmetricJoin {
         }
         let own = index(side);
         let last = cursor.at >= pairs.rows.len();
-        let joined = self.join(batch.data(), pairs)?;
+        let joined = self.join(batch.data(), pairs, task.predicates.residual.as_ref())?;
         let matched = pairs.matched_with(&joined.matched);
         let done = cursor.stored_to..cursor.at;
         let unstored = self.unstored_us(&task.watermark, side);

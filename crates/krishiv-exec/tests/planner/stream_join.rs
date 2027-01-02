@@ -248,6 +248,51 @@ fn a_window_in_the_keys_is_two_keys() {
     }
 }
 
+/// Windows compare by their start first, so a comparison of them says nothing of how far their ends are apart.
+#[test]
+fn a_comparison_of_windows_is_no_range() {
+    let side = |k: &str, w: &str, length: &str| {
+        format!(
+            "(SELECT {k}, window(ts, '{length}') AS {w} FROM \
+               (SELECT a AS {k}, timestamp_seconds(b) AS ts FROM t) AS s)"
+        )
+    };
+    let (left, right) = (
+        side("lk", "lw", "10 seconds"),
+        side("rk", "rw", "5 seconds"),
+    );
+    let sql = format!("SELECT * FROM {left} JOIN {right} ON lk = rk AND lw >= rw AND lw <= rw");
+    let (_, joins) = found(&planned_sql(&sql).unwrap());
+    let none = StreamJoinRange {
+        lower: None,
+        upper: None,
+    };
+    let bound = StreamJoinBound::Time {
+        left: none,
+        right: none,
+    };
+    assert_eq!(joins[0].bound, bound);
+    assert_eq!(joins[0].residual.as_ref().unwrap().conjuncts.len(), 2);
+}
+
+/// Two structs with a NULL start and one end are equal, so their starts are a NULL-safe key; a NULL end is no event time.
+#[test]
+fn the_start_of_an_event_time_struct_is_a_null_safe_key() {
+    let side = |k: &str, w: &str| {
+        format!(
+            "(SELECT {k}, ts AS {w} FROM \
+               (SELECT a AS {k}, named_struct('start', CAST(NULL AS TIMESTAMP), 'end', timestamp_seconds(b)) AS ts \
+                 FROM t) AS s)"
+        )
+    };
+    let (left, right) = (side("lk", "lw"), side("rk", "rw"));
+    let sql = format!("SELECT * FROM {left} JOIN {right} ON lk = rk AND lw = rw");
+    let (_, joins) = found(&planned_sql(&sql).unwrap());
+    let null_safe: Vec<_> = joins[0].keys.iter().map(|k| k.null_safe).collect();
+    assert_eq!(null_safe, [false, true, false]);
+    assert_eq!(joins[0].bound, StreamJoinBound::Key(2));
+}
+
 /// A row without an event time matches nothing in a range; only an outer join still returns it.
 #[test]
 fn rows_without_an_event_time_are_kept_by_the_preserved_sides() {

@@ -108,7 +108,7 @@ mod observe;
 mod stream_join;
 mod stream_static;
 pub use stream_join::{
-    StreamJoinPredicates, delta_join_residual, match_join_residual, stream_join_predicates,
+    StreamJoinConditions, StreamJoinPredicates, delta_join_residual, match_join_residual,
 };
 pub use stream_static::{StreamStaticJoin, stream_static_join};
 

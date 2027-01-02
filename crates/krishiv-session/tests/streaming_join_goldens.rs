@@ -246,6 +246,28 @@ impl Replay {
         })
     }
 
+    /// The generator's `build` of a run: its join, or a chain with one.
+    fn query(&self, definition: &Value, on: &str) -> Result<DataFrame, KrishivError> {
+        let shape = definition["shape"].as_str().unwrap_or_default();
+        if !shape.starts_with("chain_join") {
+            return self.joined(definition, on);
+        }
+        let below = self.joined(&json!({"how": "inner", "cond": "interval_between"}), on)?;
+        if shape == "chain_join_agg" {
+            let window = self.session.expr("window(lt, '10 seconds')")?;
+            return Ok(below.group_by([window]).count());
+        }
+        let below = match shape {
+            "chain_join_join_one_time" => below.drop(["rt"]),
+            _ => below,
+        };
+        let third = self.session.read_stream().format("r").load()?;
+        let third = third.with_watermark("rt", "10 seconds")?;
+        let third = third.select_expr(["rk AS tk", "rt AS tt", "rv AS tv"])?;
+        let on = "lk = tk AND tt BETWEEN lt - INTERVAL 5 SECONDS AND lt + INTERVAL 5 SECONDS";
+        Ok(below.join(&third, self.session.expr(on)?, JoinType::Inner))
+    }
+
     /// Gives every row so far once more. Spark's file source knows its files by path, so an input that takes the
     /// other one's place in the query is read from its start; the offset of the source here is a count.
     fn read_again(&self) {
@@ -269,7 +291,7 @@ impl Replay {
         }
         self.told.lock().unwrap().clear();
         let told = Arc::clone(&self.told);
-        let writer = (self.joined(definition, on)?.write_stream())
+        let writer = (self.query(definition, on)?.write_stream())
             .output_mode("append")
             .trigger(Trigger::AvailableNow)
             .option(
@@ -328,10 +350,12 @@ fn a_join_restarted_before_every_step_emits_what_spark_emitted() {
     let mut counts = [0; 2];
     for run in golden["runs"].as_array().unwrap() {
         let id = run["id"].as_str().unwrap();
-        if CHAINS.contains(&id) {
-            continue;
-        }
-        let cond = run["cond"].as_str().unwrap();
+        let chain = CHAINS.contains(&id);
+        let cond = if chain {
+            "interval_between"
+        } else {
+            run["cond"].as_str().unwrap()
+        };
         let on = golden["conditions"][cond].as_str().unwrap();
         let replay = Replay::new(&run["conf"]);
         let observed = &run["observed"];

@@ -79,7 +79,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/physical/instantiate/stream_static.rs` the join of a stream with a table as one operator and its static input
 - `src/planner/stream_static_join.rs` plans that join: the stream probes, the static side is a batch plan
 - `src/planner/incremental.rs` `plan_incremental`: a view's change plan to the incremental physical nodes
-- `src/physical/instantiate/stream_join.rs` `stream_join_predicates`: the compiled one-sided conditions and residual of a `StreamSymmetricJoinPlan` (S13); `delta_join_residual`: the compiled residual of a delta join (0.4 M1)
+- `src/physical/instantiate/stream_join.rs` `StreamJoinConditions`: the one-sided conditions and residual of a `StreamSymmetricJoinPlan`, compiled for each epoch's time (S13); `delta_join_residual`: the compiled residual of a delta join (0.4 M1)
 - `src/planner/event_time.rs` `withWatermark` as `PhysNode::StreamWatermark`: numbers a query's watermarks
 - `src/planner/stream_dedup.rs` a stream's deduplication as `PhysNode::StreamDedup`
 - `src/planner/stream_join.rs` the join of two streams as `PhysNode::StreamSymmetricJoin`

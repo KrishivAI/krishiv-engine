@@ -114,10 +114,11 @@ impl JoinSideSpec {
     }
 
     /// The rows of `batch` that take part. A row is late when its event time is at or below `late_us`. `preserved`
-    /// says that the join returns this side's rows without a match too.
+    /// says that the join returns this side's rows without a match too. `predicate` is this epoch's form of the side's.
     pub(super) fn rows(
         &self,
         batch: &RecordBatch,
+        predicate: Option<&Arc<dyn Predicate>>,
         encoder: &NormKeyEncoder,
         late_us: i64,
         preserved: bool,
@@ -136,20 +137,16 @@ impl JoinSideSpec {
             })
             .transpose()?;
         // A row that is dropped for its time never reaches the predicate, which could fail on it.
-        let kept = self
-            .predicate
-            .as_ref()
-            .zip(times.as_ref())
-            .map(|(_, (time, values))| {
-                let keep = |v: &Option<i64>| {
-                    Some(match *v {
-                        Some(event) => !(time.late && event <= late_us),
-                        None => time.null != NullTime::Drop,
-                    })
-                };
-                values.iter().map(keep).collect::<BooleanArray>()
-            });
-        let selected = match (&self.predicate, &kept) {
+        let kept = predicate.zip(times.as_ref()).map(|(_, (time, values))| {
+            let keep = |v: &Option<i64>| {
+                Some(match *v {
+                    Some(event) => !(time.late && event <= late_us),
+                    None => time.null != NullTime::Drop,
+                })
+            };
+            values.iter().map(keep).collect::<BooleanArray>()
+        });
+        let selected = match (predicate, &kept) {
             (None, _) => None,
             (Some(p), Some(kept)) if kept.false_count() > 0 => {
                 let rows = filter_record_batch(batch, kept).map_err(|e| internal(e.to_string()))?;
