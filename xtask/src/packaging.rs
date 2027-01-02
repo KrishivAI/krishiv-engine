@@ -702,9 +702,12 @@ fn count_third_party(out: &str) -> u64 {
     u64::try_from(set.len()).unwrap_or(u64::MAX)
 }
 
-/// The git repositories a shipped artifact may take crates from: the Arrow patch of the root `Cargo.toml` (ADR 0028
-/// update 2026-11-22), which goes when that patch goes.
-const GIT_SOURCES_ALLOWED: &[&str] = &["https://github.com/KrishivAI/arrow-rs"];
+/// The git repositories a shipped artifact may take crates from: the Arrow and iceberg patches of the root
+/// `Cargo.toml` (ADR 0028 updates 2026-11-22 and 2026-12-31). Each goes when its patch goes.
+const GIT_SOURCES_ALLOWED: &[&str] = &[
+    "https://github.com/KrishivAI/arrow-rs",
+    "https://github.com/KrishivAI/iceberg-rust",
+];
 
 /// The packages in `cargo tree --prefix none -f '{p}|{f}'` output that come from a git repository outside
 /// [`GIT_SOURCES_ALLOWED`]: what a release must not carry, such as Sarathi before it is on crates.io.
@@ -713,8 +716,8 @@ fn unreleased_git_crates(out: &str) -> BTreeSet<&str> {
         .filter_map(|l| l.split_once('|').map(|(p, _)| p.trim()))
         .filter(|p| {
             // A git package shows its source: `name v1.2.3 (https://host/repo?rev=abc#abc)`; a path package shows a
-            // path and a registry package nothing.
-            p.split_once(" (")
+            // path and a registry package nothing. A proc macro has `(proc-macro)` before it.
+            p.rsplit_once(" (")
                 .map(|(_, source)| source)
                 .filter(|source| source.contains("://"))
                 .is_some_and(|source| {
@@ -1155,7 +1158,9 @@ mod tests {
     fn a_crate_from_git_fails_the_artifact_that_links_it() {
         let clean = "krishiv-cli v0.4.0 (/x/crates/krishiv-cli)|default\n\
                      serde_derive v1.0.219 (proc-macro)|\n\
-                     arrow v60.2.0 (https://github.com/KrishivAI/arrow-rs?rev=db75bd4#db75bd43)|\n";
+                     arrow v60.2.0 (https://github.com/KrishivAI/arrow-rs?rev=db75bd4#db75bd43)|\n\
+                     iceberg v0.11.0 (https://github.com/KrishivAI/iceberg-rust?rev=d59c914#d59c9143)|\n\
+                     iceberg-property-macro v0.11.0 (proc-macro) (https://github.com/KrishivAI/iceberg-rust?rev=d59c914#d59c9143)|\n";
         assert_eq!(
             check_git_crates(&[("docker", clean), ("npm", clean)]),
             Ok(())
@@ -1176,8 +1181,10 @@ mod tests {
     #[test]
     fn a_repository_that_only_starts_like_an_allowed_one_is_refused() {
         let out = "x v1.0.0 (https://github.com/KrishivAI/arrow-rs-fork?rev=1#1)|\n\
-                   y v1.0.0 (ssh://git@github.com/KrishivAI/arrow-rs#1)|\n";
-        assert_eq!(unreleased_git_crates(out).len(), 2);
+                   y v1.0.0 (ssh://git@github.com/KrishivAI/arrow-rs#1)|\n\
+                   z v1.0.0 (https://github.com/apache/iceberg-rust?rev=1#1)|\n\
+                   m v1.0.0 (proc-macro) (https://github.com/apache/iceberg-rust?rev=1#1)|\n";
+        assert_eq!(unreleased_git_crates(out).len(), 4);
     }
 
     #[test]

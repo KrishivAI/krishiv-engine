@@ -50,6 +50,12 @@ pub enum IcebergType {
     Fixed(u64),
     /// `binary`.
     Binary,
+    /// `unknown`: every value is null (Spark's `VOID`).
+    Unknown,
+    /// `geometry(C)`, values as WKB: never compared, so it has no bounds in SQL order.
+    Geometry,
+    /// `geography(C, A)`, values as WKB: never compared.
+    Geography,
 }
 
 impl IcebergType {
@@ -57,6 +63,12 @@ impl IcebergType {
     #[must_use]
     pub fn is_float(&self) -> bool {
         matches!(self, Self::Float | Self::Double)
+    }
+
+    /// Whether a value of the type may be a partition's source or take bounds in SQL order.
+    #[must_use]
+    pub(crate) fn is_ordered(&self) -> bool {
+        !matches!(self, Self::Unknown | Self::Geometry | Self::Geography)
     }
 }
 
