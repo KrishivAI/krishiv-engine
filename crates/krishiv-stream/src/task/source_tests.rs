@@ -279,7 +279,6 @@ async fn a_readers_gap_is_in_its_epochs_cut() {
         SourceControl::End,
     ]);
     let (_, cuts) = drain(&mut input).await.unwrap();
-    assert_eq!(cuts[0].requests, [(split("a"), 3)]);
     let gaps: Vec<_> = cuts.into_iter().map(|cut| cut.gaps).collect();
     assert_eq!(gaps, [vec![gap_before(split("a"))], vec![], vec![]]);
 }
@@ -899,6 +898,29 @@ async fn r2_a_continuous_input_reads_its_units_and_opens_an_assigned_one_at_the_
     assert_eq!(input.splits(), [split("a"), split("c")]);
     assert_eq!(input.released_through(), Some(EpochId(1)));
     assert!(format!("{input:?}").contains("started: true"));
+}
+
+/// A continuous input puts a reader's gap in one cut, and its request count, if it has one, in all.
+#[tokio::test(start_paused = true)]
+async fn a_continuous_cut_has_the_gaps_and_request_counts_of_its_readers() {
+    let script = after(20, barrier_request(1)).chain(after(0, SourceControl::End));
+    let units = vec![
+        unit("a", AFTER_A_GAP, 1, UNIT_END),
+        unit("b", 0, 1, UNIT_END),
+    ];
+    let (mut input, _) = continuous_input(units, script);
+    let (_, cuts) = drain(&mut input).await.unwrap();
+    let found: Vec<_> = (cuts.into_iter())
+        .map(|cut| (cut.gaps, cut.requests))
+        .collect();
+    let counted = vec![(split("a"), 3)];
+    assert_eq!(
+        found,
+        [
+            (vec![gap_before(split("a"))], counted.clone()),
+            (vec![], counted)
+        ]
+    );
 }
 
 /// An idle unit waits its backoff alone: another unit is read meanwhile; the idle unit's
