@@ -11,7 +11,8 @@ Paths are relative to this crate.
   written through `durable.rs`): numbered heads, each created only when no file has its name, are both the commit point and the fence, so
   of two servers on one location one stops for good (`KRISHIV_PIPELINE_CATALOG_REPLACED`). Every other file never changes, is named
   by the head or by a record it names, and is checked by SHA-256 when read. A commit whose answer was lost is recognised by its
-  random `commit` id. `catalog_file/files.rs` the folder or object store (an object store without conditional create is refused);
+  random `commit` id. `Tenure` is this server's hold on the catalog for writes elsewhere (`refresh.rs`): its term and the check
+  of the newest head. `catalog_file/files.rs` the folder or object store (an object store without conditional create is refused);
   `catalog_file/format.rs` the versioned documents (goldens `pipelines/golden/catalog-*-v1.json`; an unknown field or version is
   refused, and an error never quotes the content); `catalog_file/clean.rs` removes files older than one day that this server's own
   state does not name, and nothing while the location has a newer head than its last one or may hold the head of a commit that was
@@ -38,7 +39,11 @@ Paths are relative to this crate.
   set in `runtime.rs`; `EngineRuntime::local_confined`), and the catalog opens its own local files without that store
 - `src/pipelines/refresh.rs` `FullRefresher`, the refresher of `Pipelines::run`: every refresh kind recomputes the member's whole
   query in this process and replaces the rows of its Iceberg table in one marked commit (`Session::declared_mv_sink`,
-  `commit_overwrite`; mark = pipeline id and dataset name, epoch = the newest own epoch + 1). A member the run planned
+  `commit_overwrite`; mark = pipeline id and dataset name, epoch = the newest own epoch + 1, and with a durable
+  pipeline catalog at least `term << 32`, the term being the number of the head this server opened the catalog with). After the
+  epoch is read and before the query runs, `catalog_file.rs` `Tenure::check` asks the store whether this server still writes the
+  catalog, so a replaced server never commits above the new one. A term below the stored epochs (a restored catalog) is no
+  refusal. A member the run planned
   as incremental is therefore recorded as `full`, reason `full_recompute_only` (`Refresher::effective`). Each member is
   analyzed in a session of its own as the owner, with the configuration of the deploy. Limits: only SQL materialized views in a declared Iceberg
   catalog (others `KRISHIV_UNSUPPORTED_FEATURE`); the table must exist already and have no `NOT NULL` column; the result is held

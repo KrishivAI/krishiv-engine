@@ -1221,10 +1221,14 @@ fn a_local_catalog_needs_a_store_that_keeps_sessions_out() {
             .unwrap();
         config
     };
-    let dir = tempfile::tempdir().unwrap();
-    let folder = dir.path().canonicalize().unwrap().join("catalog");
-    let local = config(&format!("file://{}", folder.display()));
-    assert!(durable::place_where(&local, true).unwrap().is_some());
+    #[cfg(unix)]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap().join("catalog");
+        let local = config(&format!("file://{}", folder.display()));
+        assert!(durable::place_where(&local, true).unwrap().is_some());
+    }
+    let local = config("file:///srv/pipelines/catalog");
     let error = durable::place_where(&local, false).err().unwrap();
     assert_eq!(
         error.error_class().name(),
@@ -1233,7 +1237,7 @@ fn a_local_catalog_needs_a_store_that_keeps_sessions_out() {
     );
     let error = error.to_string();
     assert!(error.contains("object store"), "{error}");
-    assert!(!error.contains(folder.to_str().unwrap()), "{error}");
+    assert!(!error.contains("/srv/pipelines"), "{error}");
 
     let remote = config("s3://bucket/krishiv/pipelines");
     for keeps_out in [true, false] {

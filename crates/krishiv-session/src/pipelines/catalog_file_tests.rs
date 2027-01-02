@@ -373,6 +373,65 @@ async fn the_older_of_two_servers_stops_for_good() {
 }
 
 #[tokio::test]
+async fn a_server_holds_the_catalog_until_another_one_opens_it() {
+    let (_dir, places) = places();
+    for files in places {
+        let (mut old, _) = open(&files, "old").await;
+        let held = old.tenure();
+        held.check().await.unwrap();
+        for version in 1..=14 {
+            old.commit(&[image("p", version)]).await.unwrap();
+        }
+        let listing = list(&files, now()).await.unwrap();
+        delete(&files, &old.stale(listing)).await.unwrap();
+        held.check().await.unwrap();
+        assert!(!format!("{held:?}").contains('/'), "{held:?}");
+
+        let (mut new, _) = open(&files, "new").await;
+        let next = new.tenure();
+        assert!(next.term() > held.term());
+        for _ in 0..2 {
+            let error = held.check().await.unwrap_err();
+            assert_eq!(class(&error), "KRISHIV_PIPELINE_CATALOG_REPLACED");
+            next.check().await.unwrap();
+            new.commit(&[image("p", 15)]).await.unwrap();
+        }
+    }
+}
+
+/// An empty folder, or one with an older catalog, was put in the place of the one this server opened.
+#[tokio::test]
+async fn a_server_does_not_hold_a_catalog_older_than_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let place = dir.path().join("catalog");
+    let files = Files::local(place.clone());
+    let (mut server, _) = open(&files, "first").await;
+    server.commit(&[image("p", 1)]).await.unwrap();
+    let (server, _) = open(&files, "second").await;
+    let held = server.tenure();
+    held.check().await.unwrap();
+    std::fs::rename(&place, dir.path().join("away")).unwrap();
+    let (_other, _) = open(&files, "first").await;
+    let error = held.check().await.unwrap_err();
+    assert_eq!(class(&error), "KRISHIV_PIPELINE_CATALOG_REPLACED");
+}
+
+/// A store that does not answer does not say that this server still holds the catalog.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_store_that_does_not_answer_fails_the_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let place = dir.path().join("catalog");
+    let files = Files::local(place.clone());
+    let (server, _) = open(&files, "one").await;
+    let held = server.tenure();
+    std::fs::rename(&place, dir.path().join("away")).unwrap();
+    std::fs::write(&place, "not a folder").unwrap();
+    let error = held.check().await.unwrap_err();
+    assert_eq!(class(&error), "KRISHIV_PIPELINE_CATALOG_UNAVAILABLE");
+}
+
+#[tokio::test]
 async fn a_server_that_slept_past_the_cleaning_does_not_take_a_free_number() {
     let (_dir, places) = places();
     for files in places {
