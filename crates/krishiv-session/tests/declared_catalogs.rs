@@ -82,7 +82,7 @@ impl Catalog for OneTable {
 /// Builds [`OneTable`] for `memory` declarations; the first `fail_first` builds fail; each
 /// build takes `delay`.
 #[derive(Debug, Default)]
-struct Fake {
+pub(crate) struct Fake {
     builds: AtomicUsize,
     fail_first: usize,
     delay: std::time::Duration,
