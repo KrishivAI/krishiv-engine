@@ -29,6 +29,7 @@ struct Lake {
     session: Session,
     /// A table with the auxiliary table's name, once a test puts one there.
     beside: Beside,
+    key: PipelineKey,
     _dirs: [tempfile::TempDir; 2],
 }
 
@@ -58,24 +59,25 @@ impl Lake {
             server,
             session,
             beside,
+            key: PipelineKey::Storage(format!("{storage}/p")),
             _dirs: dirs,
         }
     }
 
-    /// Deploys the pipeline `p`: the streaming table `lake.db.t` with one flow.
+    /// Deploys the pipeline: the streaming table `lake.db.t` with one flow.
     fn deploy(&self, flow: Definition) -> Result<DeployPlan, KrishivError> {
         let name = ["lake", "db", "t"].map(str::to_owned).to_vec();
         let mut member = MemberSpec::new(name.clone(), MemberKind::StreamingTable);
         member.flows = vec![FlowSpec::new(name, flow)];
         let mut graph = PipelineGraph::default();
         graph.members.push(member);
-        let request = DeployRequest::new(key(), Surface::Api, graph);
+        let request = DeployRequest::new(self.key.clone(), Surface::Api, graph);
         block_on(self.session.pipelines().deploy(request))
     }
 
     /// The error of a full refresh.
     fn refresh(&self) -> KrishivError {
-        let mut request = RunRequest::new(key(), RunTrigger::Manual);
+        let mut request = RunRequest::new(self.key.clone(), RunTrigger::Manual);
         request.full_refresh_all = true;
         block_on(self.session.pipelines().run(request, &mut |_| {})).unwrap_err()
     }
@@ -95,10 +97,6 @@ impl Lake {
             .map(|s| format!("{} {}", s.method, super::tests::path(s)))
             .collect()
     }
-}
-
-fn key() -> PipelineKey {
-    PipelineKey::Name("p".to_owned())
 }
 
 /// The changes in `src`, applied by `id`.
@@ -130,6 +128,11 @@ fn a_full_refresh_over_a_source_that_does_not_start_leaves_the_target_as_it_was(
         let refused = lake.refresh();
         let class = refused.error_class().name();
         assert_eq!(class, "KRISHIV_UNSUPPORTED_FEATURE", "{refused}");
+        // The pipeline itself could run.
+        assert!(
+            !refused.to_string().contains("storage location"),
+            "{refused}"
+        );
         assert_eq!(rows(&lake.session, TARGET), before);
         assert_eq!(lake.changes(), Vec::<String>::new());
     }
