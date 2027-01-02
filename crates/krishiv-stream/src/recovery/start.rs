@@ -165,6 +165,24 @@ pub trait StartChecks {
         snapshot: &StateSnapshot,
         depth: VerifyDepth,
     ) -> impl Future<Output = Result<(), VerifyError>> + Send;
+
+    /// D4 for all `snapshots` of one checkpoint, so that a backend reads the files they share once. The default
+    /// verifies one after the other.
+    fn verify_all(
+        &self,
+        snapshots: &[StateSnapshot],
+        depth: VerifyDepth,
+    ) -> impl Future<Output = Result<(), VerifyError>> + Send
+    where
+        Self: Sync,
+    {
+        async move {
+            for snapshot in snapshots {
+                self.verify(snapshot, depth).await?;
+            }
+            Ok(())
+        }
+    }
 }
 
 /// The outcome of a start that passed step 3a.
@@ -1229,10 +1247,8 @@ async fn verify_all<C: StartChecks + Sync>(
     manifest: &Manifest,
     depth: VerifyDepth,
 ) -> Result<(), VerifyError> {
-    for snapshot in manifest.state.values().flatten() {
-        checks.verify(snapshot, depth).await?;
-    }
-    Ok(())
+    let snapshots: Vec<_> = manifest.state.values().flatten().cloned().collect();
+    checks.verify_all(&snapshots, depth).await
 }
 
 /// The error of a start without a usable checkpoint: `file` is the bad one.

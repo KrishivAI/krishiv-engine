@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use futures::future::try_join_all;
 use krishiv_common::error::KrishivError;
-use krishiv_memory::{MemoryPool, Reservation};
+use krishiv_memory::{ConsumerHandle, MemoryPool, Reservation};
 use krishiv_types::stream::{EpochId, QueryId};
 use tokio::sync::OnceCell;
 
@@ -27,7 +27,7 @@ use crate::snapshot::overlap;
 /// A manifest in memory.
 #[derive(Debug)]
 pub(crate) struct Loaded {
-    at: ManifestRef,
+    pub(crate) at: ManifestRef,
     pub(crate) query: QueryId,
     pub(crate) version: Arc<Version>,
     _memory: Reservation,
@@ -95,8 +95,9 @@ impl Loads {
                 &format!("it has {size} bytes instead of {}", at.length),
             ));
         }
-        let id = self.pool.register("state store manifest", None);
-        let mut memory = Reservation::new(Arc::clone(&self.pool), id);
+        // Leaves the pool with the last of its memory.
+        let pool = Arc::clone(&self.pool);
+        let mut memory = ConsumerHandle::register(pool, "state store manifest", None).reservation();
         let _one = self.one.lock().await;
         let length = usize::try_from(size).unwrap_or(usize::MAX);
         memory.try_grow(length).map_err(KrishivError::from)?;

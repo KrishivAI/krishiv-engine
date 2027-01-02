@@ -280,6 +280,10 @@ enum Step {
     /// Commits both handles; seals the oldest unsealed epoch first if the number is even or two epochs wait.
     Commit(u8),
     Seal,
+    /// Opens both handles again from the last seal, or empty without one.
+    Restart {
+        same_process: bool,
+    },
 }
 
 fn step() -> impl Strategy<Value = Step> {
@@ -291,6 +295,7 @@ fn step() -> impl Strategy<Value = Step> {
         2 => Just(Step::Spill),
         3 => any::<u8>().prop_map(Step::Commit),
         2 => Just(Step::Seal),
+        1 => any::<bool>().prop_map(|same_process| Step::Restart { same_process }),
     ]
 }
 
@@ -298,11 +303,13 @@ type Model = BTreeMap<Bytes, Bytes>;
 
 /// Two handles over two key groups each, next to a map of what every epoch must read.
 async fn check(steps: Vec<Step>) {
-    let (backend, _files) = setup();
+    let (mut backend, files) = setup();
     let mut handles = [open(&backend, 0..2).await, open(&backend, 2..4).await];
     let mut now = Model::new();
     let mut epochs: Vec<(u64, Model)> = Vec::new();
     let mut waiting: Vec<(u64, Vec<StateSnapshot>)> = Vec::new();
+    let mut last: Option<(u64, Vec<StateSnapshot>)> = None;
+    let mut generation = 1;
     let user = |u: u8| key(0, SLOTS[0], &format!("{u}")).slice(KEY_HEAD..);
     for step in steps {
         let full =
@@ -326,7 +333,7 @@ async fn check(steps: Vec<Step>) {
             Step::Commit(n) => {
                 if (n % 2 == 0 || waiting.len() == 2) && !waiting.is_empty() {
                     let (epoch, given) = waiting.remove(0);
-                    backend.seal(EpochId(epoch), given).await.unwrap();
+                    last = Some((epoch, backend.seal(EpochId(epoch), given).await.unwrap()));
                 }
                 let epoch = epochs.last().map_or(0, |(e, _)| *e) + 1;
                 let mut commits = Vec::new();
@@ -340,7 +347,7 @@ async fn check(steps: Vec<Step>) {
                         // Spilled writes over an epoch in memory wait for its seal.
                         drop(commit);
                         let (sealed, given) = waiting.remove(0);
-                        backend.seal(EpochId(sealed), given).await.unwrap();
+                        last = Some((sealed, backend.seal(EpochId(sealed), given).await.unwrap()));
                     }
                 }
                 waiting.push((epoch, commits));
@@ -349,8 +356,26 @@ async fn check(steps: Vec<Step>) {
             Step::Seal => {
                 if !waiting.is_empty() {
                     let (epoch, given) = waiting.remove(0);
-                    backend.seal(EpochId(epoch), given).await.unwrap();
+                    last = Some((epoch, backend.seal(EpochId(epoch), given).await.unwrap()));
                 }
+            }
+            Step::Restart { same_process } => {
+                drop(handles);
+                if !same_process {
+                    backend = process(&files);
+                }
+                generation += 1;
+                waiting.clear();
+                let sealed = last.as_ref().map(|(epoch, _)| *epoch);
+                epochs.retain(|(epoch, _)| Some(*epoch) == sealed);
+                now = epochs.last().map_or_else(Model::new, |(_, m)| m.clone());
+                let from = last.as_ref().map(|(epoch, snapshots)| Restore {
+                    epoch: EpochId(*epoch),
+                    snapshots,
+                });
+                let (ns, slots) = (ns(1), StateSlots::new(SLOTS, []));
+                let open = |groups| backend.open(&ns, generation, groups, &slots, from);
+                handles = [open(0..2).await.unwrap(), open(2..4).await.unwrap()];
             }
         }
         for (epoch, model) in epochs.iter().rev().take(4) {
@@ -658,4 +683,120 @@ async fn a_spill_with_windows_counts_only_for_the_handles_that_commit() {
     let of_a = all(&*h, 0..4, 4).await;
     assert_eq!(of_a.len(), 3, "{of_a:?}");
     assert_eq!(get(&*h, &key(0, other, "x"), 4).await, Some(v("spilled")));
+}
+
+/// A range may end behind its slot with fewer bytes than the head of a key has.
+#[tokio::test]
+async fn a_range_with_a_short_end_hides_its_rows_in_files_too() {
+    let (backend, _) = setup();
+    let slot = StateSlot(255);
+    let slots = StateSlots::new([slot], []);
+    let mut h = (backend.open(&ns(1), 1, 0..2, &slots, None).await).unwrap();
+    let keys = ["a", "b"].map(|user| key(0, slot, user));
+    for key in &keys {
+        h.put(key.clone(), v("1"));
+    }
+    let one = h.commit_epoch(EpochId(1)).await.unwrap();
+    backend.seal(EpochId(1), vec![one]).await.unwrap();
+    h.delete_range(KeyRef(&keys[1]), KeyRef(&[0, 0, 1]));
+    let two = h.commit_epoch(EpochId(2)).await.unwrap();
+    for step in ["committed", "spilled", "sealed"] {
+        match step {
+            "spilled" => force_spill(&backend).await,
+            "sealed" => drop(backend.seal(EpochId(2), vec![two.clone()]).await.unwrap()),
+            _ => {}
+        }
+        assert_eq!(get(&*h, &keys[0], 2).await, Some(v("1")), "{step}");
+        assert_eq!(get(&*h, &keys[1], 2).await, None, "{step}");
+    }
+}
+
+/// Range deletes that do not join go to the files with the rows. Otherwise they fill the buffer for good.
+#[tokio::test]
+async fn many_separate_ranges_do_not_fill_the_buffer() {
+    let (_, files) = setup();
+    let pool = TreePool::new(&MemoryConfig::default());
+    let options = NativeOptions {
+        write_buffer_bytes: 128 << 20,
+        ..NativeOptions::default()
+    };
+    let backend = NativeBackend::new(Arc::clone(&files), pool, options).unwrap();
+    let mut h = open(&backend, 0..4).await;
+    // Long keys, so that the ranges take about 120 MB, and the buffer has 80 MiB.
+    let end = "x".repeat(4_000);
+    let user = |n: u32| k(n % 4, &format!("{n:06}{end}"));
+    for n in 0..30_000 {
+        h.put(user(n), v("1"));
+    }
+    let one = h.commit_epoch(EpochId(1)).await.unwrap();
+    backend.seal(EpochId(1), vec![one]).await.unwrap();
+    for n in 0..30_000 {
+        // Every second row, so that no two ranges touch.
+        if n / 4 % 2 == 0 {
+            let to = [&user(n)[..], b"\0"].concat();
+            h.delete_range(KeyRef(&user(n)), KeyRef(&to));
+        }
+        if n % 2_000 == 0 {
+            let flushed = tokio::time::timeout(Duration::from_secs(60), h.flush()).await;
+            flushed.expect("a flush waits for memory").unwrap();
+        }
+    }
+    let used = backend.shared().unwrap().budget.used();
+    assert!(
+        used < 50 << 20,
+        "{used} bytes of range deletes stay in memory"
+    );
+    let kept: Vec<Bytes> = (0..30_000).filter(|n| n / 4 % 2 == 1).map(user).collect();
+    let is_right = |rows: Vec<(Bytes, Bytes)>| {
+        let mut want = kept.clone();
+        want.sort();
+        rows.into_iter().map(|(k, _)| k).eq(want)
+    };
+    let two = h.commit_epoch(EpochId(2)).await.unwrap();
+    assert!(is_right(all(&*h, 0..4, 2).await), "committed");
+    let sealed = backend.seal(EpochId(2), vec![two]).await.unwrap();
+    assert!(is_right(all(&*h, 0..4, 2).await), "sealed");
+    let from = Restore {
+        epoch: EpochId(2),
+        snapshots: &sealed,
+    };
+    let next = process(&files);
+    let slots = StateSlots::new(SLOTS, []);
+    let h = (next.open(&ns(1), 2, 0..4, &slots, Some(from)).await).unwrap();
+    assert!(is_right(all(&*h, 0..4, 2).await), "restored");
+}
+
+/// The handles of one spill share its files. The range deletes of one that never commits count for nobody.
+#[tokio::test]
+async fn spilled_ranges_of_a_handle_that_does_not_commit_hide_nothing() {
+    let (backend, files) = setup();
+    let mut handles = [open(&backend, 0..2).await, open(&backend, 2..4).await];
+    let user = |h: usize, n: u32| k(u32::try_from(h).unwrap() * 2, &format!("{n:03}"));
+    let mut given = Vec::new();
+    for (i, h) in handles.iter_mut().enumerate() {
+        (0..200).for_each(|n| h.put(user(i, n), v("1")));
+        given.push(h.commit_epoch(EpochId(1)).await.unwrap());
+    }
+    let first = backend.seal(EpochId(1), given).await.unwrap();
+    for (i, h) in handles.iter_mut().enumerate() {
+        for n in (0..200).step_by(2) {
+            let to = [&user(i, n)[..], b"\0"].concat();
+            h.delete_range(KeyRef(&user(i, n)), KeyRef(&to));
+        }
+    }
+    force_spill(&backend).await;
+    let two = handles[0].commit_epoch(EpochId(2)).await.unwrap();
+    let mut sealed = backend.seal(EpochId(2), vec![two]).await.unwrap();
+    sealed.push(first[1].clone());
+    assert_eq!(all(&*handles[0], 0..2, 2).await.len(), 100);
+
+    let next = process(&files);
+    let from = Restore {
+        epoch: EpochId(2),
+        snapshots: &sealed,
+    };
+    let slots = StateSlots::new(SLOTS, []);
+    let h = (next.open(&ns(1), 2, 0..4, &slots, Some(from)).await).unwrap();
+    assert_eq!(all(&*h, 0..2, 2).await.len(), 100);
+    assert_eq!(all(&*h, 2..4, 2).await.len(), 200);
 }

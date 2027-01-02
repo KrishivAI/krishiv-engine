@@ -114,6 +114,22 @@ pub trait StateBackend: Send + Sync + fmt::Debug {
         depth: VerifyDepth,
     ) -> BoxFuture<'a, Result<(), VerifyError>>;
 
+    /// Checks every one of `snapshots`, those of one checkpoint, as [`verify`](Self::verify) does and in their order.
+    /// A backend whose snapshots share files reads each file once here; the default checks one snapshot after the
+    /// other.
+    fn verify_all<'a>(
+        &'a self,
+        snapshots: &'a [StateSnapshot],
+        depth: VerifyDepth,
+    ) -> BoxFuture<'a, Result<(), VerifyError>> {
+        Box::pin(async move {
+            for snapshot in snapshots {
+                self.verify(snapshot, depth).await?;
+            }
+            Ok(())
+        })
+    }
+
     /// Makes the state of checkpoint `epoch` durable in one step for all handles of the query, and returns the
     /// snapshots the checkpoint names, in the order of `snapshots`. Those are what the checkpoint's tasks returned
     /// from [`StateHandle::commit_epoch`], one for each handle, with the last one of every task that has ended. Call it

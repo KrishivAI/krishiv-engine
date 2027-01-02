@@ -171,11 +171,6 @@ impl Run {
         }
     }
 
-    /// The memory of the range deletes alone.
-    pub(crate) fn range_bytes(&self) -> usize {
-        self.ranges.iter().map(|(a, b)| range_bytes(a, b)).sum()
-    }
-
     /// The rows with a key in `[from, to)`.
     pub(crate) fn rows_in(&self, from: &[u8], to: &[u8]) -> &[Row] {
         let start = self.rows.partition_point(|(k, _)| &k[..] < from);
@@ -185,22 +180,30 @@ impl Run {
 
     /// The range deletes as cuts with the stamp `at`, neighbouring key groups joined.
     pub(crate) fn cuts(&self, at: Stamp) -> Vec<Cut> {
-        cuts_of(&self.ranges, at)
+        cuts_of(&self.ranges, CutStamp::Fixed(at))
     }
 }
 
+/// The memory of `cuts`, never more than that of the ranges they come from.
+pub(crate) fn cut_bytes(cuts: &[Cut]) -> usize {
+    (cuts.iter())
+        .map(|c| RANGE_OVERHEAD + c.from.len() + c.to.as_ref().map_or(0, Bytes::len))
+        .sum()
+}
+
 /// The cuts of the full-key ranges `ranges`, each in one slot of one key group, all with the stamp `at`.
-pub(crate) fn cuts_of(ranges: &[(Bytes, Bytes)], at: Stamp) -> Vec<Cut> {
+pub(crate) fn cuts_of(ranges: &[(Bytes, Bytes)], at: CutStamp) -> Vec<Cut> {
     let cuts = ranges.iter().filter_map(|(from, to)| {
         let (group, slot) = key_group_of(from).zip(slot_of(from))?;
         let first = u32::from(group.get());
-        let whole = to[..] >= slot_end(group, slot)[..];
+        // An end outside the slot lies behind all of it, also one that is shorter than the head of a key.
+        let whole = to.get(..KEY_HEAD_BYTES) != from.get(..KEY_HEAD_BYTES);
         Some(Cut {
             slot,
             groups: first..first + 1,
             from: from.slice(KEY_HEAD_BYTES..),
             to: (!whole).then(|| to.slice(KEY_HEAD_BYTES.min(to.len())..)),
-            at: CutStamp::Fixed(at),
+            at,
         })
     });
     join(cuts.collect())

@@ -886,6 +886,20 @@ impl StartChecks for StateStart {
         }
     }
 
+    async fn verify_all(
+        &self,
+        snapshots: &[StateSnapshot],
+        depth: VerifyDepth,
+    ) -> Result<(), VerifyError> {
+        if let Some(backend) = self.state.backend() {
+            return backend.verify_all(snapshots, depth).await;
+        }
+        for snapshot in snapshots {
+            self.verify(snapshot, depth).await?;
+        }
+        Ok(())
+    }
+
     async fn verify(
         &self,
         snapshot: &StateSnapshot,

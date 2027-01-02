@@ -22,6 +22,7 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   and slot, made as it is deleted, never buffered);
   several snapshots = a rescale: disjoint, together covering `groups`, each at or below the checkpoint's epoch (one of an
   idle range is older), checked by `snapshot::check_sources`;
+  `verify_all(snapshots, depth)`: `verify` for a whole checkpoint, files shared by its snapshots read once;
   `seal(epoch, snapshots)`: the one durable step of a checkpoint for all handles, the default returns its input;
   `sweep(generation, retained)` -> `SweepReport`) and `StateHandle` (sorted
   `multi_get` / `scan_range` of committed epochs, buffered `put`/`delete`/`delete_range`, `flush`, `commit_epoch` ->
@@ -72,7 +73,7 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   use, which nobody may delete. `model.rs`: all of it against a `BTreeMap`, with late merges and rescales.
   The commit side: `open.rs` `NativeBackend`; `shared.rs` `Shared`, the one store of a query and process: its handles, their
   waiting epochs, the version of the last seal, and when a new store must take its place; `buffer.rs`: the rows of open and
-  waiting epochs; `spill.rs`: the largest buffer to files once the budget is half used; `handle.rs`: snapshot handle bytes, provisional
+  waiting epochs; `spill.rs`: the largest buffer to files once the budget is half used, the range deletes of spills only once they fill it; `handle.rs`: snapshot handle bytes, provisional
   or sealed; `seal.rs`: one epoch of all handles to data files and one manifest (a failed or cancelled seal breaks the
   store); `manifest.rs`: its format; `version.rs`: which cuts and files a version still needs; `compact.rs`: when merges
   run, and how the next seal takes their result; `restore.rs`: exact restart, rescale, also in the process that still has

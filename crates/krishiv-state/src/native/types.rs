@@ -74,6 +74,13 @@ pub struct Cut {
 }
 
 impl Cut {
+    /// This cut with the stamp it has in a file of the epoch `epoch`.
+    #[must_use]
+    pub fn fixed(&self, epoch: EpochId) -> Self {
+        let at = CutStamp::Fixed(self.at.resolve(epoch));
+        Self { at, ..self.clone() }
+    }
+
     /// Whether the full key `key` lies in the cut. Whether the cut is newer than a row is the caller's question.
     #[must_use]
     pub fn covers(&self, key: &[u8]) -> bool {

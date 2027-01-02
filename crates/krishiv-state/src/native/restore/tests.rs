@@ -15,6 +15,7 @@ use crate::native::manifest::MAX_CUTS;
 use crate::native::seal::tests::{
     SLOTS, all, count, force_spill, get, k, key, ns, open, process, setup, v,
 };
+use crate::native::testing::MemFiles;
 use crate::native::{NativeBackend, NativeOptions};
 use crate::snapshot::{KeyGroup, Restore, StateNamespace, StateSnapshot};
 use crate::verify::{VerifyDepth, VerifyError};
@@ -199,26 +200,140 @@ async fn snapshots_that_do_not_fit_are_refused() {
     assert!(why.contains("that the snapshot names"), "{why}");
 }
 
-/// Verified once for all handles of a start, and again when the next start asks.
+/// The handles of one call share the files that are read. A later call reads them again, also for another handle.
 #[tokio::test]
 async fn a_second_check_reads_the_storage_again() {
-    let (backend, files) = setup();
-    let mut handles = [open(&backend, 0..4).await, open(&backend, 4..8).await];
-    handles[0].put(k(0, "x"), v("1"));
-    let sealed = commit_and_seal(&backend, &mut handles, 1).await;
-    let next = process(&files);
-    for s in &sealed {
-        next.verify(s, VerifyDepth::Structure).await.unwrap();
+    for depth in [VerifyDepth::Structure, VerifyDepth::Full] {
+        let (backend, files) = setup();
+        let mut handles = [open(&backend, 0..4).await, open(&backend, 4..8).await];
+        handles[0].put(k(0, "x"), v("1"));
+        let sealed = commit_and_seal(&backend, &mut handles, 1).await;
+        let next = process(&files);
+        next.verify_all(&sealed, depth).await.unwrap();
+        next.verify(&sealed[0], depth).await.unwrap();
+        let loaded = Arc::clone(&lock(&backend.shared().unwrap().inner).base.files[0]);
+        files.delete(&loaded.name).await.unwrap();
+        let other = next.verify(&sealed[1], depth).await;
+        assert!(
+            matches!(other, Err(VerifyError::Missing { .. })),
+            "{other:?}"
+        );
+        for snapshots in [&sealed[..], &sealed[..1], &sealed[1..]] {
+            assert!(next.verify_all(snapshots, depth).await.is_err());
+        }
     }
-    let loaded = Arc::clone(&lock(&backend.shared().unwrap().inner).base.files[0]);
-    files.delete(&loaded.name).await.unwrap();
-    let again = next.verify(&sealed[0], VerifyDepth::Structure).await;
-    assert!(
-        matches!(again, Err(VerifyError::Missing { .. })),
-        "{again:?}"
-    );
-    let other = next.verify(&sealed[1], VerifyDepth::Structure).await;
-    assert!(other.is_err(), "a failed check counts for nobody");
+}
+
+/// All handles name the same manifest. Its files are read for the first one only.
+#[tokio::test]
+async fn all_snapshots_of_a_checkpoint_are_checked_with_one_read_of_its_files() {
+    let files = Arc::new(MemFiles::default());
+    let shared: Arc<dyn StateFiles> = Arc::clone(&files) as _;
+    let backend = process(&shared);
+    let mut handles = Vec::new();
+    for n in 0..8 {
+        let mut h = open(&backend, n..n + 1).await;
+        h.put(k(n, "x"), v("1"));
+        handles.push(h);
+    }
+    let sealed = commit_and_seal(&backend, &mut handles, 1).await;
+    let next = process(&shared);
+    let mut counts = Vec::new();
+    for snapshots in [&sealed[..1], &sealed[..]] {
+        let before = lock(&files.reads).len();
+        (next.verify_all(snapshots, VerifyDepth::Full).await).unwrap();
+        counts.push(lock(&files.reads).len() - before);
+    }
+    assert!(counts[0] > 0 && counts[0] == counts[1], "{counts:?}");
+}
+
+/// What a check asks the pool for leaves the pool's list of users with it.
+#[tokio::test]
+async fn checks_and_stores_leave_no_consumer_in_the_pool() {
+    let (seed, files) = setup();
+    let mut h = [open(&seed, 0..4).await];
+    h[0].put(k(0, "x"), v("1"));
+    let sealed = commit_and_seal(&seed, &mut h, 1).await;
+    let pool = TreePool::new(&MemoryConfig::default());
+    let next = NativeBackend::new(
+        Arc::clone(&files),
+        Arc::clone(&pool) as Arc<dyn MemoryPool>,
+        NativeOptions::default(),
+    )
+    .unwrap();
+    let mut counts = Vec::new();
+    for generation in 2..20 {
+        for _ in 0..10 {
+            (next.verify(&sealed[0], VerifyDepth::Structure).await).unwrap();
+        }
+        drop(restore(&next, generation, 0..4, (1, &sealed)).await);
+        counts.push(pool.snapshot().entries.len());
+    }
+    assert!(counts.iter().all(|c| *c == counts[0]), "{counts:?}");
+}
+
+/// A handle without a checkpoint starts empty, also where an ended one had taken rows over.
+#[tokio::test]
+async fn an_empty_open_sees_nothing_of_an_ended_restore() {
+    for other_commits in [false, true] {
+        let (seed, files) = setup();
+        let mut h = [open(&seed, 0..4).await];
+        h[0].put(k(0, "x"), v("1"));
+        let sealed = commit_and_seal(&seed, &mut h, 1).await;
+        let next = process(&files);
+        drop(restore(&next, 2, 0..4, (1, &sealed)).await);
+        let slots = StateSlots::new(SLOTS, []);
+        if other_commits {
+            let other = next.open(&ns(1), 2, 4..8, &slots, None).await.unwrap();
+            commit_and_seal(&next, &mut [other], 2).await;
+        }
+        let mut h = [next.open(&ns(1), 2, 0..4, &slots, None).await.unwrap()];
+        h[0].put(k(1, "y"), v("2"));
+        let sealed = commit_and_seal(&next, &mut h, 3).await;
+        let want = [(k(1, "y"), v("2"))];
+        assert_eq!(all(&*h[0], 0..4, 3).await, want, "{other_commits}");
+        assert_eq!(get(&*h[0], &k(0, "x"), 3).await, None);
+        let h = restore(&process(&files), 3, 0..4, (3, &sealed)).await;
+        assert_eq!(all(&*h, 0..4, 3).await, want, "{other_commits}");
+    }
+}
+
+/// The write buffer of the last generation makes room for that of the next, and no older one comes back.
+#[tokio::test]
+async fn a_pool_with_room_for_one_store_serves_the_next_generation() {
+    let (_, files) = setup();
+    let pool = TreePool::new(&MemoryConfig {
+        limit: Some(512 << 20),
+        ..MemoryConfig::default()
+    });
+    let shared_pool: Arc<dyn MemoryPool> = Arc::clone(&pool) as _;
+    let options = NativeOptions::default();
+    let backend = NativeBackend::new(files, Arc::clone(&shared_pool), options).unwrap();
+    let mut h = [open(&backend, 0..4).await];
+    h[0].put(k(0, "x"), v("1"));
+    let sealed = commit_and_seal(&backend, &mut h, 1).await;
+    // What a background task of the old store holds for a moment.
+    let old = backend.shared().unwrap();
+    drop(h);
+    let (opened, ()) = tokio::join!(restore(&backend, 2, 0..4, (1, &sealed)), async {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        drop(old);
+    });
+    assert_eq!(get(&*opened, &k(0, "x"), 1).await, Some(v("1")));
+    drop(opened);
+
+    // One that does not let go of its memory in time.
+    let stuck = backend.shared().unwrap();
+    tokio::time::pause();
+    let from = (1, &sealed[..]);
+    let refused = try_open(&backend, &ns(1), 3, 0..4, &SLOTS, from).await;
+    assert!(refused.is_err());
+    drop(stuck);
+    let Err(e) = try_open(&backend, &ns(1), 1, 0..4, &SLOTS, from).await else {
+        panic!("an older generation opened")
+    };
+    assert!(e.to_string().contains("after generation 2"), "{e}");
+    restore(&backend, 3, 0..4, from).await;
 }
 
 #[tokio::test]

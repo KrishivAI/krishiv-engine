@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 
 use krishiv_types::stream::EpochId;
 
-use super::buffer::{Run, cuts_of, merge_runs};
+use super::buffer::{Run, merge_runs};
 use super::compact;
 use super::handle::{self, ManifestRef, Target};
 use super::manifest::Manifest;
@@ -40,8 +40,8 @@ struct Taken {
     epochs: Vec<EpochId>,
     /// Newest first, all newer than `spilled`.
     memory: Vec<Arc<Run>>,
-    /// The files and the range deletes that belong to them.
-    spilled: Vec<(Arc<Spill>, Arc<Run>)>,
+    /// The files, and the range deletes that belong to them and are still in memory.
+    spilled: Vec<(Arc<Spill>, Arc<[Cut]>)>,
 }
 
 /// What the seal works on, picked under the locks.
@@ -87,9 +87,8 @@ async fn run(
     let mut cuts: Vec<Cut> = Vec::new();
     for (taken, run) in picked.taken.iter().zip(&runs) {
         cuts.extend(run.cuts(at));
-        for (spill, ranges) in &taken.spilled {
-            let part = spill.part;
-            cuts.extend(cuts_of(&ranges.ranges, Stamp { epoch, part }));
+        for (_, kept) in &taken.spilled {
+            cuts.extend(kept.iter().map(|c| c.fixed(epoch)));
         }
     }
     let spilled = !files.is_empty();
@@ -212,8 +211,8 @@ fn pick(shared: &Shared, epoch: EpochId, snapshots: &[StateSnapshot]) -> Result<
                     ));
                 }
                 Held::Memory(run) => memory.push(Arc::clone(run)),
-                Held::Spilled { spill, ranges } => {
-                    spilled.push((Arc::clone(spill), Arc::clone(ranges)));
+                Held::Spilled { spill, cuts } => {
+                    spilled.push((Arc::clone(spill), Arc::clone(cuts)));
                 }
             }
         }
@@ -357,8 +356,13 @@ fn publish(
         state.rebase(&base, epoch, taken, &shared.uses);
         !state.closed || !state.layers.is_empty() || listed.contains(id)
     });
-    compact::retry(&mut inner);
-    compact::start(shared, &mut inner);
+    if inner.all_closed() {
+        // Nobody will seal again, so nobody would take what a merge makes.
+        inner.merges.stop();
+    } else {
+        compact::retry(&mut inner);
+        compact::start(shared, &mut inner);
+    }
     drop(inner);
     shared.budget.release(freed);
     shared.announce();

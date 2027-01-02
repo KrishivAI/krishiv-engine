@@ -16,14 +16,14 @@ use krishiv_memory::Reservation;
 use krishiv_types::stream::{EpochId, QueryId};
 use tokio::sync::watch;
 
-use super::buffer::{OpenBuffer, Run, cuts_of};
+use super::buffer::{OpenBuffer, Run, cut_bytes};
 use super::compact::Merges;
 use super::files::{StateFiles, StoreError};
 use super::handle::{self, Target};
 use super::manifest::{MAX_FILES, StoreDir};
 use super::release::{InUse, Released};
 use super::restore::{Part, inherit};
-use super::types::{DataFiles, FileEntry, LAST_PART, NextName, Row, Stamp, Version};
+use super::types::{Cut, DataFiles, FileEntry, LAST_PART, NextName, Row, Stamp, Version};
 use super::version::sort_files;
 use crate::backend::{Result, StateSlots, internal};
 use crate::key::{KEY_HEAD_BYTES, StateSlot};
@@ -89,6 +89,10 @@ impl Budget {
 
     pub(crate) fn full_at(&self) -> usize {
         self.full_at
+    }
+
+    pub(crate) fn limit(&self) -> usize {
+        self.limit
     }
 
     pub(crate) fn used(&self) -> usize {
@@ -171,14 +175,19 @@ impl Drop for Spill {
 pub(crate) enum Held {
     /// In memory.
     Memory(Arc<Run>),
-    /// The rows in files, the range deletes still in memory.
-    Spilled { spill: Arc<Spill>, ranges: Arc<Run> },
+    /// In files.
+    Spilled {
+        spill: Arc<Spill>,
+        /// Its range deletes, until they move to files as well.
+        cuts: Arc<[Cut]>,
+    },
 }
 
 impl Held {
     pub(crate) fn bytes(&self) -> usize {
         match self {
-            Self::Memory(run) | Self::Spilled { ranges: run, .. } => run.bytes,
+            Self::Memory(run) => run.bytes,
+            Self::Spilled { cuts, .. } => cut_bytes(cuts),
         }
     }
 }
@@ -240,7 +249,7 @@ impl RecordState {
                             runs.push(Arc::clone(run));
                         }
                     }
-                    Held::Spilled { spill, ranges } => {
+                    Held::Spilled { spill, cuts: kept } => {
                         let at = Stamp {
                             epoch: layer.epoch,
                             part: spill.part,
@@ -251,7 +260,7 @@ impl RecordState {
                                 .iter()
                                 .map(|f| Arc::new(FileEntry { at, ..f.clone() })),
                         );
-                        cuts.extend(cuts_of(&ranges.ranges, at));
+                        cuts.extend(kept.iter().map(|c| c.fixed(layer.epoch)));
                     }
                 }
             }
@@ -401,6 +410,11 @@ pub(crate) struct Inner {
 }
 
 impl Inner {
+    /// Whether no handle is open.
+    pub(crate) fn all_closed(&self) -> bool {
+        self.records.values().all(|r| lock(&r.state).closed)
+    }
+
     /// Puts what handles took over into `base`. All at once: every handle of a start opens before the first commit.
     pub(crate) fn take_over(&mut self, uses: &InUse, budget: &Budget) {
         if self.waiting.is_empty() {
@@ -573,13 +587,10 @@ impl Shared {
             }
             met = true;
         }
-        // Rows that an ended handle took over may be of another checkpoint. A handle without one hides them.
-        met |= from.is_some()
-            && (inner.regions.iter()).any(|(taken, g)| {
-                g.start < groups.end
-                    && groups.start < g.end
-                    && slots.all().any(|s| taken.contains(&s))
-            });
+        // Rows that an ended handle took over may be of another checkpoint, and a handle without one starts empty.
+        met |= (inner.regions.iter()).any(|(taken, g)| {
+            g.start < groups.end && groups.start < g.end && slots.all().any(|s| taken.contains(&s))
+        });
         met || from.is_some_and(|from| inner.sealed > Some(from))
     }
 
@@ -735,9 +746,20 @@ impl Shared {
             inner.records.remove(&record.id);
         }
         drop(state);
-        if inner.records.values().all(|r| lock(&r.state).closed) {
+        let ended = inner.all_closed();
+        if ended {
             inner.merges.stop();
         }
+        drop(inner);
+        if ended {
+            // A seal may wait for one of those merges. It has to start it again.
+            self.announce();
+        }
+    }
+
+    /// Whether no handle is open.
+    pub(crate) fn is_idle(&self) -> bool {
+        lock(&self.inner).all_closed()
     }
 
     /// The view that a read of `record` at `at` uses; `None` where nothing was committed yet.

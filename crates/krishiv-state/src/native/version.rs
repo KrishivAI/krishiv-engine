@@ -124,20 +124,30 @@ pub(crate) fn needed(cuts: Vec<Cut>, files: &[Arc<FileEntry>]) -> Vec<Cut> {
     cuts
 }
 
+/// Whether a manifest does not hold `cut`, because of its bounds.
+fn is_long(cut: &Cut) -> bool {
+    let ends = [Some(&cut.from), cut.to.as_ref()];
+    ends.into_iter()
+        .flatten()
+        .any(|b| b.len() > MAX_BOUND_BYTES)
+}
+
 /// Splits `cuts` into those a manifest holds and those that go into the cut block of a data file: every one with a long
 /// bound, and the oldest beyond [`MAX_CUTS`].
 pub(crate) fn split_for_manifest(cuts: Vec<Cut>) -> (Vec<Cut>, Vec<Cut>) {
-    let long = |c: &Cut| {
-        c.from.len() > MAX_BOUND_BYTES || c.to.as_ref().is_some_and(|to| to.len() > MAX_BOUND_BYTES)
-    };
-    let (mut block, mut short): (Vec<_>, Vec<_>) = cuts.into_iter().partition(long);
+    let (mut block, mut short): (Vec<_>, Vec<_>) = cuts.into_iter().partition(is_long);
     if short.len() > MAX_CUTS {
         short.sort_by_key(|c| std::cmp::Reverse(age(c)));
         block.extend(short.drain(MAX_CUTS..));
         short = join(short);
     }
-    block.sort_by(|a, b| (a.slot, a.groups.start, &a.from).cmp(&(b.slot, b.groups.start, &b.from)));
+    sort_block(&mut block);
     (short, block)
+}
+
+/// Puts `cuts` into the order of a cut block.
+pub(crate) fn sort_block(cuts: &mut [Cut]) {
+    cuts.sort_by(|a, b| (a.slot, a.groups.start, &a.from).cmp(&(b.slot, b.groups.start, &b.from)));
 }
 
 /// Puts `files` into the order of a version: newest first.

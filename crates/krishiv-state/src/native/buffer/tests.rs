@@ -165,6 +165,8 @@ enum Op {
     Put(u8, u8),
     Delete(u8),
     Range(u8, u8),
+    /// To an end behind the slot that is shorter than the head of a key.
+    ToShortEnd(u8),
     /// Cuts the buffer into runs, as a commit does.
     Take,
 }
@@ -174,6 +176,7 @@ fn op() -> impl Strategy<Value = Op> {
         4 => (0..40_u8, any::<u8>()).prop_map(|(k, v)| Op::Put(k, v)),
         1 => (0..40_u8).prop_map(Op::Delete),
         2 => (0..40_u8, 0..12_u8).prop_map(|(k, n)| Op::Range(k, k + n)),
+        1 => (0..40_u8).prop_map(Op::ToShortEnd),
         1 => Just(Op::Take),
     ]
 }
@@ -186,7 +189,8 @@ proptest! {
         let mut model: BTreeMap<u8, Option<Bytes>> = BTreeMap::new();
         let mut buffer = OpenBuffer::default();
         let mut runs = Vec::new();
-        let k = |k: u8| key(2, 5, &[k]);
+        // The slot whose end, `[0, 2, 1, 0]`, lies behind the short one.
+        let k = |k: u8| key(2, 255, &[k]);
         for op in ops {
             match op {
                 Op::Put(at, v) => {
@@ -200,6 +204,12 @@ proptest! {
                 Op::Range(from, to) => {
                     buffer.delete_range(&k(from), &k(to));
                     for at in from..to {
+                        model.insert(at, None);
+                    }
+                }
+                Op::ToShortEnd(from) => {
+                    buffer.delete_range(&k(from), &[0, 2, 1]);
+                    for at in from..60 {
                         model.insert(at, None);
                     }
                 }

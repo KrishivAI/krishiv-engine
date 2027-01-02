@@ -355,3 +355,38 @@ async fn a_lookup_over_slots_in_any_order_gets_every_row() {
         }
     }
 }
+
+/// All states of a query may share their files. None of them sees a row of another.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_state_finds_no_row_of_another_operator() {
+    for (name, be) in backends() {
+        let mut handles = Vec::new();
+        let mut given = Vec::new();
+        for (operator, slot) in [(1, A), (2, B)] {
+            let ns = StateNamespace {
+                query: QueryId(1),
+                operator: StateOperatorId(operator),
+            };
+            let mut h = (be.open(&ns, 1, 0..2, &StateSlots::new([slot], []), None))
+                .await
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            h.put(encode_key(g(0), slot, b"k"), value(slot, 0));
+            given.push(commit(&mut *h, 1).await);
+            handles.push(h);
+        }
+        for sealed in [false, true] {
+            if sealed {
+                seal(&*be, 1, std::mem::take(&mut given)).await;
+            }
+            for (h, own) in handles.iter().zip([A, B]) {
+                let keys = [A, B].map(|slot| encode_key(g(0), slot, b"k"));
+                let got = h
+                    .multi_get(&[KeyRef(&keys[0]), KeyRef(&keys[1])], EpochId(1))
+                    .await
+                    .unwrap_or_else(|e| panic!("{name}: {e}"));
+                let want = [A, B].map(|slot| (slot == own).then(|| value(slot, 0)));
+                assert_eq!(got, want, "{name}, sealed: {sealed}");
+            }
+        }
+    }
+}

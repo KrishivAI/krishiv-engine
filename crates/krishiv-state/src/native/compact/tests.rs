@@ -235,3 +235,34 @@ async fn the_end_of_all_handles_ends_the_merges() {
     drop(h);
     assert_eq!(lock(&shared.inner).merges.running(), 0);
 }
+
+/// The merge that the seal waits for ends with the last handle, so the seal has to start it again.
+#[tokio::test]
+async fn a_waiting_seal_goes_on_after_the_end_of_all_handles() {
+    let (backend, files) = setup();
+    let slots = RUNNING.acquire_many(2).await.unwrap();
+    let (mut h, shared) = eight(&backend).await;
+    for epoch in 9..=65 {
+        h.put(k(0, &format!("k{epoch}")), v("old"));
+        seal(&backend, &mut *h, epoch).await;
+    }
+    h.put(k(0, "k66"), v("old"));
+    let given = h.commit_epoch(EpochId(66)).await.unwrap();
+    let mut sealing = backend.seal(EpochId(66), vec![given]);
+    for _ in 0..20 {
+        assert!(futures::poll!(&mut sealing).is_pending());
+        tokio::task::yield_now().await;
+    }
+    drop(h);
+    drop(slots);
+    let sealed = tokio::time::timeout(std::time::Duration::from_secs(60), sealing).await;
+    let sealed = sealed.expect("the seal waits for nobody").unwrap();
+    assert_eq!(
+        lock(&shared.inner).merges.running(),
+        0,
+        "nobody would use it"
+    );
+
+    let h = restore(&process(&files), 66, &sealed).await;
+    assert_eq!(all(&*h, 0..4, 66).await.len(), 67);
+}
