@@ -517,7 +517,7 @@ impl Inner {
         let name = &self.location.name;
         let lance = |e: lance_core::Error| from_lance(&e, name);
         let table = open(&self.location, &LanceRef::Version(unit.from.version)).await?;
-        if unit.written != 0 && written_at(&table) != unit.written {
+        if written_at(&table) != unit.written {
             return Err(self.replaced(unit.from.version, "another table wrote that version"));
         }
         let schemas = ReadSchemas::new(table.schema(), None, name)?;

@@ -270,17 +270,15 @@ async fn a_unit_planned_before_its_table_was_replaced_is_not_read() {
     let starts = BTreeMap::from([(split.clone(), from.clone())]);
     let to = stream.latest_offset(&starts, &ALL).await.unwrap()[&split].clone();
     let units = stream.read_units(split, from, Some(to)).await.unwrap();
+    assert!(!units.is_empty());
     std::fs::remove_dir_all(&folder).unwrap();
     write(&folder, rows(5..6)).await;
-    let mut opened = 0;
     for unit in units {
         let Err(e) = stream.reader(unit).await else {
-            opened += 1;
-            continue;
+            panic!("a unit of the replaced table was read");
         };
         assert!(e.to_string().contains("replaced"), "{e}");
     }
-    assert_eq!(opened, 0);
 }
 
 fn sink(folder: &Path) -> LanceStreamSink {
