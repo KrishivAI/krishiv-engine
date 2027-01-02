@@ -887,12 +887,12 @@ mod tests {
             (MemberKind::TemporaryView, "warn"),
             (MemberKind::Sink, "warn"),
         ] {
-            let error = check_member_checks(&member(kind, action), false).unwrap_err();
+            let error = check_member_checks(&member(kind, action)).unwrap_err();
             assert_eq!(
                 error.error_class(),
                 krishiv_common::error::ErrorClass::KrishivPipelineCheckInvalid
             );
         }
-        check_member_checks(&member(MemberKind::StreamingTable, "warn"), false).unwrap();
+        check_member_checks(&member(MemberKind::StreamingTable, "warn")).unwrap();
     }
 }

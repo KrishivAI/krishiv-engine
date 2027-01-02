@@ -101,7 +101,16 @@ passes when the expression is true; false and NULL fail. A run tests the rows it
 | `warn` | is written; the run logs how many there were |
 | `drop` | is left out |
 | `fail` | ends the dataset's refresh with `KRISHIV_PIPELINE_CHECK_FAILED`; the table keeps its last snapshot |
-| `quarantine` | not available for a table of a declared catalog yet: the deploy is refused |
+| `quarantine` | is left out, and written to the table `<dataset>__quarantine` of the same namespace |
+
+Create the quarantine table before you deploy, with the dataset's columns and no `NOT NULL` column: Krishiv creates no
+table in a declared catalog, and who may read the failing rows is for you to grant. You need `MODIFY` on it, and it
+cannot be a dataset of a pipeline. A run adds the columns `_failed_checks` (the names of the checks the row failed) and
+`_run_id`.
+
+Every run replaces the rows of the quarantine table with the ones that failed in that run, also when none did, and does
+so before it writes the dataset. If a run ends between the two writes, the dataset keeps its last snapshot and the
+quarantine table is already the newer one; the next run that succeeds replaces both.
 
 The expression reads the dataset's columns. A deploy refuses a check with a missing half, an unknown action, an
 expression that does not parse, a subquery or a function that is not deterministic, such as `rand()` or
