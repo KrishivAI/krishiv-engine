@@ -46,6 +46,9 @@ macro_rules! raced {
 }
 pub(crate) use raced;
 
+/// Whether a checkpoint's hint is there, and the hints of the log once they are known.
+type Hinted = (bool, Option<BTreeSet<u64>>);
+
 /// The splits `ack` reports: a position or its end.
 fn reported(ack: &BarrierAck) -> BTreeSet<SourceSplit> {
     ack.source_positions
@@ -441,33 +444,32 @@ impl<'a> LoopCore<'a> {
     async fn hint(&mut self, slot: u64) -> Result<Option<bool>, KrishivError> {
         let store = self.store;
         let known = self.hints.take();
-        let call: BoxFuture<'_, Result<(bool, Option<BTreeSet<u64>>), KrishivError>> =
-            Box::pin(async move {
-                if !matches!(
-                    store.put_if_absent(&hint_path(slot), &[]).await,
-                    Ok(PutOutcome::Written | PutOutcome::Exists)
-                ) {
-                    return Ok((false, None));
+        let call: BoxFuture<'_, Result<Hinted, KrishivError>> = Box::pin(async move {
+            if !matches!(
+                store.put_if_absent(&hint_path(slot), &[]).await,
+                Ok(PutOutcome::Written | PutOutcome::Exists)
+            ) {
+                return Ok((false, None));
+            }
+            let mut hints = match known {
+                Some(hints) => hints,
+                None => match store.list(&format!("{HINT_DIR}/")).await {
+                    Ok(paths) => paths
+                        .iter()
+                        .filter_map(|path| hint_slot(path.rsplit('/').next()?))
+                        .collect(),
+                    Err(_) => return Ok((true, None)),
+                },
+            };
+            let previous = hints.range(..slot).next_back().copied().unwrap_or(slot);
+            hints.insert(slot);
+            for old in hints.range(..previous).copied().collect::<Vec<_>>() {
+                if store.delete(&hint_path(old)).await.is_ok() {
+                    hints.remove(&old);
                 }
-                let mut hints = match known {
-                    Some(hints) => hints,
-                    None => match store.list(&format!("{HINT_DIR}/")).await {
-                        Ok(paths) => paths
-                            .iter()
-                            .filter_map(|path| hint_slot(path.rsplit('/').next()?))
-                            .collect(),
-                        Err(_) => return Ok((true, None)),
-                    },
-                };
-                let previous = hints.range(..slot).next_back().copied().unwrap_or(slot);
-                hints.insert(slot);
-                for old in hints.range(..previous).copied().collect::<Vec<_>>() {
-                    if store.delete(&hint_path(old)).await.is_ok() {
-                        hints.remove(&old);
-                    }
-                }
-                Ok((true, Some(hints)))
-            });
+            }
+            Ok((true, Some(hints)))
+        });
         let Some((hinted, hints)) = self.race(call).await? else {
             return Ok(None);
         };
