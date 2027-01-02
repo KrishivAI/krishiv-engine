@@ -287,10 +287,9 @@ impl PipelineCatalog {
         if let Some(run) = self
             .run_mut(pipeline_id, run_id)
             .filter(|run| run.status == RunStatus::Running)
+            && run.members.iter().all(|done| done.member != outcome.member)
         {
-            if run.members.iter().all(|done| done.member != outcome.member) {
-                run.members.push(outcome);
-            }
+            run.members.push(outcome);
         }
     }
 
