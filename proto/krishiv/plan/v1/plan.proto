@@ -495,6 +495,9 @@ message StreamAggregateNode {
   // The stateful operator's stable id in its query (at least 1).
   uint32 operator_id = 1;
   AggregateNode aggregate = 2;
+  // feature: stream_aggregate_time_v1
+  // The event time among the grouping keys (0.4 S4). Absent: no watermark closes a group.
+  StreamDedupTime time = 3;
 }
 
 // feature: ivm_v1

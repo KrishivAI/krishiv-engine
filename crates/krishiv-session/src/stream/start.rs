@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `DataStreamWriter::start` past its checks: from the analyzed frame to a running query.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::sync::{Arc, OnceLock};
 
@@ -10,9 +10,8 @@ use arrow_schema::SchemaRef;
 use krishiv_common::error::{KrishivError, LegacyErrorTemp1299};
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::physical::StreamSourcePlan;
+use krishiv_plan::ReadSource;
 use krishiv_plan::analyzer::{OutputMode, Principal, Privilege, Securable, SecurableUse};
-use krishiv_plan::event_time::EventTimes;
-use krishiv_plan::{Grouping, LogicalPlan, PlanNode, ReadSource};
 use krishiv_stream::checkpoint_log::CheckpointLog;
 use krishiv_stream::checkpoint_root::CheckpointRoot;
 use krishiv_stream::coordinator::drive::SourceFacts;
@@ -106,13 +105,6 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
         let named = uses.filter(|used| !of_owners(used));
         named.map(|used| used.securable.clone()).collect::<Vec<_>>()
     });
-    if request.mode == OutputMode::Update && groups_by_event_time(analysis.analyzed.plan.root()) {
-        return Err(crate::streaming::unsupported(
-            "a streaming aggregation in update output mode grouped by an event time with a watermark (drop the \
-             watermark, which keeps every group, or use the complete output mode)"
-                .to_owned(),
-        ));
-    }
 
     let planner = session.stream_planner(&analysis.analyzed, &analysis.env)?;
     let catalog = &analysis.env.catalog;
@@ -208,31 +200,6 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
         session.state.cache.forget_view(&name, case_sensitive);
     }
     Ok(query)
-}
-
-/// Whether an aggregation of `root` groups by an event time with a watermark, or by a window of one. In update mode
-/// Spark then drops late rows and removes the groups the watermark has passed, which the aggregate does not do yet: it
-/// would update a group from a late row and keep every group for ever. In complete mode Spark does neither.
-fn groups_by_event_time(root: &LogicalPlan) -> bool {
-    let times = EventTimes::of(root);
-    let mut seen = HashSet::new();
-    let mut left = vec![root];
-    while let Some(p) = left.pop() {
-        if !seen.insert(std::ptr::from_ref(p)) {
-            continue;
-        }
-        if let PlanNode::Aggregate {
-            input,
-            grouping: Grouping::GroupBy(keys),
-            ..
-        } = &p.node
-            && keys.iter().any(|key| times.marks_expr(input, key))
-        {
-            return true;
-        }
-        p.for_each_child(&mut |child| left.push(&**child));
-    }
-    false
 }
 
 /// The temporary view a memory query's rows are read by, with every refusal

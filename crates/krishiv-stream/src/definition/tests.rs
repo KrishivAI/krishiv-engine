@@ -284,6 +284,129 @@ fn the_stored_values_over_a_generator_never_change() {
     );
 }
 
+/// The windows of column 0 in microseconds, as the analyzer calls them, by the function `id`.
+fn windows(id: FunctionId, size: i64, slide: i64, start: i64) -> Arc<Expr> {
+    let mut args = vec![Arc::new(column(0))];
+    args.extend(
+        [size, slide, start].map(|us| Arc::new(Expr::new(ExprNode::Literal(Literal::Long(us))))),
+    );
+    Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
+        ResolvedFunction {
+            id,
+            kind: FunctionKind::Scalar,
+            args,
+            distinct: false,
+            filter: None,
+            within_group: Vec::new(),
+            data_type: longs(),
+            nullable: false,
+            deterministic: true,
+        },
+    ))))
+}
+
+/// Spark goes on from the state of tumbling windows of another size and refuses the change to sliding ones (goldens
+/// `restart_tumbling_10s_to_20s`, `restart_tumbling_to_sliding`). It has no golden for another sliding size: refused.
+/// The detail tells the sizes apart, for `krishiv.stream.restore.onDefinitionChange=error`.
+#[test]
+fn tumbling_windows_of_another_size_keep_the_lineage() {
+    let rows = source(&["t", "v"], true);
+    let name = || "__time_windows".to_owned();
+    let own = || FunctionId::Registry {
+        name: name(),
+        id: 0,
+    };
+    let count = |id: FunctionId, (size, slide, start)| {
+        // As the analyzer plans it: a projection computes the array and the generator reads its column.
+        let array = ProjectItemPlan::Expr {
+            expr: windows(id, size, slide, start),
+            name: "windows".to_owned(),
+        };
+        let array = project(leaf(), &[0, 1], vec![at(0), at(1), array]);
+        let explode = generate(GeneratorKind::Explode, false, &[0, 1, 2], 2, longs());
+        // The window is the last column.
+        let above = rows.above(&array).unwrap().above(&explode).unwrap();
+        let by_window = by(vec![2], vec![call(AggregateFunction::Sum, 1)]);
+        let hashes = above.aggregate(&by_window).unwrap().0;
+        (hashes.lineage, hashes.detail)
+    };
+    let of = |spans| count(own(), spans);
+    let tumbling = of((10, 10, 0));
+    assert_eq!(of((10, 10, 0)), tumbling, "the same");
+    for other in [(20, 20, 0), (10, 10, 5)] {
+        let other = of(other);
+        assert_eq!(other.0, tumbling.0, "the input and the keys");
+        assert_ne!(other.1, tumbling.1, "another size or start");
+    }
+    let sliding = of((10, 5, 0));
+    assert_ne!(sliding.0, tumbling.0, "sliding");
+    assert_ne!(of((20, 5, 0)).0, sliding.0, "another sliding size");
+
+    let user = |size| {
+        let id = FunctionId::Udf {
+            name: name(),
+            version: 1,
+        };
+        count(id, (size, size, 0))
+    };
+    assert_ne!(user(10).0, tumbling.0, "a user's function");
+    assert_ne!(user(10).0, user(20).0, "whose arguments all count");
+}
+
+/// A filter on a tumbling window, and a deduplication whose event time is one but no key, read its size too: the detail
+/// tells it, once, and the lineage does not.
+#[test]
+fn a_tumbling_window_in_a_filter_or_an_event_time_is_in_the_detail() {
+    let rows = source(&["t", "v"], true);
+    let id = || FunctionId::Registry {
+        name: "__time_windows".to_owned(),
+        id: 0,
+    };
+    let filtered = |size| {
+        let predicate = windows(id(), size, size, 0);
+        let above = filter(leaf(), &[0, 1], predicate);
+        rows.above(&above).unwrap()
+    };
+    let generated = |size| {
+        let array = ProjectItemPlan::Expr {
+            expr: windows(id(), size, size, 0),
+            name: "windows".to_owned(),
+        };
+        let array = project(leaf(), &[0, 1], vec![at(0), at(1), array]);
+        let explode = generate(GeneratorKind::Explode, false, &[0, 1, 2], 2, longs());
+        rows.above(&array).unwrap().above(&explode).unwrap()
+    };
+    let by_value = |rows: &Definition| {
+        let sum = by(vec![1], vec![call(AggregateFunction::Sum, 0)]);
+        rows.aggregate(&sum).unwrap()
+    };
+    let first_of = |time| {
+        move |rows: &Definition| (rows.dedup(&dedup(&[(1, None)], time, within(5)))).unwrap()
+    };
+    let differ = |what: &str, one: OperatorHashes, two: OperatorHashes| {
+        assert_eq!(one.lineage, two.lineage, "{what}");
+        assert_ne!(one.detail, two.detail, "{what}");
+    };
+    let (ten, twenty) = (filtered(10), filtered(20));
+    let (one, two) = (by_value(&ten), by_value(&twenty));
+    differ("an aggregate over a filter", one.0, two.0);
+    assert_eq!(one.1, two.1, "told once");
+    let (one, two) = (first_of(None)(&ten), first_of(None)(&twenty));
+    differ("a deduplication over a filter", one.0, two.0);
+    assert_eq!(one.1.rows, two.1.rows, "told once");
+
+    // The rows alone, so that only the event time differs.
+    let windowed = |size| Definition {
+        rows: rows.rows,
+        ..generated(size)
+    };
+    let (one, two) = (
+        first_of(Some(2))(&windowed(10)),
+        first_of(Some(2))(&windowed(20)),
+    );
+    differ("an event time", one.0, two.0);
+}
+
 /// A deduplication of columns 0.. by `keys`, `time` its event time column.
 fn dedup(
     keys: &[(usize, Option<usize>)],

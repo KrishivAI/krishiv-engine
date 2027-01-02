@@ -15,7 +15,8 @@ use krishiv_exec::physical::{
     AggregatePlan, PhysNode, ProjectItemPlan, StreamDedupKind, StreamDedupPlan,
 };
 use krishiv_plan::{
-    AttrId, DefinitionHasher, Expr, ExprNode, GeneratorKind, ResolvedExpr, generator_arg,
+    AttrId, DefinitionHasher, Expr, ExprNode, FunctionId, GeneratorKind, Literal, ResolvedExpr,
+    generator_arg,
 };
 use krishiv_types::DataType;
 use krishiv_types::stream::SourceId;
@@ -27,11 +28,46 @@ mod join;
 /// What a stage's rows are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Definition {
-    /// Which rows: the source and every filter and stateful operator since.
-    rows: u128,
+    /// Which rows: the source and every filter, generator and stateful operator since.
+    rows: Column,
     /// What each column holds.
-    columns: Vec<u128>,
+    columns: Vec<Column>,
 }
+
+/// What a column holds, or which rows there are, as two hashes that differ only below tumbling windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Column {
+    /// Without the size and start of tumbling windows: what Spark's state outlives.
+    hash: u128,
+    /// With them.
+    exact: u128,
+}
+
+impl Column {
+    /// One hash for both.
+    const fn of(hash: u128) -> Self {
+        Self { hash, exact: hash }
+    }
+
+    /// What `hash` makes of this column.
+    fn map(self, hash: impl Fn(u128) -> u128) -> Self {
+        Self {
+            hash: hash(self.hash),
+            exact: hash(self.exact),
+        }
+    }
+
+    /// What `hash` makes of this and `other`.
+    fn with(self, other: Self, hash: impl Fn(u128, u128) -> u128) -> Self {
+        Self {
+            hash: hash(self.hash, other.hash),
+            exact: hash(self.exact, other.exact),
+        }
+    }
+}
+
+/// The columns an expression reads, by id.
+type Columns = HashMap<AttrId, Column>;
 
 impl Definition {
     /// The rows of the source `id`, read as the columns of `schema`.
@@ -39,15 +75,15 @@ impl Definition {
         let id = u64::from(id.0);
         let columns = (schema.fields().iter())
             .map(|field| {
-                Ok(DefinitionHasher::new("source-column")
+                let column = DefinitionHasher::new("source-column")
                     .number(id)
                     .bytes(field.name().as_bytes())
-                    .data_type(&DataType::from_arrow_field(field)?)
-                    .finish())
+                    .data_type(&DataType::from_arrow_field(field)?);
+                Ok(Column::of(column.finish()))
             })
             .collect::<Result<_, KrishivError>>()?;
         Ok(Self {
-            rows: DefinitionHasher::new("source").number(id).finish(),
+            rows: Column::of(DefinitionHasher::new("source").number(id).finish()),
             columns,
         })
     }
@@ -71,10 +107,12 @@ impl Definition {
                     layout, predicate, ..
                 } => {
                     let kept = expr_hash(predicate, &below.by_id(layout)?)?;
-                    below.rows = DefinitionHasher::new("filter")
-                        .hash(below.rows)
-                        .hash(kept)
-                        .finish();
+                    below.rows = below.rows.with(kept, |rows, kept| {
+                        DefinitionHasher::new("filter")
+                            .hash(rows)
+                            .hash(kept)
+                            .finish()
+                    });
                 }
                 PhysNode::Project { layout, items, .. } => {
                     let by_id = below.by_id(layout)?;
@@ -83,9 +121,9 @@ impl Definition {
                             ProjectItemPlan::Column { index, .. } => below.column(*index),
                             ProjectItemPlan::Expr { expr, .. } => expr_hash(expr, &by_id),
                             ProjectItemPlan::NullOf { index, .. } => {
-                                Ok(DefinitionHasher::new("null-of")
-                                    .hash(below.column(*index)?)
-                                    .finish())
+                                Ok(below.column(*index)?.map(|column| {
+                                    DefinitionHasher::new("null-of").hash(column).finish()
+                                }))
                             }
                         })
                         .collect::<Result<_, _>>()?;
@@ -114,27 +152,32 @@ impl Definition {
         let made = generated_columns(kind, arg)
             .ok_or_else(|| internal("a generator over an argument that is no such column"))?;
         let read = expr_hash(arg, &self.by_id(layout)?)?;
-        let rows = DefinitionHasher::new("generate")
-            .hash(self.rows)
-            .bytes(generator_name(kind))
-            .number(u64::from(outer))
-            .hash(read)
-            .finish();
+        let rows = self.rows.with(read, |rows, read| {
+            DefinitionHasher::new("generate")
+                .hash(rows)
+                .bytes(generator_name(kind))
+                .number(u64::from(outer))
+                .hash(read)
+                .finish()
+        });
         let skip = generator_arg(arg);
         let carried = (layout.iter().zip(&self.columns)).filter(|(id, _)| Some(**id) != skip);
         let made = (0..made as u64).map(|at| {
-            DefinitionHasher::new("generated")
-                .bytes(generator_name(kind))
-                .hash(read)
-                .number(at)
-                .finish()
+            read.map(|read| {
+                DefinitionHasher::new("generated")
+                    .bytes(generator_name(kind))
+                    .hash(read)
+                    .number(at)
+                    .finish()
+            })
         });
         let columns = carried.map(|(_, column)| *column).chain(made).collect();
         Ok(Self { rows, columns })
     }
 
     /// The hashes of the aggregate `plan` over these rows, and its own rows: the keys, then the
-    /// aggregates. The session's settings are in neither hash.
+    /// aggregates. The session's settings are in neither hash. The sizes of the tumbling windows the keys, the
+    /// calls and the filters below read are in the detail alone.
     pub(crate) fn aggregate(
         &self,
         plan: &AggregatePlan,
@@ -143,10 +186,10 @@ impl Definition {
             .map(|&at| self.column(at))
             .collect::<Result<Vec<_>, _>>()?;
         let mut lineage = DefinitionHasher::new("aggregate")
-            .hash(self.rows)
+            .hash(self.rows.hash)
             .number(keys.len() as u64);
         for key in &keys {
-            lineage = lineage.hash(*key);
+            lineage = lineage.hash(key.hash);
         }
         let lineage = lineage.finish();
 
@@ -157,23 +200,29 @@ impl Definition {
                     e.krishiv_error()
                         .unwrap_or_else(|| internal(&format!("an aggregate: {e}")))
                 })?;
-                let mut hasher = DefinitionHasher::new("aggregate-call")
-                    .bytes(&function)
-                    .number(u64::from(distinct))
-                    .number(call.args.len() as u64);
-                for &at in &call.args {
-                    hasher = hasher.hash(self.column(at)?);
-                }
-                if let Some(at) = call.mask {
-                    hasher = hasher.hash(self.column(at)?);
-                }
-                Ok(hasher.finish())
+                let read = (call.args.iter().copied().chain(call.mask))
+                    .map(|at| self.column(at))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let of = |hash: fn(&Column) -> u128| {
+                    let hasher = DefinitionHasher::new("aggregate-call")
+                        .bytes(&function)
+                        .number(u64::from(distinct))
+                        .number(call.args.len() as u64);
+                    (read.iter().map(hash))
+                        .fold(hasher, DefinitionHasher::hash)
+                        .finish()
+                };
+                Ok(Column {
+                    hash: of(|column| column.hash),
+                    exact: of(|column| column.exact),
+                })
             })
             .collect::<Result<Vec<_>, KrishivError>>()?;
         let mut detail = DefinitionHasher::new("aggregate-calls").number(calls.len() as u64);
         for call in &calls {
-            detail = detail.hash(*call);
+            detail = detail.hash(call.exact);
         }
+        detail = window_sizes(detail, keys.iter().copied().chain([self.rows]));
         let hashes = OperatorHashes {
             lineage: low(lineage),
             detail: low(detail.finish()),
@@ -181,13 +230,15 @@ impl Definition {
 
         // A result holds its call over the rows of this operator.
         let results = calls.iter().map(|call| {
-            DefinitionHasher::new("aggregate-result")
+            let result = DefinitionHasher::new("aggregate-result")
                 .hash(lineage)
-                .hash(*call)
-                .finish()
+                .hash(call.hash);
+            Column::of(result.finish())
         });
-        let columns = keys.iter().copied().chain(results).collect();
-        let rows = lineage;
+        // The sizes are told once, by this operator: one above it has its own.
+        let told = keys.iter().map(|key| Column::of(key.hash));
+        let columns = told.chain(results).collect();
+        let rows = Column::of(lineage);
         Ok((hashes, Self { rows, columns }))
     }
 
@@ -198,35 +249,45 @@ impl Definition {
         plan: &StreamDedupPlan,
     ) -> Result<(OperatorHashes, Self), KrishivError> {
         let mut lineage = DefinitionHasher::new("dedup")
-            .hash(self.rows)
+            .hash(self.rows.hash)
             .number(plan.keys.len() as u64);
+        let mut exact = Vec::with_capacity(plan.keys.len() + 2);
         for key in &plan.keys {
             // 0 for the whole column, else one more than its field.
             let field = key.field.map_or(0, |at| at as u64 + 1);
-            lineage = lineage.hash(self.column(key.column)?).number(field);
+            let column = self.column(key.column)?;
+            lineage = lineage.hash(column.hash).number(field);
+            exact.push(column);
         }
-        let rows = lineage.finish();
+        exact.push(self.rows);
+        let lineage = lineage.finish();
         let mut detail = DefinitionHasher::new("dedup-time").number(match plan.kind {
             StreamDedupKind::Keys => 0,
             StreamDedupKind::WithinWatermark { .. } => 1,
         });
         if let Some(time) = &plan.time {
-            detail = detail.hash(self.column(time.column)?);
+            let time = self.column(time.column)?;
+            detail = detail.hash(time.hash);
+            exact.push(time);
         }
+        detail = window_sizes(detail, exact);
         let hashes = OperatorHashes {
-            lineage: low(rows),
+            lineage: low(lineage),
             detail: low(detail.finish()),
         };
-        let columns = self.columns.clone();
-        Ok((hashes, Self { rows, columns }))
+        let above = Self {
+            rows: Column::of(lineage),
+            columns: self.columns.clone(),
+        };
+        Ok((hashes, above))
     }
 
-    fn column(&self, at: usize) -> Result<u128, KrishivError> {
+    fn column(&self, at: usize) -> Result<Column, KrishivError> {
         (self.columns.get(at).copied())
             .ok_or_else(|| internal(&format!("column {at} of a streaming operator's input")))
     }
 
-    fn by_id(&self, layout: &[AttrId]) -> Result<HashMap<AttrId, u128>, KrishivError> {
+    fn by_id(&self, layout: &[AttrId]) -> Result<Columns, KrishivError> {
         if layout.len() != self.columns.len() {
             return Err(internal(&format!(
                 "{} columns for the {} of a streaming operator's input",
@@ -274,10 +335,62 @@ fn generated_columns(kind: GeneratorKind, arg: &Expr) -> Option<usize> {
     }
 }
 
+/// The time column of `e` when it makes the tumbling windows of one.
+fn tumbling_time(mut e: &Expr) -> Option<&Expr> {
+    while let ExprNode::Resolved(ResolvedExpr::Alias { expr, .. }) = &e.node {
+        e = expr;
+    }
+    let ExprNode::Resolved(ResolvedExpr::Function(f)) = &e.node else {
+        return None;
+    };
+    let [time, window, slide, _start] = f.args.as_slice() else {
+        return None;
+    };
+    // The engine's own function, not a user's of the same name.
+    let windows = matches!(&f.id, FunctionId::Registry { name, .. } if name == "__time_windows");
+    match (&window.node, &slide.node) {
+        (ExprNode::Literal(Literal::Long(window)), ExprNode::Literal(Literal::Long(slide)))
+            if windows && window == slide =>
+        {
+            Some(time)
+        }
+        _ => None,
+    }
+}
+
 /// The hash of `e` over `columns`.
-fn expr_hash(e: &Expr, columns: &HashMap<AttrId, u128>) -> Result<u128, KrishivError> {
-    DefinitionHasher::expr(e, columns)
-        .ok_or_else(|| internal("an expression over a column its input lacks"))
+///
+/// Tumbling windows count by their time column alone: Spark starts a query whose window has another size on its old
+/// state (golden `restart_tumbling_10s_to_20s`), since a stored window holds its own start and end. Their size and
+/// start are in the exact hash. Spark refuses the change to sliding windows, for which both hashes hold the durations.
+fn expr_hash(e: &Expr, columns: &Columns) -> Result<Column, KrishivError> {
+    let of = |hash: fn(&Column) -> u128| {
+        let columns = columns.iter().map(|(id, column)| (*id, hash(column)));
+        let columns: HashMap<AttrId, u128> = columns.collect();
+        DefinitionHasher::expr(e, &columns)
+            .ok_or_else(|| internal("an expression over a column its input lacks"))
+    };
+    let exact = of(|column| column.exact)?;
+    let hash = match tumbling_time(e) {
+        Some(time) => DefinitionHasher::new("tumbling-windows")
+            .hash(expr_hash(time, columns)?.hash)
+            .finish(),
+        None => of(|column| column.hash)?,
+    };
+    Ok(Column { hash, exact })
+}
+
+/// `detail` with the sizes of the tumbling windows that `read`, all an operator reads by place, depends on; the same
+/// without any.
+fn window_sizes(
+    detail: DefinitionHasher,
+    read: impl IntoIterator<Item = Column>,
+) -> DefinitionHasher {
+    (read.into_iter().enumerate())
+        .filter(|(_, read)| read.hash != read.exact)
+        .fold(detail, |detail, (at, read)| {
+            detail.number(at as u64).hash(read.exact)
+        })
 }
 
 /// The 64 bits a checkpoint stores.

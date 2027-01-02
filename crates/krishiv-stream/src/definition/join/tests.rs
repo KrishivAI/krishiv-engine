@@ -173,12 +173,43 @@ fn another_column_of_a_side_changes_the_detail() {
         for edit in ["another", "more"] {
             let mut sides = [left.clone(), right.clone()];
             match edit {
-                "another" => sides[side].columns[2] ^= 1,
-                _ => sides[side].columns.push(1),
+                "another" => {
+                    sides[side].columns[2] = sides[side].columns[2].map(|hash| hash ^ 1);
+                }
+                _ => sides[side].columns.push(Column::of(1)),
             }
             let hashes = Definition::join(&sides[0], &sides[1], &plan()).unwrap().0;
             assert_eq!(hashes.lineage, first.lineage, "{side} {edit}");
             assert_ne!(hashes.detail, first.detail, "{side} {edit}");
+        }
+    }
+}
+
+/// As for the other operators: the size of a tumbling window in a stored column, a key, or a filter below is in the
+/// detail alone, and an operator above the join still has the same input.
+#[test]
+fn a_tumbling_window_of_another_size_changes_the_detail_alone() {
+    let (left, right) = (source(&["a", "b"], false), source(&["a", "c"], false));
+    let sized = |column: Column, size: u128| Column {
+        exact: column.hash ^ size,
+        ..column
+    };
+    let edits: [fn(&mut Definition) -> &mut Column; 3] = [
+        |d| &mut d.columns[0],
+        |d| &mut d.columns[1],
+        |d| &mut d.rows,
+    ];
+    for side in 0..2 {
+        for (at, edit) in edits.iter().enumerate() {
+            let [ten, twenty] = [10, 20].map(|size| {
+                let mut sides = [left.clone(), right.clone()];
+                let column = edit(&mut sides[side]);
+                *column = sized(*column, size);
+                Definition::join(&sides[0], &sides[1], &plan()).unwrap()
+            });
+            assert_eq!(ten.0.lineage, twenty.0.lineage, "{side} {at}");
+            assert_ne!(ten.0.detail, twenty.0.detail, "{side} {at}");
+            assert_eq!(ten.1.rows, twenty.1.rows, "{side} {at}: the rows above");
         }
     }
 }
@@ -263,7 +294,35 @@ fn a_stream_static_join_has_the_columns_its_type_returns() {
         let columns = with_table(|p| p.join_type = join_type).columns;
         assert_eq!(columns[..2], stream[..], "{join_type:?}");
         assert_eq!(columns.len(), 2 + more, "{join_type:?}");
-        let distinct: std::collections::HashSet<_> = columns.iter().collect();
+        let distinct: std::collections::HashSet<_> = columns.iter().map(|c| c.hash).collect();
         assert_eq!(distinct.len(), columns.len(), "{join_type:?}");
+    }
+}
+
+/// The size of a tumbling window on the stream's side is told to the operators above, apart from the lineage.
+#[test]
+fn a_window_size_changes_the_exact_rows_of_a_stream_static_join_alone() {
+    let plan = |join_type| {
+        let mut plan = crate::static_join::tests::join(JoinType::Inner, 1).join;
+        plan.join_type = join_type;
+        plan
+    };
+    let table = Schema::new(vec![Field::new("k", ArrowType::Int64, true)]);
+    let edits: [fn(&mut Definition) -> &mut Column; 2] =
+        [|stream| &mut stream.rows, |stream| &mut stream.columns[0]];
+    for edit in edits {
+        let joined = |size: u128| {
+            let mut stream = source(&["a", "b"], false);
+            edit(&mut stream).exact ^= size;
+            stream
+                .static_join(&plan(JoinType::Existence), &table)
+                .unwrap()
+        };
+        let (one, other) = (joined(1), joined(2));
+        assert_eq!(one.rows.hash, other.rows.hash);
+        assert_ne!(one.rows.exact, other.rows.exact);
+        let (one, other) = (one.columns[2], other.columns[2]);
+        assert_eq!(one.hash, other.hash);
+        assert_ne!(one.exact, other.exact);
     }
 }

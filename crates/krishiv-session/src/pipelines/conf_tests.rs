@@ -61,6 +61,9 @@ fn static_core_and_per_write_keys_are_refused() {
         "spark.executor.memory",
         "krishiv.session.memoryLimit",
         "krishiv.write.idempotencyKey",
+        "krishiv.stream.writerToken",
+        "krishiv.stream.writerScope",
+        "krishiv.pipelines.requestId",
     ] {
         refuses(key);
     }
