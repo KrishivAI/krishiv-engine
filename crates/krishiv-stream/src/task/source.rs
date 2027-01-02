@@ -222,6 +222,7 @@ impl<R: SplitReader, C: FrameInput> FrameInput for SourceInput<R, C> {
                 Vec::new()
             },
             gaps,
+            ..SourceCut::default()
         }
     }
 }
