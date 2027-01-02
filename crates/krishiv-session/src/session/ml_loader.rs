@@ -9,8 +9,8 @@ use std::sync::Arc;
 use arrow_schema::SchemaRef;
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::loader::{
-    LoaderUnit, PlanUnitReader, QueryContexts, UnitReader, check_query, count_units, list_units,
-    loader_settings,
+    LoaderUnit, PlanUnitReader, QueryContexts, UnitReader, check_query, count_units, list_costs,
+    list_units, loader_settings,
 };
 use krishiv_exec::physical::{PhysNode, ScanId, SplitFileRef};
 use krishiv_exec::planner::{FileTable, PhysicalPlan};
@@ -134,8 +134,11 @@ impl LoaderFrame {
         self.session
             .on_executor(async move {
                 let format = table.format();
-                let mut units = list_units(&io, format.as_ref(), &table.options(), files).await?;
-                count_units(reader.as_ref(), &mut units, filtered, at_once, pool).await?;
+                let (format, options) = (format.as_ref(), table.options());
+                let mut units = list_units(&io, format, &options, files).await?;
+                let request = reader.file_request()?;
+                let costs = list_costs(&io, format, &options, &units, &request).await?;
+                count_units(reader.as_ref(), &mut units, &costs, filtered, at_once, pool).await?;
                 Ok(units)
             })
             .await

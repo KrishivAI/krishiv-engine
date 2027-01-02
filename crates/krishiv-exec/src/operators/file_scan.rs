@@ -499,6 +499,10 @@ impl ScanPushdown for FileScan {
         check_capabilities(self, pushdowns)?;
         Ok(table_request(self, pushdowns)?.output)
     }
+
+    fn file_request(&self, pushdowns: &ScanPushdowns) -> Result<Option<ScanRequest>> {
+        Ok(Some(table_request(self, pushdowns)?.request))
+    }
 }
 
 /// Counters of a file scan, summed over every split read.

@@ -9,7 +9,7 @@ use arrow_buffer::{Buffer, ScalarBuffer};
 use arrow_data::ByteView;
 use futures::StreamExt;
 use futures::stream::{self, BoxStream};
-use krishiv_io::{StoreId, VersionToken};
+use krishiv_io::{StoreId, UnitCost, VersionToken};
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 
 use super::*;
@@ -35,6 +35,17 @@ fn units(groups: &[(u64, u64)]) -> Vec<LoaderUnit> {
             bytes: 0..*bytes,
             group_rows: *rows,
             size: UnitSize::default(),
+        })
+        .collect()
+}
+
+/// The query reads every byte of a unit, and decoding adds none.
+fn costs(units: &[LoaderUnit]) -> Vec<UnitCost> {
+    units
+        .iter()
+        .map(|unit| UnitCost {
+            stored: unit.bytes.end,
+            decoding: 0,
         })
         .collect()
 }
@@ -81,6 +92,8 @@ struct TextReader {
     text: Vec<usize>,
     /// Units the query keeps no row of.
     dropped: Vec<u32>,
+    /// The rows of each unit in pages the filter does not skip; all if `None`.
+    scanned: Option<u64>,
     /// The query gives the text, not a number.
     gives_text: bool,
     /// Units whose columns were read.
@@ -113,7 +126,8 @@ impl UnitReader for TextReader {
 
     fn read_inputs(&self, unit: &LoaderUnit) -> BoxStream<'static, Result<RecordBatch>> {
         self.inputs.lock().unwrap().push(unit.group);
-        stream::iter(same_text(unit.group_rows, self.text[unit.group as usize])).boxed()
+        let rows = self.scanned.unwrap_or(unit.group_rows);
+        stream::iter(same_text(rows, self.text[unit.group as usize])).boxed()
     }
 }
 
@@ -126,8 +140,9 @@ async fn a_text_many_rows_share_is_measured_once_and_not_copied() {
         ..TextReader::default()
     };
     for filtered in [false, true] {
-        let mut units = units(&[(40_960, MIB)]);
-        count_units(&reader, &mut units, filtered, 1, pool(4 * MIB))
+        let mut units = units(&[(40_960, 256 << 10)]);
+        let costs = costs(&units);
+        count_units(&reader, &mut units, &costs, filtered, 1, pool(4 * MIB))
             .await
             .unwrap();
         let decoded = units[0].size.decoded_bytes;
@@ -146,7 +161,8 @@ async fn one_wide_row_does_not_raise_the_units_of_short_rows() {
     };
     for filtered in [false, true] {
         let mut units = units(&[(1, MIB), (100_000, MIB / 4), (90_000, MIB / 4)]);
-        count_units(&reader, &mut units, filtered, 2, pool(64 * MIB))
+        let costs = costs(&units);
+        count_units(&reader, &mut units, &costs, filtered, 2, pool(64 * MIB))
             .await
             .unwrap();
         let decoded: Vec<u64> = units.iter().map(|u| u.size.decoded_bytes).collect();
@@ -165,7 +181,8 @@ async fn a_unit_without_kept_rows_is_not_measured() {
         ..TextReader::default()
     };
     let mut units = units(&[(5_000, 8 * MIB), (1_000, 100), (10, 200)]);
-    count_units(&reader, &mut units, true, 1, pool(MIB))
+    let costs = costs(&units);
+    count_units(&reader, &mut units, &costs, true, 1, pool(MIB))
         .await
         .unwrap();
     assert_eq!(*reader.inputs.lock().unwrap(), [1, 2]);
@@ -179,7 +196,8 @@ async fn no_more_reads_are_open_than_asked_for() {
         ..TextReader::default()
     };
     let mut units = units(&[(10, 100); 50]);
-    count_units(&reader, &mut units, true, 4, pool(MIB))
+    let costs = costs(&units);
+    count_units(&reader, &mut units, &costs, true, 4, pool(MIB))
         .await
         .unwrap();
     assert!((1..=4).contains(&reader.most.load(Ordering::SeqCst)));
@@ -196,7 +214,8 @@ async fn kept_text_is_measured_on_the_largest_unit_too() {
         ..TextReader::default()
     };
     let mut units = units(&[(5_000, 100), (1_000, 20_000)]);
-    count_units(&reader, &mut units, false, 1, pool(64 * MIB))
+    let costs = costs(&units);
+    count_units(&reader, &mut units, &costs, false, 1, pool(64 * MIB))
         .await
         .unwrap();
     let size = units[1].size;
@@ -204,4 +223,69 @@ async fn kept_text_is_measured_on_the_largest_unit_too() {
     assert!(size.decoded_bytes >= size.bytes, "{size:?}");
     // The short text keeps its own size.
     assert!(units[0].size.bytes < MIB, "{:?}", units[0].size);
+}
+
+/// Three units hold as many bytes of a column the query only reads. Two of
+/// them have one row, and the number they give is not as wide as the 100,000
+/// numbers of the other.
+#[tokio::test]
+async fn a_wide_column_the_query_only_reads_makes_no_row_wider() {
+    let reader = TextReader {
+        text: vec![16; 3],
+        ..TextReader::default()
+    };
+    let mut units = units(&[(100_000, 10 * MIB), (1, 9 * MIB), (1, 8 * MIB)]);
+    let costs = costs(&units);
+    count_units(&reader, &mut units, &costs, false, 1, pool(64 * MIB))
+        .await
+        .unwrap();
+    assert!(units[0].size.bytes >= 800_000);
+    for unit in &units[1..] {
+        assert!((8..4096).contains(&unit.size.bytes), "{:?}", unit.size);
+        assert!(unit.size.decoded_bytes >= 8 * MIB, "{:?}", unit.size);
+    }
+}
+
+/// The filter skips all but 100 rows of each unit, which share one text of
+/// 256 KiB: the other 99,900 rows would share it too.
+#[tokio::test]
+async fn a_text_the_read_rows_share_is_not_multiplied_by_the_skipped_ones() {
+    let reader = TextReader {
+        text: vec![256 << 10; 3],
+        scanned: Some(100),
+        ..TextReader::default()
+    };
+    let mut units = units(&[(100_000, MIB); 3]);
+    let costs = costs(&units);
+    count_units(&reader, &mut units, &costs, true, 1, pool(64 * MIB))
+        .await
+        .unwrap();
+    assert_eq!(reader.inputs.lock().unwrap().len(), 1);
+    // The text, and a view of 16 bytes a row of a unit that skips none.
+    let most = units.iter().map(|u| u.size.decoded_bytes).max().unwrap();
+    let want = (256 << 10) + 16 * 100_000;
+    assert!((want..want + want / 8).contains(&most), "{most}");
+}
+
+/// The unit that is not measured has what its own scan reserves.
+#[tokio::test]
+async fn every_unit_covers_what_its_scan_reserves() {
+    let reader = TextReader {
+        text: vec![16; 2],
+        ..TextReader::default()
+    };
+    let mut units = units(&[(1_000, 100), (999, 99)]);
+    let costs = [3 * MIB, 5 * MIB].map(|decoding| UnitCost {
+        stored: 100,
+        decoding,
+    });
+    for filtered in [false, true] {
+        count_units(&reader, &mut units, &costs, filtered, 1, pool(MIB))
+            .await
+            .unwrap();
+        let decoded: Vec<u64> = units.iter().map(|u| u.size.decoded_bytes).collect();
+        assert_eq!(decoded, [3 * MIB + 100, 5 * MIB + 100]);
+    }
+    let error = count_units(&reader, &mut units, &costs[..1], true, 1, pool(MIB)).await;
+    assert!(error.is_err());
 }

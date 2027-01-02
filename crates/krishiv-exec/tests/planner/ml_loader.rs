@@ -9,11 +9,12 @@ use std::sync::Arc;
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
 use arrow_array::{Int64Array, RecordBatch, StringArray};
+use futures::TryStreamExt as _;
 use krishiv_common::config::Config;
 use krishiv_common::error::ErrorClass;
 use krishiv_exec::loader::{
     EpochEnd, EpochOrder, LoaderUnit, MemoryBound, OrderSettings, PlanUnitReader, QueryContexts,
-    RankLoader, RankShape, UnitReader, UnitSize, bind_units, count_units, list_units,
+    RankLoader, RankShape, UnitReader, UnitSize, bind_units, count_units, list_costs, list_units,
 };
 use krishiv_exec::physical::{PhysNode, PhysicalPlan, SplitFileRef, WorkerContext};
 use krishiv_exec::planner::{DefaultPlanner, PhysicalPlanner as _, PlanningContext};
@@ -21,7 +22,7 @@ use krishiv_exec::{
     ExecConfig, Executor, ExecutorConfig, QueryContext, QueryId, TokioExecutor, WorkloadClass,
 };
 use krishiv_io::parquet::ParquetFormat;
-use krishiv_io::{FileFormat as _, FileRef, FormatOptions, IoConfig, IoContext, StoreId};
+use krishiv_io::{FileFormat as _, FileRef, FormatOptions, IoConfig, IoContext, StoreId, UnitCost};
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use object_store::ObjectStoreExt as _;
 use object_store::local::LocalFileSystem;
@@ -123,6 +124,21 @@ impl Table {
         let options = FormatOptions::defaults(ParquetFormat.options());
         self.rt
             .block_on(list_units(&self.io, &ParquetFormat, &options, self.files()))
+            .unwrap()
+    }
+
+    /// What the scan of `reader` holds for each of `units`.
+    fn costs(&self, units: &[LoaderUnit], reader: &PlanUnitReader) -> Vec<UnitCost> {
+        let options = FormatOptions::defaults(ParquetFormat.options());
+        let request = reader.file_request().unwrap();
+        self.rt
+            .block_on(list_costs(
+                &self.io,
+                &ParquetFormat,
+                &options,
+                units,
+                &request,
+            ))
             .unwrap()
     }
 
@@ -256,9 +272,17 @@ fn every_rank_count_and_thread_count_gives_the_planned_rows() {
     let one = executor(1);
     let mut units = table.units();
     let reader = table.reader(FILTERED, &one, &pool, true);
+    let costs = table.costs(&units, &reader);
     table
         .rt
-        .block_on(count_units(&reader, &mut units, true, 4, Arc::clone(&pool)))
+        .block_on(count_units(
+            &reader,
+            &mut units,
+            &costs,
+            true,
+            4,
+            Arc::clone(&pool),
+        ))
         .unwrap();
     let want: Vec<Vec<i64>> = groups()
         .into_iter()
@@ -327,9 +351,10 @@ fn a_rank_stays_within_the_memory_bound() {
     let table = Table::new();
     let mut units = table.units();
     let reader = table.reader(FILTERED, &executor(1), &pool(), true);
+    let costs = table.costs(&units, &reader);
     table
         .rt
-        .block_on(count_units(&reader, &mut units, true, 4, pool()))
+        .block_on(count_units(&reader, &mut units, &costs, true, 4, pool()))
         .unwrap();
     let sizes: Vec<UnitSize> = units.iter().map(|u| u.size).collect();
     let rows: Vec<u64> = sizes.iter().map(|s| s.rows).collect();
@@ -376,9 +401,10 @@ fn an_unfiltered_plan_takes_its_counts_from_the_footers() {
     let table = Table::new();
     let mut units = table.units();
     let reader = table.reader("SELECT id FROM t", &executor(2), &pool(), true);
+    let costs = table.costs(&units, &reader);
     table
         .rt
-        .block_on(count_units(&reader, &mut units, false, 4, pool()))
+        .block_on(count_units(&reader, &mut units, &costs, false, 4, pool()))
         .unwrap();
     assert!(units.iter().all(|u| u.size.rows == u.group_rows));
     // Eight bytes a row at least; a unit's estimate follows its rows.
@@ -392,9 +418,17 @@ fn decoded_bytes_cover_the_columns_a_query_only_reads() {
     let decoded = |sql: &str, filtered: bool| -> Vec<UnitSize> {
         let mut units = table.units();
         let reader = table.reader(sql, &executor, &pool(), true);
+        let costs = table.costs(&units, &reader);
         table
             .rt
-            .block_on(count_units(&reader, &mut units, filtered, 4, pool()))
+            .block_on(count_units(
+                &reader,
+                &mut units,
+                &costs,
+                filtered,
+                4,
+                pool(),
+            ))
             .unwrap();
         units.iter().map(|u| u.size).collect()
     };
@@ -422,10 +456,11 @@ fn decoded_bytes_cover_the_columns_a_query_only_reads() {
     covers("SELECT id FROM t WHERE s LIKE '%7'", true, &text);
 }
 
-/// One row group whose filter needs one small page: the 12 MiB of text in the
-/// pages it skips is neither read nor counted when the unit is measured.
+/// One row group whose filter needs one small page of its 12 MiB of text. The
+/// pages it skips are not read to measure it, but the scan reserves memory for
+/// the row group as its footer has it, and a plan counts that.
 #[test]
-fn pages_the_filter_skips_are_not_measured() {
+fn a_unit_covers_its_scan_when_the_filter_skips_pages() {
     let table = Table::new();
     let text: Vec<String> = (0..300)
         .map(|id| format!("{id} {}", "x".repeat(if id < 100 { 4 } else { 64 << 10 })))
@@ -436,24 +471,48 @@ fn pages_the_filter_skips_are_not_measured() {
     ])
     .unwrap();
     write_batch(&table.dir.path().join("a.parquet"), &batch, 300, Some(50));
-    let decoded = |sql: &str| {
-        let mut units = table.units();
-        units.retain(|u| u.file.path.as_ref() == "a.parquet");
-        assert_eq!(units.len(), 1);
-        let reader = table.reader(sql, &executor(2), &pool(), true);
-        table
-            .rt
-            .block_on(count_units(&reader, &mut units, true, 1, pool()))
-            .unwrap();
-        units[0].size
-    };
-    let size = decoded("SELECT id, s FROM t WHERE id < 50");
+    let mut units = table.units();
+    units.retain(|u| u.file.path.as_ref() == "a.parquet");
+    assert_eq!(units.len(), 1);
+    let sql = "SELECT id, s FROM t WHERE id < 50";
+    let reader = table.reader(sql, &executor(2), &pool(), true);
+    let inputs: Vec<RecordBatch> = table
+        .rt
+        .block_on(reader.read_inputs(&units[0]).try_collect())
+        .unwrap();
+    // The first page, which the writer ends at about 50 rows.
+    let scanned: usize = inputs.iter().map(RecordBatch::num_rows).sum();
+    assert!((50..100).contains(&scanned), "{scanned}");
+
+    let costs = table.costs(&units, &reader);
+    table
+        .rt
+        .block_on(count_units(&reader, &mut units, &costs, true, 1, pool()))
+        .unwrap();
+    let size = units[0].size;
     assert_eq!(size.rows, 50);
-    assert!(size.decoded_bytes < 1 << 20, "{size:?}");
-    // Nothing is skipped here: every row of the unit counts, also the dropped ones.
-    let size = decoded("SELECT id FROM t WHERE id % 2 = 0 AND s LIKE '%x'");
-    assert_eq!(size.rows, 150);
+    assert!(size.bytes < 1 << 20, "{size:?}");
     assert!(size.decoded_bytes > 12 << 20, "{size:?}");
+
+    // Only the columns the query reads count.
+    let ids = table.reader("SELECT id FROM t", &executor(2), &pool(), true);
+    let ids = table.costs(&units, &ids);
+    assert!((1..64 << 10).contains(&ids[0].reserved()), "{ids:?}");
+    assert!(ids[0].stored < costs[0].stored, "{ids:?} {costs:?}");
+
+    // What the plan counts is what a scan of the row group reserves.
+    let pool = pool();
+    let reader = table.reader(sql, &executor(1), &pool, true);
+    let rows: Vec<RecordBatch> = table
+        .rt
+        .block_on(reader.read(&units[0]).try_collect())
+        .unwrap();
+    assert_eq!(rows.iter().map(RecordBatch::num_rows).sum::<usize>(), 50);
+    let peak = pool.peak_reserved() as u64;
+    assert!(peak > 12 << 20, "{peak}");
+    // The filter above the scan also holds the rows of the one small page.
+    let above = 64 << 10;
+    assert!(peak <= size.decoded_bytes + above, "{peak} {size:?}");
 }
 
 #[test]
@@ -461,9 +520,10 @@ fn a_reader_without_a_fixed_order_is_refused() {
     let table = Table::new();
     let mut units = table.units();
     let reader = table.reader("SELECT id FROM t", &executor(2), &pool(), false);
+    let costs = table.costs(&units, &reader);
     let error = table
         .rt
-        .block_on(count_units(&reader, &mut units, true, 4, pool()))
+        .block_on(count_units(&reader, &mut units, &costs, true, 4, pool()))
         .unwrap_err();
     assert!(error.to_string().contains("krishiv.deterministicOrder"));
 }

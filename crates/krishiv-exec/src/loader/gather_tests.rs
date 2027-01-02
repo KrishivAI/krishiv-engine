@@ -9,7 +9,7 @@ use arrow_array::{BooleanArray, Int64Array, RecordBatch, StringViewArray};
 use futures::StreamExt;
 use futures::stream::{self, BoxStream};
 use krishiv_common::error::ErrorClass;
-use krishiv_io::{StoreId, VersionToken};
+use krishiv_io::{StoreId, UnitCost, VersionToken};
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 
 use super::*;
@@ -229,9 +229,17 @@ async fn every_rank_count_and_thread_count_gives_the_order() {
 #[tokio::test]
 async fn an_epoch_stays_within_the_memory_bound() {
     let mut units = units().to_vec();
-    count_units(&FakeReader::default(), &mut units, true, 4, pool(None))
-        .await
-        .unwrap();
+    let costs = vec![UnitCost::default(); units.len()];
+    count_units(
+        &FakeReader::default(),
+        &mut units,
+        &costs,
+        true,
+        4,
+        pool(None),
+    )
+    .await
+    .unwrap();
     let sizes: Vec<UnitSize> = units.iter().map(|u| u.size).collect();
     let order = order(true, EpochEnd::Drop);
     for (ranks, threads) in [(1, 1), (1, 24), (2, 4), (4, 1), (4, 24)] {
@@ -277,7 +285,8 @@ async fn narrow_rows_stay_within_the_memory_bound() {
         unit.group_rows = ROWS;
         unit.size.rows = ROWS;
     }
-    count_units(&FlagReader, &mut units, true, 1, pool(None))
+    let costs = vec![UnitCost::default(); units.len()];
+    count_units(&FlagReader, &mut units, &costs, true, 1, pool(None))
         .await
         .unwrap();
     let sizes: Vec<UnitSize> = units.iter().map(|u| u.size).collect();

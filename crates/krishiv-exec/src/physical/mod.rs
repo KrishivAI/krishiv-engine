@@ -80,9 +80,9 @@ pub(crate) use union_columns::{same_columns, union_mismatch};
 pub(crate) use instantiate::node_ids;
 pub(crate) use instantiate::{
     Detached, LoopRun, Unbuilt, Values, aggregate_node, aggregate_spec, compile_all,
-    distinct_phases, expand_op, filter_op, final_of, generate_op, group_limit_op, hash_join,
-    merge_of, nested_loop_join, project_node_op, project_op, replicate_op, scan_alone, scan_filter,
-    sort_merge_join, sort_op, top_n_op,
+    distinct_phases, expand_op, file_request, filter_op, final_of, generate_op, group_limit_op,
+    hash_join, merge_of, nested_loop_join, project_node_op, project_op, replicate_op, scan_alone,
+    scan_filter, sort_merge_join, sort_op, top_n_op,
 };
 pub use instantiate::{
     ExchangeInput, PlanSchemas, SpillScopes, StreamJoinPredicates, StreamOperators, TaskSpec,
