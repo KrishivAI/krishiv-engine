@@ -187,7 +187,9 @@ def test_a_reset_session_is_noticed(server: _Server) -> None:
 def test_tls(tmp_path: Path) -> None:
     s = _Server(tmp_path, tls=True)
     try:
-        url = f"krishivs://token:{_TOKEN}@localhost:{s.port}"
+        # The server listens on 127.0.0.1 only. With `localhost` the driver also dials [::1] and, when the
+        # certificate is refused on 127.0.0.1, reports the refused [::1] connection instead.
+        url = f"krishivs://token:{_TOKEN}@127.0.0.1:{s.port}"
         with dbapi.connect(url, tls_root_certs=str(_FIXTURES / "ca.pem")) as c:
             assert _all(c, "SELECT 1") == [(1,)]
         with pytest.raises(dbapi.OperationalError, match="certificate"):
