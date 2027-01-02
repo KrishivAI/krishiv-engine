@@ -22,7 +22,7 @@ use krishiv_exec::physical::{PhysicalPlan, WorkerContext};
 use krishiv_exec::{Executor, QueryContext, Result};
 use krishiv_memory::{Clock, MemoryPool};
 use krishiv_plan::TableVersion;
-use krishiv_state::{InstanceBudget, MemoryBackend, StateBackend};
+use krishiv_state::{InstanceBudget, MemoryBackend};
 use krishiv_types::stream::{EpochId, SinkId, SourceId};
 
 use super::constant::{Constant, VERSION, leaves};
@@ -34,7 +34,6 @@ use super::start::{damaged_checkpoint, lost_checkpoint, lower_assigned, source_n
 use crate::aggregate::lower::StreamAggregateEval;
 use crate::checkpoint_file::WriterId;
 use crate::checkpoint_log::CheckpointLog;
-use crate::checkpoint_root::CheckpointRoot;
 use crate::coordinator::cadence::{self, Cadence};
 use crate::coordinator::cut::NoDataRule;
 use crate::coordinator::drive::DriverEnv;

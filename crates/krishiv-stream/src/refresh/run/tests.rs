@@ -24,6 +24,7 @@ use object_store::memory::InMemory;
 use object_store::path::Path;
 
 use super::*;
+use crate::checkpoint_root::CheckpointRoot;
 use crate::coordinator::cut::OperatorNoData;
 use crate::coordinator::drive::Progress;
 use crate::coordinator::store::CheckpointStore;

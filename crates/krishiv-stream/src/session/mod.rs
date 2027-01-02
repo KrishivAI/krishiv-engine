@@ -329,6 +329,7 @@ impl SessionAggregate {
 
     async fn start(&self, ctx: &StreamTaskContext) -> Result<Task> {
         let spec = &self.spec;
+        let [sessions, index] = &self.names;
         let handle = open_state(
             spec.backend.as_ref(),
             ctx,
@@ -341,8 +342,8 @@ impl SessionAggregate {
             handle,
             released: ctx.released.clone(),
             groups: ctx.key_groups.clone(),
-            sessions: Table::new(self.sessions),
-            index: Table::new(self.index),
+            sessions: Table::new(spec.operator, &spec.layout, sessions)?,
+            index: Table::new(spec.operator, &spec.layout, index)?,
             memory: ctx.exec.consumer().reservation(),
             scratch: Scratch {
                 memory: ctx.exec.consumer().reservation(),
