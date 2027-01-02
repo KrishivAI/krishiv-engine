@@ -1382,6 +1382,33 @@ async fn a_first_deploy_overtaken_by_its_repeat_returns_that_version() {
     }
 }
 
+/// Its dataset belongs to the pipeline the other deploy made, which is this same pipeline.
+#[tokio::test]
+async fn a_first_deploy_overtaken_by_another_graph_is_told_of_the_race() {
+    for at in [Point::AfterSnapshot, Point::BeforeWrite] {
+        for (parent, class) in [
+            (None, "KRISHIV_PIPELINE_CONCURRENT_DEPLOY"),
+            (Some("0"), "KRISHIV_PIPELINE_STALE_PARENT"),
+        ] {
+            let f = Fixture::new().await;
+            let mut late = keyed(&f, 1, None, parent);
+            late.key = PipelineKey::Name("daily".to_owned());
+            late.surface = Surface::Api;
+            let mut first = keyed(&f, 0, None, None);
+            first.key = PipelineKey::Name("daily".to_owned());
+            first.surface = Surface::Api;
+            let (late, first) = overtaken(
+                at,
+                Box::pin(f.session.pipelines().deploy(late)),
+                Box::pin(deploy(&f.session, first)),
+            )
+            .await;
+            assert_eq!(first.version, Some(1));
+            assert_eq!(late.unwrap_err().error_class().name(), class);
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_unchanged_deploy_answers_with_the_version_recorded_for_its_id() {
     let f = Fixture::new().await;

@@ -1077,6 +1077,18 @@ async fn check_targets(
 ) -> Result<Targets, KrishivError> {
     let store = &session.state.runtime.catalog_store;
     let id = existing.map(|e| e.id.as_str());
+    // The owner may be this very pipeline, made by another first deploy since the catalog was read.
+    let lost_race = |owner: &str| {
+        let made = store.pipelines(|catalog| existing_pipeline(catalog, prepared))?;
+        if existing.is_some() || made.id != owner {
+            return None;
+        }
+        let version = Some(made.row.current_version);
+        Some(match prepared.expected_parent {
+            Some(expected) => stale_parent(&prepared.request, expected, version),
+            None => concurrent(&prepared.request, version),
+        })
+    };
     let mut targets = Targets::default();
     for member in prepared
         .request
@@ -1090,7 +1102,7 @@ async fn check_targets(
         };
         let owned_by_other = || {
             let owner = store.pipelines(|c| c.owner_of(&member.name).map(str::to_owned));
-            owner.is_some() && owner.as_deref() != id
+            owner.filter(|owner| Some(owner.as_str()) != id)
         };
         if catalog != crate::catalog::CATALOG {
             // The table exists already: the engine creates none in a declared catalog, whose
@@ -1102,8 +1114,8 @@ async fn check_targets(
             };
             require(session, &Securable::Table(ident), Privilege::Modify).await?;
             session.declared_insert_target(&member.name).await?;
-            if owned_by_other() {
-                return Err(dataset_owned(&member.name));
+            if let Some(owner) = owned_by_other() {
+                return Err(lost_race(&owner).unwrap_or_else(|| dataset_owned(&member.name)));
             }
             continue;
         }
@@ -1126,8 +1138,8 @@ async fn check_targets(
                 quoted(&member.name)
             )));
         }
-        if owned_by_other() {
-            return Err(dataset_owned(&member.name));
+        if let Some(owner) = owned_by_other() {
+            return Err(lost_race(&owner).unwrap_or_else(|| dataset_owned(&member.name)));
         }
         match table {
             None => {
