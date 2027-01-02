@@ -69,6 +69,8 @@ impl Session {
             ));
         }
         self.refuse_session_objects(view, plan.root(), env).await?;
+        // Refused before it is stored: it could not be read, and would replace a view that can.
+        crate::lerobot::refuse_in_views(std::iter::once(plan.root()))?;
         let query_columns: Vec<String> = analysis
             .analyzed
             .output

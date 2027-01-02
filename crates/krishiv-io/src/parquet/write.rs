@@ -473,8 +473,8 @@ pub(crate) struct ParquetEncoder {
     writer: ArrowWriter<Vec<u8>>,
     /// The schema of the batches the writer takes ([`to_stored`] applied).
     schema: SchemaRef,
-    /// The top-level spatial columns, written as plain WKB (see [`super::geo`]).
-    spatial: Vec<(usize, super::geo::Spatial)>,
+    /// The schema given, when it has spatial values: they are written as plain WKB (see [`super::geo`]).
+    spatial: Option<SchemaRef>,
     settings: Settings,
     options: FormatOptions,
     properties: WriterProperties,
@@ -494,6 +494,11 @@ impl ParquetEncoder {
         tweak: impl FnOnce(WriterPropertiesBuilder) -> WriterPropertiesBuilder,
     ) -> FormatResult<Self> {
         let settings = Settings::new(schema, o)?;
+        // As each batch is converted: the spatial values first.
+        let spatial = super::geo::spatial_schema(schema)?;
+        let schema = &spatial
+            .as_ref()
+            .map_or_else(|| Arc::clone(schema), |s| super::geo::stored_schema(s));
         let schema = if settings.converts() {
             let empty = RecordBatch::new_empty(Arc::clone(schema));
             let fields: Vec<Field> = schema
@@ -509,10 +514,8 @@ impl ParquetEncoder {
         } else {
             Arc::clone(schema)
         };
-        let spatial = super::geo::spatial_columns(&schema)?;
-        let schema = super::geo::stored_schema(&schema, &spatial);
         let properties = tweak(settings.properties()).build();
-        let (writer, int96) = writer(&schema, &schema, &settings, &spatial, &properties)?;
+        let (writer, int96) = writer(&schema, &schema, &settings, spatial.as_ref(), &properties)?;
         Ok(Self {
             writer,
             shredding: shred::Shredding::new(&schema, o)?,
@@ -532,7 +535,7 @@ impl ParquetEncoder {
             schema,
             &self.schema,
             &self.settings,
-            &self.spatial,
+            self.spatial.as_ref(),
             &self.properties,
         )?;
         held.iter().try_for_each(|b| self.write_stored(b))
@@ -595,7 +598,7 @@ fn writer(
     schema: &SchemaRef,
     logical: &SchemaRef,
     settings: &Settings,
-    spatial: &[(usize, super::geo::Spatial)],
+    spatial: Option<&SchemaRef>,
     properties: &WriterProperties,
 ) -> FormatResult<(ArrowWriter<Vec<u8>>, BTreeSet<usize>)> {
     // The footer keeps an Arrow schema next to the Parquet types: other
@@ -621,7 +624,7 @@ fn writer(
     let tagged = schema.fields().iter().any(super::variant::tagged);
     // So is a UUID's 16 bytes' `UUID` annotation.
     let annotate_uuid = schema.fields().iter().any(|f| super::uuid::holds_uuid(f));
-    if !spatial.is_empty() || has_variant || tagged || int96 || annotate_uuid {
+    if spatial.is_some() || has_variant || tagged || int96 || annotate_uuid {
         let descr = parquet::arrow::ArrowSchemaConverter::new()
             .with_coerce_types(properties.coerce_types())
             .convert(&super::variant::unmarked(schema))
@@ -636,7 +639,10 @@ fn writer(
             marked = int96::marked_leaves(schema, logical, &descr)?;
             properties = int96::properties(&properties, schema, &descr, &marked);
         }
-        options = options.with_parquet_schema(super::geo::annotate(descr, spatial)?);
+        options = options.with_parquet_schema(match spatial {
+            Some(spatial) => super::geo::annotate(&descr, spatial)?,
+            None => descr,
+        });
     }
     // An `INT96` file has no Arrow schema in its footer.
     if !int96 {
@@ -656,11 +662,12 @@ impl Encoder for ParquetEncoder {
     fn write(&mut self, batch: &RecordBatch) -> FormatResult<()> {
         self.settings.check_calendar(batch)?;
         let stored;
-        let batch = if self.spatial.is_empty() {
-            batch
-        } else {
-            stored = super::geo::to_stored(batch, &self.spatial)?;
-            &stored
+        let batch = match &self.spatial {
+            Some(spatial) => {
+                stored = super::geo::to_stored(batch, spatial)?;
+                &stored
+            }
+            None => batch,
         };
         let converted;
         let batch = if self.settings.converts() {

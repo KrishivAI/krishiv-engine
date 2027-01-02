@@ -227,6 +227,10 @@ pub(super) fn put_cell(
         put_long(out, i64::try_from(index).map_err(|_| too_many())?);
         return put_cell(out, branch, array, row);
     }
+    // A `null` takes no bytes; Arrow's `NullArray` does not count its rows as nulls.
+    if matches!(schema, AvroSchema::Null) && *array.data_type() == DataType::Null {
+        return Ok(());
+    }
     if array.is_null(row) {
         return Err(write_failed("a null value for a non-nullable field"));
     }
