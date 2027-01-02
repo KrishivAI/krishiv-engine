@@ -572,10 +572,9 @@ async fn a_split_the_source_lost_leaves_the_next_manifest() {
         let lost = [(split("gone"), at)].into();
         let told = io.splits_lost(SourceId(0), &lost).await;
         assert_eq!(told.is_ok(), may_lose, "{told:?}");
-        let state = lock(&io.writer.state);
-        assert_eq!(state.offsets.contains_key(&split("gone")), !may_lose);
-        assert!(state.offsets.contains_key(&split("kept")));
-        drop(state);
+        let offsets = lock(&io.writer.state).offsets.clone();
+        assert_eq!(offsets.contains_key(&split("gone")), !may_lose);
+        assert!(offsets.contains_key(&split("kept")));
         io.stop_tasks().await;
     }
 }
