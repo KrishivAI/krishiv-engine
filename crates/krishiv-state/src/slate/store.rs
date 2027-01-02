@@ -15,15 +15,21 @@ use krishiv_common::error::KrishivUnsupportedFeature;
 use krishiv_store::{ObjectScheme, ParsedUrl, StoreRegistry};
 use object_store::ObjectStore;
 use object_store::local::LocalFileSystem;
+use object_store::path::Path;
 
-use super::load_err;
+use super::failed_err;
 use super::local_store::LocalStore;
 use crate::backend::Result;
+use crate::confined::{Confined, SyncFile};
 
 /// An object store whose completed writes are durable.
 #[derive(Clone)]
 pub struct StateStore {
     store: Arc<dyn ObjectStore>,
+    /// Where the backend's names start in `store`.
+    prefix: Path,
+    /// Syncs a file on local disk that another write left, before it is read.
+    sync: Option<Arc<dyn SyncFile>>,
 }
 
 impl fmt::Debug for StateStore {
@@ -39,20 +45,36 @@ impl StateStore {
     /// `CANNOT_LOAD_STATE_STORE` if the directory does not exist or cannot be opened.
     pub fn local(dir: &FsPath) -> Result<Self> {
         let store = LocalFileSystem::new_with_prefix(dir)
-            .map_err(|e| load_err(&format!("directory {}", dir.display()), &e))?
+            .map_err(|e| failed_err(&format!("directory {}", dir.display()), &e))?
             .with_fsync(true);
         Ok(Self {
             store: Arc::new(LocalStore::new(Arc::new(store))),
+            prefix: Path::default(),
+            sync: None,
         })
     }
 
-    /// The store of a local directory held open by `store`: no name is resolved outside it, and no link followed.
-    /// Every write is fsynced before it completes.
-    #[cfg(unix)]
+    /// The local directory `dir` of `store`, a store that was opened once at a directory above it and does not
+    /// look up that directory by name again. The backend's root is then relative to `dir`.
+    ///
+    /// The caller promises that a write to `store` is synced, file and directories, before it completes.
     #[must_use]
-    pub fn anchored(store: krishiv_io::BeneathStore) -> Self {
+    pub fn anchored(store: Arc<dyn ObjectStore>, dir: Path) -> Self {
         Self {
-            store: Arc::new(LocalStore::new(Arc::new(store.with_fsync(true)))),
+            store,
+            prefix: dir,
+            sync: None,
+        }
+    }
+
+    /// The same store, which has `sync` make a file durable before its contents are used. A store on local disk
+    /// needs it: there a file can be seen before its name is safe from a power loss. `sync` takes the same names
+    /// as the store.
+    #[must_use]
+    pub fn with_synced_reads(self, sync: Arc<dyn SyncFile>) -> Self {
+        Self {
+            sync: Some(sync),
+            ..self
         }
     }
 
@@ -65,6 +87,8 @@ impl StateStore {
         match url.scheme {
             ObjectScheme::S3 | ObjectScheme::Gcs | ObjectScheme::Azure => Ok(Self {
                 store: registry.store(url)?,
+                prefix: Path::default(),
+                sync: None,
             }),
             ObjectScheme::Http | ObjectScheme::HuggingFace => Err(KrishivUnsupportedFeature {
                 feature: format!(
@@ -88,10 +112,19 @@ impl StateStore {
     #[cfg(any(test, feature = "test-store"))]
     #[must_use]
     pub fn for_tests(store: Arc<dyn ObjectStore>) -> Self {
-        Self { store }
+        Self {
+            store,
+            prefix: Path::default(),
+            sync: None,
+        }
     }
 
-    pub(super) fn into_inner(self) -> Arc<dyn ObjectStore> {
-        self.store
+    /// The store, limited to what lies below `dir`.
+    pub(super) fn confined(self, dir: Path) -> Arc<dyn ObjectStore> {
+        let confined = Confined::new(self.store, self.prefix, dir);
+        Arc::new(match self.sync {
+            Some(sync) => confined.with_synced_reads(sync),
+            None => confined,
+        })
     }
 }

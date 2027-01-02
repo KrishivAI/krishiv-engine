@@ -5,7 +5,8 @@
 //!
 //! The test binary runs itself as the killed process ([`child_process`]). The process stops at its kill point, says so
 //! and waits, so where it dies does not depend on timing. What a kill does not show: a power loss (the files survive
-//! in the page cache), a full disk, store errors and a second machine taking over.
+//! in the page cache; `stream_kill/syncs.rs` has the failed syncs), a full disk, store errors and a second machine
+//! taking over.
 //!
 //! `STREAM_KILL_SEED` and `STREAM_KILL_COUNT` set the first seed and the number of seeds of the random sweep.
 
@@ -22,6 +23,8 @@ mod query;
 mod sink;
 #[path = "stream_kill/store.rs"]
 mod store;
+#[path = "stream_kill/syncs.rs"]
+mod syncs;
 
 use std::collections::BTreeMap;
 use std::io::{BufRead as _, BufReader};
@@ -69,6 +72,9 @@ fn child_process() {
             other => panic!("bad mode {other}"),
         },
         trap: Trap(std::env::var(AT).ok().map(|at| Kill::decode(&at))),
+        sync: std::env::var(syncs::SYNC)
+            .ok()
+            .map(|nth| nth.parse().unwrap()),
         process: process.parse().unwrap(),
         until: until.parse().unwrap(),
     };

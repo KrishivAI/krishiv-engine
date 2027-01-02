@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Fences and seals, and the fence over a newest entry whose header does not read.
 
+use std::collections::VecDeque;
+use std::sync::PoisonError;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use futures::future::BoxFuture;
 use krishiv_types::stream::SinkId;
+use object_store::{ObjectStore as _, PutMode};
 
 use super::token::{checkpoint_after, naming, refused_as, with_token};
 use super::*;
+use crate::checkpoint_root::SyncFound;
 use crate::log_entry::EntryKind;
 use crate::recovery::{
     DamagedHead, NamedStart, RootSink, fence, fence_damaged, headers as read, seal,
@@ -119,6 +126,183 @@ async fn a_fence_over_a_broken_head_rebuilds_its_bounds() {
     let again = fence_damaged(&log, &over(2, 5, None)).await.unwrap();
     assert_eq!((again.slot, again.written, &again.header), (3, false, h));
     unchanged(&log, &[0, 1, 2, 3]).await;
+}
+
+/// Syncing this many files, together or one by one, takes as long as a live run takes for a checkpoint.
+const MANY: usize = 5;
+
+/// A file another run writes.
+pub(super) type Written = (Arc<InMemory>, String, Vec<u8>);
+
+/// The files synced since the last look, and whether the next sync fails.
+#[derive(Debug, Default)]
+pub(super) struct Synced {
+    files: Mutex<Vec<String>>,
+    pub(super) fails: AtomicBool,
+    /// The next sync of one file finds it deleted.
+    pub(super) gone: AtomicBool,
+    /// The checkpoints of a live run, each written when [`MANY`] files were synced since the last one.
+    pub(super) live: Mutex<VecDeque<Vec<Written>>>,
+    since: AtomicUsize,
+    /// The store and the entry of a start, and the files synced when that entry was there.
+    pub(super) entry: Mutex<Option<(Arc<InMemory>, String)>>,
+    pub(super) after_entry: Mutex<Vec<String>>,
+}
+
+impl Synced {
+    pub(super) fn take(&self) -> Vec<String> {
+        std::mem::take(&mut self.files.lock().unwrap())
+    }
+}
+
+impl Synced {
+    /// Lets the live run write its next checkpoint if it has had the time. It stops at a file that is
+    /// there: the entry of the run that replaced it.
+    async fn pass_time(&self, files: usize) {
+        if self.since.fetch_add(files, Ordering::Relaxed) + files < MANY {
+            return;
+        }
+        self.since.store(0, Ordering::Relaxed);
+        let next = self.live.lock().ok().and_then(|mut l| l.pop_front());
+        for (store, rel, bytes) in next.into_iter().flatten() {
+            let (path, bytes) = (Path::from(format!("q/{rel}")), PutPayload::from(bytes));
+            let put = store.put_opts(&path, bytes, PutMode::Create.into()).await;
+            if put.is_err() {
+                break;
+            }
+        }
+    }
+
+    /// Notes `files` in `after_entry` if the start's entry is there.
+    async fn note_order(&self, files: &[Path]) {
+        let entry = self.entry.lock().unwrap().clone();
+        if let Some((store, rel)) = entry
+            && store.head(&Path::from(rel)).await.is_ok()
+        {
+            let files = files.iter().map(Path::to_string);
+            self.after_entry.lock().unwrap().extend(files);
+        }
+    }
+
+    fn sync(&self, what: impl IntoIterator<Item = String>) -> object_store::Result<()> {
+        if self.fails.swap(false, Ordering::Relaxed) {
+            return Err(object_store::Error::Generic {
+                store: "Synced",
+                source: "injected".into(),
+            });
+        }
+        let mut what: Vec<String> = what.into_iter().collect();
+        what.sort_unstable();
+        self.files
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .append(&mut what);
+        Ok(())
+    }
+}
+
+impl SyncFound for Synced {
+    fn sync_found<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, object_store::Result<()>> {
+        Box::pin(async move {
+            if self.gone.swap(false, Ordering::Relaxed) {
+                return Err(object_store::Error::NotFound {
+                    path: path.to_string(),
+                    source: "deleted".into(),
+                });
+            }
+            self.note_order(std::slice::from_ref(path)).await;
+            self.pass_time(1).await;
+            self.sync([path.to_string()])
+        })
+    }
+
+    /// A directory is noted with a slash at its end, after the files.
+    fn sync_all(
+        &self,
+        files: Vec<Path>,
+        dirs: Vec<Path>,
+    ) -> BoxFuture<'_, object_store::Result<()>> {
+        Box::pin(async move {
+            self.note_order(&files).await;
+            self.pass_time(files.len()).await;
+            self.sync(files.iter().map(Path::to_string))?;
+            self.sync(dirs.iter().map(|d| format!("{d}/")))
+        })
+    }
+}
+
+/// The log of `store` on a disk whose found files need a sync.
+pub(super) fn on_disk(store: &Arc<InMemory>) -> (Arc<Synced>, CheckpointLog) {
+    let synced = Arc::new(Synced::default());
+    let root = CheckpointRoot::new(Arc::clone(store) as _, Path::from("q"))
+        .with_sync(Arc::clone(&synced) as _);
+    (synced, CheckpointLog::new(root, W))
+}
+
+pub(super) fn entry(slot: u64) -> String {
+    format!("q/{}", entry_path(slot))
+}
+
+#[tokio::test]
+async fn an_entry_that_was_found_is_synced_before_it_counts() {
+    let (store, _) = ran(&[1]).await;
+    let (synced, log) = on_disk(&store);
+    // A failed sync writes nothing, and the action may be sent again.
+    synced.fails.store(true, Ordering::Relaxed);
+    refused_as(fence(&log, 5, None).await, "injected");
+    unchanged(&log, &[0, 1]).await;
+    assert!(fence(&log, 5, None).await.unwrap().written);
+    assert_eq!(synced.take(), [entry(1)], "the one it is written on");
+    // Already fenced, already sealed: the entry that answers.
+    synced.fails.store(true, Ordering::Relaxed);
+    refused_as(fence(&log, 5, None).await, "injected");
+    assert!(!fence(&log, 5, None).await.unwrap().written);
+    assert_eq!(synced.take(), [entry(2)]);
+    assert!(seal(&log, 5, None).await.unwrap().written);
+    synced.take();
+    assert!(!seal(&log, 5, None).await.unwrap().written);
+    assert_eq!(synced.take(), [entry(3)]);
+}
+
+#[tokio::test]
+async fn the_first_entry_of_a_log_is_synced_before_it_counts() {
+    for sealing in [false, true] {
+        let act = async |log: &CheckpointLog| match sealing {
+            true => seal(log, 5, None).await,
+            false => fence(log, 5, None).await,
+        };
+        let (synced, log) = on_disk(&Arc::new(InMemory::new()));
+        assert!(act(&log).await.unwrap().written);
+        assert_eq!(synced.take(), [entry(0)]);
+        // The entry stands although its sync failed; the action sent again finds and syncs it.
+        let (synced, log) = on_disk(&Arc::new(InMemory::new()));
+        synced.fails.store(true, Ordering::Relaxed);
+        refused_as(act(&log).await, "injected");
+        unchanged(&log, &[0]).await;
+        assert!(!act(&log).await.unwrap().written);
+        assert_eq!(synced.take(), [entry(0)]);
+    }
+}
+
+#[tokio::test]
+async fn a_fence_over_a_broken_head_syncs_that_head_and_its_own_earlier_entry() {
+    let (store, _) = ran_then_broken().await;
+    let (synced, log) = on_disk(&store);
+    synced.fails.store(true, Ordering::Relaxed);
+    refused_as(fence_damaged(&log, &over(2, 5, None)).await, "injected");
+    unchanged(&log, &[0, 1, 2]).await;
+    assert!(
+        fence_damaged(&log, &over(2, 5, None))
+            .await
+            .unwrap()
+            .written
+    );
+    assert_eq!(synced.take(), [entry(2)]);
+    synced.fails.store(true, Ordering::Relaxed);
+    refused_as(fence_damaged(&log, &over(2, 5, None)).await, "injected");
+    let again = fence_damaged(&log, &over(2, 5, None)).await.unwrap();
+    assert!(!again.written);
+    assert_eq!(synced.take(), [entry(3)]);
 }
 
 #[tokio::test]

@@ -3,8 +3,8 @@
 //!
 //! SlateDB repeats a failed store operation without end, unless the error says that a repeat cannot help. It counts
 //! `PermissionDenied` among the errors that may pass, which holds for a service whose credentials are renewed. In a
-//! local directory it means missing rights, or a link put in the path of an open directory
-//! (`krishiv_io::BeneathStore`): the query would wait for ever and never say why.
+//! local directory it means missing rights: the query would wait for ever and never say why. A store anchored at an open
+//! directory gets the same from `confined.rs`, through [`SyncFile::is_final`](crate::confined::SyncFile::is_final).
 
 use std::fmt;
 use std::ops::Range;

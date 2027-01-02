@@ -25,11 +25,13 @@ Paths are relative to this crate.
   request: a new process restores every published epoch and nothing later; each process is one paused tokio runtime; the seed is `STATE_CRASH_SEED` (nightly: the date)
 - `tests/stream_session_kill.rs` (Unix only) a streaming aggregate started through the session API over a checkpoint
   location, killed with SIGKILL in a real child process and restarted; its memory table must equal the answer computed here
-- `tests/stream_kill.rs` (+ `stream_kill/{kill,sink,store,query,child}.rs`; CHAOS-1, Unix only) a streaming query in
+- `tests/stream_kill.rs` (+ `stream_kill/{kill,sink,store,query,child,syncs}.rs`; CHAOS-1, Unix only) a streaming query in
   a real child process (this test binary again), stopped at a named point of its epoch or restart, killed with SIGKILL
   and restarted on the same directory; the sink's committed files must equal the output computed without the engine;
   two controls (a sink that appends, a sink that skips recovered epochs) must fail; a checkpoint damaged after
-  the kill makes the next start fall back past it, also with a second kill during the fall-back. `STREAM_KILL_SEED` /
+  the kill makes the next start fall back past it, also with a second kill during the fall-back;
+  `syncs.rs`: on a local location as a session opens it, one sync to disk fails: the process must end with an error that
+  names it, never wait or go on, and the next one continues with exact output. `STREAM_KILL_SEED` /
   `STREAM_KILL_COUNT`: the random plans (nightly: 1,000)
 - `tests/wide_state_sim.rs` (0.4 S8) wide keys (`krishiv_state::wide`) over SlateDb on a throttled object store: the host is killed around every barrier step and at every simulated millisecond of a commit, restarts from a retained epoch, and equals a plain model after each restore; every case also runs with the overlay's spill runs, whose files a killed host does not leave
 - `tests/stream_join_oracle.rs` (0.4 S13) batch == stream for the join of two streams: random schedules (skewed and NULL keys, a side without a watermark,

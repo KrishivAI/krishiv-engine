@@ -9,6 +9,8 @@
 
 pub mod backend;
 pub mod cache;
+#[cfg(feature = "slatedb")]
+mod confined;
 pub mod instances;
 pub mod key;
 pub mod memory;
@@ -21,6 +23,8 @@ pub mod wide;
 
 pub use backend::{StateBackend, StateHandle, StateSlots, SweepReport};
 pub use cache::{StateCache, StateCacheClaim, StateCacheStats};
+#[cfg(feature = "slatedb")]
+pub use confined::SyncFile;
 pub use instances::{InstanceBudget, InstanceReservation};
 pub use key::{KeyRef, MAX_KEY_BYTES, StateSlot};
 pub use memory::MemoryBackend;

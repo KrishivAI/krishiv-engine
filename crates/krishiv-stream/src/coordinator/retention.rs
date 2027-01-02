@@ -3,7 +3,7 @@
 //!
 //! [`Retention`] keeps the newest `krishiv.stream.minEpochsToRetain` usable manifests (a
 //! manifest that reads and passes its checksum), plus, while S0 §5.4 step 3a's background `Full`
-//! check runs, every manifest retained when the generation started ([`Retention::pin_start`]).
+//! check runs, every manifest that the start could fall back to ([`Retention::pin_start`]).
 //! An unreadable manifest takes no slot and names nothing: its file stays (its name must stay
 //! taken) until the limit passes it. Spark keeps the state of `minBatchesToRetain` batches the same
 //! way; Spark 4.2.0 refuses a value below 1 when the query starts, and so does
@@ -257,10 +257,16 @@ impl Retention {
         Self::new(keep, found, Inherited::of(view))
     }
 
-    /// Pins every manifest retained now, for as long as the background `Full` check of
-    /// §5.4 step 3a runs (r28).
+    /// Pins every usable manifest from the limit on, for as long as the background `Full` check of
+    /// §5.4 step 3a runs (r28). Not only the retained ones: with `minEpochsToRetain` 1 that is the
+    /// checkpoint being checked alone, and a failed check goes back to the one before it.
     pub fn pin_start(&mut self) {
-        self.pinned = self.retained().collect();
+        self.pinned = self
+            .manifests
+            .range((self.limit, 0)..)
+            .filter(|(_, state)| **state == ManifestState::Usable)
+            .map(|((epoch, _), _)| *epoch)
+            .collect();
     }
 
     /// The background check ended: the pins drop. What they held leaves once the limit passed it.

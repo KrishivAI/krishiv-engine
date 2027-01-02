@@ -19,7 +19,8 @@ use krishiv_common::config::{
     STATE_MAX_INSTANCES_PER_WORKER, STATE_STORE, STREAM_RESTORE_ON_DEFINITION_CHANGE,
 };
 use krishiv_common::error::{
-    InternalError, KrishivError, KrishivStateStoreMismatch, KrishivUnsupportedFeature,
+    InternalError, KrishivError, KrishivStateLocalCheckpointUnsupported, KrishivStateStoreMismatch,
+    KrishivUnsupportedFeature,
 };
 use krishiv_kernels::hash::routing::{KEY_GROUPS, key_group_range};
 use krishiv_memory::{ConsumerHandle, MemoryPool, Reservation};
@@ -32,6 +33,8 @@ use krishiv_state::{
 use krishiv_state::{SlateDbBackend, SlateDbOptions, StateStore};
 use krishiv_store::{ParsedUrl, StoreRegistry};
 use krishiv_types::stream::{EpochId, QueryId};
+#[cfg(unix)]
+use object_store::path::Path;
 
 use super::recorded::RecordedStore;
 use super::source_check::{SourceFacts, check_sources, source_warning};
@@ -55,18 +58,28 @@ const DEFAULT_STORE: &str = SLATEDB;
 /// State instances opened at the same time by one start.
 const OPEN_AT_ONCE: usize = 16;
 
+/// Snapshots whose file versions one start reads at the same time.
+#[cfg(feature = "slatedb")]
+const FORMATS_AT_ONCE: usize = 32;
+
 /// Where a query's checkpoint is. The state is kept under the same root (design DS §2).
 #[derive(Clone)]
 pub enum CheckpointLocation {
-    /// A directory of this machine that exists.
-    Directory(PathBuf),
-    /// A directory of this machine that the store holds open, so that a link put in its path later is not followed.
+    /// A directory of the engine's own on this machine, which exists. It is opened by its name. Never for a directory
+    /// that a user named: that is [`Anchored`](Self::Anchored) or [`Unprotected`](Self::Unprotected).
+    OwnDirectory(PathBuf),
+    /// A directory of this machine that a user named, where no store can be anchored (Windows). State is refused
+    /// there: if a folder in it were swapped for a link, the state's files would be written and deleted elsewhere.
+    Unprotected(PathBuf),
+    /// A directory of this machine in a store that was opened once at a directory above it and follows no link.
+    /// The state's writes are on disk when they complete, and it syncs the files that it finds: a file can be seen
+    /// before it is safe from a power loss, and the state rests on what it reads.
     #[cfg(unix)]
     Anchored {
-        /// The store that holds it open.
+        /// The store that holds the directory open.
         store: krishiv_io::BeneathStore,
         /// The checkpoint root's path in the store.
-        root: object_store::path::Path,
+        root: Path,
     },
     /// An object store location.
     Remote {
@@ -77,11 +90,31 @@ pub enum CheckpointLocation {
     },
 }
 
+/// The checkpoint root's sync, for the state's files in the same store.
+#[cfg(all(unix, feature = "slatedb"))]
+#[derive(Debug)]
+struct StateSync(krishiv_io::BeneathStore);
+
+#[cfg(all(unix, feature = "slatedb"))]
+impl krishiv_state::SyncFile for StateSync {
+    fn sync_file<'a>(
+        &'a self,
+        path: &'a Path,
+    ) -> futures::future::BoxFuture<'a, object_store::Result<()>> {
+        Box::pin(self.0.sync_file(path))
+    }
+
+    fn is_final(&self, e: &object_store::Error) -> bool {
+        krishiv_io::BeneathStore::is_final_error(e)
+    }
+}
+
 impl fmt::Debug for CheckpointLocation {
     /// Without the location's address: it may hold credentials.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Directory(path) => f.debug_tuple("Directory").field(path).finish(),
+            Self::OwnDirectory(path) => f.debug_tuple("OwnDirectory").field(path).finish(),
+            Self::Unprotected(path) => f.debug_tuple("Unprotected").field(path).finish(),
             #[cfg(unix)]
             Self::Anchored { root, .. } => f.debug_tuple("Anchored").field(root).finish(),
             Self::Remote { .. } => f.debug_struct("Remote").finish_non_exhaustive(),
@@ -125,9 +158,11 @@ impl QueryState {
     /// place outside krishiv-state that names the stores.
     ///
     /// # Errors
-    /// `KRISHIV_STATE_STORE_MISMATCH` when the setting names another store than the location has;
+    /// `KRISHIV_STATE_LOCAL_CHECKPOINT_UNSUPPORTED` for an [unprotected](CheckpointLocation::Unprotected)
+    /// location, with every store; `KRISHIV_STATE_STORE_MISMATCH` when the setting names another store than
+    /// the location has;
     /// `KRISHIV_UNSUPPORTED_FEATURE` when this build lacks the store or the location cannot be
-    /// written to; `CANNOT_LOAD_STATE_STORE` when it cannot be opened. The first two come before
+    /// written to; `CANNOT_LOAD_STATE_STORE` when it cannot be opened. The first three come before
     /// anything is opened.
     pub fn choose(
         location: Option<&CheckpointLocation>,
@@ -141,6 +176,12 @@ impl QueryState {
                 inner: Inner::Stateless,
             }),
             None => Ok(Self::memory()),
+            Some(CheckpointLocation::Unprotected(dir)) => {
+                Err(KrishivStateLocalCheckpointUnsupported {
+                    location: format!("`{}`", dir.display()),
+                }
+                .into())
+            }
             Some(location) => match store_for(config, recorded)? {
                 SLATEDB => Self::slate_at(location, config, cache),
                 other => Err(no_store(other, recorded)),
@@ -156,10 +197,22 @@ impl QueryState {
     ) -> Result<Self, KrishivError> {
         let options = SlateDbOptions::from_config(config);
         let backend = match location {
-            CheckpointLocation::Directory(dir) => SlateDbBackend::local(dir, &options)?,
+            CheckpointLocation::OwnDirectory(dir) => SlateDbBackend::local(dir, &options)?,
+            CheckpointLocation::Unprotected(_) => {
+                return Err(InternalError {
+                    message: "an unprotected checkpoint location got a state store".to_owned(),
+                }
+                .into());
+            }
             #[cfg(unix)]
             CheckpointLocation::Anchored { store, root } => {
-                SlateDbBackend::new(StateStore::anchored(store.clone()), root.clone(), &options)
+                let store = store.durable();
+                SlateDbBackend::new(
+                    StateStore::anchored(Arc::new(store.clone()), root.clone())
+                        .with_synced_reads(Arc::new(StateSync(store))),
+                    Path::default(),
+                    &options,
+                )
             }
             CheckpointLocation::Remote { registry, url } => SlateDbBackend::new(
                 StateStore::remote(registry, url)?,
@@ -909,6 +962,26 @@ impl StartChecks for StateStart {
         let partitions = self.partitions(Some(manifest));
         self.claim(partitions)?;
         self.openings(&ids, partitions, Some(manifest)).map(drop)
+    }
+
+    async fn check_formats(&self, manifest: &Manifest) -> Result<(), KrishivError> {
+        match &self.state.inner {
+            Inner::Stateless | Inner::Memory(_) => {
+                let _ = manifest;
+                Ok(())
+            }
+            #[cfg(feature = "slatedb")]
+            Inner::Slate(backend) => {
+                use futures::TryStreamExt as _;
+                let checks: Vec<_> = (manifest.state.values().flatten())
+                    .map(|snapshot| backend.check_formats(snapshot))
+                    .collect();
+                futures::stream::iter(checks)
+                    .buffer_unordered(FORMATS_AT_ONCE)
+                    .try_collect()
+                    .await
+            }
+        }
     }
 
     fn check_fresh(&self) -> Result<(), KrishivError> {

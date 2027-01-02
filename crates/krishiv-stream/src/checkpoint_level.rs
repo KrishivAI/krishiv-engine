@@ -9,12 +9,19 @@
 //! upgrade wants to go back to.
 //!
 //! A change of any format in `LEVELS` adds a row, which is a new level. A new optional field is
-//! such a change: every reader refuses fields it does not know.
+//! such a change: every reader refuses fields it does not know. So is a promise about the files that
+//! their formats do not show, as level 3 makes.
 
 use crate::manifest::Manifest;
 
 /// The level this build writes: the number of rows of `LEVELS`.
-pub const CHECKPOINT_LEVEL: u16 = 2;
+pub const CHECKPOINT_LEVEL: u16 = 3;
+
+/// The first level whose builds sync the bytes of every file they write on a local disk.
+pub(crate) const SYNCED_LEVEL: u16 = 3;
+
+/// The first level with the formats of this build: a build of it reads what this one writes.
+pub(crate) const SAME_FORMATS_LEVEL: u16 = 2;
 
 /// The format versions of one level.
 #[cfg(test)]
@@ -49,18 +56,22 @@ const LEVEL_1: Level = Level {
     clean_log: 1,
 };
 
+/// The release limit in the manifest; the level in the start entry and the generation record.
+#[cfg(test)]
+const LEVEL_2: Level = Level {
+    manifest: 2,
+    log_entry: 2,
+    generation: 2,
+    ..LEVEL_1
+};
+
+/// The same formats; every file on a local disk is synced ([`SYNCED_LEVEL`]).
+#[cfg(test)]
+const LEVEL_3: Level = LEVEL_2;
+
 /// The levels, oldest first. A row never changes once a release wrote it.
 #[cfg(test)]
-const LEVELS: &[Level] = &[
-    LEVEL_1,
-    // The release limit in the manifest; the level in the start entry and the generation record.
-    Level {
-        manifest: 2,
-        log_entry: 2,
-        generation: 2,
-        ..LEVEL_1
-    },
-];
+const LEVELS: &[Level] = &[LEVEL_1, LEVEL_2, LEVEL_3];
 
 /// The level of a file that does not carry one.
 pub(crate) const fn first_level() -> u16 {
@@ -68,7 +79,8 @@ pub(crate) const fn first_level() -> u16 {
 }
 
 /// The level of the build that wrote `manifest`, for when its run's generation record is lost: since
-/// level 2 every manifest records its release limit.
+/// level 2 every manifest records its release limit. It does not tell level 3 from level 2, so it
+/// never says that the files of such a run were synced.
 pub(crate) const fn level_of(manifest: &Manifest) -> u16 {
     if manifest.kept_from.is_some() {
         2
@@ -100,5 +112,10 @@ mod tests {
         assert_eq!(LEVELS.last(), Some(&written));
         assert_eq!(LEVELS.len(), usize::from(CHECKPOINT_LEVEL));
         assert_eq!(LEVELS.first(), Some(&LEVEL_1));
+        // The first level with these formats, and none after it with others.
+        let same = LEVELS.iter().position(|l| *l == written);
+        assert_eq!(same, Some(usize::from(SAME_FORMATS_LEVEL) - 1));
+        let mut after = LEVELS.iter().skip(usize::from(SAME_FORMATS_LEVEL));
+        assert!(after.all(|l| *l == written));
     }
 }

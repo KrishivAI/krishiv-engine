@@ -86,9 +86,10 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `checkpoint_root.rs` (+ `checkpoint_root/tests.rs`): `CheckpointRoot`, create-if-absent with read-back (D6:
   identical bytes are its own create, other bytes `CONCURRENT_STREAM_LOG_UPDATE`), `create_if_free` (a taken name is `false`), list and delete,
   and `require_exclusive_create`, the check every start makes that the store refuses a second create;
-  also the coordinator's `CheckpointStore` (D7).
+  `SyncFound` / `sync_found` (a local disk: a found file is made durable before a decision rests on it) and
+  `found` / `sync_all_found` (a start lists, looks who wrote, then syncs all it listed; after that `get` syncs a file it does not know by its tag, after those before it that it may speak of: generations, sources, epochs, log; each directory is listed until a list adds nothing before a file of the last one, so none of those is missing, with an error after 32) and `sync_added` (files that came or changed since: those of `found_for_entry`, which the start entry rests on, before the checks of a further attempt and before the entry, with an error once a live run has overtaken 32 attempts, the others once the entry has stopped the run before); also the coordinator's `CheckpointStore` (D7).
 - `checkpoint_log.rs` (+ `checkpoint_log/tests.rs`): `CheckpointLog`, the typed layer over the root (D7): log
-  entries, hints (`log-hints/<n>`) and generation files created by one writer, listed and read back; `replay_files`
+  entries (`slots` lists until two lists agree, with an error after 32), hints (`log-hints/<n>`) and generation files created by one writer, listed and read back; `replay_files`
   (what a replay is planned from), `start_writers` (the writers of the `start` entries); the newest `.restore`; the D5 check
   against the store; `open_metadata` creates or reads `metadata` (missing beside epochs is refused).
 - `metadata.rs` (+ `metadata/tests.rs`): the `metadata` file, the query's id and creation time; `new_query_id`.
@@ -96,7 +97,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `EntryHeader` (token, generation, epoch and their maxima), `EntryBody` (`Start`, `Checkpoint`, `Fence`, `Sealed`).
   A slot is created once and never rewritten. A fence and a seal stay at format 1, so the build they stop can read them.
 - `checkpoint_level.rs`: `CHECKPOINT_LEVEL`, one number for the formats of all files under the checkpoint location, in
-  every start entry and generation record; a test fails when a format version rises without a new level.
+  every start entry and generation record; a test fails when a format version rises without a new level. Level 3 has the
+  formats of level 2 and says that every file on a local disk was synced (`SYNCED_LEVEL`).
 - `log_view.rs` (+ `log_view/tests.rs`): `LogView`, what a listing of the log says: head, next start, checkpoint
   candidates newest first, and when the hint is not enough (`needs_whole_log`).
 - `source_log.rs` (+ `source_log/tests.rs`): `sources/<id>/<n>`, a file source's batches (`SourceLog`); dense, a taken
@@ -121,6 +123,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   stands above this run's newest).
   `recovery/operator.rs` (+ `recovery/start/tests/operator.rs`): entries written without a run: `fence`, `seal`,
   `fence_damaged` (over a newest entry that cannot be read) and `headers`, the platform's look at the log.
+  The first three sync the entry they found before they answer or write on top of it.
   `recovery/replay.rs` (+ `recovery/replay/tests.rs`): `plan_replay`, pure: the chain of epoch records above the
   restored checkpoint (by `prev_epoch`), the first new epoch, the confs and the watermark seed; two
   branches above an operator's fence are refused (`ReplayError::TwoBranches`), never guessed.
@@ -137,12 +140,14 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `recovery/state.rs` (+ `recovery/state/tests.rs`, `state/tests/restart.rs` the kill and damage matrix, feature
   `slatedb` and `test-store`): `QueryState` (with a checkpoint location the store of its checkpoint, before the first
   one that of `krishiv.state.store`; another setting than the checkpoint's store, or a store this build lacks, is
-  refused; memory only without a location, never a silent fallback; `CheckpointLocation::Anchored` writes below an open
-  directory, for a caller that checked the path: a link put in it later is refused), `StateClaim` (instances, write
-  buffers and the engine's shared `StateCache` reserved before anything is opened, kept across in-run retries),
-  `StateStart` (the caller's `StartChecks`; `check_fresh` is the check
-  of a start that restores nothing; `definition_warning` the text a Spark-API restart warns with when an operator's
-  definition changed, for the run driver to log) and `open` -> `OpenState` (one handle per operator and partition;
+  refused; memory only without a location, never a silent fallback; `CheckpointLocation`: a local directory a user named
+  is `Anchored`, in a store that never looks it up by name again, or `Unprotected` where that does not exist (Windows),
+  which refuses state with every store; `OwnDirectory` is the engine's own), `StateClaim` (instances, write buffers and
+  the engine's shared `StateCache` reserved before anything is opened, kept across in-run retries), `StateStart` (the
+  caller's `StartChecks`; `check_fresh` is the check of a start that restores nothing; `check_formats` reads the versions
+  inside the state files before the start writes; `definition_warning` the text a Spark-API restart warns with when an
+  operator's definition changed, for the run driver to log) and `open` -> `OpenState` (one handle per operator and
+  partition;
   `layouts` and `next_state_slot` are what this run's manifests store); the checkpoint's partition count wins on a
   restart. `StateStart::assign` -> `StateAssignment` (operator ids, each operator's layout and what it restores, the
   claim) is for operators that open their own state; `give_back` returns the claim.

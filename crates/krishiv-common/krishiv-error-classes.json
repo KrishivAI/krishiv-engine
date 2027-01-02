@@ -1462,6 +1462,12 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_STATE_LOCAL_CHECKPOINT_UNSUPPORTED" : {
+    "message" : [
+      "The streaming query refused to start: it keeps state, and its checkpoint location <location> is a folder on this machine. On Windows, Krishiv cannot yet make sure that the files of the state stay inside that folder. Use a checkpoint location on object storage, or run the query on Linux or macOS."
+    ],
+    "sqlState" : "0A000"
+  },
   "KRISHIV_STATE_SLOTS_EXHAUSTED" : {
     "message" : [
       "The streaming query cannot add another state: over the life of its checkpoint it has had <limit> of them, the most a checkpoint can number. Start the query with a new checkpoint location."

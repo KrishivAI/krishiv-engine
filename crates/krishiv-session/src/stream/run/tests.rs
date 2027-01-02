@@ -164,7 +164,7 @@ fn at(dir: &tempfile::TempDir) -> Checkpoint {
     let store = LocalFileSystem::new_with_prefix(dir.path()).unwrap();
     Checkpoint::At(
         CheckpointRoot::new(Arc::new(store), Path::default()),
-        CheckpointLocation::Directory(dir.path().to_owned()),
+        CheckpointLocation::OwnDirectory(dir.path().to_owned()),
     )
 }
 

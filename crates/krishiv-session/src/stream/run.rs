@@ -231,20 +231,31 @@ pub(super) async fn start(
         query_id: new_query_id(),
         created_at_ms: started_at_ms,
     };
-    // The state store the checkpoint has already, which a restart keeps.
-    let stateful = !lowered.stateful().is_empty();
-    let (recorded, metadata) = executor
-        .io_handle()
-        .spawn(async move {
-            let recorded = if stateful {
-                recorded_store(&log).await?
-            } else {
-                None
-            };
-            Ok::<_, KrishivError>((recorded, log.open_metadata(new).await?))
-        })
+    let io = executor.io_handle();
+    let unread =
+        |e: &dyn std::fmt::Display| internal(format!("reading a checkpoint did not end: {e}"));
+    // Before the metadata is written: a refused start leaves the location as it was.
+    let query_state = if lowered.stateful().is_empty() {
+        None
+    } else {
+        // The state store the checkpoint has already, which a restart keeps.
+        let found = log.clone();
+        let recorded = io
+            .spawn(async move { recorded_store(&found).await })
+            .await
+            .map_err(|e| unread(&e))??;
+        Some(QueryState::choose(
+            location.as_ref(),
+            true,
+            &config,
+            recorded.as_ref(),
+            &state.runtime.state_cache,
+        )?)
+    };
+    let metadata = io
+        .spawn(async move { log.open_metadata(new).await })
         .await
-        .map_err(|e| internal(format!("reading a checkpoint's metadata did not end: {e}")))??;
+        .map_err(|e| unread(&e))??;
 
     let query_id = QueryId(state.runtime.next_index());
     let pool = state
@@ -262,18 +273,7 @@ pub(super) async fn start(
         .is_some_and(|v| v.eq_ignore_ascii_case("true"));
     let mut start = start_config(&config, started_at_ms);
     let operators = lowered.stateful();
-    let (parallelism, state_start) = if operators.is_empty() {
-        let parallelism = u32::try_from(executor.parallelism()).unwrap_or(u32::MAX);
-        (parallelism, None)
-    } else {
-        // After the metadata is written: the state store opens a directory that exists.
-        let query_state = QueryState::choose(
-            location.as_ref(),
-            true,
-            &config,
-            recorded.as_ref(),
-            &state.runtime.state_cache,
-        )?;
+    let (parallelism, state_start) = if let Some(query_state) = query_state {
         start.state_backends = query_state.names();
         let plan = StatePlan {
             query: metadata.query_id,
@@ -295,6 +295,9 @@ pub(super) async fn start(
             1,
             Some(StateStart::new(query_state, plan, budget, pool, None)),
         )
+    } else {
+        let parallelism = u32::try_from(executor.parallelism()).unwrap_or(u32::MAX);
+        (parallelism, None)
     };
     let spark_line = state.conf.profile().line().to_owned();
     let streams = Arc::clone(&state.streams);

@@ -93,6 +93,9 @@ but not committed comes again with the same number and the same rows. `spark.sql
 parent folder for all queries instead; give each query a `queryName`, because a query without one gets a new folder at
 every start. The [Rust guide](streaming-queries-rust.md#go-on-after-a-restart) has the other rules.
 
+On Windows, a query that keeps state (an aggregation, for example) cannot have a local folder as its checkpoint: use a
+location on object storage, or run the query on Linux or macOS.
+
 ## Watch and stop a query
 
 `start()` returns a `StreamingQuery`:

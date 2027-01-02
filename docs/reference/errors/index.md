@@ -2047,6 +2047,7 @@ Krishiv raises.
 | [`KRISHIV_STATEMENT_UNSUPPORTED_FORMAT`](krishiv.md#krishiv_statement_unsupported_format) | `0A000` |
 | [`KRISHIV_STATE_INSTANCE_LIMIT`](krishiv.md#krishiv_state_instance_limit) | `54000` |
 | [`KRISHIV_STATE_KEY_TOO_LARGE`](krishiv.md#krishiv_state_key_too_large) | `54000` |
+| [`KRISHIV_STATE_LOCAL_CHECKPOINT_UNSUPPORTED`](krishiv.md#krishiv_state_local_checkpoint_unsupported) | `0A000` |
 | [`KRISHIV_STATE_SLOTS_EXHAUSTED`](krishiv.md#krishiv_state_slots_exhausted) | `54000` |
 | [`KRISHIV_STATE_STORE_MISMATCH`](krishiv.md#krishiv_state_store_mismatch) | `0A000` |
 | [`KRISHIV_STATE_TTL_CHANGELOG_INPUT`](krishiv.md#krishiv_state_ttl_changelog_input) | `0A000` |

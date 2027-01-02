@@ -298,7 +298,7 @@ impl Session {
             .map_err(|e| internal(format!("the id of a view's checkpoint: {e}")))?;
 
         let config = state.conf.snapshot();
-        let location = CheckpointLocation::Directory(folder.to_path_buf());
+        let location = CheckpointLocation::OwnDirectory(folder.to_path_buf());
         // The state store the checkpoint has already, which the next refresh keeps.
         let log = CheckpointLog::new(root.clone(), WriterId::random());
         let recorded = (state.runtime.executor().io_handle())

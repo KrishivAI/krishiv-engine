@@ -2,6 +2,7 @@
 //! `BeneathStore` against a real directory tree: nothing is created, written
 //! or deleted outside the anchor, with `openat2` and with the component walk.
 
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::symlink;
 use std::path::{Path as FsPath, PathBuf};
 
@@ -339,7 +340,7 @@ async fn a_fifo_is_headed_without_blocking_and_has_no_body() {
 }
 
 #[tokio::test]
-async fn put_modes_other_than_overwrite_and_create_are_refused() {
+async fn a_conditional_overwrite_without_durable_writes_is_refused() {
     let f = fixture();
     let s = store(&f, false);
     let opts = PutOptions {
@@ -361,9 +362,12 @@ async fn put_modes_other_than_overwrite_and_create_are_refused() {
 
 #[tokio::test]
 async fn a_copy_is_whole_and_replaces_or_refuses_an_existing_target() {
-    for (components, fsync) in [(false, false), (true, true)] {
+    for (components, durable) in [(false, false), (true, true)] {
         let f = fixture();
-        let s = store(&f, components).with_fsync(fsync);
+        let mut s = store(&f, components);
+        if durable {
+            s = s.durable();
+        }
         // Larger than one buffer of the copy.
         let body: Vec<u8> = (0..300_000_u32).map(|i| (i % 251) as u8).collect();
         let (from, to) = (obj(&f, "t/x"), obj(&f, "t/deep/y"));
@@ -658,20 +662,89 @@ async fn a_link_as_the_final_name_is_replaced_never_written_through() {
     }
 }
 
+/// A write whose staging file was removed fails; the staging file that a later write to the same name
+/// made is another one, and is not published by it.
 #[tokio::test]
-async fn staging_names_that_exist_are_skipped_with_o_excl() {
+async fn a_swept_upload_fails_and_never_publishes_the_next_ones_bytes() {
     for components in [false, true] {
         let f = fixture();
         let s = store(&f, components);
-        std::fs::create_dir_all(f.root.join("a/t")).unwrap();
-        // `.part#1` is a link to an outside file, `.part#2` a plain file.
-        symlink(f.outside.join("keep"), f.root.join("a/t/.part#1")).unwrap();
-        std::fs::write(f.root.join("a/t/.part#2"), b"mine").unwrap();
-        put(&s, &obj(&f, "t/part"), b"data").await.unwrap();
-        assert_eq!(std::fs::read(f.outside.join("keep")).unwrap(), b"outside");
-        assert_eq!(std::fs::read(f.root.join("a/t/.part#2")).unwrap(), b"mine");
-        assert_eq!(std::fs::read(f.root.join("a/t/part")).unwrap(), b"data");
+        let at = obj(&f, "t/part");
+        let staged = || -> Vec<PathBuf> {
+            let dir = std::fs::read_dir(f.root.join("a/t")).unwrap();
+            dir.map(|e| e.unwrap().path()).collect()
+        };
+        let mut slow = object_store::ObjectStoreExt::put_multipart(&s, &at)
+            .await
+            .unwrap();
+        slow.put_part(bytes::Bytes::from_static(b"slow").into())
+            .await
+            .unwrap();
+        for path in staged() {
+            std::fs::remove_file(path).unwrap();
+        }
+        let mut next = object_store::ObjectStoreExt::put_multipart(&s, &at)
+            .await
+            .unwrap();
+        next.put_part(bytes::Bytes::from_static(b"half").into())
+            .await
+            .unwrap();
+        let e = slow.complete().await.unwrap_err();
+        assert!(matches!(e, object_store::Error::Generic { .. }), "{e}");
+        assert!(!f.root.join("a/t/part").exists());
+        assert_eq!(staged().len(), 1);
+        next.complete().await.unwrap();
+        assert_eq!(std::fs::read(f.root.join("a/t/part")).unwrap(), b"half");
     }
+}
+
+/// The staging name is longer than the file's, and both have to fit in a name of the file system.
+#[tokio::test]
+async fn a_file_with_a_long_name_is_written() {
+    for components in [false, true] {
+        let f = fixture();
+        let s = store(&f, components);
+        for len in [200, 233, 240, 252] {
+            let name = "n".repeat(len);
+            put(&s, &obj(&f, &format!("t/{name}")), b"new")
+                .await
+                .unwrap();
+            assert_eq!(
+                std::fs::read(f.root.join("a/t").join(name)).unwrap(),
+                b"new"
+            );
+        }
+        assert_eq!(std::fs::read_dir(f.root.join("a/t")).unwrap().count(), 4);
+    }
+}
+
+/// However long the name, the staging file has a whole random number: many uploads to it run at once,
+/// and none takes the name of an earlier one.
+#[test]
+fn a_long_name_leaves_the_staging_number_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = || OwnedFd::from(std::fs::File::open(dir.path()).unwrap());
+    // The second name has a character of two bytes across the cut.
+    for name in [
+        "n".repeat(255),
+        format!("{}{}", "n".repeat(232), "é".repeat(11)),
+    ] {
+        assert!(name.len() > 252);
+        let made: Vec<_> = (0..100)
+            .map(|_| super::create_staging(&parent(), &name).unwrap().1)
+            .collect();
+        let numbers: std::collections::HashSet<&str> = made
+            .iter()
+            .map(|staging| {
+                assert!(staging.len() <= 255 && is_staging(staging), "{staging}");
+                staging.split_once('#').unwrap().1
+            })
+            .collect();
+        assert_eq!(numbers.len(), 100);
+        assert!(numbers.iter().any(|n| n.len() > 17), "{numbers:?}");
+    }
+    let e = super::create_staging(&parent(), &"n".repeat(256)).unwrap_err();
+    assert_eq!(e, rustix::io::Errno::NAMETOOLONG);
 }
 
 #[tokio::test]
@@ -994,12 +1067,12 @@ async fn an_unaddressable_name_does_not_hide_its_siblings() {
     }
 }
 
-/// With fsync on, files, their replacements and new directories are written as without it, and a link is refused.
+/// In a durable store, files, their replacements and new directories are written as without it, and a link is refused.
 #[tokio::test]
 async fn synced_writes_land_like_the_others() {
     for components in [false, true] {
         let f = fixture();
-        let s = store(&f, components).with_fsync(true);
+        let s = store(&f, components).durable();
         let at = obj(&f, "t/new/dirs/x");
         put(&s, &at, b"one").await.unwrap();
         put(&s, &at, b"two").await.unwrap();

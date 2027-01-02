@@ -15,7 +15,7 @@ use krishiv_types::stream::EpochId;
 use krishiv_types::{DataType, StructField};
 use object_store::memory::InMemory;
 use object_store::path::Path;
-use object_store::{ObjectStoreExt as _, PutPayload};
+use object_store::{ObjectStore as _, ObjectStoreExt as _, PutPayload};
 
 use super::*;
 use crate::checkpoint_file::WriterId;
@@ -314,7 +314,7 @@ fn a_query_without_a_checkpoint_location_keeps_its_state_in_memory() {
 
 #[test]
 fn a_stateless_query_has_no_backend_whatever_its_location() {
-    let dir = CheckpointLocation::Directory("/nonexistent/checkpoint".into());
+    let dir = CheckpointLocation::OwnDirectory("/nonexistent/checkpoint".into());
     for location in [None, Some(&dir)] {
         let state =
             QueryState::choose(location, false, &Config::default(), None, &cache()).unwrap();
@@ -323,11 +323,42 @@ fn a_stateless_query_has_no_backend_whatever_its_location() {
     }
 }
 
+/// With every store, also one the checkpoint has already, and before anything is opened.
+#[test]
+fn state_in_a_local_folder_that_cannot_be_protected_is_refused() {
+    let dir = CheckpointLocation::Unprotected("/data/checkpoints/ticks".into());
+    let found = recorded("native");
+    for (config, recorded) in [
+        (Config::default(), None),
+        (store_config("slatedb"), None),
+        (store_config("native"), None),
+        (Config::default(), Some(&found)),
+    ] {
+        let r = QueryState::choose(Some(&dir), true, &config, recorded, &cache());
+        assert_eq!(
+            class(&r),
+            Some(ErrorClass::KrishivStateLocalCheckpointUnsupported)
+        );
+        let text = message(r);
+        for part in [
+            "/data/checkpoints/ticks",
+            "Windows",
+            "object storage",
+            "Linux or macOS",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+    }
+    let stateless =
+        QueryState::choose(Some(&dir), false, &Config::default(), None, &cache()).unwrap();
+    assert!(stateless.backend().is_none());
+}
+
 /// T6: never a silent fall-back to memory.
 #[cfg(not(feature = "slatedb"))]
 #[test]
 fn a_checkpointed_stateful_query_is_refused_without_the_slatedb_feature() {
-    let dir = CheckpointLocation::Directory(std::env::temp_dir());
+    let dir = CheckpointLocation::OwnDirectory(std::env::temp_dir());
     let r = QueryState::choose(Some(&dir), true, &Config::default(), None, &cache());
     assert_eq!(class(&r), Some(ErrorClass::KrishivUnsupportedFeature));
     let message = message(r);
@@ -361,7 +392,7 @@ fn the_checkpoint_decides_the_store_and_before_the_first_one_the_setting() {
 /// Refused before the location is opened: it does not exist.
 #[test]
 fn another_store_than_the_checkpoints_is_refused_by_name() {
-    let dir = CheckpointLocation::Directory("/nonexistent/checkpoint".into());
+    let dir = CheckpointLocation::OwnDirectory("/nonexistent/checkpoint".into());
     for (given, found) in [("native", "slatedb"), ("slatedb", "native")] {
         let r = QueryState::choose(
             Some(&dir),
@@ -380,7 +411,7 @@ fn another_store_than_the_checkpoints_is_refused_by_name() {
 
 #[test]
 fn a_store_this_build_lacks_is_refused_and_never_replaced() {
-    let dir = CheckpointLocation::Directory("/nonexistent/checkpoint".into());
+    let dir = CheckpointLocation::OwnDirectory("/nonexistent/checkpoint".into());
     let r = QueryState::choose(Some(&dir), true, &store_config("native"), None, &cache());
     assert_eq!(class(&r), Some(ErrorClass::KrishivUnsupportedFeature));
     let text = message(r);
@@ -396,7 +427,7 @@ fn a_store_this_build_lacks_is_refused_and_never_replaced() {
 #[cfg(feature = "slatedb")]
 #[test]
 fn a_checkpointed_stateful_query_in_a_missing_directory_is_refused() {
-    let dir = CheckpointLocation::Directory("/nonexistent/checkpoint".into());
+    let dir = CheckpointLocation::OwnDirectory("/nonexistent/checkpoint".into());
     let r = QueryState::choose(Some(&dir), true, &Config::default(), None, &cache());
     assert!(r.is_err());
 }
@@ -835,7 +866,6 @@ mod restart;
 #[cfg(all(feature = "slatedb", feature = "test-store"))]
 mod durable {
     use futures::TryStreamExt as _;
-    use object_store::ObjectStore as _;
 
     use super::*;
 
@@ -962,6 +992,54 @@ mod durable {
         assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
     }
 
+    /// The checkpoint's parent directory is moved away and a link to another directory put in its place while
+    /// the query runs: the state goes on in the directory that was opened, and nothing lands behind the link.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn anchored_state_does_not_follow_a_directory_that_becomes_a_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let top = tmp.path().canonicalize().unwrap();
+        let (parent, moved, outside) = (top.join("a"), top.join("moved"), top.join("outside"));
+        std::fs::create_dir(&parent).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        let target = parent.join("q");
+        let names: Vec<String> = target
+            .components()
+            .filter_map(|c| match c {
+                std::path::Component::Normal(name) => Some(name.to_str().unwrap().to_owned()),
+                _ => None,
+            })
+            .collect();
+        let location = CheckpointLocation::Anchored {
+            store: krishiv_io::BeneathStore::anchor(&target).unwrap(),
+            root: krishiv_io::local_object_path(&names).unwrap(),
+        };
+        let choose = || {
+            QueryState::choose(Some(&location), true, &Config::default(), None, &cache()).unwrap()
+        };
+        let state = choose();
+        let (budget, pool) = (InstanceBudget::new(4), pool(1024 * MIB));
+        let log = log().await;
+        let checks = starting(&state, plan(4), &budget, &pool);
+        let started = start(&log, &config(&state), &checks).await.unwrap();
+        let mut open = checks.open(&started).await.unwrap();
+
+        std::fs::rename(&parent, &moved).unwrap();
+        std::os::unix::fs::symlink(&outside, &parent).unwrap();
+        let snapshots = commit(&mut open, 1).await;
+        append(&log, &manifest(1, started.generation, 4, snapshots)).await;
+        drop(open.close().await);
+
+        let state = choose();
+        let checks = starting(&state, plan(4), &budget, &pool);
+        let started = start(&log, &config(&state), &checks).await.unwrap();
+        let open = checks.open(&started).await.unwrap();
+        assert_eq!(rows(&open, 1).await, expected(4, 1));
+        drop(open.close().await);
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        assert!(moved.join("q/state").is_dir());
+    }
+
     /// The claim moves into the assignment, and one given back serves the next assignment.
     #[tokio::test]
     async fn an_assignment_holds_the_claim_until_it_is_given_back() {
@@ -1082,6 +1160,46 @@ mod durable {
         }
         drop(checks);
         assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
+    }
+
+    /// Files of a newer build: the start is refused before it writes, so the run that can read them goes on. A
+    /// damaged file is not a newer one.
+    #[tokio::test]
+    async fn state_files_of_a_newer_build_refuse_the_start_before_it_writes() {
+        let (store, state) = durable();
+        let (budget, pool) = (InstanceBudget::new(4), pool(1024 * MIB));
+        let log = log().await;
+        let checks = starting(&state, plan(4), &budget, &pool);
+        let started = start(&log, &config(&state), &checks).await.unwrap();
+        let mut open = checks.open(&started).await.unwrap();
+        let snapshots = commit(&mut open, 1).await;
+        let m = manifest(1, started.generation, 4, snapshots);
+        append(&log, &m).await;
+        drop(open.close().await);
+        let slots = log.slots(None).await.unwrap();
+
+        let files: Vec<_> = store.list(None).try_collect().await.unwrap();
+        let file = (files.into_iter().map(|f| f.location))
+            .find(|f| f.extension() == Some("sst"))
+            .unwrap();
+        let whole = store.get(&file).await.unwrap().bytes().await.unwrap();
+        let end = whole.len() - 2;
+        let newer = [&whole[..end], &3_u16.to_be_bytes()].concat();
+        store.put(&file, newer.into()).await.unwrap();
+
+        let checks = starting(&state, plan(4), &budget, &pool);
+        let r = start(&log, &config(&state), &checks).await;
+        assert_eq!(
+            class(&r),
+            Some(ErrorClass::CannotLoadStateStoreUnexpectedVersion)
+        );
+        assert_eq!(log.slots(None).await.unwrap(), slots);
+
+        store
+            .put(&file, whole.slice(..end / 2).into())
+            .await
+            .unwrap();
+        assert!(checks.check_formats(&m).await.is_ok());
     }
 
     /// The claim is taken, then a later check of the start refuses it.

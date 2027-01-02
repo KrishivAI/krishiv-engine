@@ -1040,7 +1040,7 @@ impl Session {
 
     /// A streaming query's checkpoint folder at `text`, authorized as a
     /// directory write, and the location as errors show it. A local one is anchored
-    /// as those writes are.
+    /// as those writes are, and its files are synced to disk with their names.
     #[cfg(feature = "streaming")]
     pub(crate) async fn checkpoint_root(
         &self,
@@ -1060,21 +1060,29 @@ impl Session {
         let checked = self.locate_write_path(text, &options, env)?;
         self.authorize_write_path(&checked).await?;
         crate::access::still_physical(self, &checked, Privilege::Modify, StatementClass::Write)?;
-        // The state files go through the same open directory as the checkpoint's own, so a link put in the path
-        // after this check is followed for neither.
         #[cfg(unix)]
         if let Some(anchored) = self.anchor(&checked)? {
-            let root = checked.at.path.clone();
+            // An earlier start may have made directories above the anchor and stopped before it
+            // synced them; the writes sync those from the anchor down.
+            anchored
+                .sync_above()
+                .await
+                .map_err(|e| anchor_failed(&checked.at, &e.to_string()))?;
+            let store = Arc::new(anchored.durable());
+            let root = krishiv_stream::checkpoint_root::CheckpointRoot::new(
+                Arc::<krishiv_io::BeneathStore>::clone(&store),
+                checked.at.path.clone(),
+            )
+            .with_sync(Arc::<krishiv_io::BeneathStore>::clone(&store));
             let place = krishiv_stream::recovery::CheckpointLocation::Anchored {
-                store: anchored.clone(),
-                root: root.clone(),
+                store: krishiv_io::BeneathStore::clone(&store),
+                root: checked.at.path.clone(),
             };
-            let root =
-                krishiv_stream::checkpoint_root::CheckpointRoot::new(Arc::new(anchored), root);
             return Ok((root, checked.at.display, place));
         }
+        // No store can be anchored at a local folder here, so a query that keeps state is refused.
         let place = match checked.at.display.strip_prefix("file:") {
-            Some(dir) => krishiv_stream::recovery::CheckpointLocation::Directory(dir.into()),
+            Some(dir) => krishiv_stream::recovery::CheckpointLocation::Unprotected(dir.into()),
             None => krishiv_stream::recovery::CheckpointLocation::Remote {
                 registry: self.scoped_stores(&self.state.conf.query_snapshot().0),
                 url: Box::new(parse_object_url(text)?),

@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use krishiv_types::stream::{EpochId, QueryId};
-use object_store::PutPayload;
 use object_store::memory::InMemory;
+use object_store::{ObjectStore, PutPayload};
 
 use super::super::{
     MIN_SLATEDB_FORMAT_VERSION, SLATEDB_FORMAT_VERSION, SlateDbOptions, StateStore,
@@ -15,6 +15,7 @@ use super::*;
 use crate::backend::{StateBackend as _, StateHandle, StateSlots};
 use crate::key::{KeyRef, StateSlot, encode_key};
 use crate::snapshot::{KeyGroup, Restore, StateNamespace, StateOperatorId};
+use crate::verify::{VerifyDepth, VerifyError};
 
 mod long_run;
 
@@ -262,7 +263,15 @@ async fn a_parent_goes_only_once_no_clone_reads_it() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_copied_roots_sweep_leaves_the_originals_pins() {
-    let b = backend();
+    let raw: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let over = |root: &str| {
+        SlateDbBackend::new(
+            StateStore::for_tests(Arc::clone(&raw)),
+            Path::from(root),
+            &SlateDbOptions::default(),
+        )
+    };
+    let b = over("q1");
     let mut h1 = open(&b, 1, None).await;
     let s1 = commit(&mut h1, 1, "a").await;
     drop(h1);
@@ -270,18 +279,17 @@ async fn a_copied_roots_sweep_leaves_the_originals_pins() {
     let s2 = commit(&mut h2, 2, "b").await;
     drop(h2);
 
-    let copy = SlateDbBackend::new(
-        StateStore::for_tests(Arc::clone(&b.store)),
-        Path::from("q2"),
-        &SlateDbOptions::default(),
-    );
-    for from in b.objects(&b.root).await.unwrap_or_else(|e| panic!("{e}")) {
+    let copy = over("q2");
+    for from in b
+        .objects(&b.full(&Path::from(STATE_DIR)))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"))
+    {
         let rel = from
             .prefix_match(&b.root)
             .map(Path::from_iter)
             .unwrap_or_else(|| panic!("{from} is not under the root"));
-        b.store
-            .copy(&from, &copy.full(&rel))
+        raw.copy(&from, &copy.full(&rel))
             .await
             .unwrap_or_else(|e| panic!("{e}"));
     }
@@ -291,6 +299,13 @@ async fn a_copied_roots_sweep_leaves_the_originals_pins() {
     assert_eq!((report.deleted, report.pinned, report.failed), (0, 1, 1));
     let failure = report.first_failure.unwrap_or_default();
     assert!(failure.contains("outside the state root q2"), "{failure}");
+
+    // The copy's clone would read the original's files, so its restore is refused.
+    let refused = copy.verify(&s2, VerifyDepth::Structure).await;
+    assert!(
+        matches!(&refused, Err(VerifyError::Damaged { cause, .. }) if cause.contains("outside the state directory q2/state")),
+        "{refused:?}"
+    );
 
     // The original's parent is still pinned, and its clone still restores.
     let report = sweep(&b, 3, std::slice::from_ref(&s2)).await;

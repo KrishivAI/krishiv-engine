@@ -175,7 +175,63 @@ fn an_aggregate_with_a_location_is_refused_without_durable_state() {
     let Err(error) = block_on(counts(&s, dir.path().to_str())) else {
         panic!("the query started")
     };
-    assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+    let refused = if cfg!(unix) {
+        "KRISHIV_UNSUPPORTED_FEATURE"
+    } else {
+        "KRISHIV_STATE_LOCAL_CHECKPOINT_UNSUPPORTED"
+    };
+    assert_eq!(error.error_class().name(), refused);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert!(s.streams().active().is_empty());
+}
+
+/// A folder above the location becomes a link to another one while the query runs: the checkpoint and its state go on
+/// in the folder that was opened, and nothing lands behind the link.
+#[cfg(all(unix, feature = "streaming-state"))]
+#[test]
+fn state_does_not_follow_a_folder_that_becomes_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let [parent, moved, outside] = ["a", "moved", "outside"].map(|name| dir.path().join(name));
+    std::fs::create_dir(&parent).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    let s = Session::new().unwrap();
+    block_on(async {
+        let query = counts(&s, parent.join("q").to_str()).await?;
+        filled(&s, "counts", 3).await?;
+        std::fs::rename(&parent, &moved).unwrap();
+        std::os::unix::fs::symlink(&outside, &parent).unwrap();
+        let swapped = query.last_progress().map_or(0, |p| p.batch_id);
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while query
+            .last_progress()
+            .is_none_or(|p| p.batch_id < swapped + 3)
+        {
+            assert!(query.is_active(), "{:?}", query.exception());
+            assert!(std::time::Instant::now() < deadline, "no further epochs");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        query.stop().await
+    })
+    .unwrap();
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    assert!(moved.join("q/metadata").is_file());
+    assert!(moved.join("q/state").is_dir());
+}
+
+/// The folder cannot be protected against a swapped link there, so the query is refused and the folder stays empty.
+#[cfg(all(not(unix), feature = "streaming-state"))]
+#[test]
+fn an_aggregate_with_a_local_location_is_refused_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Session::new().unwrap();
+    let Err(error) = block_on(counts(&s, dir.path().to_str())) else {
+        panic!("the query started")
+    };
+    assert_eq!(
+        error.error_class().name(),
+        "KRISHIV_STATE_LOCAL_CHECKPOINT_UNSUPPORTED"
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     assert!(s.streams().active().is_empty());
 }
 

@@ -107,6 +107,8 @@ loom.workspace = true
 cloud = ["krishiv-store/cloud"]
 # `hdfs://` in embedded sessions (ADR 0080), via `krishiv-store/hdfs`.
 hdfs = ["cloud", "krishiv-store/hdfs"]
+# `BeneathStore::with_sync_hook`: tests of other crates see each sync and make it fail. Never on in a product build.
+test-sync = []
 
 # The emulator round-trips need the cloud builders.
 [[test]]
