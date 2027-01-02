@@ -4,13 +4,13 @@
 //! wasm32-unknown-unknown target); ci.yml's `test-shard` builds the module and runs them.
 #![expect(clippy::unwrap_used, reason = "tests")]
 
+use std::error::Error;
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
 use arrow_array::{ArrayRef, RecordBatch, StringViewArray};
 use arrow_schema::DataType;
 use futures::executor::block_on;
-use krishiv_exec::Result;
 use krishiv_ext_wasm::{Limits, Registration, WasmHost};
 
 /// One batch with the column `title`.
@@ -19,15 +19,17 @@ fn batch(titles: Vec<Option<&str>>) -> RecordBatch {
     RecordBatch::try_from_iter_with_nullable([("title", titles, true)]).unwrap()
 }
 
-/// `slug` over `titles`, in a new instance.
-fn slug(titles: Vec<Option<&str>>) -> Result<ArrayRef> {
+/// `slug` over `titles`, in a new instance of the module that
+/// `tests/scripts/build-rust-guest.sh` built.
+fn slug(titles: Vec<Option<&str>>) -> Result<ArrayRef, Box<dyn Error>> {
     let host = WasmHost::try_new(Limits::default())?;
     let path = std::env::var_os("KRISHIV_RUST_GUEST_WASM")
-        .unwrap_or_else(|| panic!("set it to the output of tests/scripts/build-rust-guest.sh"));
-    let module = std::fs::read(path).unwrap();
+        .ok_or("set KRISHIV_RUST_GUEST_WASM to the output of tests/scripts/build-rust-guest.sh")?;
+    let module = std::fs::read(path)?;
     let udf = Registration::new(&module);
     let function = block_on(host.load("slug", &udf))?;
-    block_on(host.call_once("slug", &function, batch(titles), DataType::Utf8View))
+    let result = block_on(host.call_once("slug", &function, batch(titles), DataType::Utf8View))?;
+    Ok(result)
 }
 
 #[test]

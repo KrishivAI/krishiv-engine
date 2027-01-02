@@ -715,12 +715,12 @@ jobs:
         run: |
           if [ -n "$PACKAGES" ] && ! grep -qE -- '(^| )-p krishiv-ext-(wasm|guest)( |$)' <<< "$PACKAGES"; then
             echo "not in scope"
-            exit 0
+          else
+            rustup target add wasm32-unknown-unknown
+            KRISHIV_RUST_GUEST_WASM=$(tests/scripts/build-rust-guest.sh)
+            export KRISHIV_RUST_GUEST_WASM
+            cargo nextest run -p krishiv-ext-wasm --test rust_guest --run-ignored only --locked
           fi
-          rustup target add wasm32-unknown-unknown
-          KRISHIV_RUST_GUEST_WASM=$(tests/scripts/build-rust-guest.sh)
-          export KRISHIV_RUST_GUEST_WASM
-          cargo nextest run -p krishiv-ext-wasm --test rust_guest --run-ignored only --locked
       - name: Disk left
         if: always()
         run: |

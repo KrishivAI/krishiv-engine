@@ -17,4 +17,5 @@ What a user's Rust crate links to become a WebAssembly UDF: `export!` and the Ar
 - Decoding trusts the host, never the other way round.
 
 ## Tests
-`cargo nextest run -p krishiv-ext-guest` · `cargo nextest run -p krishiv-ext-wasm --test rust_guest`
+`cargo nextest run -p krishiv-ext-guest` ·
+`KRISHIV_RUST_GUEST_WASM=$(tests/scripts/build-rust-guest.sh) cargo nextest run -p krishiv-ext-wasm --test rust_guest --run-ignored only`
