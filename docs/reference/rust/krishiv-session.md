@@ -1421,7 +1421,9 @@ krishiv.catalog.default                = <name>
 
 `auth = delegated` needs `.audience`; `exchange` needs `.tokenEndpoint`, and
 with `actorToken = client-credentials` also `.clientId` and `.clientSecret` (the server's own
-client, the exchange's actor). `forward` takes no token endpoint, client or actor setting. The
+client, the exchange's actor). With `actorToken = none` the two are optional, together: the server
+then logs in as that client on the exchange request itself and sends no actor token. `forward`
+takes no token endpoint, client or actor setting. The
 names `delegation` and `vended` are reserved: `krishiv.catalog.delegation.*` and
 `krishiv.catalog.vended.*` are engine settings, never a catalog.
 
@@ -1851,8 +1853,8 @@ The user's own token, when its audience names the catalog.
 - **WithSubscriber**
 #### Struct `ActorClient`
 
-The actor token of a token exchange: the server's own client credentials at the declared
-token endpoint.
+The server's own client credentials at the declared token endpoint of an exchange: for its actor
+token, or for the login of the exchange request itself.
 
 ```rust
 pub struct ActorClient {
@@ -1985,6 +1987,7 @@ pub enum CatalogAuth {
         token_endpoint: Option<String>,
         scope: Option<String>,
         actor: Option<ActorClient>,
+        client: Option<ActorClient>,
     },
 }
 ```
@@ -2032,6 +2035,7 @@ Fields:
 | `token_endpoint` | `Option<String>` | `tokenEndpoint` (required for `exchange`). |
 | `scope` | `Option<String>` | `scope`. |
 | `actor` | `Option<ActorClient>` | The actor of an exchange (`actorToken = client-credentials`); `None` sends none. |
+| `client` | `Option<ActorClient>` | The client the server logs in as on the exchange itself (`actorToken = none` with `clientId`<br>and `clientSecret`); `None` logs in as none. |
 
 ##### Implementations
 
