@@ -69,8 +69,8 @@ with krishiv.dbapi.connect("krishiv://localhost:15002", token="<token>") as conn
 The path of the URL is the schema; `catalog` is a query parameter. Each statement commits by itself. Parameters
 are `?` markers with scalar values. A token is read from `KRISHIV_TOKEN` only with `token_from_env=True`.
 
-One difference between the two forms: a server substitutes `${name}` after it has bound the parameters, so a bound
-string that holds `${name}` is changed by a server and kept by `krishiv:///`.
+`${name}` in the statement is substituted; a bound string that holds `${name}` is kept as it is, by a server and by
+`krishiv:///`.
 
 ### SQLAlchemy (`krishiv-sqlalchemy`)
 
