@@ -31,6 +31,9 @@ AlterTable::WriteOrder: ALTER TABLE t WRITE ORDERED BY a: OTHER
 AlterTable::IdentifierFields: ALTER TABLE t SET IDENTIFIER FIELDS a: OTHER
 AlterTable::AddConstraint: ALTER TABLE t ADD CONSTRAINT c CHECK (a > 0): OTHER
 AlterTable::DropConstraint: ALTER TABLE t DROP CONSTRAINT c: OTHER
+AlterTable::CreateIndex: ALTER TABLE t CREATE INDEX i USING btree (id): OTHER
+AlterTable::DropIndex: ALTER TABLE t DROP INDEX i: OTHER
+AlterTable::OptimizeIndex: ALTER TABLE t OPTIMIZE INDEX i: OTHER
 Optimize: OPTIMIZE t ZORDER BY (a): OTHER
 Reorg: REORG TABLE t APPLY (PURGE): OTHER
 Show::CreateTable: SHOW CREATE TABLE t: OTHER
@@ -66,6 +69,7 @@ AccessControl: REVOKE ROLE r FROM group:g: OTHER
 AccessControl: SHOW GRANTS: OTHER
 AccessControl: SHOW GRANTS ON SCHEMA s TO user:ana: OTHER
 Undrop: UNDROP TABLE c.s.t WITH ID 'abc': OTHER
+ShowIndexes: SHOW INDEXES FROM c.s.t: OTHER
 DirCreatePathOption: CREATE TABLE c_opt (a INT) USING parquet OPTIONS (path '{dir}/o'): OTHER
 DirCreateStoreOptions: CREATE TABLE c_so (a INT) USING parquet OPTIONS ('fs.s3a.region' = 'eu-west-1'): OTHER
 DirDropNamespaceCascade: DROP NAMESPACE d CASCADE: OTHER
