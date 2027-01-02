@@ -40,6 +40,8 @@
 //!   outside the semver promise.
 
 #![forbid(unsafe_code)]
+// A statement check runs a whole analysis as one task: its future nests deeper than the default limit.
+#![recursion_limit = "256"]
 
 mod access;
 mod action;
@@ -57,6 +59,7 @@ mod catalog;
 pub mod catalog_decl;
 pub mod catalog_registry;
 mod char_write;
+mod check_statement;
 mod collation_defaults;
 mod column;
 mod column_stats;
@@ -148,6 +151,7 @@ mod runtime;
 mod scripting;
 mod secrets;
 mod session;
+pub mod session_grant;
 mod sessions;
 pub mod spark_catalog;
 mod sql_functions;
@@ -211,6 +215,8 @@ pub use table_commands::{ChangeCommit, TableSubscription};
 pub mod agent;
 
 pub use cancel::CancelReason;
+#[doc(hidden)]
+pub use check_statement::{CheckRefused, CheckedObject, StatementCheck, StatementCheckAnswer};
 pub use column::Column;
 pub use conf::{RuntimeConf, SparkConfValue};
 pub use dataframe::{
@@ -227,6 +233,8 @@ pub use krishiv_exec::profile::{QueryProfile, TextOptions};
 pub use krishiv_exec::{
     CounterSample, GaugeSample, HistogramBucket, HistogramSample, MetricDict, MetricsSnapshot,
 };
+#[doc(hidden)]
+pub use krishiv_plan::analyzer::SparkProfile;
 pub use krishiv_plan::analyzer::{
     AccessDecision, AccessPolicy, AllowAll, BoxFuture, DenyAll, PolicyVersion, Principal,
     PrincipalKind, Privilege, Securable, SecurableUse,

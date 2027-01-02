@@ -23,6 +23,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/delta/pins.rs` `Pins`: the Delta versions a piece of work must read
 - `src/rows_reservation.rs` `RowsReservation`: the memory charge of the rows a refresh holds until its commit
 - `tests/it.rs` the one integration-test binary
+- `src/session_grant.rs`, `src/session_grant/schedule.rs` the platform's grant of a session: secret, slot, guard, renewal times
 - `src/runtime.rs` `EngineRuntime`: what one process shares — executor, memory root, spill directory
 - `src/call.rs` `CALL`: argument binding, the access checks before a procedure runs, the cache refresh after it
 - `src/cancel.rs` `CancelReason` and its error, applied through `QueryContext::cancel_with`, and `Deadlines`, the runtime's one timer task
@@ -97,6 +98,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/introspection/catalog_views.rs` SHOW / DESCRIBE of a catalog's view; `src/command/drop_view.rs` `DROP VIEW` of one
 - `src/system_catalogs.rs` `system.catalogs`: visible catalogs only, never a URI or credential
 - `src/analyze.rs` `Session::analyze` / `analyze_plan` and `Analysis::to_json`, the `krishiv.analyze.v1` document
+- `src/check_statement.rs` `Session::check_statement`: what a run would ask the policy, without a run (ADR 0077)
 - `src/auth/` server authentication: `Role`, `Credentials` / `Authenticated` / `AuthFailure`, `basic.rs` `basic_header`
 - `src/auth/mcp*.rs` tokens for `/mcp` only: the `McpAuth` facade, token rules, the local ES256 issuer
 - `src/auth/revocations.rs` the process's one list of revoked token ids and principals, for every surface
@@ -106,6 +108,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/access/canonical_path_tests.rs`, `src/access/read_only_refusal_tests.rs` unit tests of `access.rs`
 - `src/access/audit_records.rs` the `krishiv::audit` records
 - `src/access/statement_context.rs` `StatementContext`
+- `src/access/app.rs` app sessions (DP-E2): `AppPolicy`, `Session::refuse_app`; `src/auth/scope.rs` `ScopeGuard` (`krishiv.auth.oidc.scopeCheck`); `tests/app_sessions.rs`
 - `src/access/analysis_stage.rs` `AnalysisStage`
 - `src/access/intersection.rs` `IntersectionPolicy`
 - `src/metric_view.rs` `parse_metric_view_yaml`, and `metric_view_outline` for the catalog crates
@@ -120,6 +123,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/table_commands/hudi_writes.rs` writes to Hudi tables: saves, `CREATE TABLE .. USING hudi`, `INSERT`
 - `src/call/hudi.rs` `CALL run_compaction` of a Hudi table
 - `src/table_commands/row_level.rs` copy-on-write `DELETE`/`UPDATE` on a table whose provider offers `TableProvider::row_level`
+- `src/table_commands/row_level/hidden_columns.rs` the columns a row-level statement reads beside the table's: row lineage, file, position
 - `src/table_commands/row_level/nested.rs` struct-field assignments of an `UPDATE` as one assignment per column
 - `src/table_commands/write_helpers.rs` column type checks and writer helpers shared by the table writes
 - `src/table_commands/delta_evolution.rs` schema evolution of `INSERT`, DataFrame writes and `MERGE` into Delta tables

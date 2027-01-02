@@ -614,8 +614,10 @@ impl Session {
             })
             .collect();
         // Read once: the arity and type checks below and the Delta write must agree.
+        // An app session changes no schema (DP-E2): the server's default does not apply to it.
         #[cfg(feature = "delta")]
-        let merges = delta && super::delta_evolution::insert_evolves(target, &env.config);
+        let merges =
+            delta && !self.is_app() && super::delta_evolution::insert_evolves(target, &env.config);
         #[cfg(feature = "delta")]
         let evolves = merges && target.declared.is_none() && listed.is_empty();
         // delta-spark's arity check of an insert by position (`DeltaAnalysis`), before Spark's.

@@ -17,6 +17,7 @@ use krishiv_plan::analyzer::Privilege;
 use krishiv_plan::{Expr, ExprNode, JoinCondition, JoinKind, LogicalPlan, PlanNode};
 use serde_json::Value;
 
+use crate::catalog::Expansion;
 use crate::functions::{col, format_string, lit, lit_null, struct_};
 use crate::session::{LOCAL_STORE, QueryEnv, Session};
 
@@ -65,6 +66,43 @@ fn invalid(message: impl Into<String>) -> KrishivError {
         feature: format!("LeRobot dataset: {}", message.into()),
     }
     .into()
+}
+
+/// Refuses a LeRobot read in the text of a view whose binding and trust checks analyze that text:
+/// they would not describe the plan that runs, which holds the dataset's files instead.
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE` when one of `queries` holds such a read.
+pub(crate) fn refuse_in_views<'a>(
+    mut queries: impl Iterator<Item = &'a Arc<LogicalPlan>>,
+) -> Result<(), KrishivError> {
+    if queries.any(holds_lerobot) {
+        return Err(invalid(
+            "a read inside a permanent view or a view with a default collation is not supported",
+        ));
+    }
+    Ok(())
+}
+
+/// A plan node [`Session::expand_lerobot`] replaced: (old, new).
+pub(crate) type Rebuilt = (Arc<LogicalPlan>, Arc<LogicalPlan>);
+
+/// Views are trusted by node identity, so the queries of the views that were rewritten are trusted under their new
+/// nodes too: a temporary view keeps hiding what lies below it.
+pub(crate) fn follow_rebuilt(expansion: &mut Expansion, rebuilt: &[Rebuilt]) {
+    for (old, new) in rebuilt {
+        for texts in [&mut expansion.temp_texts, &mut expansion.source_texts] {
+            if texts.iter().any(|t| Arc::ptr_eq(t, old)) {
+                texts.push(Arc::clone(new));
+            }
+        }
+        let collation = (expansion.temp_collations.iter())
+            .find(|(_, t)| Arc::ptr_eq(t, old))
+            .map(|(c, _)| *c);
+        if let Some(c) = collation {
+            expansion.temp_collations.push((c, Arc::clone(new)));
+        }
+    }
 }
 
 /// Whether a plan holds a `format("lerobot")` read, in its relations or in its subqueries.
@@ -120,12 +158,15 @@ fn replace_subqueries(
 impl Session {
     /// `plan` with every `format("lerobot")` read replaced by reads of the dataset's files.
     ///
+    /// `rebuilt` gets every node replaced, as (old, new).
+    ///
     /// # Errors
     /// The dataset is missing, unreadable for this principal, or of a layout not supported.
     pub(crate) async fn expand_lerobot(
         &self,
         plan: &Arc<LogicalPlan>,
         env: &QueryEnv,
+        rebuilt: &mut Vec<Rebuilt>,
     ) -> Result<Arc<LogicalPlan>, KrishivError> {
         if !holds_lerobot(plan) {
             return Ok(Arc::clone(plan));
@@ -148,30 +189,48 @@ impl Session {
             let request = Request::new(paths, options)?;
             let info = self.lerobot_info(&request, env).await?;
             // `df.col` resolves through the read's plan id, which the replacement keeps.
-            return Ok(Arc::new(request.plan(&info)?.with_origin(plan.origin)));
+            let new = Arc::new(request.plan(&info)?.with_origin(plan.origin));
+            rebuilt.push((Arc::clone(plan), Arc::clone(&new)));
+            return Ok(new);
         }
         let mut children = Vec::new();
         plan.for_each_child(&mut |child| children.push(Arc::clone(child)));
         let mut expanded = Vec::with_capacity(children.len());
         for child in &children {
-            expanded.push(Box::pin(self.expand_lerobot(child, env)).await?);
+            expanded.push(Box::pin(self.expand_lerobot(child, env, rebuilt)).await?);
         }
         let mut expanded = expanded.into_iter();
         let out = Arc::clone(plan)
             .map_children(|child| Ok::<_, KrishivError>(expanded.next().unwrap_or(child)))?;
         let mut subqueries = Vec::new();
         for old in subquery_plans(&out) {
-            let new = Box::pin(self.expand_lerobot(&old, env)).await?;
+            let new = Box::pin(self.expand_lerobot(&old, env, rebuilt)).await?;
             subqueries.push((old, new));
         }
-        if subqueries.is_empty() {
-            return Ok(out);
-        }
-        replace_subqueries(out, &subqueries)
+        let out = if subqueries.is_empty() {
+            out
+        } else {
+            replace_subqueries(out, &subqueries)?
+        };
+        rebuilt.push((Arc::clone(plan), Arc::clone(&out)));
+        Ok(out)
     }
 
-    /// Reads and parses `meta/info.json`, after asking the policy to read it.
+    /// Reads and parses `meta/info.json`, after asking the analysis' policy what an ordinary read
+    /// asks: the secrets and server-scoped store options before a store is built from them, then
+    /// `Select` on the path.
     async fn lerobot_info(&self, request: &Request, env: &QueryEnv) -> Result<Info, KrishivError> {
+        let policy = &*env.analysis.policy;
+        let secrets = krishiv_plan::analyzer::authorize_secret_refs(
+            policy,
+            &self.state.principal,
+            request.options.values(),
+        )
+        .await;
+        crate::access::audit_read(self, env, secrets)?;
+        let keys = request.options.keys().map(String::as_str);
+        let scoped = self.check_store_options(policy, &env.config, keys).await;
+        crate::access::audit_read(self, env, scoped)?;
         let stores = self.scoped_stores(&env.config);
         let paths = ObjectPaths::new(
             StoreId::new(LOCAL_STORE),
@@ -183,7 +242,7 @@ impl Session {
         let located = paths.locate_with_options(&name, &request.options)?;
         let class = krishiv_sql::StatementClass::Read;
         let checked = crate::access::physical(self, located, Privilege::Select, class)?;
-        crate::access::authorize_checked(self, &checked, &[Privilege::Select], class).await?;
+        crate::access::authorize_read(self, env, &checked).await?;
         let bytes = env
             .io
             .get_object(&checked.at.store, &checked.at.path)
