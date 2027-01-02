@@ -5,6 +5,19 @@ use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, SpillSignal, Spillab
 
 use super::*;
 
+/// What a finished listing is charged: room for `slots` entries and the strings they own.
+fn charge<'a>(listed: impl IntoIterator<Item = &'a ObjectMeta>, slots: usize) -> usize {
+    let text: usize = listed
+        .into_iter()
+        .map(|m| {
+            m.location.as_ref().len()
+                + m.e_tag.as_ref().map_or(0, String::capacity)
+                + m.version.as_ref().map_or(0, String::capacity)
+        })
+        .sum();
+    entries(slots) + text
+}
+
 /// The bytes the entries themselves take, at least.
 fn entries(n: usize) -> usize {
     n * std::mem::size_of::<ObjectMeta>()
@@ -29,23 +42,30 @@ fn a_listing_is_reserved_until_it_is_dropped() {
     rt().block_on(async {
         let s = setup(IoConfig::default());
         files(&s, 1000).await;
-        let query = TreePool::new(&MemoryConfig::default()).child("q", None);
+        // A quantum of one byte, so the pool reports exactly what is reserved.
+        let root = TreePool::new(&MemoryConfig {
+            quantum: 1,
+            ..MemoryConfig::default()
+        });
+        let query = root.child("q", None);
         let io = s.io.clone().with_memory(Arc::clone(&query));
         let dir = Path::from("d");
         let listed = io.list(&s.id, &dir).await.unwrap();
         assert_eq!(listed.len(), 1000);
-        assert!(query.reserved() >= entries(1000), "{}", query.reserved());
+        // The list grows from 16 by doubling.
+        let exact = charge(listed.iter(), 1024);
+        assert_eq!(query.reserved(), exact);
         // An iterator over it keeps the memory, also once some entries are taken.
         let mut rest = listed.into_iter();
         assert!(rest.next().is_some());
         assert_eq!(rest.len(), 999);
-        assert!(query.reserved() >= entries(1000));
+        assert_eq!(query.reserved(), exact);
         drop(rest);
         assert_eq!(query.reserved(), 0);
         let from = io.list_from(&s.id, &dir, &Path::from("d/part-00500")).await;
         let from = from.unwrap();
         assert_eq!(from.len(), 499);
-        assert!(query.reserved() >= entries(499));
+        assert_eq!(query.reserved(), charge(from.iter(), 512));
         drop(from);
         let found = io.list_directory(&s.id, &dir).await.unwrap().unwrap();
         assert!(query.reserved() >= entries(1000));

@@ -351,19 +351,24 @@ pub(crate) fn recall(like: &ResolvedFunction, op: Builtin, args: Vec<Arc<Expr>>)
 /// `side` alone that it implies: for `(a1 and b1) or (a2 and b2)`, `a1 or
 /// a2` when each disjunct has a conjunct over `side` alone. Filter pushdown
 /// adds it below the join, and join ordering discounts it from the
-/// predicate's selectivity.
+/// predicate's selectivity. Equal parts are given once (`a or (a and b2)`
+/// implies `a`, not `a or a`): a rule that looks for the predicate on `side`
+/// finds it as constant folding leaves it, and does not add it again.
 pub(crate) fn implied(pred: &Arc<Expr>, side: &Attrs) -> Option<Arc<Expr>> {
     let parts = disjuncts(pred);
     if parts.len() < 2 || has_subquery(pred) {
         return None;
     }
-    let mut out = Vec::new();
+    let mut out: Vec<Arc<Expr>> = Vec::new();
     for d in &parts {
         let mine: Vec<_> = conjuncts(d)
             .into_iter()
             .filter(|c| references(c).is_subset(side))
             .collect();
-        out.push(and_all(mine)?);
+        let part = and_all(mine)?;
+        if !is_deterministic(&part) || !out.iter().any(|p| same(p, &part)) {
+            out.push(part);
+        }
     }
     or_all(out)
 }

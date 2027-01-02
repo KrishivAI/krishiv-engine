@@ -793,6 +793,25 @@ fn an_empty_azure_directory_exists_for_a_save_mode() {
     );
 }
 
+/// HDFS lets a principal use a directory whose parent it may not list: the path itself is asked,
+/// so a missing one is saved to and an empty one that exists is still found.
+#[test]
+fn a_parent_that_may_not_be_listed_changes_no_save_mode_on_hdfs() {
+    let fault = crate::io::FaultStore::new(Arc::new(InMemory::new()));
+    fault.deny_level_lists();
+    fault.set_empty_directory(Path::from("d/empty"));
+    let env = Env::new(fault, "hdfs://nn:9000");
+    for mode in [SaveMode::ErrorIfExists, SaveMode::Ignore] {
+        assert!(env.begin("d/new", mode, "u").unwrap().is_some());
+    }
+    assert!(env.begin("d/empty", SaveMode::ErrorIfExists, "u").is_err());
+    assert!(
+        env.begin("d/empty", SaveMode::Ignore, "u")
+            .unwrap()
+            .is_none()
+    );
+}
+
 /// Parquet whose encoder hands out its bytes before `finish` (as formats
 /// with a file header do): all but the last eight bytes up front.
 #[derive(Debug)]

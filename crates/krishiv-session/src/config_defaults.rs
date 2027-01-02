@@ -124,7 +124,7 @@ fn admin_settable(key: &str) -> Result<&'static str, KrishivError> {
     // The authentication settings are read at startup (`AuthConfig::from_settings`) and are not
     // registry entries: refused as static, never as unknown, so the answer does not depend on
     // whether the name is spelled right.
-    if key.starts_with("krishiv.auth.") {
+    if key.starts_with("krishiv.auth.") || crate::secrets::is_secret_declaration_key(key) {
         return Err(CannotModifyStaticConfig {
             key: format!("\"{key}\""),
         }
