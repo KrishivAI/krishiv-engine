@@ -362,22 +362,22 @@ pub static STREAM_WRITER_TOKEN: ConfigEntry = per_query(
      restart of the same deployment. Once a location has a token, every start needs one. Unset, \
      the later of two runs replaces the earlier one, as in Spark. An Iceberg table the query \
      writes (`toTable`) stores the number too, and refuses the commits of a run with a lower one \
-     under the same `krishiv.stream.writerScope`.",
+     under the same `krishiv.stream.writerScope`. The mark row of a `postgresql` sink does the same.",
     None,
 );
 
-/// The scope a streaming query's writer token holds in on a lake table.
+/// The scope a streaming query's writer token holds in on the table it writes.
 pub static STREAM_WRITER_SCOPE: ConfigEntry = per_query(
     "krishiv.stream.writerScope",
     // Part of the same fence as the token.
     ConfigGroup::Security,
     ValueType::String,
     None,
-    "The name that `krishiv.stream.writerToken` is ordered under in a lake table a streaming query \
+    "The name that `krishiv.stream.writerToken` is ordered under in a table a streaming query \
      writes: letters, digits, `_` and `-`, at most 128. A pipeline sets its own id, so that a run \
      with a new query id (after a full refresh) still refuses the commits of the run before it. \
-     Unset, the query's id is the scope. A streaming query that writes an Iceberg table \
-     (`toTable`) reads it.",
+     Unset, the query's id is the scope. Read by a streaming query that writes an Iceberg table \
+     (`toTable`) or a PostgreSQL table (`format(\"postgresql\")`).",
     None,
 );
 

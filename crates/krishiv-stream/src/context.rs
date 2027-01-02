@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use krishiv_exec::TaskContext;
-use krishiv_types::stream::{QueryId, TaskId};
+use krishiv_types::stream::{EpochId, QueryId, TaskId};
 
 use crate::checkpoint_file::WriterId;
 use crate::released::ReleasedThrough;
@@ -33,6 +33,9 @@ pub struct StreamTaskContext {
     /// The epoch through which the query's checkpoints are gone: a stateful operator commits its
     /// state through it ([`ReleasedThrough::commit`]).
     pub released: ReleasedThrough,
+    /// The first epoch the run can write: the one after the restored checkpoint's, 0 without one.
+    /// Unlike `released` it says nothing about which checkpoints are gone.
+    pub first_epoch: EpochId,
     /// The batch engine's task context: the memory handle charged for buffers and state caches,
     /// spill files and the executor.
     pub exec: Arc<TaskContext>,

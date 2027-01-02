@@ -324,6 +324,39 @@ fn a_start_that_cannot_write_the_table_is_refused_and_writes_nothing() {
     assert_eq!(std::fs::read_dir(checkpoint.path()).unwrap().count(), 0);
 }
 
+/// A table whose scans the catalog plans takes no stream. A query the catalog's takeover finds running ends, and
+/// goes on where it stopped once the planning is the reader's again.
+#[test]
+fn a_table_whose_scans_the_catalog_plans_takes_no_stream() {
+    const WHY: &str = "whose scans the catalog plans";
+    let (lake, checkpoint) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let table = write_table(lake.path()).unwrap();
+    let (server, state) = catalog(&table, &[]);
+
+    state.lock().unwrap().server_planned = true;
+    let s = session(&server, true);
+    let before = data_files(lake.path());
+    let e = start(&evens(&s), checkpoint.path(), "lake.db.t", &[]).unwrap_err();
+    assert!(e.to_string().contains(WHY), "{e}");
+    assert_eq!(data_files(lake.path()), before);
+
+    state.lock().unwrap().server_planned = false;
+    let s = session(&server, true);
+    let query = start(&evens(&s), checkpoint.path(), "lake.db.t", &[]).unwrap();
+    added(&s, Some(&query), 5);
+    state.lock().unwrap().server_planned = true;
+    assert_ended_by(&query, WHY);
+
+    state.lock().unwrap().server_planned = false;
+    let s = session(&server, true);
+    let first = added(&s, None, 5);
+    assert_evens(&first);
+    let query = start(&evens(&s), checkpoint.path(), "lake.db.t", &[]).unwrap();
+    added(&s, Some(&query), first.len() + 5);
+    block_on(query.stop()).unwrap();
+    assert_evens(&added(&s, None, first.len() + 5));
+}
+
 #[test]
 fn a_start_into_a_branch_is_refused_and_leaves_main_alone() {
     let (lake, checkpoint) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

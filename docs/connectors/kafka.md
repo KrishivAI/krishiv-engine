@@ -76,14 +76,15 @@ and the last batch was less than `maxTriggerDelay` ago, the run ends and the nex
 | `topic` | the topic of every row; wins over the `topic` column |
 | `checkpointLocation` | where the query keeps its progress; required |
 | `kafka.transaction.timeout.ms` | exactly-once only: how long a transaction may stay open; 15 minutes by default |
-| `krishiv.progressTopic` | exactly-once only: the topic of the progress marks; `krishiv-progress-<query id>` by default |
+| `krishiv.progressTopic` | exactly-once only: the topic of the progress marks; `krishiv-progress-<query id>` by default. No row may go to it: the same name in `topic` is refused, and a row whose `topic` column names it fails the query |
 | `krishiv.progressTopic.replicationFactor`, `krishiv.progressTopic.minInsyncReplicas` | exactly-once only: how the progress topic is created |
 | `krishiv.progressReadTimeoutMs` | exactly-once only: how long a start waits for transactions that are still open; 16 minutes by default |
 | `kafka.*` | settings of the Kafka producer |
 
 ### Delivery
 
-By default the sink is at-least-once, as in Spark: after a crash the last batch can be written again.
+By default the sink is at-least-once, as in Spark: after a crash the last batch can be written again. With `kafka.acks=0` it is not:
+the brokers do not confirm records, so some can be lost without an error. The sink logs a warning then.
 
 Set the sink option `krishiv.delivery` to `exactly_once`, or `krishiv.stream.delivery` in the session, to write each batch in Kafka
 transactions. The sink option wins over the session. The transaction also holds a progress mark, so a restarted query knows which batches are already in the topic and does not write them again. Consumers must

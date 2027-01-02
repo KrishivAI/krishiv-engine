@@ -68,6 +68,11 @@ fn only_a_plain_integer_scan_key_is_a_candidate() {
         ("SELECT k64 + 1, sum(v) FROM t GROUP BY k64 + 1", false),
         ("SELECT k64, count(DISTINCT v) FROM t GROUP BY k64", false),
         ("SELECT sum(v) FROM t", false),
+        // Its copies are reserved on the hash path only.
+        (
+            "SELECT k64, count_min_sketch(v, 0.5d, 0.5d, 1) FROM t GROUP BY k64",
+            false,
+        ),
         // A fan-in below.
         (
             "SELECT k64, sum(v) FROM (SELECT k64, v FROM t UNION ALL SELECT k64, v FROM t) \

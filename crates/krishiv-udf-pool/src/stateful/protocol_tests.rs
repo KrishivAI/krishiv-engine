@@ -395,6 +395,7 @@ impl Run {
             conf: Arc::new(BTreeMap::new()),
             key_groups: 0..KEY_GROUPS,
             released: krishiv_stream::ReleasedThrough::default(),
+            first_epoch: krishiv_types::stream::EpochId(0),
             exec: krishiv_exec::testing::standalone_task_context().unwrap(),
         };
         let local = operator.local_state(&context).await.unwrap();

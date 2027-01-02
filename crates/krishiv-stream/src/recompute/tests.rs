@@ -133,6 +133,7 @@ fn context(memory: Option<usize>) -> StreamTaskContext {
         conf: Arc::default(),
         key_groups: 0..KEY_GROUPS,
         released: crate::released::ReleasedThrough::default(),
+        first_epoch: krishiv_types::stream::EpochId(0),
         exec: exec.expect("a task context"),
     }
 }

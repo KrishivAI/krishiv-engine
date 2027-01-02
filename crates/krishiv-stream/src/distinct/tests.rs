@@ -76,6 +76,7 @@ fn context(memory: Option<usize>) -> StreamTaskContext {
         key_groups: 0..KEY_GROUPS,
         exec: exec.expect("a task context"),
         released: crate::ReleasedThrough::default(),
+        first_epoch: krishiv_types::stream::EpochId(0),
     }
 }
 

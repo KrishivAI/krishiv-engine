@@ -36,13 +36,15 @@ to_avro(child[, jsonFormatSchema])
 ```sql
 -- to_avro, example 1
 > SELECT to_avro(s, '{"type": "record", "name": "struct", "fields": [{ "name": "u", "type": ["int","string"] }]}') IS NULL FROM (SELECT NULL AS s);
-Error: KRISHIV_UNSUPPORTED_FEATURE
+true
+-- Spark documents: [true]
 ```
 
 ```sql
 -- to_avro, example 2
 > SELECT to_avro(s) IS NULL FROM (SELECT NULL AS s);
-Error: KRISHIV_UNSUPPORTED_FEATURE
+true
+-- Spark documents: [true]
 ```
 
 ## Version history

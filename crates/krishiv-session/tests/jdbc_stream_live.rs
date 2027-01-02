@@ -208,12 +208,28 @@ fn a_replaced_run_stops_and_the_table_stays_whole() {
         !output.status.success(),
         "the old run ended without an error"
     );
-    // The checkpoint's log or the mark row, whichever the old run gets to first.
+    // The checkpoint's log or the mark row, whichever the old run gets to first. STREAM_FAILED quotes
+    // an error of Krishiv's own without its class.
     let refused = [
         "CONCURRENT_STREAM_LOG_UPDATE",
-        "KRISHIV_SINK_WRITER_CONFLICT",
+        "Another run of the query commits to the table",
     ];
-    assert!(refused.iter().any(|class| told.contains(class)), "{told}");
+    assert!(refused.iter().any(|text| told.contains(text)), "{told}");
+    // A checkpoint file that the old run wrote during the start stops the new one too. With the old
+    // one gone, the next start goes on.
+    let before = rows("fenced");
+    let deadline = Instant::now() + WAIT;
+    while new.is_active() && rows("fenced") < before + 10 {
+        assert!(Instant::now() < deadline, "the new run stores nothing");
+    }
+    let new = match new.exception() {
+        None => new,
+        Some(error) => {
+            let told = error.to_string();
+            assert!(told.contains("CONCURRENT_STREAM_LOG_UPDATE"), "{told}");
+            start(writer(&s, "fenced", folder.path())).unwrap()
+        }
+    };
     let before = rows("fenced");
     wait_for("fenced", before + 10, Some(&new));
     block_on(new.stop()).unwrap();
@@ -228,4 +244,70 @@ fn a_refused_query_does_not_show_the_password() {
     let query = writer(&s, "no_such_table", folder.path()).option("password", "hunter2");
     let told = failure(start(query));
     assert!(!told.contains("hunter2"), "{told}");
+}
+
+/// A session of deployment `token` of the pipeline `scope`.
+fn deployment(scope: &str, token: &str) -> Session {
+    let s = Session::new().unwrap();
+    s.conf().set("krishiv.stream.writerScope", scope).unwrap();
+    s.conf().set("krishiv.stream.writerToken", token).unwrap();
+    s
+}
+
+/// A full refresh has a new checkpoint and so a new query id. Only the scope's token keeps the old
+/// run out of the table.
+#[test]
+#[ignore = "needs KRISHIV_TEST_POSTGRES_URL and KRISHIV_TEST_PSQL, an empty PostgreSQL server"]
+fn a_newer_deployment_with_its_own_checkpoint_stops_the_older_one() {
+    psql("CREATE TABLE deployed (value bigint)");
+    let folders = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let (one, two) = (deployment("refresh", "1"), deployment("refresh", "2"));
+    let old = start(writer(&one, "deployed", folders[0].path())).unwrap();
+    wait_for("deployed", 20, Some(&old));
+    let new = start(writer(&two, "deployed", folders[1].path())).unwrap();
+    let told = failure(Ok(old));
+    assert!(
+        told.contains("it has the writer token 1, and the table has already seen 2"),
+        "{told}"
+    );
+    // The older deployment cannot come back under yet another checkpoint.
+    let told = failure(start(writer(&one, "deployed", folders[2].path())));
+    assert!(
+        told.contains("it has the writer token 1, and the table has already seen 2"),
+        "{told}"
+    );
+    let before = rows("deployed");
+    wait_for("deployed", before + 10, Some(&new));
+    block_on(new.stop()).unwrap();
+
+    // With a higher token it can, but the row that said whether its last group is stored is gone.
+    let three = deployment("refresh", "3");
+    let back = || writer(&three, "deployed", folders[0].path());
+    let stored = rows("deployed");
+    for _ in 0..2 {
+        let told = failure(start(back()));
+        assert!(told.contains("now belongs to query"), "{told}");
+    }
+    assert_eq!(rows("deployed"), stored);
+    let skips = start(back().option("onLostCommitMark", "skip")).unwrap();
+    wait_for("deployed", stored + 10, Some(&skips));
+    block_on(skips.stop()).unwrap();
+}
+
+#[test]
+#[ignore = "needs KRISHIV_TEST_POSTGRES_URL and KRISHIV_TEST_PSQL, an empty PostgreSQL server"]
+fn two_flows_of_one_pipeline_write_two_tables() {
+    psql("CREATE TABLE flow_a (value bigint)");
+    psql("CREATE TABLE flow_b (value bigint)");
+    let folders = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let s = deployment("flows", "1");
+    let a = start(writer(&s, "flow_a", folders[0].path())).unwrap();
+    let b = start(writer(&s, "flow_b", folders[1].path())).unwrap();
+    wait_for("flow_a", 30, Some(&a));
+    wait_for("flow_b", 30, Some(&b));
+    for (query, table) in [(&a, "flow_a"), (&b, "flow_b")] {
+        block_on(query.stop()).unwrap();
+        assert!(query.exception().is_none());
+        assert_each_value_once(table);
+    }
 }

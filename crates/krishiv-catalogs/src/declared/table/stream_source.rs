@@ -123,12 +123,23 @@ impl Reloaded {
                     "the table a streaming query reads is gone from the catalog",
                 )
             })?;
-        let loaded = catalog.keep(&self.namespace, &self.name, found, drops)?;
+        let loaded = catalog.keep(&self.namespace, &self.name, found, drops, false)?;
         self.table(&loaded).await
     }
 
     /// The connector's table of one answer, over its own storage registration.
+    ///
+    /// # Errors
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for a table whose scans the catalog plans: this source reads
+    /// the manifests itself, and a catalog that plans the scans may leave out files or rows on
+    /// purpose. Asked of every load, as the catalog may start to do so while the query runs.
     async fn table(&self, loaded: &Loaded) -> Result<IcebergTable, KrishivError> {
+        if loaded.server_plan {
+            return Err(unsupported(format!(
+                "reading a stream of the Iceberg REST table {}, whose scans the catalog plans",
+                self.relation
+            )));
+        }
         let paths = self.paths(loaded).await?;
         let registration = StorageRegistration::new(self.inputs.io.clone(), paths);
         let table = IcebergTable::from_metadata(

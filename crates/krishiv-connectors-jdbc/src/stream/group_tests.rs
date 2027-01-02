@@ -276,10 +276,20 @@ async fn a_claim_gives_the_epoch_and_touches_no_row_of_the_target() {
     };
     let limits = limits();
     let session = Box::new(Fake(Arc::clone(&store)));
-    let (_, epoch) = row.claim(session, &limits, Some(4)).await.unwrap();
+    let (_, epoch) = row
+        .claim(session, &limits, unsaid(Some(4)), OnLostMark::Fail)
+        .await
+        .unwrap();
     assert_eq!(epoch, Some(4));
     let log = store.lock().unwrap().log.join(" ");
     assert_eq!(log, "BEGIN INSERT SELECT UPDATE COMMIT");
+}
+
+fn unsaid(unsaid: Option<i64>) -> Waiting {
+    Waiting {
+        newest: unsaid,
+        unsaid,
+    }
 }
 
 /// Claims the row of a mark table that the sink checked as `oid`.
@@ -298,7 +308,9 @@ async fn claim(
     };
     let session = Box::new(Fake(Arc::clone(&store)));
     let limits = limits();
-    let done = row.claim(session, &limits, prove).await;
+    let done = row
+        .claim(session, &limits, unsaid(prove), OnLostMark::Fail)
+        .await;
     let log = store.lock().unwrap().log.join(" ");
     (done.map(|(_, epoch)| epoch), log)
 }

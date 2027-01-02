@@ -343,11 +343,20 @@ async fn run_generation(
         ));
     }
     let named = restored.map_or_else(Vec::new, |m| staged_txns(m, &run.sink_id));
-    let keep = if staged { named.as_slice() } else { &[] };
-    let start = local_start(restored, &run.sink_id, keep, stored.committed);
+    let counted = if staged {
+        own_or_open(&named, run.sink.as_ref(), stored.committed)
+    } else {
+        Vec::new()
+    };
+    let mut start = local_start(restored, &run.sink_id, &counted, stored.committed);
+    let closed_through = start.committed_through.max(stored.committed);
+    if staged && !goes_on(&named, run.sink.as_ref()) {
+        // It is the newest commit in another sink's target.
+        start.committed_through = None;
+    }
     if !staged {
         // `start` counts no staged group here, and the marker may know more than the manifest.
-        refuse_dropped_rows(&named, start.committed_through.max(stored.committed))?;
+        refuse_dropped_rows(&named, closed_through)?;
     }
     // No task runs yet: this drops the rows that a failed run staged and no manifest names, before
     // their epochs are replayed.
@@ -361,8 +370,11 @@ async fn run_generation(
                 generation: started.generation,
                 writer: log.writer(),
                 committed_through: start.committed_through,
+                closed_through,
                 floor: None,
-                keep,
+                // Not the closed groups: they wait for nothing, and after a change of the sink this
+                // one cannot read them.
+                keep: &start.open,
                 writers: &writers,
             },
         )
@@ -394,6 +406,9 @@ async fn run_generation(
             query: Arc::clone(&run.query),
             executor: Arc::clone(&run.executor),
             released: released.clone(),
+            first_epoch: start
+                .restored
+                .map_or(EpochId(0), |e| EpochId(e.0.saturating_add(1))),
         },
         parallelism,
     );
@@ -757,6 +772,25 @@ fn staged_txns(manifest: &Manifest, sink_id: &SinkId) -> Vec<PreparedTxn> {
         .flat_map(|s| s.groups.iter().flat_map(|g| &g.txns).chain(&s.open))
         .cloned()
         .collect()
+}
+
+/// The transactions of `named` that count at the start of `sink`: without those of another kind of
+/// sink whose group is closed. An open one stays, as its rows wait.
+fn own_or_open(
+    named: &[PreparedTxn],
+    sink: &dyn StreamSink,
+    marked: Option<EpochId>,
+) -> Vec<PreparedTxn> {
+    let counts = |txn: &&PreparedTxn| Some(txn.epoch) > marked || sink.stages_as(txn);
+    named.iter().filter(counts).cloned().collect()
+}
+
+/// Whether the sink that wrote the checkpoint is of the kind of `sink`, which stages its rows. Such a
+/// sink prepares a transaction in every epoch, also in one without rows, so the newest ones tell.
+fn goes_on(named: &[PreparedTxn], sink: &dyn StreamSink) -> bool {
+    let newest = named.iter().map(|txn| txn.epoch).max();
+    let mut last = named.iter().filter(|txn| Some(txn.epoch) == newest);
+    newest.is_some() && last.all(|txn| sink.stages_as(txn))
 }
 
 /// Refuses a sink that stages no rows while the checkpoint holds staged rows of the sink before it

@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
-use iceberg::spec::{NestedField, PrimitiveType, TableMetadata, Type};
+use iceberg::spec::{NestedField, NestedFieldRef, PrimitiveType, StructType, TableMetadata, Type};
 use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::ErrorClass;
 use krishiv_exec::testing::standalone_task_context;
@@ -114,6 +114,19 @@ impl Fixture {
             .unwrap()
     }
 
+    /// The sink as a start opens it that reads only what the table holds now, also after a test
+    /// changed the catalog's metadata by hand.
+    fn restarted(&self) -> IcebergStreamSink {
+        let (metadata, location) = self.catalog.state();
+        let (folder, _) = location.rsplit_once('/').unwrap();
+        let count = metadata.snapshots().len();
+        let location = format!("{folder}/restored-{count}.metadata.json");
+        let json = serde_json::to_vec(&metadata).unwrap();
+        std::fs::write(local_path(&location), json).unwrap();
+        self.catalog.restore((metadata, location));
+        self.sink(options())
+    }
+
     /// One task of run `generation` writes `from..to` and prepares `epoch`.
     fn prepare(
         &self,
@@ -157,12 +170,25 @@ impl Fixture {
         committed_through: Option<u64>,
         keep: &[PreparedTxn],
     ) -> LeftStaged {
+        let through = (committed_through, committed_through);
+        self.recover_after(sink, generation, through, keep)
+    }
+
+    /// As `recover`, with the newest epoch the sink committed and the newest one that is closed.
+    fn recover_after(
+        &self,
+        sink: &IcebergStreamSink,
+        generation: u32,
+        (committed, closed): (Option<u64>, Option<u64>),
+        keep: &[PreparedTxn],
+    ) -> LeftStaged {
         let writers = BTreeSet::from([WRITER]);
         let sink_id = SinkId::default_single();
         let cleanup = StagedCleanup {
             generation,
             writer: WRITER,
-            committed_through: committed_through.map(EpochId),
+            committed_through: committed.map(EpochId),
+            closed_through: closed.map(EpochId),
             floor: None,
             keep,
             writers: &writers,
@@ -219,6 +245,7 @@ fn context(generation: u32) -> StreamTaskContext {
         conf: Arc::default(),
         key_groups: 0..1,
         released: ReleasedThrough::default(),
+        first_epoch: krishiv_types::stream::EpochId(0),
         writer: WRITER,
         exec: standalone_task_context().unwrap(),
     }
@@ -470,7 +497,8 @@ fn a_rollback_below_an_expired_parent_is_a_lost_mark() {
     f.catalog.restore((metadata, location));
     let sibling = head();
     let next = f.prepare(&sink, 1, 1, (30, 40));
-    assert_mark_lost(f.commit(&sink, 1, false, &[next]));
+    // A start that has seen no more than this.
+    assert_mark_lost(f.commit(&f.restarted(), 1, false, &[next]));
     assert_eq!(head(), sibling, "nothing is committed");
 }
 
@@ -497,7 +525,8 @@ fn a_rollback_past_two_expired_snapshots_is_a_lost_mark() {
     f.catalog.restore((metadata, location));
     let sibling = head();
     let next = f.prepare(&sink, 1, 1, (40, 50));
-    assert_mark_lost(f.commit(&sink, 1, false, &[next]));
+    // A start that has seen no more than this.
+    assert_mark_lost(f.commit(&f.restarted(), 1, false, &[next]));
     assert_eq!(head(), sibling, "nothing is committed");
 }
 
@@ -534,12 +563,16 @@ fn a_rollback_that_a_kept_sibling_shows_is_a_lost_mark() {
     assert!(expired.snapshot_by_id(kept).is_some());
     let next = f.prepare(&sink, 1, 1, (60, 70));
     f.catalog.restore((expired.clone(), location.clone()));
-    assert_mark_lost(f.commit(&sink, 1, false, std::slice::from_ref(&next)));
+    // A start that has seen no more than this.
+    let fresh = f.restarted();
+    assert_mark_lost(f.commit(&fresh, 1, false, std::slice::from_ref(&next)));
     assert_eq!(head(), sibling, "nothing is committed");
 
     // Without it, the free number may be the expired one's, and the mark below it: no proof.
     f.catalog.restore((without(expired, kept), location));
-    let done = f.commit(&sink, 1, false, &[next]).unwrap();
+    // Only the sink that saw the history knows.
+    assert_mark_lost(f.commit(&sink, 1, false, std::slice::from_ref(&next)));
+    let done = f.commit(&f.restarted(), 1, false, &[next]).unwrap();
     assert_eq!(done, StreamCommitOutcome::Committed);
 }
 
@@ -601,6 +634,244 @@ fn a_version_1_rollback_to_the_marks_parent_is_a_lost_mark() {
     let next = f.prepare(&sink, 1, 1, (30, 40));
     assert_mark_lost(f.commit(&sink, 1, false, &[next]));
     assert_eq!(head(), back, "nothing is committed");
+}
+
+/// The branch is put back two snapshots below the mark, and the one between expires, with the one
+/// that has the mark or without it: the running sink saw how they hang together.
+#[test]
+fn a_rollback_over_expired_snapshots_that_the_sink_saw_is_a_lost_mark() {
+    for f in [Fixture::v1, || Fixture::new(false)] {
+        for mark_expires in [false, true] {
+            let f = f();
+            let head = || f.catalog.metadata().current_snapshot_id().unwrap();
+            append_as_another(&f, 0, (0, 10));
+            let oldest = head();
+            append_as_another(&f, 1, (10, 20));
+            let back = head();
+            append_as_another(&f, 2, (20, 30));
+            let between = head();
+            let sink = f.sink(options());
+            let txn = f.prepare(&sink, 1, 0, (30, 40));
+            f.commit(&sink, 0, false, &[txn]).unwrap();
+            let marked = head();
+            let (metadata, location) = f.catalog.state();
+            let mut metadata = without(without(put_back(metadata, back), oldest), between);
+            if mark_expires {
+                metadata = without(metadata, marked);
+            }
+            f.catalog.restore((metadata, location));
+            let next = f.prepare(&sink, 1, 1, (40, 50));
+            // Also when it looks again, after it saw the shorter history.
+            for _ in 0..2 {
+                let again = std::slice::from_ref(&next);
+                assert_mark_lost(f.commit(&sink, 1, false, again));
+            }
+            assert_eq!(head(), back, "nothing is committed");
+        }
+    }
+}
+
+/// The mark was made on one of two snapshots with the same parent, and the branch goes on from the
+/// other: nothing that the table keeps names the parent of both.
+#[test]
+fn a_rollback_to_a_sibling_whose_parent_expired_is_a_lost_mark() {
+    for f in [Fixture::v1, || Fixture::new(false)] {
+        for mark_expires in [false, true] {
+            let f = f();
+            let head = || f.catalog.metadata().current_snapshot_id().unwrap();
+            let change = |to: &dyn Fn(TableMetadata) -> TableMetadata| {
+                let (metadata, location) = f.catalog.state();
+                f.catalog.restore((to(metadata), location));
+            };
+            append_as_another(&f, 0, (0, 10));
+            let root = head();
+            append_as_another(&f, 1, (10, 20));
+            let sibling = head();
+            change(&|m| put_back(m, root));
+            append_as_another(&f, 2, (20, 30));
+            let below = head();
+            let sink = f.restarted();
+            let txn = f.prepare(&sink, 1, 0, (30, 40));
+            f.commit(&sink, 0, false, &[txn]).unwrap();
+            let marked = head();
+            change(&|m| put_back(m, sibling));
+            append_as_another(&f, 3, (40, 50));
+            let back = head();
+            change(&|m| {
+                let m = without(without(without(m, root), below), sibling);
+                if mark_expires { without(m, marked) } else { m }
+            });
+            let next = f.prepare(&sink, 1, 1, (50, 60));
+            for _ in 0..2 {
+                let again = std::slice::from_ref(&next);
+                assert_mark_lost(f.commit(&sink, 1, false, again));
+            }
+            assert_eq!(head(), back, "nothing is committed");
+        }
+    }
+}
+
+/// The history between the snapshot that the branch is put back to and the mark expired before the
+/// sink started, and the mark expires after the rollback. The sink started before the mark was
+/// made, or (from its sequence number) after it. Also when the branch goes on from there and that
+/// snapshot expires.
+#[test]
+fn a_rollback_past_a_gap_from_before_the_start_is_a_lost_mark() {
+    for (v1, after_mark) in [(true, false), (false, false), (false, true)] {
+        for goes_on in [false, true] {
+            let f = if v1 {
+                Fixture::v1()
+            } else {
+                Fixture::new(false)
+            };
+            let head = || f.catalog.metadata().current_snapshot_id().unwrap();
+            let change = |to: &dyn Fn(TableMetadata) -> TableMetadata| {
+                let (metadata, location) = f.catalog.state();
+                f.catalog.restore((to(metadata), location));
+            };
+            let mut made = Vec::new();
+            for epoch in 0..4 {
+                let from = i64::try_from(epoch).unwrap() * 10;
+                append_as_another(&f, epoch, (from, from + 10));
+                made.push(head());
+            }
+            change(&|m| without(without(m, made[0]), made[2]));
+            let mut sink = f.restarted();
+            let txn = f.prepare(&sink, 1, 0, (40, 50));
+            f.commit(&sink, 0, false, &[txn]).unwrap();
+            let marked = head();
+            if after_mark {
+                sink = f.restarted();
+            }
+            change(&|m| put_back(m, made[1]));
+            if goes_on {
+                append_as_another(&f, 4, (50, 60));
+                change(&|m| without(m, made[1]));
+            }
+            change(&|m| without(m, marked));
+            let back = head();
+            let next = f.prepare(&sink, 1, 1, (60, 70));
+            for _ in 0..2 {
+                let again = std::slice::from_ref(&next);
+                assert_mark_lost(f.commit(&sink, 1, false, again));
+            }
+            assert_eq!(head(), back, "nothing is committed");
+        }
+    }
+}
+
+/// The newest mark expired before the sink started, and an older one shows that the branch was put
+/// back to before both. The snapshot between expires after the start. Also when the branch goes on
+/// from there and that snapshot expires.
+#[test]
+fn a_rollback_that_only_an_older_mark_shows_is_a_lost_mark() {
+    for f in [Fixture::v1, || Fixture::new(false)] {
+        for goes_on in [false, true] {
+            let f = f();
+            let head = || f.catalog.metadata().current_snapshot_id().unwrap();
+            let change = |to: &dyn Fn(TableMetadata) -> TableMetadata| {
+                let (metadata, location) = f.catalog.state();
+                f.catalog.restore((to(metadata), location));
+            };
+            let mut made = Vec::new();
+            for epoch in 0..3 {
+                let from = i64::try_from(epoch).unwrap() * 10;
+                append_as_another(&f, epoch, (from, from + 10));
+                made.push(head());
+            }
+            let sink = f.restarted();
+            for epoch in 0..2 {
+                let from = 30 + i64::try_from(epoch).unwrap() * 10;
+                let txn = f.prepare(&sink, 1, epoch, (from, from + 10));
+                f.commit(&sink, epoch, false, &[txn]).unwrap();
+            }
+            let newest = head();
+            change(&|m| without(without(put_back(m, made[1]), made[0]), newest));
+            let sink = f.restarted();
+            if goes_on {
+                append_as_another(&f, 3, (50, 60));
+                change(&|m| without(m, made[1]));
+            }
+            change(&|m| without(m, made[2]));
+            let back = head();
+            let next = f.prepare(&sink, 2, 2, (60, 70));
+            for _ in 0..2 {
+                let again = std::slice::from_ref(&next);
+                assert_mark_lost(f.commit(&sink, 2, false, again));
+            }
+            assert_eq!(head(), back, "nothing is committed");
+        }
+    }
+}
+
+/// An older mark that a rollback left off the branch says nothing of a newer one that was made on
+/// the branch after it and expired there, whether the sink started before that or after it.
+#[test]
+fn an_older_mark_off_the_branch_is_no_loss_of_a_newer_one() {
+    for f in [Fixture::v1, || Fixture::new(false)] {
+        for before_expiry in [false, true] {
+            let f = f();
+            let head = || f.catalog.metadata().current_snapshot_id().unwrap();
+            let change = |to: &dyn Fn(TableMetadata) -> TableMetadata| {
+                let (metadata, location) = f.catalog.state();
+                f.catalog.restore((to(metadata), location));
+            };
+            append_as_another(&f, 0, (0, 10));
+            let root = head();
+            let mut o = options();
+            o.on_lost_mark = OnLostMark::Commit;
+            let sink = f.sink(o);
+            let txn = f.prepare(&sink, 1, 0, (10, 20));
+            f.commit(&sink, 0, false, &[txn]).unwrap();
+            change(&|m| put_back(m, root));
+            let txn = f.prepare(&sink, 1, 1, (20, 30));
+            f.commit(&sink, 1, false, &[txn]).unwrap();
+            let newest = head();
+            append_as_another(&f, 1, (30, 40));
+            let mut sink = f.restarted();
+            change(&|m| without(m, newest));
+            if !before_expiry {
+                sink = f.restarted();
+            }
+            let next = f.prepare(&sink, 2, 2, (40, 50));
+            let done = f.commit(&sink, 2, false, &[next]).unwrap();
+            assert_eq!(done, StreamCommitOutcome::Committed);
+        }
+    }
+}
+
+/// A sink that saw the history goes on when its mark and what came after it expire on the branch,
+/// and what it remembers does not grow with the snapshots that expired.
+#[test]
+fn a_mark_that_expires_below_the_branch_is_not_lost_for_the_sink_that_saw_it() {
+    for f in [Fixture::v1, || Fixture::new(false)] {
+        let f = f();
+        let head = || f.catalog.metadata().current_snapshot_id().unwrap();
+        let sink = f.sink(options());
+        for epoch in 0..6 {
+            let from = i64::try_from(epoch).unwrap() * 30;
+            let txn = f.prepare(&sink, 1, epoch, (from, from + 10));
+            let done = f.commit(&sink, epoch, false, &[txn]).unwrap();
+            assert_eq!(done, StreamCommitOutcome::Committed);
+            append_as_another(&f, 2 * epoch, (from + 10, from + 20));
+            // The sink sees the snapshot on top of its mark.
+            let seen = f.prepare(&sink, 1, epoch + 1, (0, 0));
+            f.commit(&sink, epoch + 1, false, &[seen]).unwrap();
+            append_as_another(&f, 2 * epoch + 1, (from + 20, from + 30));
+            let (metadata, location) = f.catalog.state();
+            let last = head();
+            let old: Vec<i64> = metadata
+                .snapshots()
+                .map(|s| s.snapshot_id())
+                .filter(|id| *id != last)
+                .collect();
+            let metadata = old.into_iter().fold(metadata, without);
+            f.catalog.restore((metadata, location));
+        }
+        assert_eq!(f.rows(), expected(0..180));
+        let held = sink.committer.seen().len();
+        assert!(held <= 6, "{held} snapshots");
+    }
 }
 
 /// The mark is lost when a recovered group is decided, and the history that comes back under the
@@ -770,6 +1041,35 @@ fn an_expired_mark_does_not_stop_a_new_epoch() {
     let done = f.commit(&sink, 1, false, &[next]).unwrap();
     assert_eq!(done, StreamCommitOutcome::Committed);
     assert_eq!(f.rows(), expected(0..30));
+}
+
+/// The query wrote to another sink in between, and the snapshot with the mark expired: the start
+/// knows no commit of this sink, but its files are still in the table.
+#[test]
+fn a_start_after_another_sink_keeps_the_files_of_closed_epochs_without_a_mark() {
+    let f = Fixture::new(false);
+    let first = f.sink(options());
+    let txn = f.prepare(&first, 1, 0, (0, 10));
+    f.commit(&first, 0, false, &[txn]).unwrap();
+    let marked = f.catalog.metadata().current_snapshot_id().unwrap();
+    append_as_another(&f, 0, (10, 20));
+    let (metadata, location) = f.catalog.state();
+    f.catalog.restore((without(metadata, marked), location));
+    // Nothing closed epoch 3, so its file goes.
+    let ctx = context(1);
+    ctx.released.raise(EpochId(2));
+    let mut writer = first.writer(&ctx).unwrap();
+    f.env.rt.block_on(async {
+        writer.write(&Batch::new(range(90, 99))).await.unwrap();
+        writer.prepare(EpochId(3)).await.unwrap()
+    });
+    let files = f.files();
+
+    let back = f.sink(options());
+    let left = f.recover_after(&back, 4, (None, Some(2)), &[]);
+    assert_eq!(left, LeftStaged::default());
+    assert_eq!(f.files(), files - 1);
+    assert_eq!(f.rows(), expected(0..20));
 }
 
 /// A restart knows the sink's files by name in the table's format too: it commits the ones of the
@@ -999,8 +1299,13 @@ fn a_recovered_file_that_the_sink_did_not_stage_is_refused() {
 /// `base` after an `ALTER TABLE` that added `field`.
 fn with_field(base: &TableMetadata, field: NestedField) -> TableMetadata {
     let fields = base.current_schema().as_struct().fields().iter().cloned();
+    with_fields(base, fields.chain([Arc::new(field)]).collect())
+}
+
+/// `base` after `ALTER TABLE` statements that left it with `fields`.
+fn with_fields(base: &TableMetadata, fields: Vec<NestedFieldRef>) -> TableMetadata {
     let schema = iceberg::spec::Schema::builder()
-        .with_fields(fields.chain([Arc::new(field)]))
+        .with_fields(fields)
         .build()
         .unwrap();
     base.clone()
@@ -1056,4 +1361,119 @@ fn a_changed_schema_takes_the_files_only_when_they_still_fit() {
     let required = with(NestedField::required(99, "extra", int));
     let reason = compat::incompatible(&required, schema_id, spec_id).unwrap();
     assert!(reason.contains("extra"), "{reason}");
+}
+
+/// The table's columns with `name` (field 3) replaced by `instead`.
+fn without_name(base: &TableMetadata, instead: Vec<NestedField>) -> TableMetadata {
+    let fields = base.current_schema().as_struct().fields().iter();
+    let kept = fields.filter(|f| f.id != 3).cloned();
+    with_fields(
+        base,
+        kept.chain(instead.into_iter().map(Arc::new)).collect(),
+    )
+}
+
+fn text(id: i32, name: &str) -> NestedField {
+    NestedField::optional(id, name, Type::Primitive(PrimitiveType::String))
+}
+
+/// The files hold the values of field 3. Under a new column of that name they would read as NULL.
+#[test]
+fn a_name_that_became_another_column_does_not_take_the_files() {
+    let base = Fixture::new(false).catalog.metadata();
+    let schema_id = base.current_schema_id();
+    let spec_id = base.default_partition_spec_id();
+    let said = |instead| compat::incompatible(&without_name(&base, instead), schema_id, spec_id);
+    for instead in [
+        // Dropped and added again.
+        vec![text(99, "name")],
+        vec![text(99, "NAME")],
+        // Renamed, and a new column under the old name.
+        vec![text(3, "old_name"), text(99, "name")],
+    ] {
+        let reason = said(instead.clone()).unwrap_or_default();
+        assert!(reason.contains("another one"), "{instead:?}: {reason}");
+    }
+    assert_eq!(said(vec![text(3, "label")]), None, "renamed");
+    assert_eq!(said(vec![]), None, "dropped");
+    assert_eq!(said(vec![text(3, "name"), text(99, "NAME")]), None, "kept");
+
+    let nested = |id| {
+        let inner = Arc::new(text(id, "a"));
+        NestedField::optional(50, "s", Type::Struct(StructType::new(vec![inner])))
+    };
+    let before = with_field(&base, nested(51));
+    let after = without_s(&before, nested(52));
+    let reason = compat::incompatible(&after, before.current_schema_id(), spec_id).unwrap();
+    assert!(reason.contains("another one"), "{reason}");
+}
+
+/// `base` with its column 50 replaced by `instead`.
+fn without_s(base: &TableMetadata, instead: NestedField) -> TableMetadata {
+    let fields = base.current_schema().as_struct().fields().iter();
+    let kept = fields.filter(|f| f.id != 50).cloned();
+    with_fields(base, kept.chain([Arc::new(instead)]).collect())
+}
+
+/// A column is dropped and added again between the checkpoint and the restart.
+#[test]
+fn a_restart_names_the_option_that_leaves_replaced_columns_out() {
+    let f = Fixture::new(false);
+    let first = f.sink(options());
+    let txn = f.prepare(&first, 1, 0, (0, 10));
+    let (metadata, location) = f.catalog.state();
+    f.catalog
+        .restore((without_name(&metadata, vec![text(99, "name")]), location));
+
+    let second = f.restarted();
+    f.recover(&second, 2, None, std::slice::from_ref(&txn));
+    let error = f
+        .commit(&second, 0, true, std::slice::from_ref(&txn))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("another one"), "{error}");
+    assert!(error.contains("onIncompatibleGroup"), "{error}");
+    assert_eq!(f.snapshots(), 0);
+
+    let skipping = f.sink(StreamSinkOptions {
+        skip_incompatible: true,
+        ..options()
+    });
+    let done = f.commit(&skipping, 0, true, &[txn]).unwrap();
+    assert_eq!(done, StreamCommitOutcome::Committed);
+    let metadata = f.catalog.metadata();
+    let summary = &metadata
+        .current_snapshot()
+        .unwrap()
+        .summary()
+        .additional_properties;
+    assert_eq!(summary.get("added-data-files"), None, "{summary:?}");
+}
+
+/// A run that recovered knows its first epoch before any checkpoint of its own is released, so a
+/// crash in that epoch leaves no file behind.
+#[test]
+fn a_crash_in_the_first_epoch_after_a_restart_leaves_no_files() {
+    let f = Fixture::new(false);
+    let first = f.sink(options());
+    let done = f.prepare(&first, 1, 0, (0, 10));
+    f.commit(&first, 0, false, &[done]).unwrap();
+
+    let second = f.sink(options());
+    assert_eq!(f.recover(&second, 2, Some(0), &[]), LeftStaged::default());
+    let ctx = StreamTaskContext {
+        first_epoch: EpochId(1),
+        ..context(2)
+    };
+    let mut writer = second.writer(&ctx).unwrap();
+    f.env.rt.block_on(async {
+        writer.write(&Batch::new(range(10, 20))).await.unwrap();
+        writer.prepare(EpochId(1)).await.unwrap()
+    });
+    assert_eq!(f.files(), 2);
+
+    let third = f.sink(options());
+    assert_eq!(f.recover(&third, 3, Some(0), &[]), LeftStaged::default());
+    assert_eq!(f.files(), 1);
+    assert_eq!(f.rows(), expected(0..10));
 }

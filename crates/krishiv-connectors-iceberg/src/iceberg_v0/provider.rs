@@ -80,6 +80,7 @@ use crate::plan::{
     DataFileEntry, FileScanTask, PartitionValue, PruneOptions, Pruner, ScanPlan, TableSnapshot,
     Transform, VersionSpec, WriterMetrics, decode,
 };
+use crate::rest_plan::ServerPlan;
 use futures::future::BoxFuture;
 
 /// The table property naming a name mapping for files without field ids.
@@ -215,6 +216,27 @@ impl SnapshotSource {
     }
 }
 
+/// Who chose the files of a scan.
+#[derive(Clone, Copy)]
+enum Planner {
+    /// Krishiv, from the snapshot's manifests.
+    Krishiv,
+    /// The REST catalog: the snapshot's own statistics may count other files.
+    Catalog,
+}
+
+/// The branch or tag a read of `version` names. The current snapshot is `main`'s
+/// by the spec; one found by id or time may be on no branch.
+fn reference_of(version: &VersionSpec, snapshot: &TableSnapshot) -> Option<String> {
+    match version {
+        VersionSpec::Ref(name) | VersionSpec::Branch(name) => Some(name.clone()),
+        VersionSpec::Current => snapshot.snapshot_id.map(|_| MAIN_BRANCH.to_owned()),
+        VersionSpec::Id(_) | VersionSpec::IdWithSchema { .. } | VersionSpec::TimestampMicros(_) => {
+            None
+        }
+    }
+}
+
 impl IcebergTableProvider {
     /// The provider of `table` at `version`: resolves the snapshot, plans its
     /// data files (reading the manifest list and manifests through the
@@ -236,18 +258,17 @@ impl IcebergTableProvider {
         worker_slots: u64,
     ) -> Result<Self, KrishivError> {
         let snapshot = table.snapshot(version)?;
-        // The current snapshot is `main`'s by the spec; one found by id or time may be on no branch.
-        let reference = match version {
-            VersionSpec::Ref(name) | VersionSpec::Branch(name) => Some(name.clone()),
-            VersionSpec::Current => snapshot
-                .snapshot_id
-                .map(|_| iceberg::spec::MAIN_BRANCH.to_owned()),
-            VersionSpec::Id(_)
-            | VersionSpec::IdWithSchema { .. }
-            | VersionSpec::TimestampMicros(_) => None,
-        };
+        let reference = reference_of(version, &snapshot);
         let (plan, index) = table.plan_files(&snapshot).await?;
-        let mut provider = Self::from_plan(table, snapshot, plan, index, config, worker_slots)?;
+        let mut provider = Self::from_plan(
+            table,
+            snapshot,
+            plan,
+            index,
+            config,
+            worker_slots,
+            Planner::Krishiv,
+        )?;
         provider.reference = reference;
         // A time-travelled read is not a write target.
         if let (Some(committer), VersionSpec::Current) = (&table.committer, version) {
@@ -264,6 +285,43 @@ impl IcebergTableProvider {
                 config,
             )));
         }
+        Ok(provider)
+    }
+
+    /// The provider of `table` at `version` over the files its REST catalog
+    /// planned ([`ServerPlan::fetch`], for the same snapshot): no manifest is
+    /// read, and the table is not a write target. The snapshot's summary and
+    /// its Puffin statistics are not used, for no answer and no estimate: the
+    /// catalog may plan fewer files than the snapshot has.
+    ///
+    /// # Errors
+    /// As [`IcebergTableProvider::open`], without those of the manifests;
+    /// `INTERNAL_ERROR` for a plan of another snapshot.
+    pub fn open_planned(
+        table: &IcebergTable,
+        version: &VersionSpec,
+        planned: ServerPlan,
+        config: &Config,
+        worker_slots: u64,
+    ) -> Result<Self, KrishivError> {
+        let snapshot = table.snapshot(version)?;
+        if planned.snapshot_id != snapshot.snapshot_id {
+            return Err(internal(format!(
+                "the catalog's plan is for the snapshot {:?}, the read for {:?}",
+                planned.snapshot_id, snapshot.snapshot_id
+            )));
+        }
+        let reference = reference_of(version, &snapshot);
+        let mut provider = Self::from_plan(
+            table,
+            snapshot,
+            planned.plan,
+            planned.index,
+            config,
+            worker_slots,
+            Planner::Catalog,
+        )?;
+        provider.reference = reference;
         Ok(provider)
     }
 
@@ -316,6 +374,7 @@ impl IcebergTableProvider {
         index: DeleteIndex,
         config: &Config,
         worker_slots: u64,
+        planner: Planner,
     ) -> Result<Self, KrishivError> {
         let schema = table
             .table
@@ -337,9 +396,12 @@ impl IcebergTableProvider {
             .transpose()?;
         let locate = locate_in(&table.registered);
         let metrics = table.writer_metrics(&snapshot);
-        let ndv = snapshot.snapshot_id.map_or_else(HashMap::new, |id| {
-            super::puffin_stats::ndv_by_field(table.table.metadata(), id)
-        });
+        let ndv = match (planner, snapshot.snapshot_id) {
+            (Planner::Krishiv, Some(id)) => {
+                super::puffin_stats::ndv_by_field(table.table.metadata(), id)
+            }
+            _ => HashMap::new(),
+        };
         let scan = IcebergScan::new(
             snapshot,
             plan,
@@ -434,7 +496,7 @@ impl IcebergTableProvider {
         config: &Config,
     ) -> Result<Self, KrishivError> {
         let (plan, index) = table.plan_files(&snapshot).await?;
-        Self::from_plan(table, snapshot, plan, index, config, 1)
+        Self::from_plan(table, snapshot, plan, index, config, 1, Planner::Krishiv)
     }
 
     /// The provider of `files` alone, whole, under `snapshot`'s schema fields: no manifest is
@@ -461,7 +523,7 @@ impl IcebergTableProvider {
                 .collect(),
             ..ScanPlan::default()
         };
-        Self::from_plan(table, snapshot, plan, index, config, 1)
+        Self::from_plan(table, snapshot, plan, index, config, 1, Planner::Krishiv)
     }
 
     /// The scan of the one data file at the Iceberg path `path`, its deletes applied.
@@ -682,7 +744,15 @@ impl IcebergTableProvider {
         let metrics = table.writer_metrics(&snapshot);
         let index = DeleteIndex::new(&plan.delete_files, &snapshot.partition_specs)?
             .with_fields(&snapshot.fields, &metrics);
-        Self::from_plan(table, snapshot, plan, index, &Config::new(), 4)
+        Self::from_plan(
+            table,
+            snapshot,
+            plan,
+            index,
+            &Config::new(),
+            4,
+            Planner::Krishiv,
+        )
     }
 
     /// How many files a scan with the pushed filter `expr` opens.
@@ -832,6 +902,8 @@ impl TableProvider for IcebergTableProvider {
     /// `BATCH_WRITE`, `TRUNCATE`, `OVERWRITE_BY_FILTER` and
     /// `OVERWRITE_DYNAMIC` (as Iceberg's `SparkTable`) when the table has a
     /// committer and the provider reads its current state; else none.
+    /// Push ingest only on `main`: its marks belong to the whole table, and the
+    /// sink refuses them on another branch.
     fn capabilities(&self) -> TableCapabilities {
         let mut caps = TableCapabilities::default();
         let writes = self.write.is_some();
@@ -839,7 +911,7 @@ impl TableProvider for IcebergTableProvider {
         caps.truncate = writes;
         caps.overwrite_by_filter = writes;
         caps.overwrite_dynamic = writes;
-        caps.ingest_marks = writes;
+        caps.ingest_marks = self.write.as_ref().is_some_and(|w| w.branch == MAIN_BRANCH);
         caps
     }
 
