@@ -2,7 +2,10 @@
 //! Iceberg's JSON single-value serialisation (table spec appendix D, "JSON
 //! single-value serialization"), as a REST catalog writes partition values and
 //! column bounds in the answers of a server-planned scan, read into the binary
-//! form the rest of the planner uses ([`super::bounds::encode`]).
+//! form the rest of the planner uses ([`super::bounds::encode`]). [`json_value`]
+//! writes the constants of the filter a catalog is sent.
+
+use std::cmp::Ordering;
 
 use krishiv_io::ScalarValue;
 use serde_json::Value;
@@ -55,17 +58,13 @@ pub(crate) fn bound(v: &Value, ty: &IcebergType) -> Option<Vec<u8>> {
 }
 
 /// `v` as a value of `ty`.
-fn scalar(v: &Value, ty: &IcebergType) -> Option<ScalarValue> {
+pub(crate) fn scalar(v: &Value, ty: &IcebergType) -> Option<ScalarValue> {
     use IcebergType as T;
     Some(match ty {
         T::Boolean => ScalarValue::Boolean(v.as_bool()?),
         T::Int => ScalarValue::Int32(i32::try_from(v.as_i64()?).ok()?),
         T::Long => ScalarValue::Int64(v.as_i64()?),
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "the text is the shortest one of a float, so narrowing gives that float"
-        )]
-        T::Float => ScalarValue::Float32(float(v)? as f32),
+        T::Float => ScalarValue::Float32(narrow(float(v)?)?),
         T::Double => ScalarValue::Float64(float(v)?),
         T::Decimal { precision, scale } => ScalarValue::Decimal128 {
             unscaled: decimal(v.as_str()?, *precision, *scale)?,
@@ -105,6 +104,34 @@ fn float(v: &Value) -> Option<f64> {
         },
         _ => v.as_f64(),
     }
+}
+
+/// The `float` of a number that was read as the `double` `x`. `None` when `x` lies exactly halfway
+/// between two floats, or is finite and past the largest: the number written was perhaps not `x`
+/// itself, and a reader that rounds it once (Java, for an integer) may then take the other float.
+/// Everywhere else rounding once or twice gives the same float. The exact value or the shortest
+/// text of a float never lies there.
+fn narrow(x: f64) -> Option<f32> {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "rounding to the nearest float is what is wanted; the ties are refused below"
+    )]
+    let near = x as f32;
+    if x.is_nan() || x.is_infinite() {
+        return Some(near);
+    }
+    if near.is_infinite() {
+        return None;
+    }
+    let wide = f64::from(near);
+    let other = match x.partial_cmp(&wide)? {
+        Ordering::Equal => return Some(near),
+        Ordering::Greater => near.next_up(),
+        Ordering::Less => near.next_down(),
+    };
+    // `near` is never the farther one, so equal distances are the tie. They are exact there, and
+    // elsewhere a rounding does not make them equal. Past the largest float `other` is infinite.
+    ((x - wide).abs() < (f64::from(other) - x).abs()).then_some(near)
 }
 
 /// The bytes of a text of hex digit pairs (either case).
@@ -234,6 +261,94 @@ fn two_digits(s: &str) -> Option<i64> {
     (s.len() == 2).then(|| number(s))?
 }
 
+/// `v` as the spec's JSON single value of a column of type `ty`: the inverse of [`scalar`], for the
+/// literals of a filter sent to a catalog. `None` when the two types differ (but for an integer
+/// narrower than its column), when JSON has no form for the value (NaN, the infinities, a year
+/// outside 1 to 9999), and for the types a catalog could read in two ways (`binary`, `fixed`) or
+/// that Spark has no value of (`time`, the nanosecond timestamps).
+pub(crate) fn json_value(v: &ScalarValue, ty: &IcebergType) -> Option<Value> {
+    use IcebergType as T;
+    use ScalarValue as S;
+    Some(match (ty, v) {
+        (T::Boolean, S::Boolean(b)) => Value::from(*b),
+        (T::Int | T::Long, S::Int8(x)) => Value::from(*x),
+        (T::Int | T::Long, S::Int16(x)) => Value::from(*x),
+        (T::Int | T::Long, S::Int32(x)) => Value::from(*x),
+        (T::Long, S::Int64(x)) => Value::from(*x),
+        (T::Float, S::Float32(x)) => number_value(f64::from(*x))?,
+        (T::Double, S::Float64(x)) => number_value(*x)?,
+        (
+            T::Decimal { scale, .. },
+            S::Decimal128 {
+                unscaled, scale: s, ..
+            },
+        ) if i64::from(*scale) == i64::from(*s) => Value::from(decimal_text(*unscaled, *scale)),
+        (T::Date, S::Date32(d)) => Value::from(date_text(i64::from(*d))?),
+        (T::Timestamp, S::TimestampMicros(t)) => Value::from(timestamp_text(*t)?),
+        (T::Timestamptz, S::TimestampMicros(t)) => {
+            Value::from(format!("{}+00:00", timestamp_text(*t)?))
+        }
+        (T::String, S::Utf8(s)) => Value::from(s.as_str()),
+        // Only the canonical text: another spelling equals no stored value in Spark.
+        (T::Uuid, S::Utf8(s)) => {
+            let bytes = super::transform::uuid_bytes(s)?;
+            (super::bounds::uuid_string(bytes) == *s).then(|| Value::from(s.as_str()))?
+        }
+        _ => return None,
+    })
+}
+
+fn number_value(x: f64) -> Option<Value> {
+    serde_json::Number::from_f64(x).map(Value::Number)
+}
+
+/// `unscaled` with exactly `scale` digits after the point, never with an exponent.
+fn decimal_text(unscaled: i128, scale: u8) -> String {
+    let scale = usize::from(scale);
+    let sign = if unscaled < 0 { "-" } else { "" };
+    let digits = format!("{:0>width$}", unscaled.unsigned_abs(), width = scale + 1);
+    let (whole, fraction) = digits.split_at(digits.len() - scale);
+    if scale == 0 {
+        format!("{sign}{whole}")
+    } else {
+        format!("{sign}{whole}.{fraction}")
+    }
+}
+
+/// `YYYY-MM-DD` of the day `days` after 1970-01-01, for the years 1 to 9999.
+fn date_text(days: i64) -> Option<String> {
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let of_era = shifted.rem_euclid(146_097);
+    let year_of_era = (of_era - of_era / 1_460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = if shifted_month < 10 {
+        shifted_month + 3
+    } else {
+        shifted_month - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    (1..=9_999)
+        .contains(&year)
+        .then(|| format!("{year:04}-{month:02}-{day:02}"))
+}
+
+/// `YYYY-MM-DDTHH:MM:SS.ffffff` of `micros` after the epoch.
+fn timestamp_text(micros: i64) -> Option<String> {
+    const SECOND: i64 = 1_000_000;
+    let date = date_text(micros.div_euclid(86_400 * SECOND))?;
+    let of_day = micros.rem_euclid(86_400 * SECOND);
+    let (seconds, fraction) = (of_day / SECOND, of_day % SECOND);
+    Some(format!(
+        "{date}T{:02}:{:02}:{:02}.{fraction:06}",
+        seconds / 3_600,
+        seconds / 60 % 60,
+        seconds % 60
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -293,6 +408,54 @@ mod tests {
             ),
         ] {
             assert_eq!(read(&value, &ty), Some(expected), "{value} as {ty:?}");
+        }
+    }
+
+    /// A number halfway between two floats may have been rounded to there from either side.
+    #[test]
+    fn a_number_halfway_between_two_floats_is_no_float() {
+        let float = |v: &Value| scalar(v, &IcebergType::Float);
+        // Java reads the integer as 18014400656965632; through a double it is the tie below.
+        for tie in [
+            json!(18_014_399_583_223_809_i64),
+            json!(18_014_399_583_223_808_i64),
+            json!(-18_014_399_583_223_809_i64),
+            json!(16_777_217),
+            json!(1.000_000_059_604_644_8),
+            // Half the smallest float, and halfway past the largest.
+            json!(2.0_f64.powi(-150)),
+            json!(f64::from(f32::MAX) + 2.0_f64.powi(103)),
+            json!(1e39),
+        ] {
+            assert_eq!(float(&tie), None, "{tie}");
+            assert_eq!(bound(&tie, &IcebergType::Float), None, "{tie}");
+        }
+        for (v, want) in [
+            (json!(0.1), 0.1_f32),
+            (json!(f64::from(0.1_f32)), 0.1),
+            (json!(16_777_216), 16_777_216.0),
+            (
+                json!(18_014_399_583_223_807_i64 - 1_000),
+                18_014_398_509_481_984.0,
+            ),
+            (json!(18_014_400_656_965_632_i64), 18_014_400_656_965_632.0),
+            (json!(1.000_000_059_604_644_6), 1.0),
+            (json!(1.000_000_059_604_645), 1.0_f32.next_up()),
+            (json!(f64::from(f32::MAX)), f32::MAX),
+            (json!(3.402_823_5e38), f32::MAX),
+            (json!(1e-45), f32::from_bits(1)),
+            (json!(-0.0), -0.0),
+        ] {
+            let Some(ScalarValue::Float32(got)) = float(&v) else {
+                panic!("{v} is a float");
+            };
+            assert_eq!(got.to_bits(), want.to_bits(), "{v}");
+        }
+        for (text, want) in [
+            ("Infinity", f32::INFINITY),
+            ("-Infinity", f32::NEG_INFINITY),
+        ] {
+            assert_eq!(float(&json!(text)), Some(ScalarValue::Float32(want)));
         }
     }
 
@@ -385,5 +548,90 @@ mod tests {
         assert_eq!(bound(&json!("1.0"), &decimal(1)), Some(vec![10]));
         assert_eq!(bound(&json!("10"), &decimal(0)), None);
         assert_eq!(bound(&json!("0A"), &T::Binary), Some(vec![10]));
+    }
+
+    #[test]
+    fn a_literal_is_written_as_the_reader_reads_it() {
+        use IcebergType as T;
+        use ScalarValue as S;
+        let decimal = T::Decimal {
+            precision: 9,
+            scale: 2,
+        };
+        let cents = |unscaled| S::Decimal128 {
+            unscaled,
+            precision: 9,
+            scale: 2,
+        };
+        for (v, ty, want) in [
+            (S::Boolean(true), T::Boolean, json!(true)),
+            (S::Int32(-7), T::Int, json!(-7)),
+            (S::Int64(i64::MIN), T::Long, json!(i64::MIN)),
+            (S::Float32(0.1), T::Float, json!(f64::from(0.1_f32))),
+            (S::Float64(-1.5e300), T::Double, json!(-1.5e300)),
+            (cents(-5), decimal.clone(), json!("-0.05")),
+            (cents(1420), decimal, json!("14.20")),
+            (S::Date32(0), T::Date, json!("1970-01-01")),
+            (S::Date32(-719_162), T::Date, json!("0001-01-01")),
+            (S::Date32(11_016), T::Date, json!("2000-02-29")),
+            (S::Date32(2_932_896), T::Date, json!("9999-12-31")),
+            (
+                S::TimestampMicros(-1),
+                T::Timestamp,
+                json!("1969-12-31T23:59:59.999999"),
+            ),
+            (
+                S::TimestampMicros(86_400_000_000),
+                T::Timestamptz,
+                json!("1970-01-02T00:00:00.000000+00:00"),
+            ),
+            (S::Utf8("a\"b".to_owned()), T::String, json!("a\"b")),
+            (
+                S::Utf8("f79c3e09-677c-4bbd-a479-3f349cb785e7".to_owned()),
+                T::Uuid,
+                json!("f79c3e09-677c-4bbd-a479-3f349cb785e7"),
+            ),
+        ] {
+            assert_eq!(json_value(&v, &ty), Some(want.clone()), "{v:?} as {ty:?}");
+            assert_eq!(scalar(&want, &ty), Some(v), "{want} as {ty:?}");
+        }
+        // A narrower integer is the same number.
+        assert_eq!(json_value(&S::Int16(3), &T::Long), Some(json!(3)));
+    }
+
+    #[test]
+    fn a_literal_without_one_sure_form_is_not_written() {
+        use IcebergType as T;
+        use ScalarValue as S;
+        for (v, ty) in [
+            (S::Float64(f64::NAN), T::Double),
+            (S::Float64(f64::INFINITY), T::Double),
+            (S::Float64(1.0), T::Float),
+            (S::Int64(1), T::Int),
+            (S::Int32(1), T::Double),
+            (S::Date32(-719_163), T::Date),
+            (S::Date32(2_932_897), T::Date),
+            (S::TimestampMicros(i64::MAX), T::Timestamp),
+            (S::TimestampMicros(i64::MIN), T::Timestamptz),
+            (S::Binary(vec![1]), T::Binary),
+            (S::Null, T::Int),
+            (
+                S::Utf8("F79C3E09-677C-4BBD-A479-3F349CB785E7".to_owned()),
+                T::Uuid,
+            ),
+            (
+                S::Decimal128 {
+                    unscaled: 1,
+                    precision: 9,
+                    scale: 1,
+                },
+                T::Decimal {
+                    precision: 9,
+                    scale: 2,
+                },
+            ),
+        ] {
+            assert_eq!(json_value(&v, &ty), None, "{v:?} as {ty:?}");
+        }
     }
 }
