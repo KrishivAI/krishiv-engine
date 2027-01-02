@@ -68,6 +68,7 @@ mod script_results;
 mod session_catalog;
 #[cfg(feature = "delta")]
 mod source_versions;
+#[cfg(feature = "delta")]
 pub(crate) use source_versions::SourcesRead;
 mod sources;
 mod streaming_leaves;

@@ -41,6 +41,7 @@ impl Pins {
         self.by_id.insert(table_id.to_owned(), snapshot);
     }
 
+    #[cfg(feature = "delta")]
     pub(crate) fn is_empty(&self) -> bool {
         self.by_id.is_empty()
     }
@@ -51,6 +52,7 @@ impl Pins {
     }
 
     /// Whether `versions`, `<table id>@<version>` by root, has every pinned table in it at its pin.
+    #[cfg(feature = "delta")]
     pub(crate) fn hold_for(&self, versions: &BTreeMap<String, String>) -> bool {
         versions.values().all(|read| {
             read.rsplit_once('@').is_none_or(|(id, version)| {
@@ -193,6 +195,7 @@ mod tests {
         }));
     }
 
+    #[cfg(feature = "delta")]
     #[test]
     fn versions_hold_when_every_pinned_table_is_at_its_pin() {
         let mut pins = Pins::new(false);

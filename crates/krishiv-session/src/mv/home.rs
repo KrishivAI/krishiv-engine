@@ -78,6 +78,13 @@ pub(crate) struct EntryQuery<'a> {
 
 impl<'a> EntryQuery<'a> {
     /// The query of a pipeline's view. `started_us` is a time before its analysis.
+    #[cfg_attr(
+        not(feature = "streaming-state"),
+        expect(
+            dead_code,
+            reason = "only a build that keeps state refreshes a pipeline's view here"
+        )
+    )]
     pub(crate) fn of_member(
         df: DataFrame,
         analysis: Arc<Analysis>,
@@ -122,6 +129,13 @@ impl Session {
     ///
     /// # Errors
     /// Those of the view's query, of its sources and of the commit.
+    #[cfg_attr(
+        not(feature = "streaming-state"),
+        expect(
+            dead_code,
+            reason = "only a build that keeps state refreshes a pipeline's view here"
+        )
+    )]
     pub(crate) async fn refresh_member(
         &self,
         home: &dyn MvHome,
