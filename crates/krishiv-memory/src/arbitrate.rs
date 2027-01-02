@@ -62,7 +62,8 @@
 //!    `UNABLE_TO_ACQUIRE_MEMORY` and its other tasks see
 //!    `KRISHIV_QUERY_ABORTED_OUT_OF_MEMORY`; another victim is aborted and
 //!    the round waits for its release. `abortReleaseTimeout` bounds the
-//!    waits of the phase, and starts again once, at the first such abort. A task- or operator-level limit (below the top
+//!    waits of the phase, and starts again once, at the first such abort; once it
+//!    is over, no other query is aborted. A task- or operator-level limit (below the top
 //!    of a query) fails only the request, never the whole query; a tenant
 //!    pool's limit ([`crate::TreePool::tenant`]) aborts one of its queries. A request made with
 //!    [`Escalation::SpillOnly`] waits for those releases, grants and writes
@@ -698,6 +699,11 @@ impl Round {
                 continue;
             }
             if self.escalation == Escalation::SpillOnly || binding.is_inside_group() {
+                return Err(self.exhausted(&binding));
+            }
+            // The spills asked for since the first abort may have run past the
+            // deadline: another abort would get no time to release.
+            if !first_abort && shared.clock.now() >= deadline {
                 return Err(self.exhausted(&binding));
             }
             let own = self.node.group_node();

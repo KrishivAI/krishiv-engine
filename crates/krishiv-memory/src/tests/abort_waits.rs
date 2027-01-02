@@ -387,6 +387,48 @@ async fn successive_aborts_share_one_timeout() {
     assert_eq!(root.stats().aborts, 2);
 }
 
+/// Once the time for aborted queries to release is over, no other query is
+/// aborted: the request would fail at once, without the memory.
+#[tokio::test(start_paused = true)]
+async fn no_query_is_aborted_after_the_time_to_release_is_over() {
+    let root = root(Some(4 * Q), Q);
+    let q1 = root.child_pool("q1", None);
+    let (a, b) = (SpillOwner::new(), SpillOwner::new());
+    let ha = ConsumerHandle::register(
+        Arc::clone(&q1) as Arc<dyn MemoryPool>,
+        "a",
+        Some(a.signal() as Arc<dyn Spillable>),
+    );
+    let fill = |signal: Option<Arc<SpillSignal>>| {
+        let q = root.child_pool("other", None);
+        let h = ConsumerHandle::register(
+            Arc::clone(&q) as Arc<dyn MemoryPool>,
+            "b",
+            signal.map(|s| s as Arc<dyn Spillable>),
+        );
+        let mut held = h.reservation();
+        held.try_grow(4 * Q).unwrap();
+        (q, h, held)
+    };
+    let first = fill(None);
+    let want = tokio::spawn({
+        let ha = Arc::clone(&ha);
+        async move { a.reserve_for(&ha, 2 * Q, || async {}).await }
+    });
+    tokio::time::sleep(Duration::from_secs(29)).await;
+    assert_eq!(root.stats().aborts, 1);
+    // Another query takes the memory 1 s before the time is over. It offers
+    // it and does not answer, so asking it takes 2 s.
+    let silent = b.signal();
+    silent.set_spillable_bytes(4 * Q);
+    drop(first);
+    let _second = fill(Some(Arc::clone(&silent)));
+    let e = want.await.unwrap().unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory);
+    assert!(silent.spill_requested().is_some(), "it was not asked");
+    assert_eq!(root.stats().aborts, 1, "a query was aborted for nothing");
+}
+
 /// Offers memory on every second read only, so a round never finds it at the
 /// moment it asks.
 struct Flicker(std::sync::atomic::AtomicUsize);
