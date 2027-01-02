@@ -106,6 +106,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Read-only sessions: `Session::new_read_only_session_as_with_profile` / `new_read_only_session_with_profile` wrap the policy (`access.rs`, `tests/read_only_use.rs`, `tests/access_audit.rs`)
 - `src/access/canonical_path_tests.rs`, `src/access/read_only_refusal_tests.rs` unit tests of `access.rs`
 - `src/access/audit_records.rs` the `krishiv::audit` records
+- `src/access/reserved_names.rs` the `KRISHIV_RESERVED_NAME` refusals
 - `src/access/statement_context.rs` `StatementContext`
 - `src/access/app.rs` app sessions (DP-E2): `AppPolicy`, `Session::refuse_app`; `src/auth/scope.rs` `ScopeGuard` (`krishiv.auth.oidc.scopeCheck`); `tests/app_sessions.rs`
 - `src/access/analysis_stage.rs` `AnalysisStage`

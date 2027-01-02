@@ -61,22 +61,30 @@ impl Session {
         statement: &Statement,
         env: &crate::session::QueryEnv,
     ) -> StatementClass {
-        if let Statement::DropView(v) = statement
-            && self.stored_drop_view(v, env).is_some()
-            && (self.names_declared_view(v, env) || self.stored_namespace_in(env).is_ok())
-        {
+        if self.bare_stored_drop(statement, env).is_some() {
             return StatementClass::Ddl;
         }
         krishiv_sql::classify_with(statement, &env.parser)
     }
 
-    /// The `DROP VIEW <current namespace>.<name>` that `DROP VIEW name` stands for when `name`
-    /// names no temporary view of the session (`None` when it does: that view is dropped).
-    pub(crate) fn stored_drop_view(
+    /// The qualified drop that `statement` runs as when it is a bare `DROP VIEW name` of a stored view: one of a
+    /// declared current catalog, or of a current namespace that holds stored views. `None` for every other
+    /// statement. Its class ([`Self::statement_class`]) and its targets (`Session::add_targets`) both follow this.
+    pub(crate) fn bare_stored_drop(
         &self,
-        v: &DropView,
+        statement: &Statement,
         env: &crate::session::QueryEnv,
     ) -> Option<Statement> {
+        let Statement::DropView(v) = statement else {
+            return None;
+        };
+        self.stored_drop_view(v, env)
+            .filter(|_| self.names_declared_view(v, env) || self.stored_namespace_in(env).is_ok())
+    }
+
+    /// The `DROP VIEW <current namespace>.<name>` that `DROP VIEW name` stands for when `name`
+    /// names no temporary view of the session (`None` when it does: that view is dropped).
+    fn stored_drop_view(&self, v: &DropView, env: &crate::session::QueryEnv) -> Option<Statement> {
         if !is_global_key(&v.name.value)
             && !crate::python_sources::is_python_source_name(&v.name.value)
             && self

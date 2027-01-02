@@ -82,9 +82,9 @@ directories: the storage directory of a table or namespace in the list, and a se
 
 | `incomplete_reasons` | The statement |
 |---|---|
-| `PATH_READ` | reads files by path |
+| `PATH_READ` | reads files by path, or creates or changes a Delta table that it names by its path |
 | `USER_CODE_AT_ANALYSIS` | needs user code, such as a Python table function, to be analyzed |
-| `DYNAMIC_SQL` | builds SQL text that is only known when it runs |
+| `DYNAMIC_SQL` | has SQL text that is only known when it runs, such as `EXECUTE IMMEDIATE` of a computed text or a `${env:..}` reference that its run replaces |
 | `SCRIPT` | is a SQL script or uses session variables |
 | `SUBQUERY_IN_WRITE` | has a subquery in a write that the check does not follow |
 | `VIEW_NOT_EXPANDED` | reads a view whose tables are not shown, such as a `SECURITY DEFINER` view |
