@@ -329,8 +329,8 @@ async fn a_start_commits_every_group_without_a_marker_and_the_open_one() {
         assert!(matches!(log.marker(EpochId(c)).await, Ok(Some(Ok(_)))));
     }
 
-    // `recover` waits for a manifest of this generation and gets the values from before the
-    // commits: every transaction the manifest named is kept.
+    // `recover` waits for a manifest of this generation and gets what the restored manifest said,
+    // not what the markers and this start's commits made of it: every transaction it named is kept.
     let a = ack(8, vec![txn(8, GEN)]);
     ledger.manifest_sinks(EpochId(8), &[&a]).unwrap();
     assert_eq!(sink.take(), []);
@@ -338,10 +338,49 @@ async fn a_start_commits_every_group_without_a_marker_and_the_open_one() {
     assert_eq!(
         sink.take(),
         [
-            Call::Recover(Some(4), None, vec![3, 4, 5, 6, 7]),
+            Call::Recover(Some(2), None, vec![3, 4, 5, 6, 7]),
             Call::Commit(8, vec![8], Some(7), false, false),
         ]
     );
+}
+
+/// A process that dies after its first manifest and before the end of `recover` leaves the cleanup
+/// to the next start, whose bound and transactions to keep come from that manifest.
+#[tokio::test]
+async fn manifests_repeat_the_restored_groups_until_the_cleanup_ended() {
+    let (_, log) = log();
+    let sink = Recorder::new(Delivery::ExactlyOnce);
+    log.create_marker(EpochId(4)).await.unwrap();
+    let started = restored(7, &[(4, &[3, 4]), (6, &[5, 6])], &[7]);
+    let ledger = open(&log, &started, &sink, Some(1)).await;
+    sink.take();
+    let a = ack(8, vec![txn(8, GEN)]);
+    let m = ledger.manifest_sinks(EpochId(8), &[&a]).unwrap();
+    assert_eq!(m[&id()].committed_through, Some(EpochId(2)));
+    let all = vec![(4, vec![3, 4]), (6, vec![5, 6]), (7, vec![7]), (8, vec![8])];
+    assert_eq!(listed(&m), (all, vec![]));
+
+    // That process died there. The next start commits group 8 only, and can still clean.
+    let mut next = restored(8, &[], &[]);
+    next.restored.as_mut().unwrap().sinks = m;
+    let ledger = open(&log, &next, &sink, Some(1)).await;
+    assert_eq!(sink.take(), [Call::Commit(8, vec![8], Some(7), true, true)]);
+    let a = ack(9, vec![txn(9, GEN)]);
+    ledger.manifest_sinks(EpochId(9), &[&a]).unwrap();
+    ledger.commit(EpochId(9)).await.unwrap();
+    assert_eq!(
+        sink.take(),
+        [
+            Call::Recover(Some(2), None, vec![3, 4, 5, 6, 7, 8]),
+            Call::Commit(9, vec![9], Some(8), false, false),
+        ]
+    );
+
+    // After the cleanup a manifest lists what is not committed.
+    let a = ack(10, vec![txn(10, GEN)]);
+    let m = ledger.manifest_sinks(EpochId(10), &[&a]).unwrap();
+    assert_eq!(m[&id()].committed_through, Some(EpochId(9)));
+    assert_eq!(listed(&m), (vec![(10, vec![10])], vec![]));
 }
 
 #[tokio::test]

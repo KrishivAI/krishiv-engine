@@ -57,7 +57,7 @@ serde = { workspace = true, features = ["derive"] }
 # (a flush writes L0 SSTs, `commit_epoch` makes them durable).
 slatedb = { workspace = true, optional = true, features = ["moka", "wal_disable"] }
 slatedb-common = { workspace = true, optional = true }
-tokio = { workspace = true, optional = true, features = ["rt", "sync"] }
+tokio = { workspace = true, optional = true, features = ["rt", "sync", "time"] }
 uuid = { workspace = true, optional = true, features = ["v4"] }
 
 [dev-dependencies]

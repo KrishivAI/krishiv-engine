@@ -50,7 +50,7 @@ use ::slatedb::config::{
 use ::slatedb::db_cache::DbCache;
 use ::slatedb::{
     CloneSourceSpec, CloseReason, CompactorBuilder, Db, DbIterator, DbSnapshot, ErrorKind,
-    KeyValue, WriteBatch,
+    KeyValue, VersionedManifest, WriteBatch,
 };
 use bytes::Bytes;
 use futures::future::{BoxFuture, FutureExt as _, Shared};
@@ -136,6 +136,10 @@ const L0_MAX_SSTS: usize = 64;
 /// leave five files or more before a compaction can even start. The price is more requests of the store, also from an
 /// instance that does nothing.
 const COMPACTOR_POLL: Duration = Duration::from_millis(500);
+
+/// The longest a commit waits for the manifest of its own checkpoint. SlateDB repeats a failed read without end, and the
+/// commit has a safe answer without it.
+const MANIFEST_READ_LIMIT: Duration = Duration::from_secs(5);
 
 /// The provider named by `CANNOT_WRITE_STATE_STORE`.
 const PROVIDER: &str = "krishiv.state.SlateDbBackend";
@@ -550,6 +554,15 @@ fn capped_depth(depth: u16, still_read: usize) -> u16 {
     depth.min(u16::try_from(still_read).unwrap_or(u16::MAX))
 }
 
+/// The manifest `id` of an instance; `None` when it is gone, unreadable or not read within [`MANIFEST_READ_LIMIT`].
+async fn stored_manifest(admin: &Admin, id: u64) -> Option<VersionedManifest> {
+    let read = admin.read_manifest(Some(id));
+    tokio::time::timeout(MANIFEST_READ_LIMIT, read)
+        .await
+        .ok()?
+        .ok()?
+}
+
 /// The key range `[start, end)` of the key groups `groups`.
 fn key_range(groups: &Range<u32>) -> (std::ops::Bound<Bytes>, std::ops::Bound<Bytes>) {
     let bound =
@@ -954,15 +967,29 @@ impl SlateDbHandle {
     /// instances whose files this one's manifest still lists. The longest chain still read is never longer than
     /// the instances still read, so the cap stays an upper bound; it keeps a query whose cold state sits in one old
     /// instance at a low depth however often it restarts, and is 0 once compaction left no file of another instance.
-    fn depth_now(&self) -> u16 {
-        let still_read = self
-            .db
-            .manifest()
+    fn depth_in(&self, manifest: &VersionedManifest) -> u16 {
+        let still_read = manifest
             .external_dbs()
             .iter()
             .filter(|e| !e.sst_ids.is_empty())
             .count();
         capped_depth(self.depth, still_read)
+    }
+
+    /// [`Self::depth_in`] of the manifest `id`, a checkpoint's. The instance's own view is that manifest right after
+    /// the checkpoint, except when a compaction landed in between: that one could have dropped the last file of
+    /// another instance, so the checkpoint's own manifest is read from the store.
+    async fn depth_at(&self, id: u64) -> u16 {
+        let live = self.db.manifest();
+        if live.id() == id {
+            return self.depth_in(&live);
+        }
+        // The checkpoint stands whether or not this read works; the depth at open is the safe side for
+        // `maxAncestors` (design D3).
+        match stored_manifest(&self.admin, id).await {
+            Some(stored) => self.depth_in(&stored),
+            None => self.depth,
+        }
     }
 
     async fn get_all(&self, keys: &[KeyRef<'_>], at: EpochId) -> Result<Vec<Option<Bytes>>> {
@@ -1077,10 +1104,6 @@ impl SlateDbHandle {
             return Ok(last);
         }
         let committed = async {
-            // The checkpoint's manifest lies between these two reads of the live one; a compaction
-            // picked up in between could drop the last ancestor file from the second. The larger
-            // depth is the safe side for `maxAncestors` (design D3).
-            let depth_before = self.depth_now();
             let ck = self
                 .db
                 .create_checkpoint(
@@ -1094,7 +1117,7 @@ impl SlateDbHandle {
                 .await?;
             // `CheckpointScope::All` flushed the memtable. A flush of our own first would write the manifest twice.
             self.unflushed.rows = 0;
-            let depth = depth_before.max(self.depth_now());
+            let depth = self.depth_at(ck.manifest_id).await;
             Ok::<_, ::slatedb::Error>((ck, self.db.snapshot()?, depth))
         }
         .await;

@@ -132,9 +132,11 @@ impl Manifest {
 /// One sink's part of a [`Manifest`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SinkManifest {
-    /// The newest group whose mark the sink has on the table.
+    /// The newest group whose mark the sink has on the table. Until a start's cleanup ended, the
+    /// value of the manifest it restored.
     pub committed_through: Option<EpochId>,
-    /// Closed groups not yet known committed, increasing `c`.
+    /// Closed groups above `committed_through`, increasing `c`: not yet known committed, or repeated
+    /// from the restored manifest until the cleanup ended.
     pub groups: Vec<SinkGroup>,
     /// Txns prepared since the last closed group.
     pub open: Vec<PreparedTxn>,

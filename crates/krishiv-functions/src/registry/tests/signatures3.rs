@@ -776,6 +776,17 @@ fn from_to_csv_signatures() {
         ErrorClass::DatatypeMismatchUnsupportedInputType
     );
     assert!(err.to_string().contains("`to_csv`"), "{err}");
+    let args = [ty(DataType::Integer)];
+    let err = (def("to_csv").result)(
+        &CallTypes::new(&args, &[Some(Constant::Integral(1))]).with_profile(SparkProfile::V3_5),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::DatatypeMismatchUnexpectedInputType
+    );
+    // As Spark 3.5.9 answers `SELECT to_csv(1)`; later versions write "first".
+    assert!(err.to_string().contains("The 1 parameter"), "{err}");
     let got = result(
         "to_csv",
         &[ArgType::new(

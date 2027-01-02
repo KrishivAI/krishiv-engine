@@ -12,6 +12,11 @@
 //! live commit always follows its manifest. It deletes only what writers of this root staged
 //! ([`CheckpointLog::start_writers`]); the rest is counted in [`SinkLedger::left_staged`].
 //!
+//! A generation can die between its first manifest and the end of that cleanup. So until the cleanup
+//! ended, its manifests repeat the restored manifest's groups and `committed_through` as they were:
+//! the next start then has the same bound and the same transactions to keep, and deletes what this
+//! one did not. A repeated group has its marker, so that start does not commit it again.
+//!
 //! Not here: the transaction files under `sinks/*/txns/`, which nothing writes yet.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -58,8 +63,16 @@ pub struct SinkLedger {
 struct Cleanup {
     writers: BTreeSet<WriterId>,
     floor: Option<(u32, EpochId)>,
-    /// Per sink, step 4's `committed_through` and the restored manifest's transactions.
+    /// Per sink, the restored manifest's `committed_through`, which no marker raised (a lower bound
+    /// only lists more, and `keep` has every transaction above it), and its transactions.
     sinks: BTreeMap<SinkId, (Option<EpochId>, Vec<PreparedTxn>)>,
+}
+
+/// What the restored manifest said of a sink, its open transactions closed into a group.
+#[derive(Debug)]
+struct Restored {
+    committed_through: Option<EpochId>,
+    groups: Vec<SinkGroup>,
 }
 
 #[derive(Debug, Default)]
@@ -71,6 +84,8 @@ struct State {
     /// Manifests since the last closed group.
     open_manifests: u32,
     floor: Option<(u32, EpochId)>,
+    /// Per sink, what every manifest repeats until the cleanup ended.
+    uncleaned: BTreeMap<SinkId, Restored>,
 }
 
 impl SinkLedger {
@@ -127,6 +142,17 @@ impl SinkLedger {
                 }
             }
         }
+        let uncleaned: BTreeMap<SinkId, Restored> = entries
+            .iter()
+            .filter(|(_, e)| !e.removed)
+            .map(|(id, e)| {
+                let restored = Restored {
+                    committed_through: e.committed_through,
+                    groups: e.groups.clone(),
+                };
+                (id.clone(), restored)
+            })
+            .collect();
         let mut epochs: BTreeSet<EpochId> = entries
             .values()
             .flat_map(|e| e.groups.iter().map(|g| g.c))
@@ -148,7 +174,6 @@ impl SinkLedger {
             }
         }
 
-        // Both values are taken before the first commit: they must not depend on a mark in doubt.
         let writers = if sinks.is_empty() {
             BTreeSet::new()
         } else {
@@ -160,7 +185,7 @@ impl SinkLedger {
             sinks: sinks
                 .keys()
                 .map(|id| {
-                    let through = entries.get(id).and_then(|e| e.committed_through);
+                    let through = uncleaned.get(id).and_then(|r| r.committed_through);
                     let keep = keep.get(id).cloned().unwrap_or_default();
                     (id.clone(), (through, keep))
                 })
@@ -192,6 +217,7 @@ impl SinkLedger {
                 noted: restored.map(|m| m.epoch),
                 open_manifests: 0,
                 floor,
+                uncleaned,
             }),
         };
         for (c, damaged) in pending {
@@ -255,18 +281,31 @@ impl SinkLedger {
         {
             state.close(epoch);
         }
-        Ok(state.sinks.clone())
+        let mut sinks = state.sinks.clone();
+        for (id, restored) in &state.uncleaned {
+            let Some(entry) = sinks.get_mut(id) else {
+                continue;
+            };
+            entry.committed_through = restored.committed_through;
+            let listed: BTreeSet<EpochId> = entry.groups.iter().map(|g| g.c).collect();
+            let again = restored.groups.iter().filter(|g| !listed.contains(&g.c));
+            entry.groups.extend(again.cloned());
+            entry.groups.sort_by_key(|g| g.c);
+        }
+        Ok(sinks)
     }
 
-    /// The manifest's `staged_cleanup_floor`: kept until every sink's mark has passed it.
+    /// The manifest's `staged_cleanup_floor`: kept until every sink's mark has passed it and the
+    /// cleanup ended.
     #[must_use]
     pub fn staged_cleanup_floor(&self) -> Option<(u32, EpochId)> {
         let state = lock(&self.state);
         state.floor.filter(|(_, through)| {
-            state
-                .sinks
-                .values()
-                .any(|e| !e.removed && e.committed_through < Some(*through))
+            !state.uncleaned.is_empty()
+                || state
+                    .sinks
+                    .values()
+                    .any(|e| !e.removed && e.committed_through < Some(*through))
         })
     }
 
@@ -321,6 +360,7 @@ impl SinkLedger {
             });
             let Some((id, (writers, floor, committed_through, keep))) = next else {
                 *lock(&self.cleanup) = None;
+                lock(&self.state).uncleaned.clear();
                 return Ok(());
             };
             if let Some(sink) = self.sinks.get(&id) {

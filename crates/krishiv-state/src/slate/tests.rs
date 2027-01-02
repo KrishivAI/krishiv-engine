@@ -815,6 +815,26 @@ fn depth_is_capped_by_the_instances_still_read() {
     assert_eq!(capped_depth(u16::MAX, usize::MAX), u16::MAX);
 }
 
+/// A commit reads its checkpoint's manifest only to record a lower depth, so a store that does not answer must not
+/// hold it. The clock is tokio's paused one: no real waiting.
+#[tokio::test(start_paused = true)]
+async fn a_manifest_the_store_does_not_answer_for_is_given_up() {
+    let read = |latency| async move {
+        let store = Arc::new(HoldStore::new(latency));
+        let path = Path::from("db");
+        let admin = Admin::builder(path, store as Arc<dyn ObjectStore>).build();
+        let start = tokio::time::Instant::now();
+        assert!(stored_manifest(&admin, 1).await.is_none());
+        start.elapsed()
+    };
+    let limit = MANIFEST_READ_LIMIT;
+    let missing = read(Duration::ZERO).await;
+    assert!(missing < limit, "a missing manifest: {missing:?}");
+    let stalled = read(Duration::from_secs(3_600)).await;
+    assert!(stalled >= limit, "{stalled:?}");
+    assert!(stalled < limit * 2, "{stalled:?}");
+}
+
 /// `small_and_busy`, and a size-tiered compactor that merges two similar runs but never a run four
 /// times larger than the smallest: the large first run stays where it is.
 fn merges_small_runs(s: &mut Settings) {
@@ -991,17 +1011,24 @@ async fn cold_state_in_one_old_instance_keeps_the_depth_low_across_restarts() {
             if seen <= 2 {
                 break;
             }
-            let m = manifest(snap.clone()).await;
-            seen = m
-                .external_dbs()
-                .iter()
-                .filter(|e| !e.sst_ids.is_empty())
-                .count();
-            stall.check(
-                &m,
-                &format!("restart {restart}: the parent's files were never compacted away"),
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            // With two L0 files the compactor has work of its own: no commit until it has done it. Commits at
+            // a fixed pace outran it on a loaded machine, and the wait took minutes.
+            loop {
+                let m = manifest(snap.clone()).await;
+                seen = m
+                    .external_dbs()
+                    .iter()
+                    .filter(|e| !e.sst_ids.is_empty())
+                    .count();
+                stall.check(
+                    &m,
+                    &format!("restart {restart}: the parent's files were never compacted away"),
+                );
+                if seen <= 2 || m.l0().len() < 2 {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
         }
         let depth = SlateDbBackend::ancestry_depth(&snap).unwrap_or_else(|| panic!("depth"));
         assert!(depth <= 2, "restart {restart}: depth {depth}");

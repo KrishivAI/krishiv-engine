@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::{
-    Date32Type, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type, Int64Type,
-    TimestampMicrosecondType,
+    Date32Type, Decimal32Type, Decimal64Type, Decimal128Type, Float32Type, Float64Type, Int8Type,
+    Int16Type, Int32Type, Int64Type, TimestampMicrosecondType,
 };
 use arrow_array::{Array, RecordBatch};
 use arrow_schema::{DataType as ArrowType, Field, SchemaRef};
@@ -276,6 +276,15 @@ fn typed(a: &dyn Array, row: usize, table: &Field) -> Value {
         ArrowType::Int64 => json!(a.as_primitive::<Int64Type>().value(row)),
         ArrowType::Float32 => float(f64::from(a.as_primitive::<Float32Type>().value(row))),
         ArrowType::Float64 => float(a.as_primitive::<Float64Type>().value(row)),
+        ArrowType::Decimal32(..) => {
+            json!({ "decimal": a.as_primitive::<Decimal32Type>().value_as_string(row) })
+        }
+        ArrowType::Decimal64(..) => {
+            json!({ "decimal": a.as_primitive::<Decimal64Type>().value_as_string(row) })
+        }
+        ArrowType::Decimal128(..) => {
+            json!({ "decimal": a.as_primitive::<Decimal128Type>().value_as_string(row) })
+        }
         ArrowType::Utf8 => json!(a.as_string::<i32>().value(row)),
         ArrowType::Utf8View => json!(a.as_string_view().value(row)),
         ArrowType::Binary | ArrowType::BinaryView => json!({ "binary": hex(&binary_at(a, row)) }),

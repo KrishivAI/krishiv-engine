@@ -224,5 +224,7 @@ async fn rows_survive_restarts_and_a_loss_is_reported() {
     found.sort();
     assert_eq!(found, numbered(0..100));
     admin(&["topics", "update-partitioned-topic", "-p", "3", topic]);
+    // The source of one query holds its subscription alone: the next one starts when this one is gone.
+    drop(parts);
     assert_eq!(starts(&source("parts")).await.len(), 3);
 }

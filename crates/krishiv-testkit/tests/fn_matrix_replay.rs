@@ -6,7 +6,8 @@
 //! that now agrees is only reported, because the lists are not refreshed by every PR that improves the engine.
 //! Write the lists of a run to a folder with
 //! `KRISHIV_FN_REPLAY_OUT=<dir> cargo test --release -p krishiv-testkit --test fn_matrix_replay -- --ignored`
-//! and review the difference before copying them over: a new entry needs a reason.
+//! and review the difference before copying them over: a new entry needs a reason. Beside each list,
+//! `<version>-answers.jsonl` has the statement, Spark's recorded answer and Krishiv's for every difference.
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
@@ -51,6 +52,7 @@ fn differs_only_as_listed(version: &str) -> R {
     )?;
     let mut replay = Replay::new(version)?;
     let mut found = Vec::new();
+    let mut answers = String::new();
     let mut classes: BTreeMap<&str, usize> = BTreeMap::new();
     for case in &matrix.cases {
         let answer = replay
@@ -58,7 +60,18 @@ fn differs_only_as_listed(version: &str) -> R {
             .map_err(|e| format!("{}: {e}", case.id))?;
         if let Some(d) = compare(&case.expected, &answer) {
             *classes.entry(d.key()).or_default() += 1;
-            found.push(known_key(case, d));
+            let key = known_key(case, d);
+            writeln!(
+                answers,
+                "{}",
+                serde_json::json!({
+                    "key": key,
+                    "sql": case.sql,
+                    "spark": format!("{:?}", case.expected),
+                    "krishiv": format!("{answer:?}"),
+                })
+            )?;
+            found.push(key);
         }
     }
     let total = matrix.cases.len();
@@ -74,6 +87,7 @@ fn differs_only_as_listed(version: &str) -> R {
             dir.join(format!("{version}.json")),
             render_known_keys(&found),
         )?;
+        std::fs::write(dir.join(format!("{version}-answers.jsonl")), answers)?;
     }
     let path = known_path(version);
     let known = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;

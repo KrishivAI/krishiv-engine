@@ -4,7 +4,7 @@
 //! what it supports and never in how it answers what it does. A catalog's own tests call these functions with a
 //! catalog that is empty of the names used here; a failure is a `String` that names the case, never a panic.
 //!
-//! A write catalog runs [`write_contract`]; a read-only one (Unity in P3, and the read half of any catalog) runs
+//! A write catalog runs [`write_contract`] (or [`write_contract_except`], naming what it does otherwise); a read-only one (Unity in P3, and the read half of any catalog) runs
 //! [`read_only_contract`]. Both run [`capabilities_agree`].
 
 use std::future::Future;
@@ -15,6 +15,7 @@ use super::{
     TableChange, TableColumn, TableIdent, TableInfo, TableMeta,
 };
 use crate::{TableRead, TableVersion};
+use krishiv_common::error::KrishivError;
 use krishiv_types::DataType;
 
 /// The outcome of one case: `Err` names what went wrong.
@@ -86,22 +87,40 @@ fn names(meta: &TableMeta) -> Vec<String> {
 /// (in order, all or none, against the version read), `rename_table`, `drop_table`, `drop_namespace`, with the epoch
 /// bumped by every change and by nothing else.
 ///
-/// The catalog must not already hold a namespace called `contract`. Cases a catalog declares it does not support
-/// (`capabilities()`) are not run.
+/// The catalog must not already hold a namespace called `contract`. A catalog that does not declare `alter_columns`
+/// must refuse `alter_table` and `rename_table` as unsupported and change nothing; its tables need no version.
 ///
 /// # Errors
 /// The first case that fails, named.
 pub async fn write_contract(catalog: &dyn Catalog) -> Check {
+    write_contract_except(catalog, Differences::default()).await
+}
+
+/// What a catalog does otherwise than [`write_contract`] asks, because the system behind it does. Each is checked
+/// as the opposite answer, so a catalog that names a difference it does not have fails.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Differences {
+    /// Names reach the catalog as written: another letter case is another name.
+    pub names_as_written: bool,
+    /// A namespace that holds a table is not dropped, with CASCADE either.
+    pub no_cascade: bool,
+}
+
+/// [`write_contract`] for a catalog with the named `differences`.
+///
+/// # Errors
+/// The first case that fails, named.
+pub async fn write_contract_except(catalog: &dyn Catalog, differences: Differences) -> Check {
     capabilities_agree(catalog).await?;
     let write = catalog
         .as_write()
         .ok_or_else(|| "a write contract needs a catalog with a write half".to_owned())?;
     let cases: Vec<(&str, Case<'_>)> = vec![
         ("namespaces", Box::pin(namespaces(catalog, write))),
-        ("tables", Box::pin(tables(catalog, write))),
+        ("tables", Box::pin(tables(catalog, write, differences))),
         ("alter_table", Box::pin(alter_table(catalog, write))),
         ("rename_table", Box::pin(rename_table(catalog, write))),
-        ("drop", Box::pin(drop(catalog, write))),
+        ("drop", Box::pin(drop(catalog, write, differences))),
     ];
     for (name, case) in cases {
         case.await.map_err(|why| format!("{name}: {why}"))?;
@@ -204,7 +223,11 @@ async fn namespaces(catalog: &dyn Catalog, write: &dyn CatalogWrite) -> Check {
     Ok(())
 }
 
-async fn tables(catalog: &dyn Catalog, write: &dyn CatalogWrite) -> Check {
+async fn tables(
+    catalog: &dyn Catalog,
+    write: &dyn CatalogWrite,
+    differences: Differences,
+) -> Check {
     let before = catalog.epoch();
     let created = write
         .create_table(info(catalog, "t"), CreateMode::ErrorIfExists)
@@ -221,11 +244,21 @@ async fn tables(catalog: &dyn Catalog, write: &dyn CatalogWrite) -> Check {
         "the loaded columns are {:?}, not [a, b]",
         names(&meta)
     );
-    version(&meta)?;
-    ensure!(
-        load(catalog, "T").await?.is_some(),
-        "a name is matched case-insensitively when the form says so"
-    );
+    if catalog.capabilities().alter_columns {
+        version(&meta)?;
+    }
+    let other_case = load(catalog, "T").await?.is_some();
+    if differences.names_as_written {
+        ensure!(
+            !other_case,
+            "a name in another letter case was found, where names are as written"
+        );
+    } else {
+        ensure!(
+            other_case,
+            "a name is matched case-insensitively when the form says so"
+        );
+    }
     let epoch = catalog.epoch();
     ensure!(
         write
@@ -249,11 +282,42 @@ async fn tables(catalog: &dyn Catalog, write: &dyn CatalogWrite) -> Check {
     Ok(())
 }
 
+/// `result` is the refusal of an operation the catalog does not declare, and nothing was changed.
+fn refused<T>(
+    catalog: &dyn Catalog,
+    what: &str,
+    epoch: u64,
+    result: Result<T, KrishivError>,
+) -> Check {
+    let Err(why) = result else {
+        return Err(format!("{what} is not declared and succeeded"));
+    };
+    ensure!(
+        why.error_class().name() == "UNSUPPORTED_FEATURE.CATALOG_OPERATION",
+        "{what} is not declared and fails as something else than unsupported: {why}"
+    );
+    ensure!(
+        catalog.epoch() == epoch,
+        "a refused {what} bumped the epoch"
+    );
+    Ok(())
+}
+
 async fn alter_table(catalog: &dyn Catalog, write: &dyn CatalogWrite) -> Check {
+    let table = id(catalog, "t");
     if !catalog.capabilities().alter_columns {
+        let before = must_load(catalog, "t").await?;
+        let epoch = catalog.epoch();
+        let result = write
+            .alter_table(&table, TableVersion(0), &[add("c")])
+            .await;
+        refused(catalog, "alter_table", epoch, result)?;
+        ensure!(
+            names(&must_load(catalog, "t").await?) == names(&before),
+            "a refused alter_table changed the table"
+        );
         return Ok(());
     }
-    let table = id(catalog, "t");
     let before = must_load(catalog, "t").await?;
     let v0 = version(&before)?;
     let epoch = catalog.epoch();
@@ -308,6 +372,17 @@ async fn rename_table(catalog: &dyn Catalog, write: &dyn CatalogWrite) -> Check 
         .await
         .map_err(|e| format!("create_table failed: {e}"))?;
     let epoch = catalog.epoch();
+    if !catalog.capabilities().alter_columns {
+        let result = write
+            .rename_table(&id(catalog, "t"), &id(catalog, "renamed"))
+            .await;
+        refused(catalog, "rename_table", epoch, result)?;
+        ensure!(
+            load(catalog, "t").await?.is_some() && load(catalog, "renamed").await?.is_none(),
+            "a refused rename_table moved the table"
+        );
+        return Ok(());
+    }
     ensure!(
         write
             .rename_table(&id(catalog, "t"), &id(catalog, "other"))
@@ -348,11 +423,17 @@ async fn rename_table(catalog: &dyn Catalog, write: &dyn CatalogWrite) -> Check 
     Ok(())
 }
 
-async fn drop(catalog: &dyn Catalog, write: &dyn CatalogWrite) -> Check {
+async fn drop(catalog: &dyn Catalog, write: &dyn CatalogWrite, differences: Differences) -> Check {
+    // `rename_table` moved `t`, when the catalog renames.
+    let name = if catalog.capabilities().alter_columns {
+        "renamed"
+    } else {
+        "t"
+    };
     let epoch = catalog.epoch();
     ensure!(
         write
-            .drop_table(&id(catalog, "renamed"), false)
+            .drop_table(&id(catalog, name), false)
             .await
             .map_err(|e| format!("drop_table failed: {e}"))?,
         "drop_table reported that a table that exists did not"
@@ -362,13 +443,13 @@ async fn drop(catalog: &dyn Catalog, write: &dyn CatalogWrite) -> Check {
         "dropping a table did not bump the epoch"
     );
     ensure!(
-        load(catalog, "renamed").await?.is_none(),
+        load(catalog, name).await?.is_none(),
         "a dropped table loads"
     );
     let epoch = catalog.epoch();
     ensure!(
         !write
-            .drop_table(&id(catalog, "renamed"), false)
+            .drop_table(&id(catalog, name), false)
             .await
             .map_err(|e| format!("dropping a table twice failed: {e}"))?,
         "dropping a table that is gone reported a drop"
@@ -377,11 +458,28 @@ async fn drop(catalog: &dyn Catalog, write: &dyn CatalogWrite) -> Check {
         catalog.epoch() == epoch,
         "dropping nothing bumped the epoch"
     );
-    // A namespace that holds a table is not dropped without CASCADE; with it, the tables go too.
+    // A namespace that holds a table is not dropped without CASCADE; with it, the tables go too, or the catalog
+    // refuses that as well and keeps them.
     ensure!(
         write.drop_namespace(&ns(), false).await.is_err(),
         "dropping a namespace that holds a table succeeded without CASCADE"
     );
+    if differences.no_cascade {
+        let epoch = catalog.epoch();
+        ensure!(
+            write.drop_namespace(&ns(), true).await.is_err(),
+            "a catalog without CASCADE dropped a namespace that holds a table"
+        );
+        ensure!(
+            catalog.epoch() == epoch,
+            "a refused drop_namespace bumped the epoch"
+        );
+        must_load(catalog, "other").await?;
+        write
+            .drop_table(&id(catalog, "other"), false)
+            .await
+            .map_err(|e| format!("drop_table failed: {e}"))?;
+    }
     write
         .drop_namespace(&ns(), true)
         .await

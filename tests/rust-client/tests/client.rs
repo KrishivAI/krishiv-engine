@@ -333,8 +333,14 @@ fn inner_and_using_joins() {
         .unwrap()
         .with_column_renamed("id", "k")
         .with_column("v", col("k") * lit(10));
-    let on = a.clone().join(&b, Some(col("k").eq(col("k"))), JoinType::Cross);
-    assert_eq!(on.count().unwrap(), 15);
+    let cross = a.clone().join(&b, None, JoinType::Cross);
+    assert_eq!(cross.count().unwrap(), 15);
+    // Both sides have a `k`, so the name alone is ambiguous (as in Spark 3.5.9 and 4.2.1).
+    let on = a
+        .clone()
+        .join(&b, Some(col("k").eq(col("k"))), JoinType::Cross);
+    let err = on.count().expect_err("`k` names a column of both sides");
+    assert_eq!(err.error_class, "AMBIGUOUS_REFERENCE");
     let using = a.join_using(&b, ["k"], JoinType::Inner);
     assert_eq!(using.count().unwrap(), 5);
     assert_eq!(using.columns().unwrap(), ["k", "id", "v"]);
@@ -390,7 +396,12 @@ fn group_by_agg_with_alias() {
         .unwrap();
     let got: Vec<(i64, i64)> = rows
         .iter()
-        .map(|r| (r.get(0).unwrap().as_i64().unwrap(), r.get(1).unwrap().as_i64().unwrap()))
+        .map(|r| {
+            (
+                r.get(0).unwrap().as_i64().unwrap(),
+                r.get(1).unwrap().as_i64().unwrap(),
+            )
+        })
         .collect();
     assert_eq!(got, [(0, 20), (1, 25)]);
 }

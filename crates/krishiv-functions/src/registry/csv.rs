@@ -225,15 +225,30 @@ fn to_csv(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
     let sql = |i: usize| c.sql(i).unwrap_or_default();
     match c.data_type(0) {
         Some(DataType::Struct(_)) => Ok(ArgType::new(DataType::String, true)),
-        other => Err(DatatypeMismatchUnsupportedInputType {
-            sql_expr: format!("\"to_csv({})\"", sql(0)),
-            function_name: "`to_csv`".to_owned(),
-            data_type: format!(
+        other => {
+            let sql_expr = format!("\"to_csv({})\"", sql(0));
+            let data_type = format!(
                 "\"{}\"",
                 other.map_or_else(|| "VOID".to_owned(), DataType::sql)
-            ),
+            );
+            // Spark 3.5 has the general check of an argument's type here, and numbers the parameter.
+            if c.profile() == SparkProfile::V3_5 {
+                return Err(DatatypeMismatchUnexpectedInputType {
+                    sql_expr,
+                    param_index: "1".to_owned(),
+                    required_type: "\"STRUCT\"".to_owned(),
+                    input_sql: format!("\"{}\"", sql(0)),
+                    input_type: data_type,
+                }
+                .into());
+            }
+            Err(DatatypeMismatchUnsupportedInputType {
+                sql_expr,
+                function_name: "`to_csv`".to_owned(),
+                data_type,
+            }
+            .into())
         }
-        .into()),
     }
 }
 

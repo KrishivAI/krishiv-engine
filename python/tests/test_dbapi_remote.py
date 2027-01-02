@@ -129,10 +129,11 @@ def test_parameters_errors_and_row_counts(server: _Server) -> None:
         assert _all(c, "SELECT 1") == [(1,)]
 
 
-def test_a_server_substitutes_in_bound_strings(server: _Server) -> None:
-    """The documented difference from ``krishiv:///``: an unset key leaves the empty string."""
+def test_a_bound_string_is_not_substituted(server: _Server) -> None:
+    """As with ``krishiv:///``: only the statement's own text is, where an unset key leaves the empty string."""
     with _connect(server) as c:
-        assert _all(c, "SELECT ?", ["a ${krishiv.test.unset} b"]) == [("a  b",)]
+        text = "a ${krishiv.test.unset} b"
+        assert _all(c, f"SELECT ?, '{text}'", [text]) == [(text, "a  b")]
 
 
 def test_schema_and_conf(server: _Server) -> None:
@@ -186,7 +187,9 @@ def test_a_reset_session_is_noticed(server: _Server) -> None:
 def test_tls(tmp_path: Path) -> None:
     s = _Server(tmp_path, tls=True)
     try:
-        url = f"krishivs://token:{_TOKEN}@localhost:{s.port}"
+        # The server listens on 127.0.0.1 only. With `localhost` the driver also dials [::1] and, when the
+        # certificate is refused on 127.0.0.1, reports the refused [::1] connection instead.
+        url = f"krishivs://token:{_TOKEN}@127.0.0.1:{s.port}"
         with dbapi.connect(url, tls_root_certs=str(_FIXTURES / "ca.pem")) as c:
             assert _all(c, "SELECT 1") == [(1,)]
         with pytest.raises(dbapi.OperationalError, match="certificate"):

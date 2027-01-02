@@ -1613,6 +1613,8 @@ mod tests {
         frozen_epoch: bool,
         /// Declares `writes: false` while offering the write half.
         liar: bool,
+        /// Does not declare `alter_columns` while altering tables.
+        hides_alter: bool,
     }
 
     impl Catalog for Wrapped<'_> {
@@ -1631,6 +1633,7 @@ mod tests {
             if self.liar {
                 caps = CatalogCapabilities::default();
             }
+            caps.alter_columns &= !self.hides_alter;
             caps
         }
         fn as_write(&self) -> Option<&dyn CatalogWrite> {
@@ -1648,12 +1651,15 @@ mod tests {
 
     #[test]
     fn the_contract_tells_a_catalog_that_is_not_what_it_says() {
-        use krishiv_plan::analyzer::contract::{capabilities_agree, write_contract};
+        use krishiv_plan::analyzer::contract::{
+            Differences, capabilities_agree, write_contract, write_contract_except,
+        };
         let f = fixture();
         let liar = Wrapped {
             inner: &f.catalog,
             frozen_epoch: false,
             liar: true,
+            hides_alter: false,
         };
         let why = block_on(capabilities_agree(&liar)).unwrap_err();
         assert!(
@@ -1666,12 +1672,40 @@ mod tests {
             inner: &f.catalog,
             frozen_epoch: true,
             liar: false,
+            hides_alter: false,
         };
         let why = block_on(write_contract(&frozen)).unwrap_err();
         assert!(
             why.starts_with("namespaces:") && why.contains("epoch"),
             "{why}"
         );
+
+        let f = fixture();
+        let hides_alter = Wrapped {
+            inner: &f.catalog,
+            frozen_epoch: false,
+            liar: false,
+            hides_alter: true,
+        };
+        let why = block_on(write_contract(&hides_alter)).unwrap_err();
+        assert!(
+            why.starts_with("alter_table:") && why.contains("not declared"),
+            "{why}"
+        );
+
+        // A difference a catalog names and does not have is a failure too.
+        let named = |names_as_written, no_cascade| Differences {
+            names_as_written,
+            no_cascade,
+        };
+        for (differences, case, says) in [
+            (named(true, false), "tables:", "letter case"),
+            (named(false, true), "drop:", "without CASCADE"),
+        ] {
+            let f = fixture();
+            let why = block_on(write_contract_except(&f.catalog, differences)).unwrap_err();
+            assert!(why.starts_with(case) && why.contains(says), "{why}");
+        }
     }
 
     fn rename(c: &StoreCatalog, from: &str, to: &str) -> Result<(), KrishivError> {

@@ -13,8 +13,9 @@ REST="${ICEBERG_REST_IMAGE:-apache/iceberg-rest-fixture:1.10.0}"
 name="krishiv-test-iceberg-rest-$$"
 trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT INT TERM
 # The warehouse is at the same path on the host and in both containers: all three read and write its files.
+# Both containers get the host's user names: Hadoop's login fails for a user without one (HTTP 500 at the first table).
 rm -rf "$OUT/wh" && mkdir -p "$OUT/wh"
-docker run -d --rm --name "$name" --user "$(id -u)" -p 127.0.0.1::8181 -v "$OUT:$OUT" -e CATALOG_WAREHOUSE="file://$OUT/wh" "$REST" >/dev/null
+docker run -d --rm --name "$name" --user "$(id -u)" -p 127.0.0.1::8181 -v "$OUT:$OUT" -v /etc/passwd:/etc/passwd:ro -e CATALOG_WAREHOUSE="file://$OUT/wh" "$REST" >/dev/null
 port="$(docker port "$name" 8181/tcp | head -n1 | sed 's/.*://')"
 python3 -I - "http://127.0.0.1:${port}/v1/config" <<'PY'
 import sys, time, urllib.request
