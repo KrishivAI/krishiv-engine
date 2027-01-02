@@ -366,6 +366,24 @@ impl DeltaScanSource {
         Ok(())
     }
 
+    /// `unit` opened to be read outside a query one batch at a time, as [`Self::read_unit`] reads it
+    /// (`mv/changes.rs`).
+    ///
+    /// # Errors
+    /// The errors of opening the file and its deletion vector.
+    pub(crate) async fn unit_reader(
+        self: Arc<Self>,
+        engine: &DeltaEngine,
+        mut memory: Reservation,
+        unit: &ScanUnit,
+    ) -> Result<UnitReader, KrishivError> {
+        let current = self.open_unit(engine, &mut memory, unit).await?;
+        Ok(UnitReader {
+            source: self,
+            current,
+        })
+    }
+
     /// `unit` opened for reading (its deletion vector as the row selection).
     async fn open_unit(
         &self,
@@ -598,6 +616,28 @@ struct Current {
     row_file: Buffer,
     /// The deletion vector's bytes, held while the file is read.
     _dv_memory: Reservation,
+}
+
+/// One file's rows, pulled ([`DeltaScanSource::unit_reader`]).
+pub(crate) struct UnitReader {
+    source: Arc<DeltaScanSource>,
+    current: Current,
+}
+
+impl UnitReader {
+    /// The next rows, as the scan outputs them; `None` at the end.
+    ///
+    /// # Errors
+    /// The read's errors.
+    pub(crate) async fn next(&mut self) -> Result<Option<RecordBatch>, KrishivError> {
+        let cur = &mut self.current;
+        let Some(batch) = cur.stream.next_batch().await? else {
+            return Ok(None);
+        };
+        self.source
+            .assemble(&batch, &cur.partitions, &cur.row_file)
+            .map(Some)
+    }
 }
 
 struct Local {

@@ -9,7 +9,8 @@ use bytes::Bytes;
 use futures::TryStreamExt;
 use object_store::path::Path;
 use object_store::{
-    GetOptions, MultipartUpload, ObjectStore, PutMultipartOptions, PutOptions, PutPayload,
+    GetOptions, MultipartUpload, ObjectStore, ObjectStoreExt as _, PutMultipartOptions, PutOptions,
+    PutPayload,
 };
 
 use super::{AnchorError, BeneathStore, SETTLE_PASSES, entries_with, is_staging};
@@ -356,15 +357,59 @@ async fn put_modes_other_than_overwrite_and_create_are_refused() {
         matches!(e, object_store::Error::NotImplemented { .. }),
         "{e}"
     );
-    assert!(matches!(
-        s.copy_opts(
-            &obj(&f, "t/x"),
-            &obj(&f, "t/y"),
-            object_store::CopyOptions::default()
-        )
-        .await,
-        Err(object_store::Error::NotImplemented { .. })
-    ));
+}
+
+#[tokio::test]
+async fn a_copy_is_whole_and_replaces_or_refuses_an_existing_target() {
+    for (components, fsync) in [(false, false), (true, true)] {
+        let f = fixture();
+        let s = store(&f, components).with_fsync(fsync);
+        // Larger than one buffer of the copy.
+        let body: Vec<u8> = (0..300_000_u32).map(|i| (i % 251) as u8).collect();
+        let (from, to) = (obj(&f, "t/x"), obj(&f, "t/deep/y"));
+        s.put(&from, body.clone().into()).await.unwrap();
+        s.copy(&from, &to).await.unwrap();
+        assert_eq!(std::fs::read(f.root.join("a/t/deep/y")).unwrap(), body);
+        assert_eq!(std::fs::read(f.root.join("a/t/x")).unwrap(), body);
+
+        put(&s, &from, b"new").await.unwrap();
+        let e = s.copy_if_not_exists(&from, &to).await.unwrap_err();
+        assert!(
+            matches!(e, object_store::Error::AlreadyExists { .. }),
+            "{e}"
+        );
+        assert_eq!(std::fs::read(f.root.join("a/t/deep/y")).unwrap(), body);
+        s.copy(&from, &to).await.unwrap();
+        assert_eq!(std::fs::read(f.root.join("a/t/deep/y")).unwrap(), b"new");
+        s.copy_if_not_exists(&from, &obj(&f, "t/z")).await.unwrap();
+        assert_eq!(std::fs::read(f.root.join("a/t/z")).unwrap(), b"new");
+        assert_eq!(tree(&f.root.join("a")).len(), 3, "no staging file is left");
+    }
+}
+
+#[tokio::test]
+async fn a_copy_follows_no_link_and_a_missing_source_creates_nothing() {
+    for components in [false, true] {
+        let f = fixture();
+        let s = store(&f, components);
+        put(&s, &obj(&f, "t/x"), b"1").await.unwrap();
+        symlink(f.outside.join("keep"), f.root.join("a/t/link")).unwrap();
+        symlink(&f.outside, f.root.join("a/t/dir")).unwrap();
+        let before = tree(&f.outside);
+        denied(s.copy(&obj(&f, "t/link"), &obj(&f, "t/y")).await);
+        denied(s.copy(&obj(&f, "t/dir/keep"), &obj(&f, "t/y")).await);
+        denied(s.copy(&obj(&f, "t/x"), &obj(&f, "t/dir/y")).await);
+        // A link in the target's place is replaced itself; its target keeps its bytes.
+        s.copy(&obj(&f, "t/x"), &obj(&f, "t/link")).await.unwrap();
+        assert_eq!(tree(&f.outside), before);
+        let e = s
+            .copy(&obj(&f, "t/none"), &obj(&f, "t/new/y"))
+            .await
+            .unwrap_err();
+        assert!(matches!(e, object_store::Error::NotFound { .. }), "{e}");
+        assert!(!f.root.join("a/t/new").exists());
+        assert!(!f.root.join("a/t/y").exists());
+    }
 }
 
 #[tokio::test]
@@ -946,5 +991,46 @@ async fn an_unaddressable_name_does_not_hide_its_siblings() {
             seen.iter().any(|p| p.ends_with("/sub")),
             "{components}: {seen:?}"
         );
+    }
+}
+
+/// With fsync on, files, their replacements and new directories are written as without it, and a link is refused.
+#[tokio::test]
+async fn synced_writes_land_like_the_others() {
+    for components in [false, true] {
+        let f = fixture();
+        let s = store(&f, components).with_fsync(true);
+        let at = obj(&f, "t/new/dirs/x");
+        put(&s, &at, b"one").await.unwrap();
+        put(&s, &at, b"two").await.unwrap();
+        let create = PutOptions::from(object_store::PutMode::Create);
+        let again = s.put_opts(&at, PutPayload::from_static(b"three"), create.clone());
+        assert!(matches!(
+            again.await.unwrap_err(),
+            object_store::Error::AlreadyExists { .. }
+        ));
+        let beside = obj(&f, "t/new/dirs/y");
+        s.put_opts(&beside, PutPayload::from_static(b"why"), create)
+            .await
+            .unwrap();
+        let mut up = s
+            .put_multipart_opts(&obj(&f, "t/big"), PutMultipartOptions::default())
+            .await
+            .unwrap();
+        up.put_part(PutPayload::from_static(b"aaaa")).await.unwrap();
+        up.put_part(PutPayload::from_static(b"bb")).await.unwrap();
+        up.complete().await.unwrap();
+        let t = f.root.join("a/t");
+        assert_eq!(
+            tree(&t),
+            [
+                (t.join("big"), b"aaaabb".to_vec()),
+                (t.join("new/dirs/x"), b"two".to_vec()),
+                (t.join("new/dirs/y"), b"why".to_vec()),
+            ]
+        );
+        symlink(&f.outside, t.join("link")).unwrap();
+        denied(put(&s, &obj(&f, "t/link/x"), b"out").await);
+        assert_eq!(tree(&f.outside).len(), 1);
     }
 }

@@ -99,7 +99,8 @@ Paths are relative to this crate.
 - `src/auth/session_grant.rs` (`design/engine-for-platform-0.4.md` §4) `Grants`: one task per admitted session renews its
   grant on `GrantSchedule`'s times and closes it once when the session's `GrantGuard` is dropped, the open is abandoned or
   refused, or the server stops (`SessionOpenGate::close_grants`, bounded). The platform gets a random session id, never the
-  client's. An answer for another person, actor or delegator is closed, not kept. Audit event `session_grant` without the
+  client's. A grant for another person, actor or delegator is closed, not kept; an allowed
+  answer that would not admit the session (`AllowedAnswer::admits`) counts as no answer. Audit event `session_grant` without the
   grant. Tests: `src/auth/session_grant_tests.rs` (a fake platform that counts live grants, paused clock)
 - `src/cors.rs` (HQ-E3, ADR 0067 §1, review `review-p2-t8-router-edb10bd04` finding 1) `AllowedOrigins` (the list of
   `krishiv.statement.allowedOriginsFile`, one origin per line, shared by clones; `reload` swaps it whole and keeps the
@@ -149,7 +150,9 @@ Paths are relative to this crate.
   close), so another session cannot see one. `spark.sql` inside a query function (a `PipelineAnalysisContext`
   extension) is answered without analysis. `auth.rs` classes these commands `Check::OwnSession` and `start_run`
   `Check::SideEffect`; the others stay `Check::Unsupported` (56K00). `start_run` is checked under the statement gate
-  (`PipelineStart`, then `HeldGraph::start`: a graph starts once until it is dropped, a dry run included); the deploy
+  (`PipelineStart`, then `HeldGraph::start`: a graph starts once until it is dropped, a dry run included; only a start
+  that names the same `RunWriter` as the first passes again, and the pipeline answers it with the first run, or refuses
+  it when it may have forgotten the request: `HeldGraph::first_sent`); the deploy
   and the run are the encoder's work (`Answer::Run`), like a query's, so events stream and an interrupt drops them.
   They change tables, not session state. End to end: `tests/pipelines.rs`
 - `src/udf.rs` (P3-T014, PR-26d part 1) Python UDFs: `UdfHost` (the server's one pool, `krishiv_udf_pool::Pool` on
