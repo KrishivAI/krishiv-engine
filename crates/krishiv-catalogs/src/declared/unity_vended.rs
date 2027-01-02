@@ -89,6 +89,10 @@ impl VendedFetch for UnityRefetch {
         _token: Option<&SecretString>,
         clock: &VendedClock,
     ) -> Result<VendedAnswer, KrishivError> {
+        // A check never asks for storage credentials (ADR 0077 §4.3).
+        if self.caller.metadata_only {
+            return Err(refused_for(self, LocationRule::NoVendedCredential));
+        }
         let op = match self.op {
             VendedOp::Read => UcOperation::Read,
             VendedOp::ReadWrite => UcOperation::ReadWrite,
