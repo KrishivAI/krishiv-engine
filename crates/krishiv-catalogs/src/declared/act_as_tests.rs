@@ -21,7 +21,7 @@ use crate::iceberg_rest::test_server::{Reply, Server, serve};
 use crate::iceberg_rest::{ACT_AS_USER, RestCaller};
 
 /// A catalog with one namespace, answering 401 to any token but `good-*`.
-fn catalog() -> Server {
+pub(super) fn catalog() -> Server {
     serve(|r| {
         if !r
             .header("authorization")
@@ -41,12 +41,12 @@ fn catalog() -> Server {
     })
 }
 
-fn write_token(file: &Path, token: &str) -> std::io::Result<()> {
+pub(super) fn write_token(file: &Path, token: &str) -> std::io::Result<()> {
     std::fs::write(file, format!("{token}\n"))?;
     std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600))
 }
 
-fn build(
+pub(super) fn build(
     server: &Server,
     file: &Path,
     act_as: bool,
@@ -68,7 +68,7 @@ fn build(
     )
 }
 
-fn user(name: &str) -> CatalogCaller {
+pub(super) fn user(name: &str) -> CatalogCaller {
     let p = Principal::new(name, PrincipalKind::User);
     CatalogCaller::new(IdentityKey::of("lake", &p), None, None)
 }

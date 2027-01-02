@@ -112,6 +112,13 @@ const ANY_404: &[&str] = &["*"];
 /// listener reads for plain act-as).
 pub const ACT_AS_USER: &str = "x-krishiv-act-as-user";
 
+/// The header with the id of the pipeline run that makes the call, sent beside [`ACT_AS_USER`]. Only the pipeline
+/// runner sets it: no setting, option or statement does.
+pub const PIPELINE_RUN: &str = "x-krishiv-pipeline-run";
+
+/// The longest run id sent; a longer one is refused, not cut.
+pub(super) const MAX_PIPELINE_RUN_BYTES: usize = 256;
+
 /// The `loadCredentials` header asking a Krishiv catalog for a key that writes (value `write`); the Iceberg REST
 /// specification has no such request.
 const KRISHIV_ACCESS: &str = "x-krishiv-access";
@@ -456,7 +463,7 @@ impl RestClient {
         loop {
             let mut request = Request::get(url.clone());
             request.headers = headers.to_vec();
-            request.headers.extend(self.act_as(caller)?);
+            request.headers.extend(self.caller_headers(caller)?);
             let bearer = match *table_token {
                 Some(t) => Some(t.clone()),
                 None => tokens.token(caller, &self.http, deadline)?,
@@ -517,11 +524,12 @@ impl RestClient {
             }
         } else if self.config.act_as_user {
             // A catalog acting for the call's user may answer per user, so one user's answer
-            // never serves another.
-            caller
-                .act_as_user
-                .as_ref()
-                .map(|u| format!("act-as:{}:{u}", u.len()))
+            // never serves another, nor a pipeline run's a query of the same user.
+            caller.act_as_user.as_ref().map(|u| {
+                let run = caller.pipeline_run.as_ref();
+                let run = run.map_or_else(String::new, |r| format!("|run:{}:{r}", r.len()));
+                format!("act-as:{}:{u}{run}", u.len())
+            })
         } else {
             None
         };
@@ -856,26 +864,37 @@ impl RestClient {
         Ok(Some(loaded))
     }
 
-    /// `X-Iceberg-Access-Delegation` as `loadTable` and a commit send it.
-    /// `x-krishiv-act-as-user` naming `caller`'s end user (percent-encoded, as Krishiv's Connect listener reads
-    /// it) when the catalog acts for its users (`option.actAsUser`); nothing otherwise.
+    /// What a request tells a catalog that acts for its users (`option.actAsUser`) of `caller`; nothing for any other
+    /// catalog. `x-krishiv-act-as-user` names the end user (percent-encoded, as Krishiv's Connect listener reads it),
+    /// and in a pipeline run `x-krishiv-pipeline-run` carries the run's id, unchanged.
     ///
     /// # Errors
     /// [`RestError::NoActAsUser`] when the catalog acts for its users and `caller` names none: the call would
-    /// otherwise reach the catalog as the server itself.
-    pub(super) fn act_as(
+    /// otherwise reach the catalog as the server itself. [`RestError::BadPipelineRun`] for an id that is no plain
+    /// header value.
+    pub(super) fn caller_headers(
         &self,
         caller: &RestCaller,
-    ) -> Result<Option<(&'static str, String)>, RestError> {
+    ) -> Result<Vec<(&'static str, String)>, RestError> {
         if !self.config.act_as_user {
-            return Ok(None);
+            return Ok(Vec::new());
         }
-        match caller.act_as_user.as_deref() {
-            Some(name) if !name.is_empty() => Ok(Some((ACT_AS_USER, path_segment(name)))),
-            _ => Err(RestError::NoActAsUser),
+        let mut headers = match caller.act_as_user.as_deref() {
+            Some(name) if !name.is_empty() => vec![(ACT_AS_USER, path_segment(name))],
+            _ => return Err(RestError::NoActAsUser),
+        };
+        if let Some(run) = &caller.pipeline_run {
+            let plain = (1..=MAX_PIPELINE_RUN_BYTES).contains(&run.len())
+                && run.bytes().all(|b| b.is_ascii_graphic());
+            if !plain {
+                return Err(RestError::BadPipelineRun);
+            }
+            headers.push((PIPELINE_RUN, run.clone()));
         }
+        Ok(headers)
     }
 
+    /// `X-Iceberg-Access-Delegation` as `loadTable` and a commit send it.
     fn delegation_headers(&self) -> Vec<(&'static str, String)> {
         if self.config.vended_credentials {
             vec![(
@@ -970,8 +989,8 @@ impl RestClient {
             .map_err(|e| unsent(e.detail()))?;
         let mut headers = self.delegation_headers();
         headers.extend(
-            self.act_as(caller)
-                .map_err(|e| unsent(format!("no end user: {}", e.detail())))?,
+            self.caller_headers(caller)
+                .map_err(|e| unsent(e.detail()))?,
         );
         let mut retried = false;
         loop {
@@ -1129,7 +1148,7 @@ impl RestClient {
     ) -> Result<(Vec<u8>, bool), RestError> {
         let deadline = self.deadline();
         let mut headers = self.delegation_headers();
-        headers.extend(self.act_as(caller)?);
+        headers.extend(self.caller_headers(caller)?);
         let mut retried = false;
         loop {
             let bearer = match *table_token {

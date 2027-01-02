@@ -186,7 +186,7 @@ impl RestClient {
             let mut request = Request::get(url.clone());
             request.post = true;
             request.json = Some(body.clone());
-            request.headers.extend(self.act_as(caller)?);
+            request.headers.extend(self.caller_headers(caller)?);
             let bearer = self.tokens.token(caller, &self.http, deadline)?;
             request.bearer.clone_from(&bearer);
             let mut response = match self.http.call_tracked(request, deadline) {
@@ -359,7 +359,7 @@ impl RestClient {
         loop {
             let mut request = Request::get(url.clone());
             request.delete = true;
-            request.headers.extend(self.act_as(caller)?);
+            request.headers.extend(self.caller_headers(caller)?);
             let bearer = self.tokens.token(caller, &self.http, deadline)?;
             request.bearer.clone_from(&bearer);
             let mut response = self.http.call(request, deadline)?;

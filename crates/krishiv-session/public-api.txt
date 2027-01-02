@@ -1083,11 +1083,13 @@ pub krishiv_session::catalog_registry::IdentityKey::catalog: alloc::string::Stri
 pub krishiv_session::catalog_registry::IdentityKey::delegated_by: core::option::Option<alloc::string::String>
 pub krishiv_session::catalog_registry::IdentityKey::limit_key: core::option::Option<alloc::string::String>
 pub krishiv_session::catalog_registry::IdentityKey::name: core::option::Option<alloc::string::String>
+pub krishiv_session::catalog_registry::IdentityKey::pipeline_run: core::option::Option<alloc::string::String>
 pub krishiv_session::catalog_registry::IdentityKey::principal_id: core::option::Option<alloc::string::String>
 pub krishiv_session::catalog_registry::IdentityKey::tenant: core::option::Option<alloc::string::String>
 impl krishiv_session::catalog_registry::IdentityKey
 pub fn krishiv_session::catalog_registry::IdentityKey::of(impl core::convert::Into<alloc::string::String>, &krishiv_common::principal::Principal) -> Self
 pub fn krishiv_session::catalog_registry::IdentityKey::server(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn krishiv_session::catalog_registry::IdentityKey::with_pipeline_run(self, core::option::Option<alloc::string::String>) -> Self
 impl core::clone::Clone for krishiv_session::catalog_registry::IdentityKey
 pub fn krishiv_session::catalog_registry::IdentityKey::clone(&self) -> krishiv_session::catalog_registry::IdentityKey
 impl core::cmp::Eq for krishiv_session::catalog_registry::IdentityKey

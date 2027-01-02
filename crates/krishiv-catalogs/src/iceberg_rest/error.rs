@@ -71,6 +71,8 @@ pub enum RestError {
     TokenFile(String),
     /// `option.actAsUser`: the call has no end user to name, so nothing was sent.
     NoActAsUser,
+    /// The pipeline run's id cannot be sent as a header value as it is, so nothing was sent. The id is not shown.
+    BadPipelineRun,
     /// A delegated catalog has no usable user token, or the IdP refused the exchange (T067 §3.3). The reason is
     /// Krishiv's own text: at most an OAuth `error` code, never a token or `error_description`.
     Delegation(String),
@@ -199,6 +201,7 @@ impl RestError {
             Self::Egress(refusal) => format!("egress policy: {refusal}"),
             Self::TokenFile(d) => format!("token file: {}", shortened(d)),
             Self::NoActAsUser => "act-as: the call has no end user".to_owned(),
+            Self::BadPipelineRun => "act-as: the pipeline run's id is no header value".to_owned(),
             Self::Delegation(d) => format!("delegation: {}", shortened(d)),
             Self::Signer(e) => format!("request signer: {}", e.detail()),
             Self::DelegationLimit { what, value, .. } => format!("limit exceeded: {value} {what}"),
@@ -237,6 +240,10 @@ impl RestError {
             Self::NoActAsUser => {
                 "the catalog acts for the statement's user, and this call has none".to_owned()
             }
+            Self::BadPipelineRun => format!(
+                "the pipeline run's request id must be 1 to {} visible ASCII characters to be sent to the catalog",
+                super::client::MAX_PIPELINE_RUN_BYTES
+            ),
             Self::Delegation(_) | Self::DelegationLimit { .. } => {
                 "delegated access failed".to_owned()
             }

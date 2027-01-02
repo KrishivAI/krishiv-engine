@@ -26,7 +26,8 @@
 //! krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
 //! krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
 //!                                                                                  principal's name only: for a catalog that binds each session's user itself;
-//!                                                                                  with auth off or in the server's base session it is the local OS user's name, which nobody authenticated)
+//!                                                                                  with auth off or in the server's base session it is the local OS user's name, which nobody authenticated;
+//!                                                                                  a pipeline run's calls also carry the id of its request)
 //! krishiv.catalog.<name>.option.metricViewsUrl = https://...                     (iceberg-rest; the workspace address of the
 //!                                                                                  platform's metric view routes, `http` only on this machine; called with the
 //!                                                                                  catalog's own credential)

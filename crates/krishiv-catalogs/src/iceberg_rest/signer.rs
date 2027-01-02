@@ -27,7 +27,7 @@ const DATE_HEADER: &str = "x-amz-date";
 
 /// Headers this client sets on a signing request, lower case: a signing configuration that names one
 /// is refused, as it could be sent neither unchanged nor safely.
-const OWN_HEADERS: [&str; 10] = [
+const OWN_HEADERS: [&str; 11] = [
     "accept",
     "accept-encoding",
     "authorization",
@@ -38,6 +38,7 @@ const OWN_HEADERS: [&str; 10] = [
     "transfer-encoding",
     "x-iceberg-access-delegation",
     super::client::ACT_AS_USER,
+    super::client::PIPELINE_RUN,
 ];
 
 /// Those it sets besides when it signs its requests to the catalog (SigV4).

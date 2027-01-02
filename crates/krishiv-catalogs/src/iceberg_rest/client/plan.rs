@@ -361,7 +361,7 @@ impl RestClient {
         let mut path = vec!["namespaces", &ns, "tables", &name];
         path.extend(call.tail);
         let url = self.url(server, &path)?;
-        let act_as = self.act_as(caller)?;
+        let who = self.caller_headers(caller)?;
         let mut retried = false;
         loop {
             let bearer = match *table_token {
@@ -372,7 +372,7 @@ impl RestClient {
             if call.delegation {
                 request.headers.extend(self.delegation_headers());
             }
-            request.headers.extend(act_as.clone());
+            request.headers.extend(who.clone());
             if let Some(key) = key {
                 let Some(value) = key.header() else {
                     return Err(RestError::Transport(

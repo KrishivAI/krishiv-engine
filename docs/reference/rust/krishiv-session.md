@@ -1394,7 +1394,8 @@ krishiv.catalog.<name>.option.write    = true | false                          (
 krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
 krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
                                                                                  principal's name only: for a catalog that binds each session's user itself;
-                                                                                 with auth off or in the server's base session it is the local OS user's name, which nobody authenticated)
+                                                                                 with auth off or in the server's base session it is the local OS user's name, which nobody authenticated;
+                                                                                 a pipeline run's calls also carry the id of its request)
 krishiv.catalog.<name>.option.metricViewsUrl = https://...                     (iceberg-rest; the workspace address of the
                                                                                  platform's metric view routes, `http` only on this machine; called with the
                                                                                  catalog's own credential)
@@ -2640,6 +2641,7 @@ pub struct IdentityKey {
     pub limit_key: Option<String>,
     pub name: Option<String>,
     pub actor: Option<String>,
+    pub pipeline_run: Option<String>,
 }
 ```
 
@@ -2654,10 +2656,16 @@ pub struct IdentityKey {
 | `limit_key` | `Option<String>` | The principal without its groups (kind, tenant, name, `delegated_by`): what per-principal<br>limits count by, so a caller cannot get a fresh budget by varying its groups. |
 | `name` | `Option<String>` | `Principal::name` (already part of `principal_id`): the end user a catalog with<br>`option.actAsUser` names; `None` for the server identity. |
 | `actor` | `Option<String>` | `Principal::actor`: the agent that runs the statement for the principal. For audit records;<br>a cache keyed by an identity leaves it out. |
+| `pipeline_run` | `Option<String>` | The pipeline run that makes the call, which a catalog with `option.actAsUser` is told: only the<br>runner sets it. Part of every cache key, so a run and a query of one person share no entry. |
 
 ##### Implementations
 
 ###### Methods
+
+- ```rust
+  pub fn with_pipeline_run(self, run: Option<String>) -> Self { /* ... */ }
+  ```
+  This identity in the pipeline run `run`.
 
 - ```rust
   pub fn server(catalog: impl Into<String>) -> Self { /* ... */ }

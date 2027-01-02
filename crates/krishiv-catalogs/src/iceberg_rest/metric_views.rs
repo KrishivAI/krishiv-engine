@@ -239,7 +239,7 @@ impl RestClient {
                 Verb::Delete => request.delete = true,
             }
             request.json = body.map(<[u8]>::to_vec);
-            request.headers.extend(self.act_as(caller)?);
+            request.headers.extend(self.caller_headers(caller)?);
             request.bearer.clone_from(&bearer);
             let answer = self.http.call(request, deadline)?;
             if answer.status == 401

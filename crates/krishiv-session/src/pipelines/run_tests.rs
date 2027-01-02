@@ -39,6 +39,8 @@ use crate::pipelines::{
 #[derive(Default)]
 struct Recorder {
     jobs: Mutex<Vec<(String, RefreshKind, String)>>,
+    /// The run each job's session names to its catalogs.
+    named: Mutex<Vec<Option<String>>>,
     fails: Mutex<Vec<&'static str>>,
     gate: Option<Gate>,
     /// Computes every member in full, as the engine's refresher does.
@@ -145,6 +147,8 @@ impl Refresher for Recorder {
                 .lock()
                 .unwrap()
                 .push((name.clone(), job.kind, user));
+            let named = job.session.state.pipeline_run.as_deref();
+            self.named.lock().unwrap().push(named.map(str::to_owned));
             if let Some(gate) = &self.gate {
                 gate.began.add_permits(1);
                 gate.go.acquire().await.unwrap().forget();
@@ -646,6 +650,54 @@ async fn run_as_owner_when_admin_triggers() {
     let runs = f.session.pipelines().runs(&key, 1).await.unwrap();
     assert!(runs[0].triggered_by.contains("admin"), "{runs:?}");
     assert!(runs[0].run_as.contains("owner"), "{runs:?}");
+}
+
+/// The sessions of a run carry the request id of its start; a start without one, and the session that asked for the
+/// run, carry none.
+#[tokio::test]
+async fn the_sessions_of_a_run_name_its_request() {
+    let f = Fixture::new().await;
+    let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    let recorder = Arc::new(Recorder::default());
+    start(&f.session, everything(&key), &recorder)
+        .await
+        .unwrap();
+    assert_eq!(std::mem::take(&mut *recorder.named.lock().unwrap()), [None]);
+
+    let pipeline = id_of(&f, &key).await;
+    start(&f.session, written(&key, 1, &pipeline, "run-1"), &recorder)
+        .await
+        .unwrap();
+    assert_eq!(*recorder.named.lock().unwrap(), [Some("run-1".to_owned())]);
+    assert_eq!(f.session.state.pipeline_run, None);
+}
+
+/// Another session of the run's user keeps the id; a session of another principal does not get it.
+#[tokio::test]
+async fn a_runs_id_stays_with_its_principal() {
+    let f = Fixture::new().await;
+    let state = &f.session.state;
+    let run = f.session.run_session(
+        Arc::clone(&state.runtime.catalog_store),
+        (*state.principal).clone(),
+        Arc::clone(&state.policy),
+        Some("run-1"),
+    );
+    assert_eq!(
+        run.new_session().state.pipeline_run.as_deref(),
+        Some("run-1")
+    );
+    let other = run.new_session_as(
+        Principal::new("other", PrincipalKind::User),
+        Arc::clone(&state.policy),
+    );
+    assert_eq!(other.state.pipeline_run, None);
+    let deploy = f.session.deploy_session(
+        Arc::clone(&state.runtime.catalog_store),
+        (*state.principal).clone(),
+        Arc::clone(&state.policy),
+    );
+    assert_eq!(deploy.state.pipeline_run, None);
 }
 
 #[tokio::test]
