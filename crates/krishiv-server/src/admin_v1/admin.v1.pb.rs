@@ -974,7 +974,7 @@ pub struct PipelineRoot {
     #[prost(int64, optional, tag = "5")]
     pub newest_slot: ::core::option::Option<i64>,
     /// The highest writer token in the log. Unset when no writer with a token wrote to it, and when it
-    /// could not be read.
+    /// could not be read or is above the highest int64.
     #[prost(int64, optional, tag = "6")]
     pub max_token: ::core::option::Option<i64>,
     /// Whether the log is sealed, so that no start follows. Unset when that could not be read.
