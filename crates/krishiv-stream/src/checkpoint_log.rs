@@ -34,6 +34,9 @@ pub(crate) const HINT_DIR: &str = "log-hints";
 /// How often [`CheckpointLog::slots`] lists the log at most.
 const LISTINGS: usize = 16;
 
+/// How many slots [`CheckpointLog::slots`] looks up by name at most; over a wider gap it lists again.
+const LOOKED_UP: u64 = 64;
+
 pub(crate) fn hint_path(slot: u64) -> String {
     format!("{HINT_DIR}/{slot:020}")
 }
@@ -110,8 +113,9 @@ impl CheckpointLog {
     /// A local directory's listing is not one moment's: it can show an entry and miss the one
     /// before it. So the log is listed twice. Of the second list, all entries up to the newest of
     /// the first are sure, since they were there before it began. An entry between that one and the
-    /// second list's own newest is looked up by name when the list does not show it. Nothing the
-    /// second list shows is left out: a slot that retention freed can be taken again, so an older
+    /// second list's own newest is looked up by name when the list does not show it; when there are
+    /// more than [`LOOKED_UP`] slots between the two, a further list takes the place of the second.
+    /// Nothing that list shows is left out: a slot that retention freed can be taken again, so an older
     /// entry may be a new one with the newest checkpoint above it.
     ///
     /// The newest slot of the log never goes down, because retention deletes an entry only once a
@@ -119,9 +123,10 @@ impl CheckpointLog {
     /// and the log is listed again, [`LISTINGS`] times at most.
     ///
     /// # Errors
-    /// `CONCURRENT_STREAM_LOG_UPDATE` when every list missed the newest entry; the store's error.
+    /// `CONCURRENT_STREAM_LOG_UPDATE` when every list missed the newest entry or had too many new
+    /// slots; the store's error.
     pub async fn slots(&self, from: Option<u64>) -> Result<Vec<u64>, KrishivError> {
-        let Some(seen) = self.list_slots(from).await?.last().copied() else {
+        let Some(mut seen) = self.list_slots(from).await?.last().copied() else {
             return Ok(Vec::new());
         };
         for _ in 1..LISTINGS {
@@ -129,6 +134,10 @@ impl CheckpointLog {
             let Some(newest) = slots.last().copied().filter(|newest| *newest >= seen) else {
                 continue;
             };
+            if newest - seen > LOOKED_UP {
+                seen = newest;
+                continue;
+            }
             let listed = slots.len();
             for slot in seen.saturating_add(1)..newest {
                 if slots[..listed].binary_search(&slot).is_err()
@@ -222,6 +231,11 @@ impl CheckpointLog {
     /// retention may delete the newest entry of the first before the second, which then shows only
     /// entries that came after it. An entry that is gone again still stood above the start.
     ///
+    /// A query that retains one checkpoint may replace it during each listing, so that none shows
+    /// it. When both show nothing, the newest hint answers: a query creates a checkpoint's hint
+    /// before it deletes an older entry, and keeps the two newest hints. A hint alone is no proof,
+    /// as a copied root can have one without its entry: [`above_hint`](Self::above_hint).
+    ///
     /// # Errors
     /// When the store fails.
     pub async fn above(
@@ -249,7 +263,25 @@ impl CheckpointLog {
             }
             other.get_or_insert(Above::Other { slot: s });
         }
+        if other.is_none() {
+            other = self.above_hint(slot).await?;
+        }
         Ok(other)
+    }
+
+    /// Whether the hints show a checkpoint above `slot`: the newest one's entry is there, or a
+    /// newer hint came after that entry was found missing. An entry that is missing while its hint
+    /// stays the newest was not deleted by a query's retention: such a hint is left over.
+    /// This narrows the race and does not close it: a local listing can miss the newer hint too.
+    async fn above_hint(&self, slot: u64) -> Result<Option<Above>, KrishivError> {
+        let Some(hint) = self.hint().await?.filter(|hint| *hint > slot) else {
+            return Ok(None);
+        };
+        if self.root.get(&entry_path(hint)).await?.is_some() {
+            return Ok(Some(Above::Other { slot: hint }));
+        }
+        let newer = self.hint().await?.filter(|newer| *newer > hint);
+        Ok(newer.map(|slot| Above::Other { slot }))
     }
 
     /// The writers that have a `start` entry in this root. Those entries are never deleted and a

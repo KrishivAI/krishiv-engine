@@ -2,6 +2,7 @@
 //! Starts with a writer token, and starts that name their checkpoint.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::stream::BoxStream;
 use object_store::{
@@ -323,6 +324,8 @@ pub(super) struct BusyQuery {
     retained: Option<Mutex<Option<Path>>>,
     /// What each listing of the whole log misses, as a local directory's can.
     pub(super) missed: Mutex<VecDeque<Vec<Path>>>,
+    /// Whether the listings from a slot on show nothing.
+    blind: AtomicBool,
 }
 
 impl BusyQuery {
@@ -396,6 +399,9 @@ impl ObjectStore for BusyQuery {
         if self.retained.is_some() {
             futures::executor::block_on(self.write_next()).unwrap();
         }
+        if self.blind.load(Ordering::Relaxed) {
+            return Box::pin(futures::stream::empty());
+        }
         self.inner.list_with_offset(prefix, offset)
     }
 
@@ -452,6 +458,7 @@ async fn an_entry_deleted_between_two_listings_still_stands_above() {
         next: Mutex::new(checkpoints_above(slot, head, 2)),
         retained: Some(Mutex::new(None)),
         missed: Mutex::default(),
+        blind: AtomicBool::default(),
     });
     let log = CheckpointLog::new(CheckpointRoot::new(busy as _, Path::from("q")), W);
     assert_eq!(
@@ -478,19 +485,22 @@ async fn a_query_that_keeps_one_checkpoint_asks_for_no_further_listing() {
 }
 
 /// The log of a [`BusyQuery`]; `missed` has the slots that each listing of the whole log does not show.
-pub(super) fn busy<const N: usize>(
+pub(super) fn busy(
     store: Arc<InMemory>,
     next: VecDeque<(Path, Vec<u8>)>,
     retains_one: bool,
-    missed: [Vec<u64>; N],
+    missed: impl IntoIterator<Item = Vec<u64>>,
 ) -> (Arc<BusyQuery>, CheckpointLog) {
     let path = |slot| Path::from(format!("q/{}", entry_path(slot)));
-    let missed = missed.map(|slots| slots.into_iter().map(path).collect());
+    let missed = missed
+        .into_iter()
+        .map(|slots| slots.into_iter().map(path).collect());
     let busy = Arc::new(BusyQuery {
         inner: store,
         next: Mutex::new(next),
         retained: retains_one.then(Mutex::default),
-        missed: Mutex::new(missed.into()),
+        missed: Mutex::new(missed.collect()),
+        blind: AtomicBool::default(),
     });
     let root = CheckpointRoot::new(Arc::clone(&busy) as _, Path::from("q"));
     (busy, CheckpointLog::new(root, W))
@@ -552,6 +562,108 @@ async fn a_fence_with_a_checkpoint_above_it_is_not_already_fenced() {
     assert!(busy.missed.lock().unwrap().is_empty());
 }
 
+/// A started log at checkpoint 2, then a fence with token 6: the fence's slot and the run's last header.
+async fn fenced_log() -> (Arc<InMemory>, CheckpointLog, u64, EntryHeader) {
+    let (store, log) = ran(&[1]).await;
+    start(&log, &requested(5, "a"), &Fake::default())
+        .await
+        .unwrap();
+    checkpoint_after(&log, 2).await;
+    let (_, head) = head_of(&log).await;
+    operator(&log, 6, false).await;
+    let (slot, _) = head_of(&log).await;
+    (store, log, slot, head)
+}
+
+/// A query that retains one checkpoint can replace it during each listing of the log, so that none shows it. Its hint
+/// still stands above the fence.
+#[tokio::test]
+async fn a_checkpoint_that_no_listing_shows_is_found_by_its_hint() {
+    let (store, log, slot, head) = fenced_log().await;
+    for (path, bytes) in checkpoints_above(slot, head, 1) {
+        store.put(&path, bytes.into()).await.unwrap();
+    }
+    log.create_hint(slot + 1).await.unwrap();
+    let missed = [vec![slot + 1], vec![slot + 1]];
+    let (busy, log) = busy(store, VecDeque::new(), false, missed);
+    busy.blind.store(true, Ordering::Relaxed);
+    let above = log.above(slot, None).await.unwrap();
+    assert_eq!(above, Some(Above::Other { slot: slot + 1 }));
+    let fenced = crate::recovery::fence(&log, 6, None).await.unwrap();
+    assert_eq!((fenced.slot, fenced.written), (slot + 2, true));
+    assert!(busy.missed.lock().unwrap().is_empty());
+}
+
+/// A hint without its entry, as in a copied root, stands for nothing, unless a newer hint comes after it.
+#[tokio::test]
+async fn a_hint_left_without_its_entry_is_not_above() {
+    let (store, log, slot, _) = fenced_log().await;
+    log.create_hint(slot + 1).await.unwrap();
+    assert_eq!(log.above(slot, None).await.unwrap(), None);
+    let again = crate::recovery::fence(&log, 6, None).await.unwrap();
+    assert_eq!((again.slot, again.written), (slot, false));
+    // The listing of the hints shows the first, the newer one is written at the look at its entry.
+    let hint = |slot| (Path::from(format!("q/log-hints/{slot:020}")), Vec::new());
+    let next = [hint(slot + 1), hint(slot + 2)].into();
+    let (_, log) = busy(store, next, false, []);
+    let above = log.above(slot, None).await.unwrap();
+    assert_eq!(above, Some(Above::Other { slot: slot + 2 }));
+}
+
+/// A fence whose every look at the log misses the checkpoint above it ends in an error, not in an endless loop.
+#[tokio::test]
+async fn a_fence_that_never_sees_the_newest_checkpoint_gives_up() {
+    let (store, _, slot, head) = fenced_log().await;
+    for (path, bytes) in checkpoints_above(slot, head, 1) {
+        store.put(&path, bytes.into()).await.unwrap();
+    }
+    let missed = vec![vec![slot + 1]; 2000];
+    let (busy, log) = busy(store, VecDeque::new(), false, missed);
+    refused_as(
+        crate::recovery::fence(&log, 6, None).await,
+        "CONCURRENT_STREAM_LOG_UPDATE",
+    );
+    assert!(!busy.missed.lock().unwrap().is_empty());
+}
+
+/// A start whose every look at the log misses the newest checkpoint ends in the same error, and wrote nothing.
+#[tokio::test]
+async fn a_start_that_never_sees_the_newest_checkpoint_gives_up() {
+    let (store, log) = ran(&[1]).await;
+    start(&log, &requested(5, "a"), &Fake::default())
+        .await
+        .unwrap();
+    let (slot, head) = head_of(&log).await;
+    for (path, bytes) in checkpoints_above(slot, head, 1) {
+        store.put(&path, bytes.into()).await.unwrap();
+    }
+    let missed = vec![vec![slot + 1]; 2000];
+    let (busy, log) = busy(Arc::clone(&store), VecDeque::new(), false, missed);
+    refused_as(
+        start(&log, &requested(7, "b"), &Fake::default()).await,
+        "CONCURRENT_STREAM_LOG_UPDATE",
+    );
+    assert!(!busy.missed.lock().unwrap().is_empty());
+    let after = Path::from(format!("q/{}", entry_path(slot + 2)));
+    assert!(store.head(&after).await.is_err());
+}
+
+/// A wide gap below an entry written since the first listing is not looked up slot by slot.
+#[tokio::test]
+async fn a_wide_gap_is_listed_again() {
+    let (store, log) = ran(&[1, 2]).await;
+    let (slot, head) = head_of(&log).await;
+    let far = slot + 1_000_000;
+    for (path, bytes) in checkpoints_above(far - 1, head, 1) {
+        store.put(&path, bytes.into()).await.unwrap();
+    }
+    // Each request writes one of these, so what is left tells how many requests there were.
+    let next: VecDeque<_> = (0..100).map(|_| (Path::from("q/x"), Vec::new())).collect();
+    let (busy, log) = busy(store, next, false, [vec![far]]);
+    assert!(log.slots(None).await.unwrap().ends_with(&[slot, far]));
+    assert_eq!(busy.next.lock().unwrap().len(), 97, "three listings");
+}
+
 /// A fence in a slot that retention had freed is written again above the running query's checkpoints, also when the
 /// newest of them is deleted between the two listings of the second try: the first fence is not the newest entry.
 #[tokio::test]
@@ -570,6 +682,7 @@ async fn a_fence_below_the_running_querys_checkpoints_is_never_the_head() {
         next: Mutex::new(checkpoints_above(slot, head, 3)),
         retained: Some(Mutex::new(None)),
         missed: Mutex::default(),
+        blind: AtomicBool::default(),
     });
     let log = CheckpointLog::new(
         CheckpointRoot::new(Arc::clone(&busy) as _, Path::from("q")),
@@ -595,6 +708,7 @@ async fn a_claim_is_checked_while_the_running_query_keeps_writing() {
         next: Mutex::new(checkpoints_above(slot, head, 100)),
         retained: None,
         missed: Mutex::default(),
+        blind: AtomicBool::default(),
     });
     let log = CheckpointLog::new(
         CheckpointRoot::new(Arc::clone(&busy) as _, Path::from("q")),
