@@ -48,6 +48,19 @@ const SPLIT: u32 = 0;
 const AHEAD: u32 = 1;
 /// The operator whose task ends after its first epoch in each generation.
 const ENDED: u32 = 2;
+/// Only in the sweeps of [`Load::many_cuts`]: an operator that ends like [`ENDED`], with more range deletes than a
+/// manifest holds.
+const MANY: u32 = 3;
+/// More than the 4,096 cuts of a manifest.
+const MANY_CUTS: u64 = 4_200;
+
+/// What a run does besides its usual epochs.
+#[derive(Debug, Clone, Copy, Default)]
+struct Load {
+    options: NativeOptions,
+    /// [`MANY`] runs too, and the first epoch of each generation, in which the tasks end, gets no checkpoint.
+    many_cuts: bool,
+}
 
 /// Held by the test that runs.
 fn alone() -> MutexGuard<'static, ()> {
@@ -107,6 +120,9 @@ enum Write {
 /// epoch is idle.
 fn writes(op: u32, epoch: u64) -> Vec<(u32, Write)> {
     let mut all = Vec::new();
+    if op == MANY {
+        return many_writes(epoch);
+    }
     if epoch % 5 == 4 {
         return all;
     }
@@ -140,6 +156,22 @@ fn writes(op: u32, epoch: u64) -> Vec<(u32, Write)> {
         all.push((of(id), write));
     }
     all
+}
+
+/// The writes of [`MANY`]: two rows for each range at the start, and in the epoch that dies a range delete for every
+/// other row, so that no two of them touch.
+fn many_writes(epoch: u64) -> Vec<(u32, Write)> {
+    let key = |id: u64| encode_key(group(0), slots(MANY)[0], &id.to_be_bytes());
+    let value = Bytes::from(format!("e{epoch}"));
+    match epoch {
+        0 => (0..2 * MANY_CUTS)
+            .map(|id| (0, Write::Put(key(id), value.clone())))
+            .collect(),
+        BEFORE => (0..MANY_CUTS)
+            .map(|i| (0, Write::Clear(key(2 * i), key(2 * i + 1))))
+            .collect(),
+        _ => vec![(0, Write::Put(key(epoch), value))],
+    }
 }
 
 /// The rows of `groups` once `op` wrote `epochs`.
@@ -197,8 +229,14 @@ impl Task {
         Ok(Self { op, groups, handle })
     }
 
-    /// Writes and commits an epoch, with a flush in the middle.
+    /// Writes and commits an epoch.
     async fn epoch(&mut self, epoch: u64) -> Result<StateSnapshot, KrishivError> {
+        self.write(epoch).await?;
+        self.handle.commit_epoch(EpochId(epoch)).await
+    }
+
+    /// Writes an epoch, with a flush in the middle.
+    async fn write(&mut self, epoch: u64) -> Result<(), KrishivError> {
         for (i, (g, write)) in writes(self.op, epoch).into_iter().enumerate() {
             if self.groups.contains(&g) {
                 match write {
@@ -209,11 +247,11 @@ impl Task {
                     }
                 }
             }
-            if i == 12 {
+            if i % 4_100 == 12 {
                 self.handle.flush().await?;
             }
         }
-        self.handle.commit_epoch(EpochId(epoch)).await
+        Ok(())
     }
 
     async fn rows_at(&self, epoch: u64) -> Result<Rows, KrishivError> {
@@ -248,14 +286,18 @@ async fn open_all(
     backend: &NativeBackend,
     generation: u32,
     from: Option<&Checkpoint>,
+    many_cuts: bool,
 ) -> Result<Vec<Task>, KrishivError> {
     let mut wanted: Vec<_> = split(generation).into_iter().map(|g| (SPLIT, g)).collect();
     wanted.extend([(AHEAD, 0..GROUPS), (ENDED, 0..GROUPS)]);
+    if many_cuts {
+        wanted.push((MANY, 0..GROUPS));
+    }
     let mut tasks = Vec::new();
     for (op, groups) in wanted {
         let task = Task::open(backend, generation, op, groups, from).await?;
         if let Some(from) = from {
-            let expected = if op == ENDED {
+            let expected = if matches!(op, ENDED | MANY) {
                 model(op, from.ended_wrote.clone(), &task.groups)
             } else {
                 model(op, 0..=from.epoch, &task.groups)
@@ -267,23 +309,39 @@ async fn open_all(
     Ok(tasks)
 }
 
-/// Restarts from the newest checkpoint and runs `epochs`, a checkpoint each.
+/// Restarts from the newest checkpoint and runs `epochs`, a checkpoint each, but none for the first with `many_cuts`.
 async fn run_epochs(
     backend: &NativeBackend,
     generation: u32,
     epochs: RangeInclusive<u64>,
     published: &Published,
+    many_cuts: bool,
 ) -> Result<(), KrishivError> {
     let from = published.lock().unwrap().last().cloned();
-    let mut tasks = open_all(backend, generation, from.as_ref()).await?;
-    let mut ending = tasks.pop();
+    let mut tasks = open_all(backend, generation, from.as_ref(), many_cuts).await?;
+    let at = tasks.iter().position(|t| t.op == ENDED).unwrap();
+    let mut ending = tasks.split_off(at);
     let mut ahead = tasks.pop().unwrap();
     let mut ended_wrote = from.map(|c| c.ended_wrote).unwrap_or_default();
-    let mut ended = None;
+    let mut ended = Vec::new();
     let mut waiting = VecDeque::new();
     let first = *epochs.start();
-    let mut next = first;
+    let first_sealed = first + u64::from(many_cuts);
+    let mut next = first_sealed;
     for epoch in epochs {
+        if !ending.is_empty() {
+            ended_wrote.push(epoch);
+        }
+        for mut task in ending.drain(..) {
+            ended.push(task.epoch(epoch).await?);
+            task.handle.close().await;
+        }
+        if epoch < first_sealed {
+            for task in tasks.iter_mut().chain([&mut ahead]) {
+                task.write(epoch).await?;
+            }
+            continue;
+        }
         let mut given = Vec::new();
         for task in &mut tasks {
             given.push(task.epoch(epoch).await?);
@@ -293,16 +351,12 @@ async fn run_epochs(
             next += 1;
         }
         given.extend(waiting.pop_front());
-        if let Some(mut task) = ending.take() {
-            ended = Some(task.epoch(epoch).await?);
-            ended_wrote.push(epoch);
-            task.handle.close().await;
-        }
-        given.extend(ended.take());
+        let others = given.len();
+        given.append(&mut ended);
         let sealed = backend.seal(EpochId(epoch), given).await?;
         // A process may die between the seal and the checkpoint that names it.
         tokio::task::yield_now().await;
-        ended = sealed.last().cloned();
+        ended = sealed[others..].to_vec();
         let (retained, oldest) = {
             let mut all = published.lock().unwrap();
             all.push(Checkpoint {
@@ -315,7 +369,7 @@ async fn run_epochs(
             let retained: Vec<_> = all.iter().flat_map(|c| c.snapshots.clone()).collect();
             (retained, all[0].epoch)
         };
-        if epoch == first {
+        if epoch == first_sealed {
             let swept = backend.sweep(generation, &retained).await?;
             if let Some(failure) = swept.first_failure {
                 return Err(InternalError { message: failure }.into());
@@ -348,7 +402,7 @@ fn run(
     generation: u32,
     epochs: RangeInclusive<u64>,
     published: &Published,
-    options: &NativeOptions,
+    load: Load,
     kill: Kill,
 ) -> Ended {
     // Every request takes time, so the process waits, and can die, at each, and merges run beside the epochs.
@@ -362,8 +416,8 @@ fn run(
     };
     run_until(store, kill, async |store| {
         let store = Arc::new(ThrottledStore::new(store, latency));
-        let backend = backend(store, generation, *options);
-        run_epochs(&backend, generation, epochs, published).await
+        let backend = backend(store, generation, load.options);
+        run_epochs(&backend, generation, epochs, published, load.many_cuts).await
     })
 }
 
@@ -388,7 +442,7 @@ async fn whole(
 
 /// The processes after the crash: the newest checkpoint is whole, the run goes on to `last`, and after the next
 /// generation's sweep every file that is left is one the newest checkpoint needs.
-fn recover(store: &Arc<InMemory>, last: u64, published: &Published, kill: Kill) {
+fn recover(store: &Arc<InMemory>, last: u64, published: &Published, load: Load, kill: Kill) {
     let newest = || published.lock().unwrap().last().cloned();
     let from = newest();
     if let Some(from) = &from {
@@ -399,7 +453,7 @@ fn recover(store: &Arc<InMemory>, last: u64, published: &Published, kill: Kill) 
     if first <= last {
         process(async {
             let backend = backend(Arc::clone(store) as _, 2, NativeOptions::default());
-            run_epochs(&backend, 2, first..=last, published).await
+            run_epochs(&backend, 2, first..=last, published, load.many_cuts).await
         })
         .unwrap_or_else(|e| panic!("{kill:?}: the restart failed: {e}"));
     }
@@ -414,7 +468,7 @@ fn recover(store: &Arc<InMemory>, last: u64, published: &Published, kill: Kill) 
             let found = whole(without, 3, &newest).await;
             assert!(found.is_err(), "{kill:?}: nothing needs {path}");
         }
-        let opened = open_all(&backend, 3, Some(&newest)).await;
+        let opened = open_all(&backend, 3, Some(&newest), load.many_cuts).await;
         let tasks = opened.unwrap_or_else(|e| panic!("{kill:?}: no restore after the sweep: {e}"));
         for task in tasks {
             task.handle.close().await;
@@ -423,7 +477,7 @@ fn recover(store: &Arc<InMemory>, last: u64, published: &Published, kill: Kill) 
 }
 
 /// A store in which generation 0 ran `epochs` epochs, and its checkpoints.
-fn base(epochs: u64) -> (InMemory, Vec<Checkpoint>) {
+fn base(epochs: u64, many_cuts: bool) -> (InMemory, Vec<Checkpoint>) {
     let store = Arc::new(InMemory::new());
     let published = Published::default();
     if epochs > 0 {
@@ -432,7 +486,10 @@ fn base(epochs: u64) -> (InMemory, Vec<Checkpoint>) {
             0,
             0..=epochs - 1,
             &published,
-            &NativeOptions::default(),
+            Load {
+                many_cuts,
+                ..Load::default()
+            },
             Kill::Never,
         );
         assert!(!ended.killed);
@@ -449,29 +506,27 @@ fn sweep(base_epochs: u64, last: u64, kill_at: impl Fn(u64) -> Kill) {
         cache_bytes: 0,
         ..NativeOptions::default()
     };
-    sweep_with(&options, 10, base_epochs, last, kill_at);
+    let load = Load {
+        options,
+        many_cuts: false,
+    };
+    sweep_with(load, 10, base_epochs, last, kill_at);
 }
 
 fn sweep_cached(base_epochs: u64, last: u64, kill_at: impl Fn(u64) -> Kill) {
-    sweep_with(&NativeOptions::default(), 5, base_epochs, last, kill_at);
+    sweep_with(Load::default(), 5, base_epochs, last, kill_at);
 }
 
 /// Every epoch alone has more than `least` kill points: fewer mean that the sweep missed the work.
-fn sweep_with(
-    options: &NativeOptions,
-    least: u64,
-    base_epochs: u64,
-    last: u64,
-    kill_at: impl Fn(u64) -> Kill,
-) {
+fn sweep_with(load: Load, least: u64, base_epochs: u64, last: u64, kill_at: impl Fn(u64) -> Kill) {
     let _alone = alone();
-    let (store, checkpoints) = base(base_epochs);
+    let (store, checkpoints) = base(base_epochs, load.many_cuts);
     for n in 1..MAX_KILL_POINTS {
         let store = Arc::new(store.fork());
         let published: Published = Arc::new(Mutex::new(checkpoints.clone()));
         let kill = kill_at(n);
-        let ended = run(&store, 1, base_epochs..=last, &published, options, kill);
-        recover(&store, last, &published, kill);
+        let ended = run(&store, 1, base_epochs..=last, &published, load, kill);
+        recover(&store, last, &published, load, kill);
         if !ended.killed {
             assert!(n > least * (last - base_epochs + 1), "{n} kill points");
             return;
@@ -544,11 +599,36 @@ fn a_restart_with_a_cache_killed_after_any_request() {
     sweep_cached(BEFORE, LAST, |n| Kill::Request(n, Side::After));
 }
 
+/// A task ends with more range deletes than a manifest holds, in an epoch without a checkpoint. With the
+/// cache: the sweeps above kill the reads.
+fn sweep_many_cuts(kill_at: impl Fn(u64) -> Kill) {
+    let load = Load {
+        many_cuts: true,
+        ..Load::default()
+    };
+    sweep_with(load, 5, BEFORE, BEFORE + 2, kill_at);
+}
+
+#[test]
+fn a_task_that_ends_with_too_many_cuts_killed_at_any_await() {
+    sweep_many_cuts(Kill::Await);
+}
+
+#[test]
+fn a_task_that_ends_with_too_many_cuts_killed_before_any_request() {
+    sweep_many_cuts(|n| Kill::Request(n, Side::Before));
+}
+
+#[test]
+fn a_task_that_ends_with_too_many_cuts_killed_after_any_request() {
+    sweep_many_cuts(|n| Kill::Request(n, Side::After));
+}
+
 #[test]
 fn a_run_repeats_from_its_seed_and_merges() {
     let _alone = alone();
     let run = || {
-        let (store, checkpoints) = base(BEFORE);
+        let (store, checkpoints) = base(BEFORE, false);
         let store = Arc::new(store);
         let published: Published = Arc::new(Mutex::new(checkpoints));
         let ended = run(
@@ -556,7 +636,7 @@ fn a_run_repeats_from_its_seed_and_merges() {
             1,
             BEFORE..=LAST,
             &published,
-            &NativeOptions::default(),
+            Load::default(),
             Kill::Never,
         );
         let files = process(paths(&store));

@@ -26,6 +26,8 @@ Paths are relative to this crate.
 - `tests/native_crash_sweep.rs` the same for the shared store `native` (own store, T2): several operators, one an epoch
   ahead of the seal, one ended, small buffers that spill, merges, releases and a sweep, every restart a rescale; at the
   end every file left is one the last checkpoint needs. `tests/crash/mod.rs` is the process that dies, for both
+- `tests/native_killed_create.rs` (own store, T2) a process killed with SIGKILL while half of a file is in its staging file (a spill, a
+  merged file, one uploaded in parts, a manifest): the next process verifies, restores and goes on.
 - `tests/native_two_writers.rs` (+ `two_writers/{gate,query}.rs`; own store, T3) two processes of one query over the store `native`: the old one
   sleeps at every object-store request, a new one takes over or falls back, then the old one wakes, writes, commits, releases and sweeps; every
   checkpoint kept stays whole and a third process finds the right rows. Also: both asleep in turn, a sweep asleep through a fall-back, a late
