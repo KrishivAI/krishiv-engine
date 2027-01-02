@@ -652,6 +652,61 @@ async fn a_graph_is_started_once() {
     );
 }
 
+/// Sets `pairs` on the test session through the `Config` RPC.
+async fn set_conf(run: &Running, pairs: &[(&str, &str)]) {
+    use pb::config_request::operation::OpType as ConfOp;
+    let request = pb::ConfigRequest {
+        session_id: SESSION.to_owned(),
+        operation: Some(pb::config_request::Operation {
+            op_type: Some(ConfOp::Set(pb::config_request::Set {
+                pairs: pairs
+                    .iter()
+                    .map(|(key, value)| pb::KeyValue {
+                        key: (*key).to_owned(),
+                        value: Some((*value).to_owned()),
+                    })
+                    .collect(),
+                silent: None,
+            })),
+        }),
+        ..Default::default()
+    };
+    let mut grpc = tonic::client::Grpc::new(run.channel.clone());
+    grpc.ready().await.expect("ready");
+    grpc.unary(
+        tonic::Request::new(request),
+        path("Config"),
+        tonic_prost::ProstCodec::<pb::ConfigRequest, pb::ConfigResponse>::default(),
+    )
+    .await
+    .expect("config set");
+}
+
+/// The session's settings name the writer of a run: all three or none, with a scope a new pipeline can have.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_reads_its_writer_from_the_session() {
+    let run = start().await;
+    let g = create(&run).await;
+    pipeline(&run, sql(&g, VIEW)).await.expect("sql");
+    set_conf(&run, &[("krishiv.stream.writerToken", "3")]).await;
+    assert_eq!(
+        refused(&run, run_of(&g, |_| ())).await,
+        "KRISHIV_PIPELINE_WRITER_INVALID.INCOMPLETE"
+    );
+    set_conf(
+        &run,
+        &[
+            ("krishiv.stream.writerScope", "p"),
+            ("krishiv.pipelines.requestId", "q1"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        refused(&run, run_of(&g, |_| ())).await,
+        "KRISHIV_PIPELINE_WRITER_INVALID.SCOPE_NOT_USABLE"
+    );
+}
+
 /// The plan of a dry run of `graph`, by the last part of each member's name.
 async fn dry_run(run: &Running, graph: &str) -> BTreeMap<String, serde_json::Value> {
     let responses = responses_in(run, SESSION, run_of(graph, |r| r.dry = Some(true)))

@@ -15,7 +15,7 @@ use krishiv_types::{ArrayType, DataType, StructField, StructType};
 
 use super::defs::{Spec, exact, scalar};
 use super::hof::{call_sql, ordinal, quoted};
-use crate::signature::{ArgType, CallTypes, InputBuilder, InputType, Inputs};
+use crate::signature::{ArgType, CallTypes, Constant, InputBuilder, InputType, Inputs};
 
 /// The names a window column has when the rewrite made it (`__tw_inner` is the inner window of a nested
 /// `window(window(ts, ..), ..)`).
@@ -89,6 +89,10 @@ fn session_time(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
 
 /// `array<struct<start: T, end: T>>` for the time column's type `T` (`timestamp` or `timestamp_ntz`):
 /// NULL for a NULL time.
+///
+/// The windows are never NULL, but Spark's column of sliding windows is nullable and the one of tumbling windows
+/// is not. It shows in the schema, and a streaming query on a checkpoint is refused for it (golden
+/// `restart_tumbling_to_sliding`).
 fn windows(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
     let t = match c.data_type(0) {
         // A window as the time column is Spark's `window_time(window)` of a marked column: the engine reads
@@ -97,12 +101,16 @@ fn windows(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
         Some(t @ (DataType::Timestamp | DataType::TimestampNtz)) => t.clone(),
         _ => DataType::Timestamp,
     };
+    let sliding = match (c.constant(1), c.constant(2)) {
+        (Some(Constant::Integral(window)), Some(Constant::Integral(slide))) => window != slide,
+        _ => false,
+    };
     let window = DataType::Struct(StructType::new(vec![
         StructField::new("start", t.clone(), true),
         StructField::new("end", t, true),
     ]));
     Ok(ArgType::new(
-        DataType::Array(std::sync::Arc::new(ArrayType::new(window, false))),
+        DataType::Array(std::sync::Arc::new(ArrayType::new(window, sliding))),
         true,
     ))
 }

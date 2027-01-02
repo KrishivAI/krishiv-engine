@@ -317,7 +317,8 @@ impl AggTable {
     }
 
     /// The bytes that [`state_batch`](Self::state_batch) of groups `ids` takes at its peak, beside the table: an upper
-    /// bound, if an aggregate UDF's state takes at most two copies of what it holds ([`Accumulator::copies_whole`]).
+    /// bound, if an aggregate UDF's state takes at most two copies of what it holds ([`Accumulator::copies_whole`]). It
+    /// may be too large for a key that has a list beside other large columns, or a list of small values.
     pub(crate) fn states_bound(&self, ids: &[u32]) -> usize {
         /// A view, an offset and a validity byte of one value, and the slice of its encoded bytes where it is the
         /// element of a list.

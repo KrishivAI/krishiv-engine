@@ -4,13 +4,13 @@
 //! A record is written when the run is accepted and replaced as it moves on. The terminal status is written only while
 //! the record is still open, so a run that another writer ended is never ended twice.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use krishiv_common::error::{KrishivError, KrishivPipelineRecordUnreadable};
 use serde::{Deserialize, Serialize};
 
 use super::record::OwnerIdentity;
-use super::{DatasetName, RefreshKind, RunStatus, RunTrigger};
+use super::{DatasetName, RefreshKind, RunStatus, RunTrigger, RunWriter};
 
 /// The version of a run document this build writes.
 #[cfg_attr(
@@ -116,9 +116,77 @@ pub(crate) struct RunRecord {
     pub(crate) members: Vec<MemberOutcome>,
     /// The server process that executes the run.
     pub(crate) instance: String,
+    /// The writer the run was started for; none for a start that names no writer.
+    pub(crate) writer: Option<RunWriter>,
+    /// What each streaming flow of the run recorded at its start, before its first epoch. Empty until a run hands its
+    /// writer to its flows, so such a run is not enforced.
+    #[serde(default)]
+    pub(crate) flows: Vec<FlowRun>,
+    /// What closed the run; none while it is open.
+    pub(crate) ended_by: Option<EndedBy>,
+}
+
+/// What closed a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum EndedBy {
+    /// The run itself, or a stop before it began: nothing of it still writes.
+    Run,
+    /// Another server process, which found that the run's own one is gone from the catalog. That process may still be
+    /// at work.
+    Abandoned,
+}
+
+/// Whether a flow's start entry is in its checkpoint log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum EntryWrite {
+    NotWritten,
+    Written,
+    /// The store's answer to the write was lost.
+    Unknown,
+}
+
+/// One streaming flow of a run, as its start left it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FlowRun {
+    pub(crate) flow: String,
+    pub(crate) query_id: String,
+    pub(crate) checkpoint_root: String,
+    /// The number of the start's entry in the checkpoint log; none before the entry is written.
+    pub(crate) start_slot: Option<u64>,
+    pub(crate) entry: EntryWrite,
+    /// Whether the checkpoint store refuses an older writer.
+    pub(crate) checkpoint_enforced: bool,
+    /// Whether each sink, by its id, refuses an older writer.
+    pub(crate) sinks: BTreeMap<String, bool>,
+}
+
+impl FlowRun {
+    /// Whether an older writer can neither move the checkpoint nor reach a sink. A flow that names no sink is not
+    /// enforced: nothing is known about where it writes.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "read once a run's flows are filled and served")
+    )]
+    pub(crate) fn is_enforced(&self) -> bool {
+        self.checkpoint_enforced
+            && !self.sinks.is_empty()
+            && self.sinks.values().all(|enforced| *enforced)
+    }
 }
 
 impl RunRecord {
+    /// Whether the writer token holds for the whole run: it has streaming flows, and each one is enforced.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "read once a run's flows are filled and served")
+    )]
+    pub(crate) fn is_enforced(&self) -> bool {
+        !self.flows.is_empty() && self.flows.iter().all(FlowRun::is_enforced)
+    }
+
     /// Whether the run has not ended yet.
     pub(crate) fn is_open(&self) -> bool {
         matches!(self.status, RunStatus::Queued | RunStatus::Running)

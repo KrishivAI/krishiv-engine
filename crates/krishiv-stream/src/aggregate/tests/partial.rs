@@ -2,8 +2,9 @@
 //! Two steps with an exchange between them give what one step gives, and the exchange moves a group once per task and
 //! epoch.
 
+use super::windows::{SECOND, TimedEpochs, by_time, by_time_rows, timed_epochs};
 use super::*;
-use crate::aggregate::partial::StreamPartialAggregate;
+use crate::aggregate::partial::{StreamPartialAggregate, StreamPartialAggregateSpec};
 use arrow_array::{ArrayRef, Int64Array};
 use krishiv_exec::aggregate::{AggInput, UdafCall, UdafEnv};
 use krishiv_types::batch::Weights;
@@ -11,6 +12,16 @@ use krishiv_udf_sdk::{
     AggregateProperties, AggregateUdf, ArgField, GroupsAccumulator, InvokeContext, ReturnField,
     Signature, StateField, UdfArg, UdfError, UdfInputType, UdfLibrary,
 };
+
+/// The first step before the aggregate of `spec`.
+fn first_step(spec: &StreamAggregateSpec) -> StreamPartialAggregateSpec {
+    StreamPartialAggregateSpec {
+        operator: spec.operator,
+        aggregate: spec.aggregate.clone(),
+        time: spec.time,
+        output: spec.output,
+    }
+}
 
 /// One task of the partial operator.
 struct Partial {
@@ -20,7 +31,7 @@ struct Partial {
 
 impl Partial {
     async fn new(spec: &StreamAggregateSpec, memory: Option<usize>) -> Self {
-        let op = StreamPartialAggregate::new(spec.aggregate.clone()).expect("an operator");
+        let op = StreamPartialAggregate::new(first_step(spec)).expect("an operator");
         let local = (op.local_state(&context(memory, 0..KEY_GROUPS)).await).expect("a task");
         Self { op, local }
     }
@@ -41,10 +52,10 @@ impl Partial {
         }
     }
 
-    async fn begin(&mut self, epoch: u64) {
+    async fn begin_at(&mut self, epoch: u64, late_us: i64, eviction_us: i64) {
         let watermark = WatermarkView {
-            for_late_events_us: i64::MIN,
-            for_eviction_us: i64::MIN,
+            for_late_events_us: late_us,
+            for_eviction_us: eviction_us,
         };
         let epoch = EpochContext {
             epoch: EpochId(epoch),
@@ -76,6 +87,16 @@ impl Partial {
         };
         self.emit(EmitTrigger::Barrier(frame)).await
     }
+
+    fn late(&mut self) -> u64 {
+        late_rows(&self.op, &mut self.local)
+    }
+}
+
+fn late_rows(op: &dyn StreamStateOp, local: &mut LocalState) -> u64 {
+    let late = op.take_late(local);
+    assert!(late.iter().all(|late| late.operator == 3));
+    late.iter().map(|late| late.rows).sum()
 }
 
 fn merging(spec: StreamAggregateSpec) -> StreamAggregateSpec {
@@ -83,6 +104,10 @@ fn merging(spec: StreamAggregateSpec) -> StreamAggregateSpec {
         input: StreamAggregateInput::States,
         ..spec
     }
+}
+
+fn row_count(batches: &[RecordBatch]) -> usize {
+    batches.iter().map(RecordBatch::num_rows).sum()
 }
 
 /// `tasks` partial tasks and the task that merges their rows.
@@ -101,10 +126,12 @@ impl TwoSteps {
         Self { partials, merge }
     }
 
-    async fn begin(&mut self) {
-        self.merge.begin().await;
+    async fn begin_at(&mut self, late_us: i64, eviction_us: i64) {
+        self.merge.begin_at(late_us, eviction_us).await;
         for partial in &mut self.partials {
-            partial.begin(self.merge.epoch).await;
+            partial
+                .begin_at(self.merge.epoch, late_us, eviction_us)
+                .await;
         }
     }
 
@@ -166,16 +193,42 @@ async fn check(keyed: bool, output: StreamAggregateOutput, tasks: usize, epochs:
             .collect();
         let batch = rows(&input);
         direct.begin().await;
-        two.begin().await;
-        // An empty batch would touch the one group of an aggregate without keys; the partial step sends none on.
-        if batch.num_rows() > 0 {
-            direct.push(batch.clone()).await;
-        }
+        two.begin_at(i64::MIN, i64::MIN).await;
+        direct.push(batch.clone()).await;
         two.push(&batch);
         let expected = direct.barrier(kind_of(*checkpoint)).await;
         let found = two.barrier(kind_of(*checkpoint)).await;
         assert_eq!(json_rows(&found.batches), json_rows(&expected.batches));
         assert_eq!(two.merge.entries().await, direct.entries().await);
+    }
+}
+
+/// Late rows are counted by the partial tasks, and the merging one finds none.
+async fn check_timed(output: StreamAggregateOutput, tasks: usize, epochs: &TimedEpochs) {
+    let new = || by_time(&Arc::new(MemoryBackend::new()), output);
+    let mut direct = Run::new(new()).await;
+    let mut two = TwoSteps::new(new(), tasks).await;
+    let mut watermark = 0;
+    for (input, advance, checkpoint, restart) in epochs {
+        let late = watermark * SECOND;
+        watermark += advance;
+        direct.begin_at(late, watermark * SECOND).await;
+        two.begin_at(late, watermark * SECOND).await;
+        let input: Vec<_> = input.iter().map(|(t, k)| (*t, format!("k{k}"))).collect();
+        let batch = by_time_rows(&input);
+        direct.push(batch.clone()).await;
+        two.push(&batch);
+        let expected = direct.barrier(kind_of(*checkpoint)).await;
+        let found = two.barrier(kind_of(*checkpoint)).await;
+        assert_eq!(json_rows(&found.batches), json_rows(&expected.batches));
+        assert_eq!(two.merge.entries().await, direct.entries().await);
+        let dropped: u64 = two.partials.iter_mut().map(Partial::late).sum();
+        assert_eq!(dropped, late_rows(&direct.op, &mut direct.local));
+        assert_eq!(late_rows(&two.merge.op, &mut two.merge.local), 0);
+        if let (true, Some(one), Some(other)) = (*restart, expected.snapshots, found.snapshots) {
+            direct = direct.restart(one).await;
+            two.merge = two.merge.restart(other).await;
+        }
     }
 }
 
@@ -190,6 +243,15 @@ proptest! {
         epochs in epochs(),
     ) {
         block_on(check(keyed, if complete { Complete } else { Update }, tasks, &epochs));
+    }
+
+    #[test]
+    fn two_steps_by_time_give_what_one_gives(
+        output in prop::sample::select(vec![Append, Update, Complete]),
+        tasks in 1_usize..4,
+        epochs in timed_epochs(),
+    ) {
+        block_on(check_timed(output, tasks, &epochs));
     }
 }
 
@@ -210,7 +272,7 @@ async fn a_hot_key_crosses_the_exchange_once_per_task_and_epoch() {
     let spec = spec(&Arc::new(MemoryBackend::new()), true, Update);
     let mut two = TwoSteps::new(spec, TASKS).await;
     for epoch in 1..=2_i64 {
-        two.begin().await;
+        two.begin_at(i64::MIN, i64::MIN).await;
         for (at, names) in names.chunks(500).enumerate() {
             let input: Vec<Row<'_>> = names.iter().map(|k| (Some(k.as_str()), Some(1))).collect();
             let early = two.partials[at % TASKS].push(rows(&input));
@@ -244,7 +306,7 @@ async fn epoch_within(
     input: &[Row<'_>],
 ) -> Option<(Vec<RecordBatch>, Vec<RecordBatch>)> {
     let mut partial = Partial::new(spec, Some(memory)).await;
-    partial.begin(1).await;
+    partial.begin_at(1, i64::MIN, i64::MIN).await;
     let mut early = Vec::new();
     for input in input.chunks(1_000) {
         early.extend(partial.push(rows(input))?);
@@ -254,7 +316,7 @@ async fn epoch_within(
         .local
         .downcast_mut::<crate::aggregate::partial::Task>();
     let task = task.expect("the task");
-    assert_eq!(task.memory.memory.size(), 0);
+    assert_eq!(task.memory.memory.size() + task.pinned.size(), 0);
     Some((early, last))
 }
 
@@ -284,6 +346,108 @@ async fn groups_leave_early_when_memory_is_short() {
     assert!(out.iter().all(|row| row["c"] == 2 && row["s"] == 2));
 }
 
+/// Behind the watermark the merging task would drop the groups it closes, so they go before it.
+#[tokio::test]
+async fn a_watermark_inside_an_epoch_sends_the_groups_first() {
+    for (output, sent) in [(Append, 2), (Update, 2), (Complete, 0)] {
+        let spec = by_time(&Arc::new(MemoryBackend::new()), output);
+        let mut partial = Partial::new(&spec, None).await;
+        partial.begin_at(1, 0, 0).await;
+        let input = [(Some(3), "a".to_owned()), (Some(9), "a".to_owned())];
+        assert_eq!(partial.push(by_time_rows(&input)), Some(Vec::new()));
+        let view = WatermarkView {
+            for_late_events_us: 5 * SECOND,
+            for_eviction_us: 5 * SECOND,
+        };
+        let early = partial.emit(EmitTrigger::Watermark(view)).await;
+        assert_eq!(row_count(&early.expect("no limit")), sent, "{output:?}");
+        // The first row is late now, except in complete mode.
+        assert_eq!(partial.push(by_time_rows(&input)), Some(Vec::new()));
+        let complete = output == Complete;
+        assert_eq!(partial.late(), u64::from(!complete));
+        let last = partial.barrier(1).await.expect("no limit");
+        assert_eq!(row_count(&last), if complete { 2 } else { 1 });
+    }
+    // Without an event time nothing closes, so nothing has to leave.
+    let spec = spec(&Arc::new(MemoryBackend::new()), true, Update);
+    let mut partial = Partial::new(&spec, None).await;
+    partial.begin_at(1, 0, 0).await;
+    assert_eq!(
+        partial.push(rows(&[(Some("a"), Some(1))])),
+        Some(Vec::new())
+    );
+    let view = WatermarkView {
+        for_late_events_us: 5,
+        for_eviction_us: 5,
+    };
+    let early = partial.emit(EmitTrigger::Watermark(view)).await;
+    assert_eq!(early, Some(Vec::new()));
+    assert_eq!(row_count(&partial.barrier(1).await.expect("no limit")), 1);
+}
+
+/// Short of memory, a batch is offered again after the groups left: its late rows are dropped and counted once.
+#[tokio::test]
+async fn late_rows_are_counted_once_when_memory_is_short() {
+    const BATCHES: i64 = 12;
+    const ROWS: i64 = 500;
+    let input = |batch: i64| {
+        let row = |i: i64| {
+            let t = if i % 10 == 0 { 1 } else { 9 };
+            (Some(t), format!("k{}", batch * ROWS + i))
+        };
+        by_time_rows(&(0..ROWS).map(row).collect::<Vec<_>>())
+    };
+    let mut short = 0;
+    for memory in (17..25).map(|bits| 1_usize << bits) {
+        let spec = by_time(&Arc::new(MemoryBackend::new()), Update);
+        let mut partial = Partial::new(&spec, Some(memory)).await;
+        partial.begin_at(1, 5 * SECOND, 5 * SECOND).await;
+        let (mut states, mut fits) = (Vec::new(), true);
+        for batch in 0..BATCHES {
+            match partial.push(input(batch)) {
+                Some(early) => states.extend(early),
+                None => {
+                    fits = false;
+                    break;
+                }
+            }
+        }
+        if !fits {
+            continue;
+        }
+        short += usize::from(!states.is_empty());
+        let Some(last) = partial.barrier(1).await else {
+            continue;
+        };
+        states.extend(last);
+        assert_eq!(partial.late(), (BATCHES * ROWS / 10) as u64, "{memory}");
+        assert_eq!(row_count(&states), (BATCHES * ROWS * 9 / 10) as usize);
+    }
+    assert!(short > 0, "no pool was short");
+}
+
+/// An input that was idle may come back behind the watermark of the others: its state row is dropped and counted, but
+/// it is not given as a row of the input.
+#[tokio::test]
+async fn a_late_state_row_is_counted_without_its_batch() {
+    let spec = by_time(&Arc::new(MemoryBackend::new()), Update);
+    let mut partial = Partial::new(&spec, None).await;
+    partial.begin_at(1, 0, 0).await;
+    let input = [(Some(3), "a".to_owned()), (Some(9), "a".to_owned())];
+    assert_eq!(partial.push(by_time_rows(&input)), Some(Vec::new()));
+    let states = partial.barrier(1).await.expect("no limit");
+    let mut merge = Run::new(merging(spec)).await;
+    merge.begin_at(5 * SECOND, 5 * SECOND).await;
+    for batch in states {
+        merge.push(batch).await;
+    }
+    let late = merge.op.take_late(&mut merge.local);
+    assert_eq!(late.iter().map(|late| late.rows).sum::<u64>(), 1);
+    assert!(late.iter().all(|late| late.batch.is_none()));
+    let out = json_rows(&merge.barrier(BarrierKind::EpochOnly).await.batches);
+    assert_eq!(out, [json!({"t": 9 * SECOND, "k": "a", "c": 1})]);
+}
+
 /// The one row of an aggregate without keys comes from the merging task when there was no input.
 #[tokio::test]
 async fn without_input_no_state_row_is_sent() {
@@ -291,7 +455,7 @@ async fn without_input_no_state_row_is_sent() {
         let spec = spec(&Arc::new(MemoryBackend::new()), keyed, Update);
         let mut partial = Partial::new(&spec, None).await;
         for epoch in 1..3 {
-            partial.begin(epoch).await;
+            partial.begin_at(epoch, i64::MIN, i64::MIN).await;
             assert_eq!(partial.push(rows(&[])), Some(Vec::new()));
             assert_eq!(partial.barrier(epoch).await, Some(Vec::new()));
         }
@@ -323,7 +487,7 @@ async fn a_restart_changes_between_one_step_and_two() {
         } else {
             let mut two = TwoSteps::new(spec, 2).await;
             two.merge.epoch = epoch - 1;
-            two.begin().await;
+            two.begin_at(i64::MIN, i64::MIN).await;
             two.push(&input);
             two.barrier(BarrierKind::Checkpoint).await
         };
@@ -342,7 +506,7 @@ async fn a_batch_of_another_shape_or_outside_an_epoch_is_refused() {
     let mut partial = Partial::new(&spec, None).await;
     let batch = Batch::new(rows(&[(Some("a"), Some(1))]));
     assert!(partial.op.process(0, &batch, &mut partial.local).is_err());
-    partial.begin(1).await;
+    partial.begin_at(1, i64::MIN, i64::MIN).await;
     let narrow = Batch::new(batch.data().project(&[0]).expect("a column"));
     assert!(partial.op.process(0, &narrow, &mut partial.local).is_err());
     let twice = Weights::Const(2);
@@ -355,6 +519,17 @@ async fn a_batch_of_another_shape_or_outside_an_epoch_is_refused() {
     };
     let barrier = EmitTrigger::Barrier(frame);
     assert!((partial.op.emit(&barrier, &mut partial.local).await).is_err());
+
+    let no_key = StreamPartialAggregateSpec {
+        operator: spec.operator,
+        aggregate: spec.aggregate.clone(),
+        time: Some(StreamAggregateTime {
+            key: 1,
+            window: false,
+        }),
+        output: Update,
+    };
+    assert!(StreamPartialAggregate::new(no_key).is_err());
 }
 
 fn long_schema() -> SchemaRef {
@@ -393,7 +568,7 @@ async fn a_sum_overflows_on_the_way_as_in_spark() {
     let batches = [longs([(1, i64::MAX)]), longs([(1, 1), (1, -1)])];
 
     let mut partial = Partial::new(&spec, None).await;
-    partial.begin(1).await;
+    partial.begin_at(1, i64::MIN, i64::MIN).await;
     assert_eq!(partial.push(batches[0].clone()), Some(Vec::new()));
     let second = Batch::new(batches[1].clone());
     let e = (partial.op.process(0, &second, &mut partial.local)).expect_err("an overflow");
@@ -528,7 +703,7 @@ async fn a_state_that_outgrows_its_reservation_leaves_with_its_batch() {
     let of = |rows: i64| longs((0..rows).map(|i| (i % 100, i)));
     // The groups and two copies of them, which is what their states may take, but not the room for a whole step.
     let mut partial = Partial::new(&spec, Some(7 << 19)).await;
-    partial.begin(1).await;
+    partial.begin_at(1, i64::MIN, i64::MIN).await;
     // The second batch grows by a hundred times as much as the first, which is what its reservation goes by.
     assert_eq!(partial.push(of(10)), Some(Vec::new()));
     let early = partial.push(of(1_000)).expect("the groups can leave");
@@ -557,10 +732,10 @@ async fn a_state_that_outgrows_the_pool_waits_for_its_growth() {
     let spec = grow_spec();
     let of = |rows: i64| longs((0..rows).map(|i| (i % 100, i)));
     let ctx = context(Some(7 << 19), 0..KEY_GROUPS);
-    let op = StreamPartialAggregate::new(spec.aggregate.clone()).expect("an operator");
+    let op = StreamPartialAggregate::new(first_step(&spec)).expect("an operator");
     let local = op.local_state(&ctx).await.expect("a task");
     let mut partial = Partial { op, local };
-    partial.begin(1).await;
+    partial.begin_at(1, i64::MIN, i64::MIN).await;
     let mut other = ctx.exec.consumer().reservation();
     other.try_grow(5 << 19).expect("room for another operator");
 
@@ -608,11 +783,11 @@ async fn a_large_sketch_needs_the_memory_of_its_state_row_first() {
         let spec = long_spec(keyed, sketch);
 
         let mut small = Partial::new(&spec, Some(SKETCH + SKETCH / 2)).await;
-        small.begin(1).await;
+        small.begin_at(1, i64::MIN, i64::MIN).await;
         assert_eq!(small.push(longs([(1, 1)])), None, "keyed: {keyed}");
 
         let mut partial = Partial::new(&spec, Some(5 << 20)).await;
-        partial.begin(1).await;
+        partial.begin_at(1, i64::MIN, i64::MIN).await;
         assert_eq!(partial.push(longs([(1, 1)])), Some(Vec::new()));
         // The pool has no second sketch beside the first and its copy.
         let early = partial.push(longs([(2, 2)])).expect("the groups can leave");
