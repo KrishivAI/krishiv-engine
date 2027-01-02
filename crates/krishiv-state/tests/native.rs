@@ -326,6 +326,100 @@ async fn the_cuts_of_an_ended_task_outlive_it_and_a_restart() {
     assert!(found == expected, "the rows differ");
 }
 
+/// Random rows and ranges against a map, over restarts. Each process ends with an epoch of range deletes alone, more than
+/// a manifest holds, so they go to files that have no rows and are newer than the rows they hide. The next process
+/// writes some of those keys again, with enough spills for merges.
+#[tokio::test]
+async fn files_of_cuts_newer_than_the_rows_hide_what_a_map_loses() {
+    for seed in 1..=6 {
+        cuts_newer_than_rows(seed).await;
+    }
+}
+
+async fn cuts_newer_than_rows(seed: u64) {
+    const KEYS: u64 = 9_000;
+    const GENERATIONS: u32 = 4;
+    let mut x = seed;
+    let mut random = move |below: u64| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 8) % below
+    };
+    // No user key in both groups, for the same range of two groups is one.
+    let user = |i: u64| key(u32::from(i % 2 == 1), B, &format!("{i:05}"));
+    let store = Arc::default();
+    let mut expected = Rows::new();
+    let mut last: Option<(u64, Vec<StateSnapshot>)> = None;
+    let mut epoch = 0;
+    for generation in 1..=GENERATIONS {
+        let backend = process(&store, 256 << 10);
+        let from = last.as_ref().map(|(epoch, s)| (*epoch, &s[..]));
+        let mut h = (try_open(&backend, generation, 1, 0..2, &live(&[B]), from).await).unwrap();
+        if let Some((epoch, _)) = last {
+            let found = rows(&*h, 0..2, B, epoch).await;
+            assert!(found == expected, "seed {seed}: rows after a restart");
+        }
+        for _ in 0..3 + random(3) {
+            epoch += 1;
+            for n in 0..1_500 {
+                let (at, row) = (user(random(KEYS)), noise(random(1 << 40), 256));
+                h.put(at.clone(), row.clone());
+                expected.insert(at, row);
+                if n % 300 == 299 {
+                    // Two keys of one key group, so that the range is not empty by its group.
+                    let from = random(KEYS - 200);
+                    let (from, to) = (user(from), user(from + 2 * random(100)));
+                    h.delete_range(KeyRef(&from), KeyRef(&to));
+                    expected.retain(|k, _| *k < from || *k >= to);
+                    h.flush().await.unwrap();
+                }
+            }
+            checkpoint(&backend, epoch, &mut [&mut h]).await;
+            let found = rows(&*h, 0..2, B, epoch).await;
+            assert!(found == expected, "seed {seed}: rows of epoch {epoch}");
+        }
+
+        // Every other key of a group, so no two ranges join. Each has a row, for a range without one is not kept.
+        epoch += 1;
+        let odd = 2 * random(2);
+        let gone = (0..KEYS).filter(|i| i % 4 / 2 * 2 == odd).map(&user);
+        let gone: Vec<Bytes> = gone.collect();
+        assert!(gone.len() > 4_096);
+        for at in &gone {
+            h.put(at.clone(), value(epoch));
+        }
+        checkpoint(&backend, epoch, &mut [&mut h]).await;
+        epoch += 1;
+        let data_files = async |store: &InMemory| {
+            let all = paths(store).await;
+            all.iter().filter(|p| p.as_ref().contains("/f/")).count()
+        };
+        let before = data_files(&store).await;
+        for at in &gone {
+            let to = [&at[..], &[0]].concat();
+            h.delete_range(KeyRef(at), KeyRef(&to));
+            expected.remove(at);
+        }
+        let ended = h.commit_epoch(EpochId(epoch)).await.unwrap();
+        h.close().await;
+        let sealed = backend.seal(EpochId(epoch), vec![ended]).await.unwrap();
+        assert!(
+            data_files(&store).await > before,
+            "seed {seed}: no file of cuts"
+        );
+        last = Some((epoch, sealed));
+    }
+    let (epoch, sealed) = last.unwrap();
+    let again = process(&store, ROOMY);
+    again.verify(&sealed[0], VerifyDepth::Full).await.unwrap();
+    let from = Some((epoch, &sealed[..]));
+    let h = try_open(&again, GENERATIONS + 1, 1, 0..2, &live(&[B]), from).await;
+    let found = rows(&*h.unwrap(), 0..2, B, epoch).await;
+    assert!(!expected.is_empty());
+    assert!(found == expected, "seed {seed}: rows at the end");
+}
+
 /// The same for a task that ended in an epoch without a checkpoint: the next one takes what it committed, and the restart
 /// comes after a release and a sweep.
 #[tokio::test]
