@@ -89,6 +89,7 @@ fn scan(requested: bool) -> Scan {
         } else {
             Vec::new()
         },
+        identity: None,
     }
 }
 

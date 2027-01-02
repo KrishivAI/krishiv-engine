@@ -246,7 +246,7 @@ The connector <connector> did not find what was asked for: <message>
 SQLSTATE `0A000`.
 
 ~~~text
-The connector <connector> cannot be used here: <reason> Connectors run only in embedded and single-process server mode.
+The connector <connector> cannot be used here: <reason>
 ~~~
 
 ## KRISHIV_COORDINATOR_START_REFUSED
@@ -2457,7 +2457,7 @@ The webhook signature is not valid: <reason>
 SQLSTATE `40003`.
 
 ~~~text
-The connection to the database was lost while a write to the table <tableName> was being committed, so it is not known whether the rows were stored. Krishiv does not retry the write, because a retry could store the rows twice. Check the table before you run the write again. Write id: <writeId>.
+The commit of write <writeId> to <target> may or may not have been applied: <reason>. Nothing was rolled back, and Krishiv does not retry the write, because a retry could store the rows twice. Check the target before you run the write again.
 ~~~
 
 ## KRISHIV_XPATH_FAILED
