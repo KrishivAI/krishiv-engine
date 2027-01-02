@@ -703,6 +703,7 @@ impl IoScheduler {
             principal: Arc::new(Principal::unset()),
             memory: Arc::default(),
             read_budget: None,
+            kept: None,
         }
     }
 
@@ -831,6 +832,9 @@ pub struct IoContext {
     /// The read budget (`krishiv.query.maxScanBytes`) of the one query execution this context is a
     /// fork for ([`IoContext::charging`]); `None` on a shared context, which charges nobody.
     read_budget: Option<Arc<ReadBudget>>,
+    /// Held, never read: what the stores this context reads from need to stay registered
+    /// ([`IoContext::keeping`]).
+    kept: Option<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 /// A speculative footer read: the offset of its first byte and the bytes.
@@ -941,6 +945,17 @@ impl IoContext {
     pub fn charging(&self, budget: Option<&Arc<ReadBudget>>) -> IoContext {
         IoContext {
             read_budget: budget.cloned(),
+            ..self.clone()
+        }
+    }
+
+    /// A clone of this context that keeps `value` until it and every clone of it are gone: the owner of a
+    /// store registered for one query (its path placement), so that the store lives as long as a scan that
+    /// reads through the clone. What this context keeps already is kept too.
+    #[must_use]
+    pub fn keeping(&self, value: impl Send + Sync + 'static) -> IoContext {
+        IoContext {
+            kept: Some(Arc::new((self.kept.clone(), value))),
             ..self.clone()
         }
     }

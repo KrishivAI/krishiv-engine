@@ -399,17 +399,63 @@ type CheckOutcome = Result<AccessCheckAnswer, PlatformAway>;
 pub(super) type CheckCall = Shared<BoxFuture<'static, CheckOutcome>>;
 
 /// What an allowed answer says.
-struct AllowedAnswer {
-    principal: Option<AnsweredPrincipal>,
-    actor: Option<String>,
-    delegated_by: Option<String>,
-    acting_app: Option<String>,
-    grant: Option<Grant>,
+pub(super) struct AllowedAnswer {
+    pub(super) principal: Option<AnsweredPrincipal>,
+    pub(super) actor: Option<String>,
+    pub(super) delegated_by: Option<String>,
+    pub(super) acting_app: Option<String>,
+    pub(super) grant: Option<Grant>,
 }
 
 impl AllowedAnswer {
+    /// Whom the platform answered for, or why the answer admits no program that sent `request` as `name`.
+    fn program(
+        &self,
+        request: &AccessCheckRequest,
+        name: &str,
+    ) -> Result<&AnsweredPrincipal, &'static str> {
+        let answered = self.principal.as_ref().ok_or("principal_missing")?;
+        if answered.name != name {
+            return Err("principal_mismatch");
+        }
+        if self.actor != request.actor {
+            return Err("actor_mismatch");
+        }
+        if self.acting_app != request.acting_app {
+            return Err("app_mismatch");
+        }
+        if answered.role != ROLE_USER {
+            return Err("role_not_allowed");
+        }
+        if answered.groups.len() > MAX_ANSWERED_GROUPS {
+            return Err("too_many_groups");
+        }
+        // The names the program sent passed this check at the door; the answer's are held to it too.
+        if !answered
+            .tenant
+            .iter()
+            .chain(&answered.groups)
+            .all(|n| is_name(n))
+        {
+            return Err("unusable_name");
+        }
+        Ok(answered)
+    }
+
+    /// Whether the answer would admit again the session of `principal` that `request` asks about: the rules of
+    /// [`SessionOpenGate::admit`] in a gate that keeps grants.
+    pub(super) fn admits(&self, request: &AccessCheckRequest, principal: &Principal) -> bool {
+        match request.kind {
+            CheckKind::Program => self.program(request, &principal.name).is_ok(),
+            CheckKind::Token => self
+                .principal
+                .as_ref()
+                .is_none_or(|p| p.name == principal.name),
+        }
+    }
+
     /// The answer's grant, when it is for whom `request` asked and the session is built for.
-    fn grant_for(
+    pub(super) fn grant_for(
         &self,
         request: &AccessCheckRequest,
         principal: &Principal,
@@ -583,34 +629,10 @@ impl SessionOpenGate {
         };
         let own = opening.map(|o| (o, true));
         let (answer, opening) = self.allowed(outcome, caller, session_id, own)?;
-        let refused = |reason| Err(self.deny(caller, session_id, reason, None));
-        let Some(answered) = answer.principal.clone() else {
-            return refused("principal_missing");
-        };
-        if answered.name != caller.principal.name {
-            return refused("principal_mismatch");
-        }
-        if answer.actor != request.actor {
-            return refused("actor_mismatch");
-        }
-        if answer.acting_app != request.acting_app {
-            return refused("app_mismatch");
-        }
-        if answered.role != ROLE_USER {
-            return refused("role_not_allowed");
-        }
-        if answered.groups.len() > MAX_ANSWERED_GROUPS {
-            return refused("too_many_groups");
-        }
-        // The names the program sent passed this check at the door; the answer's are held to it too.
-        if !answered
-            .tenant
-            .iter()
-            .chain(&answered.groups)
-            .all(|n| is_name(n))
-        {
-            return refused("unusable_name");
-        }
+        let answered = answer
+            .program(&request, &caller.principal.name)
+            .map_err(|reason| self.deny(caller, session_id, reason, None))?
+            .clone();
         let mut admitted = caller.clone();
         admitted.principal.tenant = answered.tenant;
         admitted.principal.groups = answered.groups;

@@ -29,6 +29,7 @@
 
 mod compaction_store;
 mod handle_bytes;
+mod local_store;
 mod pending;
 mod retention;
 #[cfg(feature = "test-slatedb")]
