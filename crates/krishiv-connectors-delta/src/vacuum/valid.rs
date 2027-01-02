@@ -13,6 +13,9 @@
 //! (a sidecar the manifest names but the store lacks, an unknown checkpoint form) fails the
 //! whole `VACUUM` before anything is deleted.
 //!
+//! The files that a reader's history needs ([`super::floor`]) are kept beside them: the `remove`
+//! and `cdc` paths of the commits after its version, whatever their time.
+//!
 //! A path is kept in every spelling under which the listing may show it ([`Spellings`]): the root
 //! may be reached through a link, and the log may encode a character or leave it as it is.
 //!
@@ -31,7 +34,7 @@ use delta_kernel::actions::deletion_vector::{DeletionVectorDescriptor, DeletionV
 use delta_kernel::engine_data::{GetData, RowVisitor, TypedGetData};
 use delta_kernel::expressions::ColumnName;
 use delta_kernel::schema::{DataType, StructField, StructType};
-use delta_kernel::{KernelError, KernelResult, Snapshot};
+use delta_kernel::{Engine, KernelError, KernelResult, Snapshot};
 use krishiv_common::error::{
     KrishivDeltaVacuumPathUnreadable, KrishivError, KrishivUnsupportedFeature,
 };
@@ -42,7 +45,7 @@ use tokio::sync::mpsc::error::TrySendError;
 use url::Url;
 
 use super::compare::{ActionRow, Stop, action_batch, stopped};
-use super::{below, parents};
+use super::{Horizon, below, lite, parents};
 use crate::engine::DeltaEngine;
 use crate::engine::paths::TableRoot;
 use crate::error::{from_kernel, to_kernel};
@@ -282,8 +285,8 @@ fn unreadable(raw: &str, reason: &dyn std::fmt::Display) -> KrishivError {
     .into()
 }
 
-/// The valid set of `snapshot` with tombstones cut at `cut_ms` (kept when
-/// `deletionTimestamp >= cut_ms`). A kernel call: run it inside
+/// The valid set of `snapshot` with tombstones cut at `keep.cut_ms` (kept when
+/// `deletionTimestamp >= cut_ms`) and the history `keep` holds. A kernel call: run it inside
 /// [`DeltaEngine::delta_blocking`].
 ///
 /// # Errors
@@ -293,11 +296,11 @@ fn unreadable(raw: &str, reason: &dyn std::fmt::Display) -> KrishivError {
 pub fn valid_set(
     engine: &DeltaEngine,
     snapshot: &Snapshot,
-    cut_ms: i64,
+    keep: &Horizon,
     table: &str,
 ) -> Result<ValidSet, KrishivError> {
     let mut keeper = HashKeeper::default();
-    replay(engine, snapshot, cut_ms, table, &mut keeper)?;
+    replay(engine, snapshot, keep, table, &mut keeper)?;
     Ok(keeper.valid)
 }
 
@@ -312,7 +315,7 @@ pub fn valid_set(
 pub(crate) fn valid_set_within(
     engine: &DeltaEngine,
     snapshot: &Snapshot,
-    cut_ms: i64,
+    keep: &Horizon,
     table: &str,
     budget: Reservation,
 ) -> Result<Option<(ValidSet, Reservation)>, KrishivError> {
@@ -325,7 +328,7 @@ pub(crate) fn valid_set_within(
         }),
         ..HashKeeper::default()
     };
-    let replayed = replay(engine, snapshot, cut_ms, table, &mut keeper);
+    let replayed = replay(engine, snapshot, keep, table, &mut keeper);
     if keeper.budget.as_ref().is_some_and(|b| b.refused) {
         return Ok(None);
     }
@@ -353,7 +356,7 @@ pub(crate) fn valid_set_within(
 pub(crate) fn valid_rows_to(
     engine: &DeltaEngine,
     snapshot: &Snapshot,
-    cut_ms: i64,
+    keep: &Horizon,
     table: &str,
     tx: Sender<Result<RecordBatch, KrishivError>>,
     stop: &Arc<Stop>,
@@ -365,7 +368,7 @@ pub(crate) fn valid_rows_to(
         key: String::new(),
         seq: 0,
     };
-    let fed = replay(engine, snapshot, cut_ms, table, &mut keeper)
+    let fed = replay(engine, snapshot, keep, table, &mut keeper)
         .and_then(|()| keeper.flush().map_err(|e| from_kernel(&e, table)));
     if stop.reader_gone() { Ok(()) } else { fed }
 }
@@ -373,7 +376,7 @@ pub(crate) fn valid_rows_to(
 fn replay<K: Keeper>(
     engine: &DeltaEngine,
     snapshot: &Snapshot,
-    cut_ms: i64,
+    keep: &Horizon,
     table: &str,
     keeper: &mut K,
 ) -> Result<(), KrishivError> {
@@ -384,11 +387,23 @@ fn replay<K: Keeper>(
         .map_err(|e| kernel(&e))?;
     let mut replay = Replay {
         root: engine.root().clone(),
-        cut_ms,
+        cut_ms: keep.cut_ms,
         keeper,
         live: 0,
         tombstones: 0,
     };
+    if !keep.commits.is_empty() {
+        let later = engine
+            .json_handler()
+            .read_json_files(&keep.commits, Arc::clone(&lite::READ_SCHEMA), None)
+            .map_err(|e| kernel(&e))?;
+        for batch in later {
+            let batch = batch.map_err(|e| kernel(&e))?;
+            History(&mut replay)
+                .visit_rows_of(batch.as_ref())
+                .map_err(|e| kernel(&e))?;
+        }
+    }
     for batch in actions {
         let batch = batch.map_err(|e| kernel(&e))?;
         replay
@@ -758,6 +773,56 @@ impl<K: Keeper> RowVisitor for Replay<'_, K> {
                     self.tombstones += 1;
                     self.protect(path, dv.as_ref())?;
                 }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The deletion-vector storage type of a [`History`] row's key. No log action can share it: one
+/// with this storage type is refused.
+const HISTORY: &str = "history";
+
+/// Keeps what the commits after a reader's version removed, replaced or wrote as change data. Its
+/// rows have keys of their own, so an action of the same file is still counted by the replay.
+struct History<'r, 'k, K>(&'r mut Replay<'k, K>);
+
+impl<K: Keeper> History<'_, '_, K> {
+    fn keep(&mut self, path: &str, dv: Option<&Dv<'_>>) -> KernelResult<()> {
+        let id = dv.map(Dv::unique_id).unwrap_or_default();
+        let key = Dv {
+            storage: HISTORY,
+            path: &id,
+            offset: None,
+        };
+        if self.0.keeper.action(path, Some(&key), true)? {
+            self.0.protect(path, dv)?;
+        }
+        Ok(())
+    }
+}
+
+impl<K: Keeper> RowVisitor for History<'_, '_, K> {
+    fn selected_column_names_and_types(&self) -> (&'static [ColumnName], &'static [DataType]) {
+        (&lite::COLUMNS.0, &lite::COLUMNS.1)
+    }
+
+    fn visit<'a>(&mut self, row_count: usize, getters: &[&'a dyn GetData<'a>]) -> KernelResult<()> {
+        if getters.len() != lite::COLUMNS.0.len() {
+            return Err(KernelError::internal_error(format!(
+                "VACUUM's history read expected {} columns, got {}",
+                lite::COLUMNS.0.len(),
+                getters.len()
+            )));
+        }
+        for row in 0..row_count {
+            if let Some(path) = getters[0].get_opt(row, "remove.path")? {
+                let path: &str = path;
+                let dv = dv(getters, 3, row)?;
+                self.keep(path, dv.as_ref())?;
+            } else if let Some(path) = getters[7].get_opt(row, "cdc.path")? {
+                let path: &str = path;
+                self.keep(path, None)?;
             }
         }
         Ok(())

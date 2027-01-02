@@ -103,7 +103,7 @@ pub(crate) fn reads_source(plan: &LogicalPlan, source: &ReadSource) -> bool {
 /// nested `decode` does in every search condition), so each expression node
 /// is visited once: a walk that revisits shared nodes is exponential in the
 /// nesting depth.
-pub(super) fn collect_scans<'a>(plan: &'a LogicalPlan, out: &mut Vec<&'a Scan>) {
+pub(crate) fn collect_scans<'a>(plan: &'a LogicalPlan, out: &mut Vec<&'a Scan>) {
     collect_scans_in(plan, out, &mut HashSet::new());
 }
 

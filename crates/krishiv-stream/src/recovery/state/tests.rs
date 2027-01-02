@@ -1073,6 +1073,54 @@ mod durable {
         assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
     }
 
+    /// A checkpoint folder whose name holds characters that object paths escape keeps every file inside it, and works
+    /// after a move although a clone of the first start's state reads that start's files.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_state_stays_in_a_folder_of_any_name_and_moves_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let anchored = |at: &std::path::Path| {
+            let names: Vec<_> = at.iter().skip(1).map(|n| n.to_str().unwrap()).collect();
+            let place = CheckpointLocation::Anchored {
+                store: krishiv_io::BeneathStore::anchor(at).unwrap(),
+                root: krishiv_io::local_object_path(&names).unwrap(),
+            };
+            QueryState::choose(
+                Some(&place),
+                true,
+                &Config::default(),
+                &StateCache::new(1 << 20, None),
+            )
+            .unwrap()
+        };
+        let entries = || -> Vec<_> {
+            let all = std::fs::read_dir(&base).unwrap();
+            all.map(|e| e.unwrap().file_name()).collect()
+        };
+        let (at, to) = (base.join("a#b~c"), base.join("moved~#"));
+        std::fs::create_dir(&at).unwrap();
+        let (budget, pool) = (InstanceBudget::new(4), pool(4096 * MIB));
+        let log = log().await;
+        for epoch in 1..=3 {
+            if epoch == 3 {
+                std::fs::rename(&at, &to).unwrap();
+            }
+            let state = anchored(if epoch == 3 { &to } else { &at });
+            let checks = starting(&state, plan(2), &budget, &pool);
+            let started = start(&log, &config(&state), &checks).await.unwrap();
+            let mut open = checks.open(&started).await.unwrap();
+            if epoch > 1 {
+                assert_eq!(rows(&open, epoch - 1).await, expected(2, epoch - 1));
+            }
+            let snapshots = commit(&mut open, epoch).await;
+            append(&log, &manifest(epoch, started.generation, 2, snapshots)).await;
+            drop(open.close().await);
+            let folder = if epoch == 3 { &to } else { &at };
+            assert_eq!(entries(), [folder.file_name().unwrap()]);
+        }
+    }
+
     /// The state of a local checkpoint is written below the open directory: a link put in the path later is refused,
     /// and nothing reaches its target.
     #[cfg(unix)]

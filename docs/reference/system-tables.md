@@ -105,7 +105,8 @@ A caller sees the materialized views they own; MANAGE on the cluster sees all. A
 none. Both tables are empty in a build without the `delta` feature.
 
 `system.materialized_views` has `name`, `pipeline`, `state` (`failed` when the newest refresh failed,
-`fresh` once a refresh defined the view, else `stale`), `refresh_mode`, `last_refresh_at`,
+`fresh` once a refresh defined the view, else `stale`), `refresh_mode` (how the next refresh is planned:
+`incremental` or `full`), `last_refresh_at`,
 `last_refresh_kind`, `last_refresh_reason`, `last_refresh_reason_text`, `freshness_lag_ms`, `sources`,
 `row_count`, `size_bytes`, `error_class`, `error`, `primary_key` and `serving_index`. `pipeline`,
 `freshness_lag_ms`, `size_bytes`, `error` and `serving_index` are null for now. A source that is the table of
@@ -122,7 +123,9 @@ table.
 `system.mv_refreshes` lists the refreshes the view store keeps, newest first: `mv_name`, `refresh_id`,
 `started_at`, `finished_at`, `kind`, `reason`, `reason_text`, `rows_inserted`, `rows_deleted`,
 `duration_ms`, `error_class` and `error`. A failed refresh shows its error class only; `rows_inserted`,
-`rows_deleted` and `error` are null for now.
+`rows_deleted` and `error` are null for now. `kind` is `full` for a refresh that recomputed the view, with its
+`reason`; every other refresh is `incremental`, including one that found no change and one that failed before
+it had a reason to recompute.
 
 ## `system.capabilities`
 

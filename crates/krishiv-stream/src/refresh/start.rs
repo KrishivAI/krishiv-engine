@@ -139,20 +139,25 @@ pub fn lower_assigned(
     Ok(lowered)
 }
 
-/// Every operator with state has a snapshot for each partition, and the checkpoint knows all its states.
+/// The checkpoint holds every state of every operator, with a snapshot for each partition.
 fn check_complete(operators: &[AssignedState], partitions: u32) -> Result<()> {
     for op in operators {
-        let found = op.restore.as_ref().map_or(0, |from| from.snapshots.len());
-        let missing = if u32::try_from(found) == Ok(partitions) {
-            op.new_states.first()
-        } else {
-            op.descriptor.states.keys().next()
-        };
-        if let Some(name) = missing {
-            return Err(missing_state(operators, op, name));
+        if op.descriptor.states.is_empty() {
+            continue;
+        }
+        if let Some(name) = op.new_states.first() {
+            return Err(missing_state(operators, op, &format!("state `{name}`")));
+        }
+        if u32::try_from(snapshots(op)) != Ok(partitions) {
+            return Err(missing_state(operators, op, "the whole state"));
         }
     }
     Ok(())
+}
+
+/// The snapshots `op` starts from.
+fn snapshots(op: &AssignedState) -> usize {
+    (op.restore.as_ref()).map_or(0, |restore| restore.snapshots.len())
 }
 
 /// The error of a refresh that reads changes over a checkpoint without any epoch.
@@ -165,9 +170,9 @@ pub(super) fn lost_checkpoint(operators: &[AssignedState]) -> KrishivError {
     )
 }
 
-fn missing_state(operators: &[AssignedState], of: &AssignedState, name: &str) -> KrishivError {
+fn missing_state(operators: &[AssignedState], of: &AssignedState, what: &str) -> KrishivError {
     let why = format!(
-        "the refresh reads only the changes of its tables, and the checkpoint does not have state `{name}` of the `{}` \
+        "the refresh reads only the changes of its tables, and the checkpoint does not have {what} of the `{}` \
          operator for the rows before them",
         of.descriptor.kind.spark_name()
     );
@@ -187,7 +192,7 @@ fn does_not_pair(operators: &[AssignedState], why: String) -> KrishivError {
     };
     let all = || operators.iter().enumerate();
     let mut stored = all()
-        .filter(|(_, op)| (op.restore.as_ref()).is_some_and(|from| !from.snapshots.is_empty()))
+        .filter(|(_, op)| snapshots(op) > 0)
         .map(|(at, op)| (at, &op.descriptor));
     let mut plan = all().map(|(at, op)| (at, &op.descriptor));
     KrishivError::from(StreamingStatefulOperatorNotMatchInStateMetadata {
