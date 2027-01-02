@@ -392,6 +392,12 @@ impl PipelineCatalog {
         self.owners.get(dataset).map(String::as_str)
     }
 
+    /// Whether `dataset`, a member of `version`, has been one of the pipeline's ever since.
+    pub(crate) fn still_has(&self, pipeline_id: &str, dataset: &DatasetName, version: u64) -> bool {
+        self.pipeline(pipeline_id)
+            .is_some_and(|pipeline| pipeline.still_has(dataset, version))
+    }
+
     /// The pipeline whose location is, contains or lies under `uri`.
     pub(crate) fn storage_conflict(&self, uri: &str) -> Option<&str> {
         self.storage

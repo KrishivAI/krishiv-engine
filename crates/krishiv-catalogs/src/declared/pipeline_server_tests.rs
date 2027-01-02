@@ -168,11 +168,16 @@ impl Peer {
         self.hold.asked()
     }
 
-    /// Gives `t` to the new pipeline `q`; `p` keeps a view without a table.
-    fn move_to_q(&self) {
+    /// Takes `t` out of `pipeline`, which keeps a view without a table.
+    fn take_out_of(&self, pipeline: &str) {
         let mut view = MemberSpec::new(vec!["v".to_owned()], MemberKind::TemporaryView);
         view.source = Some(Definition::Sql("SELECT 1 AS one".to_owned()));
-        deploy_as(&self.session, "p", view).unwrap();
+        deploy_as(&self.session, pipeline, view).unwrap();
+    }
+
+    /// Gives `t` to the new pipeline `q`.
+    fn move_to_q(&self) {
+        self.take_out_of("p");
         deploy_as(
             &self.session,
             "q",
@@ -407,6 +412,39 @@ fn a_run_does_not_write_over_a_table_that_moved_on_the_same_server() {
         "{error}"
     );
     assert_eq!(rows(&peer.session, TARGET), pairs(&[(11, "x")]));
+}
+
+/// The other pipeline refreshed the table and gave it up again: no one's now, or back in the first pipeline.
+#[test]
+fn a_run_does_not_write_over_a_table_that_another_pipeline_had_meanwhile() {
+    for back in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let place = tempfile::tempdir().unwrap();
+        let (server, _lake) = catalog(&optional_table(dir.path()), &[]);
+        let peer = Peer::new(&server, place.path(), 1);
+        peer.deploy();
+        let asked = peer.run();
+        let held = peer.hold.arm(Step::Source, asked);
+        let running = peer.spawn();
+        held.reached();
+
+        peer.move_to_q();
+        assert_eq!(run_of(&peer.session, "q").unwrap(), RunStatus::Succeeded);
+        peer.take_out_of("q");
+        if back {
+            peer.deploy();
+        }
+        let committed = snapshots(&server);
+        held.release();
+        let error = running.join().unwrap().unwrap_err();
+        assert_eq!(
+            error.error_class(),
+            ErrorClass::KrishivPipelineSelectionInvalid,
+            "{error}"
+        );
+        assert_eq!(snapshots(&server), committed, "back: {back}");
+        assert_eq!(rows(&peer.session, TARGET), pairs(&[(11, "x")]));
+    }
 }
 
 fn copy_folder(from: &std::path::Path, to: &std::path::Path) {

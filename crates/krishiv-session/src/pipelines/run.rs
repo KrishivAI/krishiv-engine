@@ -769,7 +769,7 @@ fn selections(
     })
 }
 
-fn selection_invalid(message: String) -> KrishivError {
+pub(super) fn selection_invalid(message: String) -> KrishivError {
     KrishivPipelineSelectionInvalid { message }.into()
 }
 

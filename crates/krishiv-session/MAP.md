@@ -47,7 +47,8 @@ Paths are relative to this crate.
   replaced server does not write over a table that another pipeline committed since. When another commit came between
   (`NoOp`, or a commit conflict), a server that still has the catalog reads the table again and commits with the next epoch, at
   most `COMMIT_ATTEMPTS` times; the rows are not computed again. A member that another pipeline owns by then is
-  `KRISHIV_PIPELINE_DATASET_OWNED`: a deploy does not wait for the runs at work. A member the run planned
+  `KRISHIV_PIPELINE_DATASET_OWNED`, and one a deploy took out since the run's version is `KRISHIV_PIPELINE_SELECTION_INVALID`,
+  also when it is back (`PipelineCatalog::still_has`): a deploy does not wait for the runs at work. A member the run planned
   as incremental is therefore recorded as `full`, reason `full_recompute_only` (`Refresher::effective`). Each member is
   analyzed in a session of its own as the owner, with the configuration of the deploy. Limits: only SQL materialized views in a declared Iceberg
   catalog (others `KRISHIV_UNSUPPORTED_FEATURE`); the table must exist already and have no `NOT NULL` column; the result is held
