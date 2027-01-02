@@ -144,6 +144,8 @@ impl MvState {
             .iter()
             .map(|(root, at)| (root.clone(), format!("{}@{}", at.table_id, at.version)))
             .collect();
+        // Saved state has Delta sources only, each at a known version, so these are its lineage too.
+        self.source_tables.clone_from(&self.source_versions);
         self.source_reads = finished.source_reads;
         self.row_sum = finished.row_sum;
         Ok(pending)

@@ -97,6 +97,10 @@ pub struct MvDefinition {
 pub struct MvState {
     /// The version each source was read at, by source name.
     pub source_versions: BTreeMap<String, String>,
+    /// Every Delta table that refresh read, in `source_versions`' shape. Kept also when the
+    /// versions are not (a clock function, a source that is not Delta): it is the view's lineage.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub source_tables: BTreeMap<String, String>,
     /// The view table's version that refresh committed; `None` before the first one.
     pub table_version: Option<i64>,
     /// The fingerprint of the definition that refresh ran (design M4 §3.1).

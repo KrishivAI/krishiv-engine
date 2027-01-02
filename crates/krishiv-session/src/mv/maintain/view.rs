@@ -313,6 +313,7 @@ impl Session {
                 root.epoch = epoch.map_or(root.epoch, |epoch| epoch.max(root.epoch));
             }
             state.source_versions = texts(&ran.reads);
+            state.source_tables.clone_from(&state.source_versions);
             state.source_reads.clone_from(&ran.reads);
         }
         if ran.finished_open {
