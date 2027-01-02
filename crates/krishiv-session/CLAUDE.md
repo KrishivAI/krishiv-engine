@@ -29,7 +29,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/cancel.rs` `CancelReason` and its error, applied through `QueryContext::cancel_with`, and `Deadlines`, the runtime's one timer task
 - Per-query limits a session cannot raise: `admission.rs` `QueryLimits` on the `Permit`
 - `src/admin_groups.rs` the resource group side of the admin API
-- `src/admin_view.rs` `SessionInfo` / `QueryInfo`, the rows of `system.sessions` / `system.queries` as plain data with their owner
+- `src/admin_view.rs` `SessionInfo` / `QueryInfo`, the rows of `system.sessions` / `system.queries` as plain data with their owner; `QueryDetail`, `PartitionAdviceInfo`
+- `src/build_info.rs` `build_info()`: version, commit, and whether the build is a development build
 - `src/action.rs` the cancellation of an action before its query exists
 - `src/history.rs` the runtime-wide `system.queries` rows, the public `QueryId` and `QueryOptions`
 - `src/events.rs` the query event stream: `QueryEvent` with a `UsageRecord` on the end events, `EventSink`, the runtime's `EventBus` and `JsonLinesSink`; `events/audit.rs` `AuditEvent`, the audit events; `events/uses.rs` `StatementUses`, what a statement read and wrote; `events/wrote.rs` the outcome of its writes; `events/openlineage.rs` the OpenLineage sink (`dataset.rs` names, `http.rs` transport); `catalog/identities.rs` which table version each scan reads

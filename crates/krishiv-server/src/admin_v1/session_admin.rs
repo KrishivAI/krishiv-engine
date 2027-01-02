@@ -37,9 +37,10 @@ use super::{
 };
 use super::{
     DrainRequest, DrainResponse, DrainStatus, GetConfigRequest, GetConfigResponse,
-    GetDrainStatusResponse, GetLoadRequest, GetLoadResponse, GetReadinessResponse,
-    GetResourceGroupConfigRequest, GetResourceGroupConfigResponse, LiftRevocationRequest,
-    LiftRevocationResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
+    GetDrainStatusResponse, GetLoadRequest, GetLoadResponse, GetQueryRequest, GetQueryResponse,
+    GetReadinessResponse, GetResourceGroupConfigRequest, GetResourceGroupConfigResponse,
+    LiftRevocationRequest, LiftRevocationResponse, ListPartitionAdviceRequest,
+    ListPartitionAdviceResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
     ListRevocationsRequest, ListRevocationsResponse, ListStreamsRequest, ListStreamsResponse,
     ReadinessCheck, ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
     ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResumeServingRequest,
@@ -177,6 +178,7 @@ impl SessionAdmin {
             &ADMIN_V1_REVISION.to_string(),
             if PREVIEW { "preview" } else { "" },
         );
+        super::session_admin_views::register();
         Self {
             runtime,
             denials: None,
@@ -341,10 +343,13 @@ fn session_message(s: &SessionInfo) -> Session {
         tags: tags(&s.tags),
         queries_running: s.queries_running,
         queries_started: s.queries_started,
+        current_catalog: s.current_catalog.clone(),
+        current_namespace: s.current_namespace.clone(),
+        idle_timeout_ms: s.idle_timeout_ms,
     }
 }
 
-fn query_message(q: &QueryInfo) -> Query {
+pub(super) fn query_message(q: &QueryInfo) -> Query {
     Query {
         query_id: q.id.clone(),
         session_id: q.session_id.clone(),
@@ -358,6 +363,20 @@ fn query_message(q: &QueryInfo) -> Query {
         error_class: q.error_class.clone().unwrap_or_default(),
         resource_group: q.resource_group.clone().unwrap_or_default(),
         tags: tags(&q.tags),
+        queued_ns: q.queued_ns,
+        planning_ns: q.planning_ns,
+        wall_ns: q.wall_ns,
+        cpu_ns: q.cpu_ns,
+        peak_memory_bytes: q.peak_memory_bytes,
+        rows_produced: q.rows_produced,
+        rows_read: q.rows_read,
+        bytes_read: q.bytes_read,
+        files_read: q.files_read,
+        rows_written: q.rows_written,
+        bytes_written: q.bytes_written,
+        files_written: q.files_written,
+        spill_bytes: q.spill_bytes,
+        spill_files: q.spill_files,
     }
 }
 
@@ -622,6 +641,26 @@ impl AdminApi for SessionAdmin {
         async move { self.do_list_streams(&call, &request) }.boxed()
     }
 
+    fn get_query(
+        &self,
+        call: &Call,
+        request: GetQueryRequest,
+    ) -> BoxFuture<'_, AdminResult<GetQueryResponse>> {
+        let call = call.clone();
+        let me = self.clone();
+        async move { blocking(move || me.do_get_query(&call, &request)).await }.boxed()
+    }
+
+    fn list_partition_advice(
+        &self,
+        call: &Call,
+        request: ListPartitionAdviceRequest,
+    ) -> BoxFuture<'_, AdminResult<ListPartitionAdviceResponse>> {
+        let call = call.clone();
+        let me = self.clone();
+        async move { blocking(move || me.do_list_partition_advice(&call, &request)).await }.boxed()
+    }
+
     fn check_statement(
         &self,
         call: &Call,
@@ -722,11 +761,14 @@ impl AdminApi for SessionAdmin {
 
     fn get_version(&self, _: &Call) -> BoxFuture<'_, AdminResult<GetVersionResponse>> {
         async {
+            let build = krishiv_session::build_info();
             Ok(GetVersionResponse {
                 version: crate::VERSION.to_owned(),
                 admin_v1_revision: ADMIN_V1_REVISION,
                 preview: PREVIEW,
                 member_id: self.member_id.to_string(),
+                commit: build.commit.unwrap_or_default().to_owned(),
+                development_build: build.development,
             })
         }
         .boxed()
