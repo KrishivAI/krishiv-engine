@@ -25,7 +25,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use crate::secret::{is_sensitive_key, semicolon_authority, url_secret_ranges};
+use crate::secret::{Syntax, is_sensitive_key, url_secret_ranges};
 
 pub use crate::secret::REDACTED;
 
@@ -315,10 +315,10 @@ fn urls(text: &str, out: &mut Vec<Range<usize>>) {
 /// The URL segments of one run: from each URL start to the next one (or
 /// the end of the run), in order. A scheme-like `x://` or `jdbc:` inside an
 /// earlier URL's userinfo (a password may hold `://`) is not a new start.
-/// Linear: the userinfo ends come from two precomputed tables.
+/// Linear: the userinfo ends come from precomputed tables.
 fn url_segments(run: &str) -> Vec<Range<usize>> {
     let bytes = run.as_bytes();
-    tick(4 * run.len());
+    tick(5 * run.len());
     // (start, where the part after the scheme begins), in order.
     let mut starts: Vec<(usize, usize)> = Vec::new();
     let mut floor = 0;
@@ -340,23 +340,20 @@ fn url_segments(run: &str) -> Vec<Range<usize>> {
     // the one `url_secret_ranges` parses.
     starts.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
     starts.dedup_by_key(|s| s.0);
-    // next_qf[p] / next_qfs[p]: the first `?` or `#` (and `;`) at or after
-    // p; last_at[p]: the last `@` before p. The userinfo boundary matches
-    // `url_secret_ranges`, including `;` for SQL Server and jTDS URLs.
-    let mut next_qf = vec![run.len(); run.len() + 1];
-    let mut next_qfs = vec![run.len(); run.len() + 1];
-    for p in (0..run.len()).rev() {
-        next_qf[p] = if matches!(bytes[p], b'?' | b'#') {
-            p
-        } else {
-            next_qf[p + 1]
-        };
-        next_qfs[p] = if matches!(bytes[p], b'?' | b'#' | b';') {
-            p
-        } else {
-            next_qfs[p + 1]
-        };
-    }
+    // `boundaries`: for each syntax, where the part that can hold a userinfo
+    // ends at or after p, as in `url_secret_ranges`; last_at[p]: the last `@`
+    // before p.
+    let boundaries = [Syntax::Query, Syntax::Http, Syntax::Semicolon].map(|syntax| {
+        let mut next = vec![run.len(); run.len() + 1];
+        for p in (0..run.len()).rev() {
+            next[p] = if syntax.ends_authority(bytes[p]) {
+                p
+            } else {
+                next[p + 1]
+            };
+        }
+        (syntax, next)
+    });
     let mut last_at = vec![None; run.len() + 1];
     for p in 0..run.len() {
         last_at[p + 1] = if bytes[p] == b'@' {
@@ -375,14 +372,14 @@ fn url_segments(run: &str) -> Vec<Range<usize>> {
             prev.end = start;
         }
         segments.push(start..run.len());
-        let semicolon = after >= start + 3
-            && run[start..after].ends_with("://")
-            && semicolon_authority(&run[start..after - 3]);
-        let boundary = if semicolon {
-            next_qfs[after]
-        } else {
-            next_qf[after]
-        };
+        // An opaque `jdbc:` URL ends its user and password at `?`.
+        let syntax = run[start..after]
+            .strip_suffix("://")
+            .map_or(Syntax::Query, Syntax::of);
+        let boundary = boundaries
+            .iter()
+            .find(|(of, _)| *of == syntax)
+            .map_or(run.len(), |(_, next)| next[after]);
         if let Some(at) = last_at[boundary].filter(|&at| at >= after) {
             skip_until = at + 1;
         }
@@ -587,6 +584,14 @@ mod tests {
             (
                 "fs.s3a.secret.key : 'Canary-7f3a9c' used",
                 "fs.s3a.secret.key : '*********(redacted)' used",
+            ),
+            (
+                "no login at jdbc:postgresql://h/x?password=a;b#{c}Canary-7f3a9c&ssl=true today",
+                "no login at jdbc:postgresql://h/x?password=*********(redacted)&ssl=true today",
+            ),
+            (
+                "jdbc:postgresql://u:a#b://Canary-7f3a9c@h/x",
+                "jdbc:postgresql://u:*********(redacted)@h/x",
             ),
             (
                 "jdbc:sqlserver://h:1433;password=p@ssCanary-7f3a9c;user=u",

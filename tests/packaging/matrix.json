@@ -16,14 +16,14 @@
     },
     {
       "budget": "third-party crates (`budgets`); bytes per platform measured and reported (`artifact-sizes`), not gated",
-      "flags": "--features server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity,mcp,telemetry-logs",
+      "flags": "--features server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity,catalog-postgres,mcp,postgres,telemetry-logs",
       "key": "cli-release",
       "package": "krishiv-cli",
       "title": "CLI release binaries (install.sh, GitHub releases)"
     },
     {
       "budget": "third-party crates (`budgets`); bytes per platform measured and reported (`artifact-sizes`), not gated",
-      "flags": "--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest,catalog-unity,mcp,telemetry-logs",
+      "flags": "--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest,catalog-unity,catalog-postgres,mcp,postgres,telemetry-logs",
       "key": "docker",
       "package": "krishiv-cli",
       "title": "Container image"
@@ -149,6 +149,52 @@
       ],
       "key": "vortex",
       "name": "Vortex files (read and write)"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": false,
+          "reason": "no published wheel enables `postgres` yet"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "no published wheel enables `postgres` yet"
+        },
+        {
+          "artifact": "cli-release",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "docker",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "the CLI's default features have no `postgres`; `cargo install krishiv-cli --features postgres`"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "opt-in feature `postgres`"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "`full` does not include `postgres`; enable it by name"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "the addon does not enable `postgres` yet"
+        }
+      ],
+      "key": "postgres",
+      "name": "PostgreSQL tables (`format(\"jdbc\")`: read, preview; write)"
     },
     {
       "cells": [
@@ -287,6 +333,52 @@
       ],
       "key": "unity",
       "name": "Unity Catalog"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": false,
+          "reason": "the Python package has no `postgres` catalog yet"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "the Python package has no `postgres` catalog yet"
+        },
+        {
+          "artifact": "cli-release",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "docker",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "the CLI's default features have no `catalog-postgres`; `cargo install krishiv-cli --features catalog-postgres`"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "the facade does not build it; depend on `krishiv-catalogs` with feature `postgres-session` and register `PostgresFactory`"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "the facade does not build it; depend on `krishiv-catalogs` with feature `postgres-session` and register `PostgresFactory`"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "the addon has no catalog support yet"
+        }
+      ],
+      "key": "postgres-catalog",
+      "name": "PostgreSQL databases through declared `postgres` catalogs (read only)"
     },
     {
       "cells": [

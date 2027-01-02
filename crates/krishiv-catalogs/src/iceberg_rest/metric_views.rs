@@ -85,11 +85,18 @@ pub(crate) enum LoadAnswer {
     },
 }
 
+/// The method of a [`RestClient::metric_view_call`].
 #[derive(Clone, Copy)]
-enum Verb {
+pub(super) enum Verb {
+    /// A read.
     Get,
+    /// A create or a replace.
     Put,
+    /// A drop.
     Delete,
+    /// A request with an effect of its own.
+    #[cfg(feature = "postgres-session")]
+    Post,
 }
 
 impl RestClient {
@@ -221,7 +228,7 @@ impl RestClient {
     }
 
     /// One request, and once more after a `401` when the token may have been replaced.
-    fn metric_view_call(
+    pub(super) fn metric_view_call(
         &self,
         caller: &RestCaller,
         verb: Verb,
@@ -237,6 +244,8 @@ impl RestClient {
                 Verb::Get => {}
                 Verb::Put => request.put = true,
                 Verb::Delete => request.delete = true,
+                #[cfg(feature = "postgres-session")]
+                Verb::Post => request.post = true,
             }
             request.json = body.map(<[u8]>::to_vec);
             request.headers.extend(self.act_as(caller)?);

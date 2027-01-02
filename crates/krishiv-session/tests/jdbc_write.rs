@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What a JDBC write refuses before it dials: each case names a listener of this test as the server, and
 //! the listener must see no connection.
-#![cfg(all(test, feature = "jdbc"))]
+#![cfg(all(test, feature = "postgres"))]
 #![expect(clippy::unwrap_used, reason = "test code")]
 
 use std::io::ErrorKind;
@@ -91,7 +91,25 @@ fn what_a_jdbc_write_does_not_do_is_refused_before_dialling() {
     assert!(error.to_string().contains("No suitable driver"), "{error}");
 }
 
+/// The `postgres` feature alone has no driver for these servers, and says so without dialling.
+#[cfg(not(feature = "jdbc"))]
+#[test]
+fn mysql_and_sql_server_urls_are_refused_without_their_drivers() {
+    let server = Untouched::new();
+    let s = Session::new().unwrap();
+    let port = server.0.local_addr().unwrap().port();
+    for url in [
+        format!("jdbc:mysql://127.0.0.1:{port}/d?user=u&password={PASSWORD}"),
+        format!("jdbc:sqlserver://127.0.0.1:{port};user=u;password={PASSWORD}"),
+    ] {
+        let error = server.refuses(&s, |w| w.option("url", &url));
+        assert_eq!(class(&error), "KRISHIV_UNSUPPORTED_FEATURE", "{error}");
+        assert!(error.to_string().contains("in this build"), "{error}");
+    }
+}
+
 /// Each URL is read by its own database's rules, which name what they refuse.
+#[cfg(feature = "jdbc")]
 #[test]
 fn mysql_and_sql_server_urls_are_read_by_their_own_rules() {
     let server = Untouched::new();
@@ -209,7 +227,9 @@ fn a_private_address_is_not_dialled_when_the_runtime_denies_them() {
         .unwrap();
     let s = Session::builder().runtime(runtime).build().unwrap();
     server.refuses(&s, |w| w);
+    #[cfg(feature = "jdbc")]
     let port = server.0.local_addr().unwrap().port();
+    #[cfg(feature = "jdbc")]
     for (url, shown) in [
         (
             format!("jdbc:mysql://127.0.0.1:{port}/d?user=u&password={PASSWORD}"),

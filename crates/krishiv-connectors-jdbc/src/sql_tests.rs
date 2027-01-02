@@ -38,6 +38,15 @@ fn columns_hint_and_filters() {
          CASE WHEN \"c\" IS DISTINCT FROM NULL THEN pg_catalog.format('%s', \"c\") END,\
          \"d\"::text::text[] FROM t --\nWHERE (\n\"a\" < 1\n)\nAND (\nx --\n)"
     );
+    assert_eq!(
+        statement.source(),
+        Some((
+            "WITH w AS (SELECT 1) SELECT * FROM t --\nWHERE 1=0",
+            &["a\"b".to_owned(), "c".to_owned(), "d".to_owned()][..]
+        ))
+    );
+    let plain = Statement::rows(&options, &[Select::Column("c")], &[]);
+    assert_eq!(plain.source(), None);
 }
 
 #[test]

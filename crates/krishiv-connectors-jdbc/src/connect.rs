@@ -44,6 +44,9 @@ pub struct Target {
     pub ssl_mode: SslMode,
     /// Root certificates in PEM form, for `verify-ca` and `verify-full`.
     pub roots: Vec<u8>,
+    /// Whether the certificates this machine trusts count as roots too, as libpq's
+    /// `sslrootcert=system`.
+    pub system_roots: bool,
     /// Whether only SCRAM is answered, as for a registered connection.
     pub scram_only: bool,
     /// The longest message taken after sign-in.
@@ -303,6 +306,12 @@ fn config(target: &Target) -> Config {
     config
 }
 
+/// Whether a session that `check` says to encrypt goes on in plain text to another machine: only
+/// `allow` and `prefer` get there, when the server has no TLS or the handshake fails.
+fn falls_back(check: Option<Check>, encrypted: bool, peer: IpAddr) -> bool {
+    check.is_some() && !encrypted && !is_loopback(peer)
+}
+
 /// The socket to `target`, encrypted as `ssl_mode` says, and what a sign-in over it binds to.
 async fn transport(
     target: &Target,
@@ -310,7 +319,7 @@ async fn transport(
     allowed: &impl Fn(IpAddr) -> bool,
 ) -> Result<(Transport, SocketAddr, Option<Vec<u8>>), ConnectError> {
     let tls = match check {
-        Some(check) => Some(client_config(check, &target.roots)?),
+        Some(check) => Some(client_config(check, &target.roots, target.system_roots)?),
         None => None,
     };
     // As pgjdbc: these two go on without TLS when the server has none or the handshake fails.
@@ -359,6 +368,12 @@ async fn open<M: Memory + Unpin>(
         }
     };
     let encrypted = matches!(transport, Transport::Tls(_));
+    if falls_back(check, encrypted, address.ip()) {
+        tracing::warn!(
+            host = %target.host,
+            "the connection to this PostgreSQL server is not encrypted; use sslmode=verify-full"
+        );
+    }
     let stream = BoundedStream::new(
         SignInStream::new(transport, policy),
         memory,
@@ -392,7 +407,7 @@ pub(crate) async fn cancel(
         let transport = match check {
             None => Transport::Plain(stream),
             Some(check) => {
-                let tls = client_config(check, &target.roots)?;
+                let tls = client_config(check, &target.roots, target.system_roots)?;
                 if !request_tls(&mut stream).await.map_err(ConnectError::Tls)? {
                     return Err(ConnectError::NoTls);
                 }

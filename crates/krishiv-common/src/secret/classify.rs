@@ -116,8 +116,8 @@ const SEPARATORS: [char; 4] = ['?', '&', ';', '#'];
 ///
 /// Two scans, merged, so that an ambiguous URL is over-redacted, never
 /// leaked:
-/// - the userinfo runs to the last `@` before the query or fragment (`?`
-///   or `#`, and `;` for SQL Server URLs), so a password may hold raw `/`
+/// - the userinfo runs to the last `@` before what ends the authority in
+///   this kind of URL ([`Syntax`]), so a password may hold raw `/`
 ///   (base64 secret keys do) as well as raw
 ///   `@`, `:`, `;` or `&`; without a `:` the whole userinfo is hidden (it may
 ///   be a token, as in `https://<token>@host`);
@@ -127,16 +127,16 @@ const SEPARATORS: [char; 4] = ['?', '&', ';', '#'];
 ///   scan above misreads where the userinfo ends.
 pub(crate) fn url_secret_ranges(url: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
-    let params_from = if let Some(i) = url.find("://").filter(|&i| is_scheme(&url[..i])) {
+    let (params_from, syntax) = if let Some(i) = url.find("://").filter(|&i| is_scheme(&url[..i])) {
         // `scheme://user:password@host...`
         let start = i + 3;
         // The userinfo search stops at the query or fragment, not at `/`:
         // secret keys may hold `/`. A path holding `@` is then over-redacted,
-        // never leaked. SQL Server URLs (`jdbc:sqlserver://h:1433;...`, jTDS)
-        // carry credentials only as `;` parameters, so `;` ends it too.
-        let semicolon_params = semicolon_authority(&url[..i]);
-        let auth_end = url[start..]
-            .find(|c: char| matches!(c, '?' | '#') || (semicolon_params && c == ';'))
+        // never leaked.
+        let syntax = Syntax::of(&url[..i]);
+        let auth_end = url.as_bytes()[start..]
+            .iter()
+            .position(|&b| syntax.ends_authority(b))
             .map_or(url.len(), |e| start + e);
         // `hf://datasets/<org>/<name>@<revision>/...`: the `@` names a revision, not userinfo (the scheme
         // has no authority; its token is a separate `fs.hf.token` option, never in the URL). Only that shape
@@ -168,7 +168,7 @@ pub(crate) fn url_secret_ranges(url: &str) -> Vec<Range<usize>> {
                 None => push(&mut out, userinfo),
             }
         }
-        start
+        (start, syntax)
     } else if url
         .get(..5)
         .is_some_and(|p| p.eq_ignore_ascii_case("jdbc:"))
@@ -176,7 +176,7 @@ pub(crate) fn url_secret_ranges(url: &str) -> Vec<Range<usize>> {
         // Opaque: `jdbc:<subprotocol>:...:user/password@host`, e.g.
         // `jdbc:oracle:thin:scott/tiger@//h:1521/svc`. The user starts after
         // the subprotocol names (`oracle:`, `thin:`).
-        let head = url.find(['?', '#']).unwrap_or(url.len());
+        let head = url.find('?').unwrap_or(url.len());
         if let Some(at) = url[..head].rfind('@') {
             let mut user = 5;
             while let Some(colon) = url[user..at].find(':') {
@@ -194,20 +194,73 @@ pub(crate) fn url_secret_ranges(url: &str) -> Vec<Range<usize>> {
                 push(&mut out, user + slash + 1..at);
             }
         }
-        5
+        // The driver's name ends at the next `:`.
+        let driver = url[5..].find(':').map_or(url.len(), |e| 5 + e);
+        (5, Syntax::of(&url[..driver]))
     } else {
         return out;
     };
-    params(url, params_from, &mut out);
+    params(url, params_from, syntax, &mut out);
     merged(out)
 }
 
-/// Whether URLs of `scheme` end their authority at `;` too: SQL Server and
-/// jTDS URLs carry credentials only as `;` parameters, never as userinfo.
-/// Shared with the free-text URL splitter so both agree on the boundary.
-pub(crate) fn semicolon_authority(scheme: &str) -> bool {
-    let scheme = scheme.to_ascii_lowercase();
-    scheme.ends_with("sqlserver") || scheme.contains("jtds")
+/// Where the parts of a URL end, which depends on who reads it: a password
+/// is hidden up to the character that ends it there, not up to one that
+/// ends it in other URLs. Shared with the free-text URL splitter so both
+/// agree on the boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Syntax {
+    /// SQL Server and jTDS: `;` parameters, never userinfo. A value ends at
+    /// `;` only, and `{...}` quotes one.
+    Semicolon,
+    /// `http` and `https`: a fragment follows `#`.
+    Http,
+    /// Every other URL, as pgjdbc and libpq read theirs: only `?` starts the
+    /// parameters and only `&` ends one. A driver that has more separators
+    /// (`;` in Derby, `#` in MySQL) gets more hidden than its password.
+    Query,
+}
+
+impl Syntax {
+    /// The syntax of the URLs of `scheme` (`jdbc:postgresql`, `https`).
+    pub(crate) fn of(scheme: &str) -> Self {
+        let scheme = scheme.to_ascii_lowercase();
+        if scheme.ends_with("sqlserver") || scheme.contains("jtds") {
+            Self::Semicolon
+        } else if scheme == "http" || scheme == "https" {
+            Self::Http
+        } else {
+            Self::Query
+        }
+    }
+
+    /// Whether `b` ends the part that can hold a userinfo.
+    pub(crate) fn ends_authority(self, b: u8) -> bool {
+        match self {
+            Self::Semicolon => matches!(b, b'?' | b'#' | b';'),
+            Self::Http => matches!(b, b'?' | b'#'),
+            Self::Query => b == b'?',
+        }
+    }
+
+    /// The end of the parameter value that starts at `from`.
+    fn value_end(self, url: &str, from: usize) -> usize {
+        let to =
+            |from: usize, ends: &[char]| url[from..].find(ends).map_or(url.len(), |e| from + e);
+        match self {
+            Self::Semicolon => {
+                let end = to(from, &[';', '{']);
+                if url[end..].starts_with('{') {
+                    // What follows the closing brace is not valid, and still part of the text.
+                    to(braced_end(url, end + 1), &[';'])
+                } else {
+                    end
+                }
+            }
+            Self::Http => to(from, &['&', '#']),
+            Self::Query => to(from, &['&']),
+        }
+    }
 }
 
 /// `ranges` sorted, with overlapping or touching ranges joined.
@@ -223,10 +276,10 @@ fn merged(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
     out
 }
 
-/// The secret parameter values after `from`. A value ends at the next
-/// separator, except that a value starting with `{` runs to its closing `}`
-/// (`}}` escapes one), as SQL Server JDBC URLs quote `;` in values.
-fn params(url: &str, from: usize, out: &mut Vec<Range<usize>>) {
+/// The secret parameter values after `from`. A name may follow any separator,
+/// whatever the URL's syntax, and a secret value ends where
+/// [`Syntax::value_end`] says: an ambiguous URL is over-redacted.
+fn params(url: &str, from: usize, syntax: Syntax, out: &mut Vec<Range<usize>>) {
     let mut at = from;
     while let Some(off) = url[at..].find(SEPARATORS) {
         let start = at + off + 1;
@@ -238,16 +291,11 @@ fn params(url: &str, from: usize, out: &mut Vec<Range<usize>>) {
             at = next.unwrap_or(url.len());
             continue;
         };
-        let value = eq + 1;
-        let end = if url[value..].starts_with('{') {
-            braced_end(url, value + 1)
-        } else {
-            next.unwrap_or(url.len())
-        };
+        at = next.unwrap_or(url.len());
         if is_secret_param(&url[start..eq]) {
-            push(out, value..end);
+            at = syntax.value_end(url, eq + 1);
+            push(out, eq + 1..at);
         }
-        at = end;
     }
 }
 

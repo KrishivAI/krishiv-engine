@@ -22,6 +22,7 @@ use crate::batch::{BatchError, Batches, ReadAs};
 use crate::clock::Clock;
 use crate::connect::{ConnectError, Target, cancel, cause, connect};
 use crate::copy::{CopyError, CopyRows};
+use crate::dial::DialError;
 use crate::limits::Memory;
 use crate::options::Options;
 use crate::sql::Statement;
@@ -42,6 +43,27 @@ pub enum ReadError {
     /// The `queryTimeout` ran out.
     #[error("canceling statement due to the query timeout of {0} seconds")]
     TimedOut(i32),
+    /// The time the session was given is over ([`Guard::until`]).
+    #[error("the time given to this session with the Postgres server is over")]
+    Expired,
+    /// The server expects more rows than the read may take ([`Guard::max_estimated_rows`]).
+    #[error("the Postgres server expects {estimated} rows, over the limit of {limit}")]
+    TooManyRows {
+        /// The rows the server's planner expects.
+        estimated: u64,
+        /// The limit in force.
+        limit: u64,
+    },
+    /// The read has a row limit and the server's plan names no number of rows.
+    #[error("the Postgres server gave no estimate of the rows to read")]
+    NoEstimate,
+    /// A column no longer has the type it was described with, so its bytes would be misread.
+    #[error("the columns to read from the Postgres server changed since they were described")]
+    ColumnsChanged,
+    /// A session with limits was asked to run the caller's `sessionInitStatement`, which could write
+    /// before the limits hold, or end the transaction that sets them.
+    #[error("a session with limits runs no `sessionInitStatement`")]
+    InitStatement,
     /// The `COPY` stream is not what it should be.
     #[error(transparent)]
     Copy(#[from] CopyError),
@@ -50,9 +72,113 @@ pub enum ReadError {
     Batch(#[from] BatchError),
 }
 
+impl ReadError {
+    /// What went wrong as one fixed word, for a caller that shows neither the server's address nor
+    /// its text.
+    #[must_use]
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::Session(error) => session_reason(error),
+            _ => "server_error",
+        }
+    }
+
+    /// The SQLSTATE the server gave, when it gave a well-formed one.
+    #[must_use]
+    pub fn sqlstate(&self) -> Option<&str> {
+        let Self::Session(ConnectError::Server(error)) = self else {
+            return None;
+        };
+        error
+            .code()
+            .map(tokio_postgres::error::SqlState::code)
+            .filter(|state| {
+                state.len() == 5
+                    && state
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+            })
+    }
+}
+
+fn session_reason(error: &ConnectError) -> &'static str {
+    match error {
+        ConnectError::Dial(DialError::Lookup(_)) => "dns_failed",
+        ConnectError::Dial(DialError::Refused) => "egress_refused",
+        ConnectError::Dial(DialError::Connect(error))
+            if error.kind() == std::io::ErrorKind::TimedOut =>
+        {
+            "tcp_timeout"
+        }
+        ConnectError::Dial(DialError::Connect(_)) => "tcp_refused",
+        ConnectError::TimedOut(_) => "tcp_timeout",
+        ConnectError::Tls(error) if wrong_name(error) => "tls_name_mismatch",
+        ConnectError::NoTls | ConnectError::Setup(_) | ConnectError::Tls(_) => "tls_failed",
+        ConnectError::SignIn(_) => "auth_method_refused",
+        ConnectError::Limit(_) => "server_error",
+        ConnectError::Server(error) => {
+            match error.code().map(tokio_postgres::error::SqlState::code) {
+                Some(state) if state.starts_with("28") => "auth_failed",
+                Some("3D000") => "database_missing",
+                Some("42501") => "permission_denied",
+                _ => "server_error",
+            }
+        }
+    }
+}
+
+/// Whether the certificate is good and made for another host.
+fn wrong_name(error: &std::io::Error) -> bool {
+    use rustls::CertificateError::{NotValidForName, NotValidForNameContext};
+    matches!(
+        error
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<rustls::Error>()),
+        Some(rustls::Error::InvalidCertificate(
+            NotValidForName | NotValidForNameContext { .. }
+        ))
+    )
+}
+
 impl From<tokio_postgres::Error> for ReadError {
     fn from(error: tokio_postgres::Error) -> Self {
         Self::Session(cause(error))
+    }
+}
+
+/// What a session may do, for a caller that lends it. The default sets no limit.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Guard {
+    /// Every statement runs in a read-only transaction.
+    pub read_only: bool,
+    /// The longest one statement may run. The server is told too, so it stops without us.
+    pub statement_timeout: Option<Duration>,
+    /// The most rows the server's planner may expect; asked before any row is read.
+    pub max_estimated_rows: Option<u64>,
+    /// When the session is closed, whether it is in use or not.
+    pub until: Option<Instant>,
+}
+
+impl Guard {
+    /// Whether the server is told of a limit, which then holds for one transaction.
+    fn limits_server(&self) -> bool {
+        self.read_only || self.statement_timeout.is_some()
+    }
+
+    /// What opens a transaction under this guard.
+    fn begin(&self) -> String {
+        let mut text = String::from(if self.read_only {
+            "BEGIN READ ONLY"
+        } else {
+            "BEGIN"
+        });
+        if let Some(timeout) = self.statement_timeout {
+            // 0 would mean no limit; the setting is a 32-bit number of milliseconds.
+            let millis = timeout.as_millis().clamp(1, i32::MAX.unsigned_abs().into());
+            // Not a startup option: a connection pooler refuses those it does not know.
+            text.push_str(&format!("; SET LOCAL statement_timeout = {millis}"));
+        }
+        text
     }
 }
 
@@ -86,8 +212,28 @@ fn base(mut kind: &Type) -> &Type {
     kind
 }
 
+/// The type of a column's values, or of its elements, and whether it is an array; domains are
+/// resolved.
+fn values(kind: &Type) -> (&Type, bool) {
+    let kind = base(kind);
+    match kind.kind() {
+        Kind::Array(element) => (base(element), true),
+        _ => (kind, false),
+    }
+}
+
+/// Whether a column that `now` decodes may be read as `expected`. A `numeric` names its own scale,
+/// so without `exact` another precision is rounded, as Spark does.
+fn readable(expected: Decoder, now: Decoder, exact: bool) -> bool {
+    match (expected, now) {
+        (Decoder::Numeric { .. }, Decoder::Numeric { .. }) if !exact => true,
+        _ => expected == now,
+    }
+}
+
 /// What stops the server's work when a read is given up.
 struct Stop {
+    /// Without its password, which a cancel request does not need.
     target: Target,
     address: SocketAddr,
     encrypted: bool,
@@ -99,6 +245,7 @@ pub struct Reader {
     client: Client,
     driver: JoinHandle<()>,
     stop: Option<Stop>,
+    guard: Guard,
 }
 
 impl std::fmt::Debug for Reader {
@@ -142,23 +289,55 @@ impl Reader {
     where
         M: Memory + Unpin + Send + 'static,
     {
-        let session = connect(target, allowed, memory).await?;
+        Self::open_with(target, allowed, memory, Guard::default()).await
+    }
+
+    /// [`Reader::open`] for a session that `guard` limits.
+    ///
+    /// # Errors
+    /// [`ReadError::Session`], [`ReadError::Expired`].
+    pub async fn open_with<M>(
+        target: &Target,
+        allowed: impl Fn(IpAddr) -> bool,
+        memory: M,
+        guard: Guard,
+    ) -> Result<Self, ReadError>
+    where
+        M: Memory + Unpin + Send + 'static,
+    {
+        let session = before(guard.until.map(|at| (Ends::Session, at)), async {
+            Ok(connect(target, allowed, memory).await?)
+        })
+        .await?;
         let token = session.client.cancel_token();
         let connection = session.connection;
         let driver = tokio::spawn(async move {
             // A failure reaches whoever waits for an answer through the client.
-            let _ = connection.await;
+            match guard.until {
+                None => drop(connection.await),
+                // Also while nobody asks for rows: the socket closes with the connection.
+                Some(at) => drop(tokio::time::timeout_at(at, connection).await),
+            }
         });
         Ok(Self {
             client: session.client,
             driver,
             stop: Some(Stop {
-                target: target.clone(),
+                target: Target {
+                    password: None,
+                    ..target.clone()
+                },
                 address: session.address,
                 encrypted: session.encrypted,
                 token,
             }),
+            guard,
         })
+    }
+
+    /// Closes a session on which nothing runs any more, so the server is asked to stop nothing.
+    pub fn close(mut self) {
+        self.stop = None;
     }
 
     /// The columns of the source `options` name. The statement is parsed and not executed, within
@@ -167,7 +346,10 @@ impl Reader {
     /// # Errors
     /// [`ReadError`].
     pub async fn describe(&mut self, options: &Options) -> Result<Vec<Described>, ReadError> {
-        let described = before(deadline(options), async {
+        let described = before(deadline(options, &self.guard), async {
+            if self.guard.limits_server() {
+                self.client.batch_execute(&self.guard.begin()).await?;
+            }
             let statement = self
                 .client
                 .prepare(Statement::schema(options).inner())
@@ -177,13 +359,12 @@ impl Reader {
             }
             let mut columns = Vec::with_capacity(statement.columns().len());
             for column in statement.columns() {
-                let kind = base(column.type_());
-                let (kind, dimensions) = match kind.kind() {
-                    Kind::Array(element) => {
-                        let dimensions = self.dimensions(column.table_oid(), column.column_id());
-                        (base(element), dimensions.await?)
-                    }
-                    _ => (kind, 0),
+                let (kind, array) = values(column.type_());
+                let dimensions = if array {
+                    self.dimensions(column.table_oid(), column.column_id())
+                        .await?
+                } else {
+                    0
                 };
                 columns.push(Described {
                     name: column.name().to_owned(),
@@ -195,7 +376,7 @@ impl Reader {
             Ok(columns)
         })
         .await;
-        if matches!(described, Err(ReadError::TimedOut(_))) {
+        if matches!(described, Err(ReadError::TimedOut(_) | ReadError::Expired)) {
             self.give_up();
         }
         described
@@ -225,10 +406,52 @@ impl Reader {
         Ok(usize::try_from(found).unwrap_or(0).max(1))
     }
 
+    /// Refuses a statement whose columns `found` are not read as `expected` any more. `converted`
+    /// says that it asks for the text of a column without a decoder, rather than for the column.
+    fn check(
+        &self,
+        found: &[&tokio_postgres::Column],
+        expected: &[ReadAs],
+        converted: bool,
+    ) -> Result<(), ReadError> {
+        let same = found.len() == expected.len()
+            && found.iter().zip(expected).all(|(column, read)| {
+                let (kind, array) = values(column.type_());
+                let now = Decoder::of(kind.oid(), column.type_modifier(), array);
+                let expected = match read.decoder {
+                    Decoder::ServerText if converted => Decoder::Text,
+                    decoder => decoder,
+                };
+                array == (read.dimensions > 0)
+                    && readable(expected, now, self.guard.limits_server())
+            });
+        if same {
+            Ok(())
+        } else {
+            Err(ReadError::ColumnsChanged)
+        }
+    }
+
+    /// How many rows the server's planner expects `statement` to return.
+    async fn estimate(&self, statement: &Statement) -> Result<u64, ReadError> {
+        let plan = self
+            .client
+            .query(&format!("EXPLAIN {}", statement.inner()), &[])
+            .await?;
+        let first: &str = match plan.first() {
+            Some(row) => row.try_get(0)?,
+            None => "",
+        };
+        planned_rows(first).ok_or(ReadError::NoEstimate)
+    }
+
     /// Starts reading `statement`, whose columns are `columns` in order and make `schema`. A batch
     /// ends at `max_rows` rows or about `max_bytes` bytes.
     ///
-    /// The text is parsed alone, in the transaction that then runs it, and must return rows.
+    /// The text is parsed alone, in the transaction that then runs it, and must return rows of the
+    /// types `columns` were described with: they may have changed since. A column asked for as text
+    /// hides its type, so the source's own columns are parsed before. What is parsed locks its
+    /// tables, so they do not change before the `COPY`.
     ///
     /// # Errors
     /// [`ReadError`].
@@ -244,23 +467,37 @@ impl Reader {
         if options.fetch_size < 0 {
             return Err(ReadError::FetchSize(options.fetch_size));
         }
+        if options.session_init_statement.is_some() && self.guard.limits_server() {
+            return Err(ReadError::InitStatement);
+        }
         let batches = Batches::new(schema, columns, max_rows, max_bytes)?;
         let max_row = self.stop.as_ref().map_or(0, |stop| stop.target.max_message);
-        let deadline = deadline(options);
+        let deadline = deadline(options, &self.guard);
         let started = before(deadline, async {
             if let Some(init) = &options.session_init_statement {
                 self.client.execute(init.as_str(), &[]).await?;
             }
-            self.client.batch_execute("BEGIN").await?;
-            // With no column of its own, as for a count, the statement still returns a row each.
-            if self
-                .client
-                .prepare(statement.inner())
-                .await?
-                .columns()
-                .is_empty()
-            {
+            self.client.batch_execute(&self.guard.begin()).await?;
+            if let Some((source, names)) = statement.source() {
+                let source = self.client.prepare(source).await?;
+                let named = |name: &String| source.columns().iter().find(|c| c.name() == name);
+                let found: Option<Vec<_>> = names.iter().map(named).collect();
+                self.check(&found.ok_or(ReadError::ColumnsChanged)?, columns, false)?;
+            }
+            let parsed = self.client.prepare(statement.inner()).await?;
+            if parsed.columns().is_empty() {
                 return Err(ReadError::NotRows);
+            }
+            // With no column of its own, as for a count, the statement still returns a row each.
+            if !columns.is_empty() {
+                let found: Vec<_> = parsed.columns().iter().collect();
+                self.check(&found, columns, true)?;
+            }
+            if let Some(limit) = self.guard.max_estimated_rows {
+                let estimated = self.estimate(statement).await?;
+                if estimated > limit {
+                    return Err(ReadError::TooManyRows { estimated, limit });
+                }
             }
             let stream = self.client.copy_out(statement.copy().as_str()).await?;
             Ok(Box::pin(stream))
@@ -278,25 +515,63 @@ impl Reader {
     }
 }
 
-/// When a statement of `options` begun now is given up, with its `queryTimeout`; none for 0.
-fn deadline(options: &Options) -> Option<(i32, Instant)> {
-    let seconds = u64::try_from(options.query_timeout).ok()?;
-    (seconds > 0).then(|| {
-        let at = Instant::now() + Duration::from_secs(seconds);
-        (options.query_timeout, at)
-    })
+/// The rows the first line of a plan names, as in `Seq Scan on t  (cost=0.00..1.05 rows=5 width=4)`.
+/// The last `rows=` counts: a table's name comes before it.
+fn planned_rows(line: &str) -> Option<u64> {
+    let (_, after) = line.rsplit_once(" rows=")?;
+    after.split(' ').next()?.parse().ok()
+}
+
+/// What is over when the time runs out.
+#[derive(Debug, Clone, Copy)]
+enum Ends {
+    /// The statement, after this many seconds.
+    Statement(i32),
+    /// The whole session.
+    Session,
+}
+
+impl From<Ends> for ReadError {
+    fn from(ends: Ends) -> Self {
+        match ends {
+            Ends::Statement(seconds) => Self::TimedOut(seconds),
+            Ends::Session => Self::Expired,
+        }
+    }
+}
+
+/// When a statement begun now is given up: the first of the `queryTimeout` (none for 0), the
+/// guard's own time and the end of the session.
+fn deadline(options: &Options, guard: &Guard) -> Option<(Ends, Instant)> {
+    let asked = u64::try_from(options.query_timeout)
+        .ok()
+        .filter(|seconds| *seconds > 0)
+        .map(Duration::from_secs);
+    let statement = asked.into_iter().chain(guard.statement_timeout).min();
+    let statement = statement.map(|time| {
+        let seconds = i32::try_from(time.as_secs()).unwrap_or(i32::MAX);
+        (Ends::Statement(seconds), Instant::now() + time)
+    });
+    let session = guard.until.map(|at| (Ends::Session, at));
+    session
+        .into_iter()
+        .chain(statement)
+        .min_by_key(|(_, at)| *at)
 }
 
 /// `work`, given up at the deadline.
 async fn before<T>(
-    deadline: Option<(i32, Instant)>,
+    deadline: Option<(Ends, Instant)>,
     work: impl Future<Output = Result<T, ReadError>>,
 ) -> Result<T, ReadError> {
     match deadline {
         None => work.await,
-        Some((seconds, at)) => tokio::time::timeout_at(at, work)
-            .await
-            .map_err(|_| ReadError::TimedOut(seconds))?,
+        Some((ends, at)) => match tokio::time::timeout_at(at, work).await {
+            Err(_) => Err(ends.into()),
+            // The driver closes an expired session itself, which can be seen here first.
+            Ok(Err(_)) if matches!(ends, Ends::Session) && at <= Instant::now() => Err(ends.into()),
+            Ok(done) => done,
+        },
     }
 }
 
@@ -308,7 +583,7 @@ pub struct Rows {
     copy: CopyRows,
     batches: Batches,
     ready: VecDeque<RecordBatch>,
-    deadline: Option<(i32, Instant)>,
+    deadline: Option<(Ends, Instant)>,
 }
 
 impl std::fmt::Debug for Rows {
@@ -379,4 +654,4 @@ impl Rows {
 
 #[cfg(test)]
 #[path = "read_tests.rs"]
-mod tests;
+pub(crate) mod tests;

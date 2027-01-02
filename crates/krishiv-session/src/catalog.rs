@@ -345,7 +345,7 @@ pub(crate) struct FileScans {
     /// exists only once planning is done.
     pub(crate) memory: Arc<dyn krishiv_memory::MemoryPool>,
     /// The query's JDBC loads: bound by the analyzer, scanned by the planner.
-    #[cfg(feature = "jdbc")]
+    #[cfg(feature = "postgres")]
     pub(crate) jdbc: Arc<crate::jdbc_read::JdbcReads>,
 }
 
@@ -948,7 +948,7 @@ impl QueryCatalog {
                 }
             }
             source @ ReadSource::Files { .. } => {
-                #[cfg(feature = "jdbc")]
+                #[cfg(feature = "postgres")]
                 if is_jdbc(source) {
                     return Err(unsupported("distributed JDBC scan"));
                 }
@@ -1386,7 +1386,7 @@ impl CatalogResolver for QueryCatalogs {
     }
 }
 
-#[cfg(feature = "jdbc")]
+#[cfg(feature = "postgres")]
 impl QueryCatalog {
     /// The provider of a JDBC read, described by this query's analysis.
     fn jdbc_provider(&self, source: &ReadSource) -> Result<Arc<dyn TableProvider>, KrishivError> {
@@ -1506,11 +1506,11 @@ impl TableProviderResolver for QueryCatalog {
                         if crate::delta::is_delta(&effective) {
                             return self.delta.provider(&effective);
                         }
-                        #[cfg(feature = "jdbc")]
+                        #[cfg(feature = "postgres")]
                         if is_jdbc(&effective) {
                             return self.jdbc_provider(&effective);
                         }
-                        #[cfg(not(any(feature = "delta", feature = "jdbc")))]
+                        #[cfg(not(any(feature = "delta", feature = "postgres")))]
                         let _ = effective;
                         self.files_provider(&key)
                     }
@@ -1526,7 +1526,7 @@ impl TableProviderResolver for QueryCatalog {
             source @ ReadSource::Files { .. } if crate::delta::is_delta(source) => {
                 self.delta.provider(source)
             }
-            #[cfg(feature = "jdbc")]
+            #[cfg(feature = "postgres")]
             source if is_jdbc(source) => self.jdbc_provider(source),
             source @ ReadSource::Files { .. } => {
                 self.files_provider(&FilesKey::Read(source.clone()))
@@ -1739,7 +1739,7 @@ pub(crate) struct Expansion {
 }
 
 /// Whether `source` reads a relational table over JDBC, not files.
-#[cfg(feature = "jdbc")]
+#[cfg(feature = "postgres")]
 fn is_jdbc(source: &ReadSource) -> bool {
     matches!(source, ReadSource::Files { format, .. } if crate::jdbc_write::handles(format))
 }

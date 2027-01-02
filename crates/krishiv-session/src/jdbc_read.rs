@@ -18,7 +18,7 @@ use krishiv_common::secret::{OptionValue, SecretString, SecretValue};
 use krishiv_connectors_jdbc::clock::SparkLine;
 use krishiv_connectors_jdbc::connect::Target;
 use krishiv_connectors_jdbc::options::{OptionError, Options};
-use krishiv_connectors_jdbc::partition::{self, Partitions};
+use krishiv_connectors_jdbc::partition::Partitions;
 use krishiv_connectors_jdbc::read::Reader;
 use krishiv_connectors_jdbc::sql::Statement;
 use krishiv_connectors_jdbc::table::{AddressRule, JdbcTable, describe_error, failed, schema_of};
@@ -135,9 +135,7 @@ impl JdbcReads {
             SparkProfile::V3_5 => SparkLine::V3,
             _ => SparkLine::V4,
         };
-        // The rule is asked about the resolved address only: the read has no `fs.*` endpoint.
-        let scope = self.egress.scope(std::iter::empty::<&str>());
-        let allowed: AddressRule = Arc::new(move |ip| scope.permits(None, ip));
+        let allowed = address_rule(&self.egress);
 
         // Unregistered when the handle and its reservations are gone.
         let consumer = ConsumerHandle::register(Arc::clone(&self.memory), "jdbc table", None);
@@ -183,20 +181,14 @@ impl JdbcReads {
                 ))
             })
             .collect::<Result<Vec<_>, KrishivError>>()?;
-        let one: Partitions = partition::partitions(
-            None,
-            None,
-            &[],
-            &partition::Session {
-                release,
-                case_sensitive: false,
-                zone: zone.as_ref(),
-                today: 0,
-            },
-        )
-        .map_err(|e| invalid("numPartitions", &e.to_string()))?;
         let table = Arc::new(JdbcTable::new(
-            target, allowed, parsed, &described, one, zone, line,
+            target,
+            allowed,
+            parsed,
+            &described,
+            Partitions::whole(),
+            zone,
+            line,
         ));
 
         let mut loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
@@ -275,6 +267,13 @@ impl JdbcReads {
         }
         Ok(found.targets)
     }
+}
+
+/// Which addresses a JDBC connection may dial. The rule is asked about the resolved address only, never
+/// about the host: the caller wrote that name, and the policy lets some names reach more than others.
+pub(crate) fn address_rule(policy: &Arc<EgressPolicy>) -> AddressRule {
+    let scope = policy.scope(std::iter::empty::<&str>());
+    Arc::new(move |ip| scope.permits(None, ip))
 }
 
 /// Whether `principal` is the user of this process.

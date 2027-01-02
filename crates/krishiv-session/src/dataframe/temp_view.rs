@@ -222,10 +222,10 @@ impl DataFrame {
         // persisted frame reads the cached data. A LeRobot read is no file table either
         // (no file format is named `lerobot`): its view keeps the expanded plan. Nor is a JDBC load:
         // its view is expanded and analyzed again by each query, so the access policy is asked each time.
-        #[cfg(feature = "jdbc")]
+        #[cfg(feature = "postgres")]
         let of_server = matches!(&self.plan.node,
             PlanNode::Read(ReadSource::Files { format, .. }) if crate::jdbc_write::handles(format));
-        #[cfg(not(feature = "jdbc"))]
+        #[cfg(not(feature = "postgres"))]
         let of_server = false;
         if !global
             && !of_server

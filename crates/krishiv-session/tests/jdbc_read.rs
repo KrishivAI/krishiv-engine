@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What a JDBC read refuses before it dials: each case names a listener of this test as the server, and
 //! the listener must see no connection.
-#![cfg(all(test, feature = "jdbc"))]
+#![cfg(all(test, feature = "postgres"))]
 #![expect(clippy::unwrap_used, reason = "test code")]
 
 use std::io::{ErrorKind, Read};

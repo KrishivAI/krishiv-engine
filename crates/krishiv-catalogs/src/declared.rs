@@ -10,7 +10,7 @@
 //! analyzer's metadata and opens its scans through the Iceberg connector (PR-58b), and, with
 //! `option.write = true` (default `false`), commits its writes through the catalog (PR-36c
 //! part 2). `UnityFactory` (`unity-session`), `HiveFactory` (`hive-session`) and `GlueFactory`
-//! (`glue-session`) build the other declared types.
+//! (`glue-session`) and `PostgresFactory` (`postgres-session`) build the other declared types.
 
 use std::sync::Arc;
 
@@ -462,6 +462,8 @@ mod iceberg_read;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod metastore;
 mod metric_views;
+#[cfg(feature = "postgres-session")]
+mod postgres;
 mod rest_views;
 #[cfg(feature = "sqlite")]
 mod sql;
@@ -482,6 +484,8 @@ mod vended;
 pub use glue::GlueFactory;
 #[cfg(feature = "hive-session")]
 pub use hive::HiveFactory;
+#[cfg(feature = "postgres-session")]
+pub use postgres::PostgresFactory;
 #[cfg(feature = "sqlite")]
 pub use sql::IcebergSqlFactory;
 pub(crate) use table::RestCatalog;
@@ -528,6 +532,10 @@ mod metric_views_tests;
 mod overwrite_tests;
 #[cfg(test)]
 mod pipeline_tests;
+#[cfg(all(test, feature = "postgres-session"))]
+mod postgres_live_tests;
+#[cfg(all(test, feature = "postgres-session"))]
+mod postgres_tests;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]

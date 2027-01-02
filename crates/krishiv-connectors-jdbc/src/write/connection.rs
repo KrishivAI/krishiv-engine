@@ -37,7 +37,8 @@ pub fn root_file(props: &Properties) -> Option<&str> {
         .flatten()
 }
 
-/// The server to write to. `roots` is the content of [`root_file`].
+/// The server to write to. `roots` is the content of [`root_file`]; the certificates this machine
+/// trusts count when there is no such file.
 ///
 /// # Errors
 /// [`PropertyError`].
@@ -74,6 +75,7 @@ pub fn target(props: &Properties, roots: Vec<u8>) -> Result<Target, PropertyErro
         settings,
         ssl_mode: ssl_mode(props).map_err(|_| PropertyError::Invalid("sslmode"))?,
         roots,
+        system_roots: root_file(props).is_none(),
         scram_only: false,
         max_message: MAX_MESSAGE,
         timeout: timeout(props)?,

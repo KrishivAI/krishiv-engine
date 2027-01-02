@@ -1473,7 +1473,7 @@ async fn load(
                 // read restrictions, server-side planning, a metadata table, §4.1) are Krishiv's
                 // own text, never the provider's, and tell the user what to do: they stay as they
                 // are, as does a catalog's own `KRISHIV_CATALOG_FAILURE` (it carries its reason) and a
-                // refused location, `UNSUPPORTED_FEATURE.TIME_TRAVEL`, which names only the table, and
+                // refused location, a missing permission, `UNSUPPORTED_FEATURE.TIME_TRAVEL`, which names only the table, and
                 // `KRISHIV_TIME_TRAVEL_NOT_FOUND`, which names the version the query asked for.
                 // Any other class, `KRISHIV_UNSUPPORTED_FEATURE` included, may carry the provider's
                 // text and is hidden; the failure names only its class.
@@ -1486,6 +1486,7 @@ async fn load(
                         | ErrorClass::KrishivCatalogLocationRefused
                         | ErrorClass::UnsupportedFeatureTimeTravel
                         | ErrorClass::KrishivTimeTravelNotFound
+                        | ErrorClass::KrishivInsufficientPermissions
                 ) {
                     return AnalysisError::new(e, origin);
                 }

@@ -32,7 +32,7 @@ build checks that each registered format has a page here (`cargo xtask docs-io -
 
 **Not available.** Any other format name is refused with `DATA_SOURCE_NOT_FOUND`. There is no Arrow IPC (Feather)
 reader in 0.3 (Arrow IPC and your own formats can be read through a [Python data source](../connectors/python-data-sources.md)).
-JDBC is in no artifact either: see [JDBC](../connectors/jdbc.md).
+JDBC is in the CLI and the Docker image, for PostgreSQL only: see [JDBC](../connectors/jdbc.md).
 
 ## Options
 

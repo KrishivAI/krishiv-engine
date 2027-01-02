@@ -34,7 +34,7 @@ several people use, declare the catalog as in [Let the catalog decide who may re
 
 | Key (`krishiv.catalog.<name>.`) | Default | Meaning |
 |---|---|---|
-| `type` | required | `iceberg-rest`; `sql` is [Iceberg's SQL catalog on a SQLite file](../guides/lakehouse-tables.md#share-a-sqlite-catalog-with-pyiceberg) (`hive`, `unity`, `glue`, `memory` are recognised; see [Hive](hive-metastore.md), [Unity](unity-catalog.md), [Glue](aws-glue.md)) |
+| `type` | required | `iceberg-rest`; `sql` is [Iceberg's SQL catalog on a SQLite file](../guides/lakehouse-tables.md#share-a-sqlite-catalog-with-pyiceberg) (`hive`, `unity`, `glue`, `memory` are recognised; see [Hive](hive-metastore.md), [Unity](unity-catalog.md), [Glue](aws-glue.md)); `postgres` is a [PostgreSQL database](postgresql-catalog.md) |
 | `uri`, `warehouse` | required, none | the endpoint and the warehouse |
 | `auth` | `none` | `none`, `token`, `client-credentials` or `delegated` |
 | `token`, `clientSecret` | none | a secret by reference: `env:NAME` or `file:/path`, never the value |

@@ -4,10 +4,11 @@ description: "Write a DataFrame to a PostgreSQL, MySQL or SQL Server table with 
 
 # JDBC (PostgreSQL, MySQL, SQL Server)
 
-**Source: no. Sink: yes, batch, for PostgreSQL, MySQL and SQL Server.** `df.write().format("jdbc")` writes a DataFrame to a table
+**Source: PostgreSQL, experimental (`krishiv.experimental.jdbc`). Sink: yes, batch, for PostgreSQL, MySQL and SQL Server.** `df.write().format("jdbc")` writes a DataFrame to a table
 of one of these servers with the options of Spark's JDBC writer. There is no JVM and no driver to install.
 
-No release artifact has it yet: build the `krishiv` crate from source with the `jdbc` feature. The Python package refuses
+The released CLI and Docker image have PostgreSQL. MySQL and SQL Server need a source build of the `krishiv` crate with the
+`jdbc` feature; without it their URLs are refused with `KRISHIV_UNSUPPORTED_FEATURE`. The Python package refuses
 `format("jdbc")`, `read.jdbc` and `write.jdbc` with `KRISHIV_UNSUPPORTED_FEATURE`; use a
 [Python data source](python-data-sources.md) there.
 
@@ -56,8 +57,10 @@ Any other option is a connection property, as in Spark.
 
 ### PostgreSQL connections
 
-`sslmode` takes `disable`, `allow`, `prefer`, `require`, `verify-ca` and `verify-full`; the default is `prefer`, or `verify-full` with `ssl=true`. **`prefer` accepts a connection without encryption: use
-`verify-full` for a server on another network.** `sslrootcert` is refused with `verify-ca` and
+`sslmode` takes `disable`, `allow`, `prefer`, `require`, `verify-ca` and `verify-full`; the default is `prefer`, or `verify-full` with `ssl=true`. **`prefer` goes on
+without encryption when the server has no TLS and also when the TLS handshake fails: use `verify-full` for a server on another network.**
+When that happens with a server on another machine, the engine writes a warning to its log. The log is off by default: the CLI and the server show it with `KRISHIV_LOG=json`. `verify-ca` and `verify-full` check the certificate against the roots the machine
+trusts (or `SSL_CERT_FILE`). `sslrootcert` is refused with `verify-ca` and
 `verify-full`, because it would make the engine read a file of the machine it runs on; the other modes check no certificate and
 ignore it.
 
@@ -141,6 +144,7 @@ the password or the parameters of the URL.
   coalesces the rows to that number.
 - An array of `TIMESTAMP_NTZ` is written. Spark fails on it with a `NullPointerException`.
 - `numPartitions` below `1` is refused before the table is touched. Spark finds it after the table was emptied or created.
+- PostgreSQL: `verify-ca` and `verify-full` check against the roots the machine trusts. Spark's driver reads `~/.postgresql/root.crt`.
 - MySQL: `sslMode=PREFERRED` fails when the server has no TLS. Connector/J falls back to a connection without encryption.
 - A connection property that changes what is written, trusted or signed in with, and that Krishiv does not follow, is refused by name.
 - `partitionBy` is refused. Spark ignores it.

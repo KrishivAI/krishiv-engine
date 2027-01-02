@@ -56,7 +56,9 @@ streaming = ["krishiv-session/streaming", "krishiv-connect-server?/streaming"]
 kafka = ["streaming", "dep:krishiv-connectors-kafka", "krishiv-connectors-kafka/session"]
 # Vortex files; needs a C++17 compiler and libclang on Linux, so not in `full`.
 vortex = ["krishiv-session/vortex"]
-# `df.write.format("jdbc")` to PostgreSQL. In no artifact yet.
+# `format("jdbc")` on PostgreSQL: in the released CLI and image.
+postgres = ["krishiv-session/postgres"]
+# The same with writes into MySQL and SQL Server. In no artifact yet.
 jdbc = ["krishiv-session/jdbc"]
 # Serve a session over Spark Connect: `krishiv::connect`.
 connect = ["dep:krishiv-connect-server"]

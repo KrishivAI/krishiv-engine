@@ -83,7 +83,9 @@ delta = ["krishiv/delta"]
 streaming = ["krishiv/streaming"]
 # Vortex files; needs a C++17 compiler and libclang on Linux, so it is opt-in and not in `full`.
 vortex = ["krishiv/vortex"]
-jdbc = ["krishiv/jdbc"]
+# `format("jdbc")` on PostgreSQL; `jdbc` adds writes into MySQL and SQL Server.
+postgres = ["krishiv/postgres"]
+jdbc = ["postgres", "krishiv/jdbc"]
 # The Connect server hosts the Python UDF worker pool; the binary runs its sandbox trampoline (P3-T014).
 connect = ["krishiv/connect", "dep:krishiv-udf-pool"]
 # Arrow Flight SQL on the Spark Connect port of `krishiv server` (P3-T101); implies `server`.
@@ -141,6 +143,9 @@ catalog-unity = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/unity-sessi
 catalog-hive = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/hive-session"]
 # `krishiv server` builds declared `glue` catalogs, as `catalog-hive`.
 catalog-glue = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/glue-session"]
+# `krishiv server` builds declared `postgres` catalogs: tables of a PostgreSQL database read in place, with a password the
+# catalog's own service grants for each database session.
+catalog-postgres = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/postgres-session"]
 # `krishiv server` keeps persisted Python UDFs in a SQLite catalog file (`krishiv.connect.pythonFunctions.catalog`, P3-T072c);
 # a C build (bundled SQLite). Without it the setting fails startup naming the feature.
 python-function-catalog = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/sqlite", "krishiv-connect-server/function-catalog"]

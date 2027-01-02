@@ -65,6 +65,7 @@ krishiv-types = { path = "../krishiv-types", version = "=0.3.0", optional = true
 mysql_async = { workspace = true, optional = true }
 object_store = { workspace = true, optional = true }
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-native-certs.workspace = true
 thiserror.workspace = true
 tiberius = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["io-util", "net"] }

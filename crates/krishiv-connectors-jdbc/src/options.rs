@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use crate::dialect::{self, Database, Dialect};
+use crate::sql::quote;
 use crate::{java, url};
 
 const DRIVERS: [(&str, Database); 5] = [
@@ -216,6 +217,26 @@ fn strip_semicolons(query: &str) -> String {
 }
 
 impl Options {
+    /// The read of one table by its exact names, with every option at its default. `url` stays
+    /// empty: the caller knows the server.
+    #[must_use]
+    pub fn table(schema: &str, table: &str) -> Self {
+        Self {
+            url: String::new(),
+            source: Source::Table(format!("{}.{}", quote(schema), quote(table))),
+            partition_column: None,
+            num_partitions: None,
+            query_timeout: 0,
+            fetch_size: 0,
+            push_down_predicate: true,
+            prefer_timestamp_ntz: false,
+            prefer_timestamp_nanos: false,
+            prepare_query: String::new(),
+            hint: String::new(),
+            session_init_statement: None,
+        }
+    }
+
     /// Checks the options of a read. Names match in any case, and of two spellings of a name the last wins.
     ///
     /// # Errors

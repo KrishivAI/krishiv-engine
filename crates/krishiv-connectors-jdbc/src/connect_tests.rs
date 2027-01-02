@@ -10,9 +10,10 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
 
-use super::{ConnectError, Target, cancel, connect, options};
+use super::{ConnectError, Target, cancel, connect, falls_back, options};
 use crate::limits::{LimitError, Memory};
 use crate::signin::SignInRefused;
+use crate::tls::Check;
 use crate::url::SslMode;
 
 struct Unlimited;
@@ -33,6 +34,7 @@ fn target(port: u16, ssl_mode: SslMode) -> Target {
         settings: vec![("DateStyle".to_owned(), "ISO".to_owned())],
         ssl_mode,
         roots: Vec::new(),
+        system_roots: false,
         scram_only: false,
         max_message: 1 << 20,
         timeout: Duration::from_secs(20),
@@ -239,6 +241,25 @@ async fn a_server_without_tls_is_used_only_where_tls_is_optional() {
             ),
         }
         server.await.unwrap();
+    }
+}
+
+#[test]
+fn a_plain_session_to_another_machine_is_warned_of_where_tls_was_asked_for() {
+    let (other, here) = ([192, 0, 2, 1].into(), [127, 0, 0, 1].into());
+    for (mode, encrypted, peer, warned) in [
+        (SslMode::Prefer, false, other, true),
+        (SslMode::Allow, false, other, true),
+        (SslMode::Prefer, true, other, false),
+        (SslMode::Prefer, false, here, false),
+        (SslMode::Disable, false, other, false),
+    ] {
+        let check = Check::of(mode);
+        assert_eq!(
+            falls_back(check, encrypted, peer),
+            warned,
+            "{mode:?} {peer}"
+        );
     }
 }
 

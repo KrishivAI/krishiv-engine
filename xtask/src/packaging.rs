@@ -177,6 +177,11 @@ struct Row {
 /// Why no wheel has Vortex.
 const WHEEL_VORTEX: &str = "no published wheel enables `vortex` yet; on Linux its build needs a C++17 compiler and libclang";
 
+/// Why no wheel has PostgreSQL.
+const WHEEL_POSTGRES: &str = "no published wheel enables `postgres` yet";
+const WHEEL_POSTGRES_CATALOG: &str = "the Python package has no `postgres` catalog yet";
+const CRATE_POSTGRES_CATALOG: &str = "the facade does not build it; depend on `krishiv-catalogs` with feature `postgres-session` and register `PostgresFactory`";
+
 const ROWS: &[Row] = &[
     Row {
         key: "delta",
@@ -217,6 +222,26 @@ const ROWS: &[Row] = &[
                 "`full` does not include `vortex`, which on Linux needs a C++17 compiler and libclang; enable it by name",
             ),
             ("npm", "the addon does not enable `vortex` yet"),
+        ],
+    },
+    Row {
+        key: "postgres",
+        name: "PostgreSQL tables (`format(\"jdbc\")`: read, preview; write)",
+        source: Source::Feature("krishiv-session", "postgres"),
+        everywhere: None,
+        reasons: &[
+            ("wheel", WHEEL_POSTGRES),
+            ("wheel-cp314t", WHEEL_POSTGRES),
+            (
+                "cargo-install",
+                "the CLI's default features have no `postgres`; `cargo install krishiv-cli --features postgres`",
+            ),
+            ("crate", "opt-in feature `postgres`"),
+            (
+                "crate-full",
+                "`full` does not include `postgres`; enable it by name",
+            ),
+            ("npm", "the addon does not enable `postgres` yet"),
         ],
     },
     Row {
@@ -265,6 +290,23 @@ const ROWS: &[Row] = &[
                 "the CLI's default features have no `catalog-unity`; `cargo install krishiv-cli --features catalog-unity`",
             ),
             ("crate", "opt-in feature `unity`"),
+            ("npm", "the addon has no catalog support yet"),
+        ],
+    },
+    Row {
+        key: "postgres-catalog",
+        name: "PostgreSQL databases through declared `postgres` catalogs (read only)",
+        source: Source::Feature("krishiv-catalogs", "postgres-session"),
+        everywhere: None,
+        reasons: &[
+            ("wheel", WHEEL_POSTGRES_CATALOG),
+            ("wheel-cp314t", WHEEL_POSTGRES_CATALOG),
+            (
+                "cargo-install",
+                "the CLI's default features have no `catalog-postgres`; `cargo install krishiv-cli --features catalog-postgres`",
+            ),
+            ("crate", CRATE_POSTGRES_CATALOG),
+            ("crate-full", CRATE_POSTGRES_CATALOG),
             ("npm", "the addon has no catalog support yet"),
         ],
     },

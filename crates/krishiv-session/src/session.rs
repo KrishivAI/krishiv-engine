@@ -1178,7 +1178,7 @@ impl Session {
             credential: self.state.principal.id(),
         }));
         let scans = FileScans {
-            #[cfg(feature = "jdbc")]
+            #[cfg(feature = "postgres")]
             jdbc: crate::jdbc_read::JdbcReads::for_session(&self.state, &config),
             io: io.clone(),
             config: Arc::clone(&config),
@@ -1205,7 +1205,8 @@ impl Session {
                 Arc::clone(&config),
                 scans.slots,
                 self.declared_stores(&config),
-            ),
+            )
+            .with_profile(self.state.profile),
             self.write_open,
         );
         let catalog = Arc::new(QueryCatalog::new(

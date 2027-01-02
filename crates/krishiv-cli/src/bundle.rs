@@ -513,6 +513,7 @@ pub(crate) fn feature_states() -> Vec<(&'static str, bool)> {
         ("delta", cfg!(feature = "delta")),
         ("streaming", cfg!(feature = "streaming")),
         ("vortex", cfg!(feature = "vortex")),
+        ("postgres", cfg!(feature = "postgres")),
         ("jdbc", cfg!(feature = "jdbc")),
         ("connect", cfg!(feature = "connect")),
         ("flight-sql", cfg!(feature = "flight-sql")),
@@ -529,6 +530,7 @@ pub(crate) fn feature_states() -> Vec<(&'static str, bool)> {
         ("catalog-unity", cfg!(feature = "catalog-unity")),
         ("catalog-hive", cfg!(feature = "catalog-hive")),
         ("catalog-glue", cfg!(feature = "catalog-glue")),
+        ("catalog-postgres", cfg!(feature = "catalog-postgres")),
         (
             "python-function-catalog",
             cfg!(feature = "python-function-catalog"),

@@ -84,11 +84,16 @@ fn setup(error: impl std::fmt::Display) -> TlsError {
     TlsError::Setup(error.to_string())
 }
 
-/// The client side of TLS that checks what `check` says against the roots in `pem`.
+/// The client side of TLS that checks what `check` says against the roots in `pem`, and those this
+/// machine trusts when `system` is set.
 ///
 /// # Errors
 /// [`TlsError`].
-pub fn client_config(check: Check, pem: &[u8]) -> Result<Arc<ClientConfig>, TlsError> {
+pub fn client_config(
+    check: Check,
+    pem: &[u8],
+    system: bool,
+) -> Result<Arc<ClientConfig>, TlsError> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let webpki = if check == Check::Nothing {
         None
@@ -98,6 +103,10 @@ pub fn client_config(check: Check, pem: &[u8]) -> Result<Arc<ClientConfig>, TlsE
             roots
                 .add(certificate.map_err(|_| TlsError::NoRoots)?)
                 .map_err(|_| TlsError::NoRoots)?;
+        }
+        if system {
+            // A certificate the machine lists and rustls cannot read is passed over, as elsewhere.
+            roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
         }
         if roots.is_empty() {
             return Err(TlsError::NoRoots);

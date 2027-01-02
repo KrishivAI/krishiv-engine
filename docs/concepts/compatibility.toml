@@ -161,7 +161,7 @@ note = "Main runs a part of Structured Streaming ([Streaming queries in Python](
 group = "Not covered"
 name = "JDBC data source"
 status = "not yet"
-note = "In no release artifact; a source build [writes to PostgreSQL](../connectors/jdbc.md) from Rust."
+note = "Not in the Python wheel. The CLI and the Docker image [write to PostgreSQL](../connectors/jdbc.md) and read from it behind `krishiv.experimental.jdbc`."
 
 [[surface]]
 group = "Not covered"

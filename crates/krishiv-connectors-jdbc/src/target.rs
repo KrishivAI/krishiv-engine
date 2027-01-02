@@ -22,7 +22,8 @@ pub struct Given<'a> {
 /// The servers a URL names, in the order they are tried.
 #[derive(Debug, Clone)]
 pub struct Targets {
-    /// One for each host, with no root certificates yet.
+    /// One for each host, with no root certificates yet. Those this machine trusts count, unless
+    /// [`Self::root_file`] names others.
     pub targets: Vec<Target>,
     /// The `sslrootcert` file, which the caller reads once it may.
     pub root_file: Option<String>,
@@ -53,6 +54,7 @@ pub fn targets(url: &str, given: &Properties, session: &Given<'_>) -> Result<Tar
         return Err(TargetError::Unsupported(refused_name(name)));
     }
     let ssl_mode = url::ssl_mode(&props)?;
+    let root_file = props.get("sslrootcert").map(str::to_owned);
     let mut settings = Vec::new();
     if let Some(options) = props.get("options") {
         settings = server_options(options).ok_or(TargetError::Unsupported("options"))?;
@@ -97,15 +99,13 @@ pub fn targets(url: &str, given: &Properties, session: &Given<'_>) -> Result<Tar
             settings: settings.clone(),
             ssl_mode,
             roots: Vec::new(),
+            system_roots: root_file.is_none(),
             scram_only: false,
             max_message: session.max_message,
             timeout: session.timeout,
         });
     }
-    Ok(Targets {
-        targets,
-        root_file: props.get("sslrootcert").map(str::to_owned),
-    })
+    Ok(Targets { targets, root_file })
 }
 
 fn refused_name(name: &str) -> &'static str {

@@ -27,19 +27,25 @@ impl Memory for Free {
 }
 
 const INT4: u32 = 23;
+const TEXT: u32 = 25;
+const TEXT_ARRAY: u32 = 1009;
+const INTERVAL: u32 = 1186;
+const INTERVAL_ARRAY: u32 = 1187;
+/// What the server says it expects of every statement.
+const PLAN: &[u8] = b"Seq Scan on \"x rows=9 y\"  (cost=0.00..1.05 rows=5 width=4)";
 const CANCEL: u32 = 80_877_102;
 
 /// What the server answers a `COPY` with.
 #[derive(Clone, Copy)]
-struct Script {
-    rows: i32,
+pub(crate) struct Script {
+    pub(crate) rows: i32,
     /// Whether the `COPY` ends; without it the server stays busy.
-    ends: bool,
+    pub(crate) ends: bool,
 }
 
 /// What the server saw.
 #[derive(Debug, PartialEq, Eq)]
-enum Seen {
+pub(crate) enum Seen {
     Simple(String),
     Parsed(String),
     Cancel,
@@ -74,17 +80,47 @@ fn copy_data(script: Script, out: &mut Vec<u8>) {
     }
 }
 
-/// One column `n` of `int4`, for every statement that returns rows.
+/// One column `n` for every statement that returns rows: of `text` for a plan, of the type a
+/// conversion gives, or else `int4`.
+///
+/// `SELECT *` from the table `"typed"` names its columns `span`, `spans`, `words` and `number`.
 fn description(query: &str, out: &mut Vec<u8>) {
     frame(out, b't', &0_i16.to_be_bytes());
+    if query.starts_with("SELECT * FROM \"typed\"") {
+        let columns = [
+            ("span", INTERVAL),
+            ("spans", INTERVAL_ARRAY),
+            ("words", TEXT),
+            ("number", INT4),
+        ];
+        let mut body = i16::try_from(columns.len()).unwrap().to_be_bytes().to_vec();
+        for (name, oid) in columns {
+            body.extend_from_slice(name.as_bytes());
+            body.extend_from_slice(&[0; 7]);
+            body.extend_from_slice(&oid.to_be_bytes());
+            body.extend_from_slice(&(-1_i16).to_be_bytes());
+            body.extend_from_slice(&(-1_i32).to_be_bytes());
+            body.extend_from_slice(&1_i16.to_be_bytes());
+        }
+        return frame(out, b'T', &body);
+    }
     if query.contains("TO PROGRAM") {
         return frame(out, b'n', &[]);
     }
     let mut body = 1_i16.to_be_bytes().to_vec();
     body.extend_from_slice(b"n\0");
     body.extend_from_slice(&[0; 6]);
-    body.extend_from_slice(&INT4.to_be_bytes());
-    body.extend_from_slice(&4_i16.to_be_bytes());
+    let (oid, width) = if query.starts_with("EXPLAIN") {
+        (TEXT, -1_i16)
+    } else if query.contains("::text[]") {
+        (TEXT_ARRAY, -1)
+    } else if query.contains("format(") {
+        (TEXT, -1)
+    } else {
+        (INT4, 4)
+    };
+    body.extend_from_slice(&oid.to_be_bytes());
+    body.extend_from_slice(&width.to_be_bytes());
     body.extend_from_slice(&(-1_i32).to_be_bytes());
     body.extend_from_slice(&1_i16.to_be_bytes());
     frame(out, b'T', &body);
@@ -129,6 +165,13 @@ async fn session(mut stream: TcpStream, script: Script, seen: mpsc::UnboundedSen
                 copying = true;
                 copy_data(script, &mut out);
             }
+            b'E' if query.starts_with("EXPLAIN") => {
+                let mut row = 1_i16.to_be_bytes().to_vec();
+                row.extend_from_slice(&i32::try_from(PLAN.len()).unwrap().to_be_bytes());
+                row.extend_from_slice(PLAN);
+                frame(&mut out, b'D', &row);
+                frame(&mut out, b'C', b"EXPLAIN\0");
+            }
             b'E' => frame(&mut out, b'C', b"OK\0"),
             b'C' => frame(&mut out, b'3', &[]),
             b'S' => {
@@ -151,7 +194,7 @@ async fn session(mut stream: TcpStream, script: Script, seen: mpsc::UnboundedSen
     }
 }
 
-async fn server(script: Script) -> (Target, mpsc::UnboundedReceiver<Seen>) {
+pub(crate) async fn server(script: Script) -> (Target, mpsc::UnboundedReceiver<Seen>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let (seen, received) = mpsc::unbounded_channel();
@@ -170,6 +213,7 @@ async fn server(script: Script) -> (Target, mpsc::UnboundedReceiver<Seen>) {
         settings: Vec::new(),
         ssl_mode: SslMode::Disable,
         roots: Vec::new(),
+        system_roots: false,
         scram_only: false,
         max_message: 1 << 20,
         timeout: Duration::from_secs(10),
@@ -298,4 +342,332 @@ async fn text_that_returns_no_rows_and_a_negative_fetch_size_are_refused() {
         .await
         .unwrap_err();
     assert!(matches!(error, ReadError::FetchSize(-1)), "{error}");
+}
+
+/// A read of `t` under `guard`, with nothing asked before it.
+async fn guarded(target: &Target, guard: Guard) -> Result<Rows, ReadError> {
+    let read = ReadAs {
+        decoder: Decoder::Int4,
+        dimensions: 0,
+    };
+    expecting(target, guard, &options(&[]), read).await
+}
+
+/// A read of `t` whose column was described as `read` tells.
+async fn expecting(
+    target: &Target,
+    guard: Guard,
+    options: &Options,
+    read: ReadAs,
+) -> Result<Rows, ReadError> {
+    selecting(target, guard, options, Select::Column("n"), read).await
+}
+
+/// A read of `select` from `t`, which was described as `read` tells.
+async fn selecting(
+    target: &Target,
+    guard: Guard,
+    options: &Options,
+    select: Select<'_>,
+    read: ReadAs,
+) -> Result<Rows, ReadError> {
+    let reader = Reader::open_with(target, |_| true, Free, guard).await?;
+    let data_type = match read.dimensions {
+        0 => read.decoder.arrow_type(false),
+        dimensions => crate::array::arrow_type(read.decoder, false, dimensions),
+    };
+    let schema = Arc::new(Schema::new(vec![Field::new("n", data_type, true)]));
+    let statement = Statement::rows(options, &[select], &[]);
+    reader
+        .rows(options, &statement, schema, &[read], 2, 1 << 20)
+        .await
+}
+
+/// The server's column is an `int4`: as a `real` its bits would be another number.
+#[tokio::test]
+async fn a_column_whose_type_changed_since_it_was_described_is_not_read() {
+    let (target, mut seen) = server(Script {
+        rows: 1,
+        ends: true,
+    })
+    .await;
+    let lent = Guard {
+        read_only: true,
+        ..Guard::default()
+    };
+    for guard in [Guard::default(), lent] {
+        for (decoder, dimensions) in [(Decoder::Float4, 0), (Decoder::Date, 0), (Decoder::Int4, 1)]
+        {
+            let read = ReadAs {
+                decoder,
+                dimensions,
+            };
+            let error = expecting(&target, guard, &options(&[]), read)
+                .await
+                .unwrap_err();
+            assert!(matches!(error, ReadError::ColumnsChanged), "{error}");
+        }
+    }
+    let copies = |event: &Seen| matches!(event, Seen::Parsed(text) if text.starts_with("COPY"));
+    assert!(!all(&mut seen).iter().any(copies));
+}
+
+/// A column asked for as text is text in the answer whatever it is now: `'{a,b}'` in a `text`
+/// column that was an `interval[]` would be read as an array.
+#[tokio::test]
+async fn a_column_read_as_text_is_checked_by_its_own_type() {
+    let lent = Guard {
+        read_only: true,
+        ..Guard::default()
+    };
+    let cases = [
+        (Select::ArrayText("spans"), 1, true),
+        (Select::ArrayText("span"), 1, false),
+        (Select::ArrayText("words"), 1, false),
+        (Select::ServerText("span"), 0, true),
+        (Select::ServerText("spans"), 0, false),
+        (Select::ServerText("words"), 0, false),
+        (Select::ServerText("number"), 0, false),
+        // The column is gone: the server would take a table's name for the whole row.
+        (Select::ServerText("typed"), 0, false),
+    ];
+    for guard in [Guard::default(), lent] {
+        for (select, dimensions, same) in cases {
+            let (target, mut seen) = server(Script {
+                rows: 1,
+                ends: true,
+            })
+            .await;
+            let read = ReadAs {
+                decoder: Decoder::ServerText,
+                dimensions,
+            };
+            let started = selecting(
+                &target,
+                guard,
+                &options(&[("dbtable", "\"typed\"")]),
+                select,
+                read,
+            )
+            .await;
+            match started {
+                Ok(_) => assert!(same, "{select:?}"),
+                Err(ReadError::ColumnsChanged) => assert!(!same, "{select:?}"),
+                Err(error) => panic!("{select:?}: {error}"),
+            }
+            let copied = all(&mut seen)
+                .iter()
+                .any(|event| matches!(event, Seen::Parsed(text) if text.starts_with("COPY")));
+            assert_eq!(copied, same, "{select:?}");
+        }
+    }
+}
+
+#[test]
+fn only_a_lent_session_refuses_another_precision() {
+    let numeric = |precision, scale| Decoder::Numeric { precision, scale };
+    assert!(readable(numeric(10, 2), numeric(12, 4), false));
+    assert!(!readable(numeric(10, 2), numeric(12, 4), true));
+    assert!(readable(numeric(10, 2), numeric(10, 2), true));
+    assert!(!readable(numeric(10, 2), Decoder::Float8, false));
+    assert!(!readable(Decoder::ServerText, Decoder::Text, true));
+    assert!(!readable(Decoder::Timestamp, Decoder::TimestampTz, false));
+}
+
+#[tokio::test]
+async fn a_session_with_limits_runs_no_statement_of_the_caller_before_them() {
+    let (target, mut seen) = server(Script {
+        rows: 1,
+        ends: true,
+    })
+    .await;
+    let options = options(&[("sessionInitStatement", "DELETE FROM t")]);
+    let read = ReadAs {
+        decoder: Decoder::Int4,
+        dimensions: 0,
+    };
+    for guard in [
+        Guard {
+            read_only: true,
+            ..Guard::default()
+        },
+        Guard {
+            statement_timeout: Some(Duration::from_secs(1)),
+            ..Guard::default()
+        },
+    ] {
+        let error = expecting(&target, guard, &options, read).await.unwrap_err();
+        assert!(matches!(error, ReadError::InitStatement), "{error}");
+    }
+    // A reader that is dropped sends a cancel request, in its own time; no statement was sent.
+    assert_eq!(statements(&mut seen), []);
+    // Without limits it runs first, outside the transaction, as Spark's does.
+    drop(
+        expecting(&target, Guard::default(), &options, read)
+            .await
+            .unwrap(),
+    );
+    let got = statements(&mut seen);
+    assert_eq!(
+        got[..2],
+        [
+            Seen::Parsed("DELETE FROM t".to_owned()),
+            Seen::Simple("BEGIN".to_owned())
+        ]
+    );
+}
+
+/// What the server was asked to run, without the cancel requests.
+fn statements(seen: &mut mpsc::UnboundedReceiver<Seen>) -> Vec<Seen> {
+    let mut seen = all(seen);
+    seen.retain(|s| *s != Seen::Cancel);
+    seen
+}
+
+fn all(seen: &mut mpsc::UnboundedReceiver<Seen>) -> Vec<Seen> {
+    std::iter::from_fn(|| seen.try_recv().ok()).collect()
+}
+
+#[tokio::test]
+async fn a_guarded_read_tells_the_server_its_limits_before_it_reads() {
+    let (target, mut seen) = server(Script {
+        rows: 1,
+        ends: true,
+    })
+    .await;
+    let guard = Guard {
+        read_only: true,
+        statement_timeout: Some(Duration::from_millis(1500)),
+        max_estimated_rows: Some(5),
+        until: None,
+    };
+    let zone = utc();
+    let clock = Clock::new(&zone, SparkLine::V4);
+    let mut rows = guarded(&target, guard).await.unwrap();
+    assert_eq!(
+        values(&rows.next_batch(&clock).await.unwrap().unwrap()),
+        [0]
+    );
+    let select = "SELECT \"n\" FROM t".to_owned();
+    let mut got = all(&mut seen);
+    got.truncate(4);
+    assert_eq!(
+        got,
+        [
+            Seen::Simple("BEGIN READ ONLY; SET LOCAL statement_timeout = 1500".to_owned()),
+            Seen::Parsed(select.clone()),
+            Seen::Parsed(format!("EXPLAIN {select}")),
+            Seen::Parsed(format!("COPY (\n{select}\n) TO STDOUT (FORMAT binary)")),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_read_the_server_expects_too_many_rows_of_never_starts() {
+    let (target, mut seen) = server(Script {
+        rows: 1,
+        ends: true,
+    })
+    .await;
+    let guard = Guard {
+        max_estimated_rows: Some(4),
+        ..Guard::default()
+    };
+    let error = guarded(&target, guard).await.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ReadError::TooManyRows {
+                estimated: 5,
+                limit: 4
+            }
+        ),
+        "{error}"
+    );
+    let copies = |event: &Seen| matches!(event, Seen::Parsed(text) if text.starts_with("COPY"));
+    assert!(!all(&mut seen).iter().any(copies));
+}
+
+#[tokio::test]
+async fn a_session_ends_when_its_time_is_over() {
+    let (target, mut seen) = server(Script {
+        rows: 0,
+        ends: false,
+    })
+    .await;
+    let guard = Guard {
+        until: Some(Instant::now() + Duration::from_millis(500)),
+        ..Guard::default()
+    };
+    let zone = utc();
+    let clock = Clock::new(&zone, SparkLine::V4);
+    let mut rows = guarded(&target, guard).await.unwrap();
+    let error = rows.next_batch(&clock).await.unwrap_err();
+    assert!(matches!(error, ReadError::Expired), "{error}");
+    cancelled(&mut seen).await;
+    // Too late even to connect.
+    let error = guarded(&target, guard).await.unwrap_err();
+    assert!(matches!(error, ReadError::Expired), "{error}");
+}
+
+#[test]
+fn the_estimate_is_the_last_number_of_rows_a_plan_line_names() {
+    let line = std::str::from_utf8(PLAN).unwrap();
+    assert_eq!(planned_rows(line), Some(5));
+    assert_eq!(planned_rows(""), None);
+    assert_eq!(
+        planned_rows("Result  (cost=0.00..0.01 rows=x width=0)"),
+        None
+    );
+}
+
+/// A server that answers the sign-in with an error of this SQLSTATE.
+async fn refusing(state: &'static str) -> Target {
+    let (target, _seen) = server(Script {
+        rows: 0,
+        ends: true,
+    })
+    .await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let length = stream.read_u32().await.unwrap();
+        let mut startup = vec![0; length as usize - 4];
+        stream.read_exact(&mut startup).await.unwrap();
+        let mut out = Vec::new();
+        let body = format!("SFATAL\0VFATAL\0C{state}\0Mrole reader is not welcome\0\0");
+        frame(&mut out, b'E', body.as_bytes());
+        stream.write_all(&out).await.unwrap();
+    });
+    Target { port, ..target }
+}
+
+#[tokio::test]
+async fn a_failure_has_one_fixed_word_and_the_servers_sqlstate() {
+    for (state, reason) in [
+        ("28P01", "auth_failed"),
+        ("28000", "auth_failed"),
+        ("3D000", "database_missing"),
+        ("42501", "permission_denied"),
+        ("53300", "server_error"),
+    ] {
+        let target = refusing(state).await;
+        let error = guarded(&target, Guard::default()).await.unwrap_err();
+        assert_eq!(
+            (error.reason(), error.sqlstate()),
+            (reason, Some(state)),
+            "{error}"
+        );
+    }
+    let target = refusing("53300").await;
+    let error = Reader::open(&target, |_| false, Free).await.unwrap_err();
+    assert_eq!((error.reason(), error.sqlstate()), ("egress_refused", None));
+    let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let closed = Target { port, ..target };
+    let error = guarded(&closed, Guard::default()).await.unwrap_err();
+    assert_eq!((error.reason(), error.sqlstate()), ("tcp_refused", None));
+    assert_eq!(ReadError::NotRows.reason(), "server_error");
 }

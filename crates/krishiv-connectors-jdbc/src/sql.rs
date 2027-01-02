@@ -38,6 +38,9 @@ fn from_item(source: &Source) -> String {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Statement {
     inner: String,
+    /// The source's columns unconverted and the names `inner` asks for, when it asks for the text
+    /// of one of them.
+    source: Option<(String, Vec<String>)>,
 }
 
 impl Statement {
@@ -50,6 +53,7 @@ impl Statement {
                 options.prepare_query,
                 from_item(&options.source)
             ),
+            source: None,
         }
     }
 
@@ -57,6 +61,20 @@ impl Statement {
     /// for a count, selects `1` for each row.
     #[must_use]
     pub fn rows(options: &Options, columns: &[Select<'_>], filters: &[&str]) -> Self {
+        let converted = columns
+            .iter()
+            .any(|column| !matches!(column, Select::Column(_)));
+        let source = converted.then(|| {
+            let names = columns
+                .iter()
+                .map(|column| match *column {
+                    Select::Column(name) | Select::ServerText(name) | Select::ArrayText(name) => {
+                        name.to_owned()
+                    }
+                })
+                .collect();
+            (Self::schema(options).inner, names)
+        });
         let columns: Vec<String> = columns
             .iter()
             .map(|column| match *column {
@@ -87,7 +105,18 @@ impl Statement {
             // Writing to a `String` does not fail.
             let _ = write!(inner, "\n{keyword} (\n{filter}\n)");
         }
-        Self { inner }
+        Self { inner, source }
+    }
+
+    /// The text whose columns are all of the source's own, to parse before [`Statement::inner`],
+    /// and the names of those `inner` asks for, in order: a column asked for as text is text there,
+    /// whatever its type has become. The text names no column, because the server reads the name of
+    /// a column that is gone as the whole row when the table is called the same. `None` when no
+    /// column is asked for as text.
+    #[must_use]
+    pub fn source(&self) -> Option<(&str, &[String])> {
+        let (text, names) = self.source.as_ref()?;
+        Some((text, names))
     }
 
     /// The text to parse on its own.

@@ -25,8 +25,10 @@ use krishiv_common::error::{
 use krishiv_common::secret::{OptionValue, SecretString, SecretValue};
 use krishiv_connectors_jdbc::clock::SparkLine;
 use krishiv_connectors_jdbc::dialect::{self, ColumnType, Database, Dialect, TypeRules};
+#[cfg(feature = "jdbc")]
 use krishiv_connectors_jdbc::mysql;
 use krishiv_connectors_jdbc::options::Release;
+#[cfg(feature = "jdbc")]
 use krishiv_connectors_jdbc::sqlserver;
 use krishiv_connectors_jdbc::url;
 use krishiv_connectors_jdbc::write::columns::{Field, Names};
@@ -68,7 +70,10 @@ pub(crate) fn handles(format: &str) -> bool {
 }
 
 /// What a URL of a database without a driver is refused with.
+#[cfg(feature = "jdbc")]
 const OTHER_URL: &str = "a JDBC URL other than jdbc:postgresql:, jdbc:mysql: and jdbc:sqlserver:";
+#[cfg(not(feature = "jdbc"))]
+const OTHER_URL: &str = "a JDBC URL other than jdbc:postgresql: in this build";
 
 /// A write whose options were read and checked. Nothing was dialled.
 struct Checked {
@@ -348,11 +353,7 @@ impl Session {
         address: &str,
         properties: &url::Properties,
     ) -> Result<(Arc<dyn Dial>, String), KrishivError> {
-        let scope = self
-            .state
-            .runtime
-            .egress_policy()
-            .scope(std::iter::empty::<&str>());
+        let allowed = crate::jdbc_read::address_rule(self.state.runtime.egress_policy());
         match database {
             Database::PostgreSql => {
                 let local = crate::jdbc_read::is_local_user(&self.state.principal);
@@ -369,13 +370,13 @@ impl Session {
                 let place = place(&resolved).map_err(|e| unsupported(&e.to_string()))?;
                 let target =
                     target(&resolved, Vec::new()).map_err(|e| unsupported(&e.to_string()))?;
-                let host = target.host.clone();
                 let server = Server {
                     target: Arc::new(target),
-                    allowed: Arc::new(move |ip| scope.permits(Some(&host), ip)),
+                    allowed,
                 };
                 Ok((Arc::new(server), place))
             }
+            #[cfg(feature = "jdbc")]
             Database::MySql => {
                 let target = mysql::url::resolve(address, properties).map_err(|e| match e {
                     mysql::url::UrlError::Unsupported(_) | mysql::url::UrlError::Hosts => {
@@ -383,26 +384,29 @@ impl Session {
                     }
                     _ => invalid("url", &e.to_string()),
                 })?;
-                let (host, place) = (target.host.clone(), target.place());
+                let place = target.place();
                 let server = mysql::server::Server {
                     target: Arc::new(target),
-                    allowed: Arc::new(move |ip| scope.permits(Some(&host), ip)),
+                    allowed,
                 };
                 Ok((Arc::new(server), place))
             }
+            #[cfg(feature = "jdbc")]
             Database::SqlServer => {
                 let target = sqlserver::url::resolve(address, properties).map_err(|e| match e {
                     sqlserver::url::UrlError::Unsupported(_)
                     | sqlserver::url::UrlError::Instance => unsupported(&e.to_string()),
                     _ => invalid("url", &e.to_string()),
                 })?;
-                let (host, place) = (target.host.clone(), target.place());
+                let place = target.place();
                 let server = sqlserver::server::Server {
                     target: Arc::new(target),
-                    allowed: Arc::new(move |ip| scope.permits(Some(&host), ip)),
+                    allowed,
                 };
                 Ok((Arc::new(server), place))
             }
+            #[cfg(not(feature = "jdbc"))]
+            Database::MySql | Database::SqlServer => Err(unsupported(OTHER_URL)),
             Database::Oracle => Err(unsupported(OTHER_URL)),
         }
     }

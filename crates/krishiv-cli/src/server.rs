@@ -23,7 +23,8 @@
 //! Declared catalogs (design P3-T067 §2.2, §2.3): the `krishiv.catalog.<name>.*` and
 //! `spark.sql.catalog.*` settings are read here, never stored as engine configuration, and handed
 //! to the runtime in server mode with the factories this build carries (`iceberg-rest` with the
-//! `catalog-iceberg-rest` feature, `sql` with `catalog-sql`, `unity` with `catalog-unity`, `hive` with `catalog-hive`, `glue` with `catalog-glue`). The runtime parses and checks them before either listener
+//! `catalog-iceberg-rest` feature, `sql` with `catalog-sql`, `unity` with `catalog-unity`, `hive` with `catalog-hive`,
+//! `glue` with `catalog-glue`, `postgres` with `catalog-postgres`). The runtime parses and checks them before either listener
 //! binds (types without a factory, literal secrets, endpoint addresses the egress rule refuses,
 //! unresolved references): any refusal stops startup with its error. Sessions can never declare
 //! or change one.
@@ -182,6 +183,30 @@ fn refuse_unauthenticated_providers(config: &Config) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// A `postgres` catalog with `option.actAsUser` tells its credential service who asks (ADR 0089).
+/// Without authentication nobody checked that name. An `iceberg-rest` catalog sends the local
+/// user's name there, as documented, and stays allowed.
+fn refuse_unauthenticated_act_as_user(
+    runtime: &krishiv_session::EngineRuntime,
+) -> Result<(), String> {
+    use krishiv_session::catalog_decl::CatalogType;
+    let refused = runtime.catalogs().declarations().find(|declared| {
+        declared.kind == CatalogType::Postgres
+            && declared
+                .options
+                .get("actAsUser")
+                .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+    });
+    match refused {
+        Some(declared) => Err(format!(
+            "krishiv.catalog.{}.option.actAsUser: a postgres catalog needs a server with \
+             authentication (krishiv.auth.*)",
+            declared.name
+        )),
+        None => Ok(()),
+    }
 }
 
 /// `krishiv.connect.sparkProfile` (ADR 0003 update 2026-11-27): how the Connect manager picks a
@@ -604,6 +629,8 @@ fn catalog_setup() -> CatalogSetup {
     let setup = setup.factory(Arc::new(krishiv_catalogs::declared::HiveFactory));
     #[cfg(feature = "catalog-glue")]
     let setup = setup.factory(Arc::new(krishiv_catalogs::declared::GlueFactory));
+    #[cfg(feature = "catalog-postgres")]
+    let setup = setup.factory(Arc::new(krishiv_catalogs::declared::PostgresFactory));
     setup
 }
 
@@ -849,6 +876,7 @@ async fn run_listeners(
         SessionManager::new(caller_sessions(base, config, Arc::clone(&denials))?, limits)
     } else {
         refuse_unauthenticated_providers(config)?;
+        refuse_unauthenticated_act_as_user(&runtime)?;
         SessionManager::from_base(base, limits)
     }
     .with_profile_choice(profiles);

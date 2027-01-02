@@ -68,6 +68,7 @@ fn an_ipv6_host_is_bracketed_in_the_place_the_policy_is_asked_about() {
         settings: Vec::new(),
         ssl_mode: SslMode::Disable,
         roots: Vec::new(),
+        system_roots: false,
         scram_only: false,
         max_message: MAX_MESSAGE,
         timeout: std::time::Duration::from_secs(1),
@@ -109,4 +110,31 @@ fn a_jdbc_scan_is_not_dealt_to_a_distributed_stage() {
         error.to_string().contains("distributed JDBC scan"),
         "{error}"
     );
+}
+
+#[test]
+fn the_address_rule_does_not_depend_on_the_hosts_name() {
+    use krishiv_io::egress::{PrivateAddresses, ProviderEndpoints};
+
+    // The names the policy pins to an address of the machine's provider or of the machine itself.
+    let pinned = |name: &str| match name {
+        "IDENTITY_ENDPOINT" => Some("http://identity.internal:42356/token".to_owned()),
+        _ => None,
+    };
+    let policy = EgressPolicy::new(
+        PrivateAddresses::Deny,
+        Vec::new(),
+        ProviderEndpoints::from_env(pinned),
+    );
+    let by_name = policy.scope(std::iter::empty::<&str>());
+    let allowed = address_rule(&policy);
+    for (host, address) in [
+        ("metadata.google.internal", "169.254.169.254"),
+        ("identity.internal", "127.0.0.1"),
+    ] {
+        let address = address.parse().unwrap();
+        assert!(by_name.permits(Some(host), address), "{host}");
+        assert!(!allowed(address), "{host}");
+    }
+    assert!(allowed("8.8.8.8".parse().unwrap()));
 }

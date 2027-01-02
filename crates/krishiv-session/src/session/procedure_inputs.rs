@@ -40,5 +40,6 @@ impl Session {
         ));
         let declared = self.declared_stores(&config);
         crate::catalog_registry::ScanInputs::new(io, paths, config, 1, declared)
+            .with_profile(self.state.profile)
     }
 }
