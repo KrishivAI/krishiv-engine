@@ -32,6 +32,7 @@ use crate::pool::{CallWatch, Owner, Pool};
 use crate::relation::PoolSlots;
 use crate::sources::{SourceClass, SourcePayload};
 use crate::stateful::caller::CallerFactory;
+use crate::stateful::worker_host::WorkerHost;
 use crate::stateful::{SchemaParser, StatefulCallSpec};
 use crate::worker::{PythonPayload, Worker, kill_via};
 
@@ -262,10 +263,13 @@ impl SessionUdfs {
         settings.append(&mut spec.conf.settings);
         spec.conf.settings = settings;
         let factory = CallerFactory {
-            pool: self.pool.clone(),
-            owner: self.owner.clone(),
-            registered,
-            artifacts: self.artifacts(),
+            host: Arc::new(WorkerHost {
+                pool: self.pool.clone(),
+                owner: self.owner.clone(),
+                registered,
+                artifacts: self.artifacts(),
+                slots: Arc::clone(&self.slots),
+            }),
             spec,
         };
         factory.check()?;
@@ -373,8 +377,7 @@ impl UdfRuntime for SessionUdfs {
             let parse = self.schema_parser()?;
             let factory =
                 self.caller_factory(crate::stateful::batch::call_spec(spec, false, parse)?)?;
-            let slots = Arc::clone(&self.slots);
-            return crate::stateful::batch::prepare(factory, slots, spec, call);
+            return crate::stateful::batch::prepare(factory, spec, call);
         }
         let registered = self.registered(&spec.name, spec.version)?;
         let session = self.runner_conf();

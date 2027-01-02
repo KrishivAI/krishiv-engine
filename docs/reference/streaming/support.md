@@ -129,8 +129,9 @@ The `streaming_support_table` test of `krishiv-session` checks it against the ve
   rate sources into units as in Spark, but these are read one after the other: a larger number does not make the source
   faster, and a `foreach` writer gets every row in partition 0. Spark reads each partition in a task of its own.
 - The `noop` sink runs.
-- `TwsTester` (`pyspark.sql.streaming.tws_tester`) is not provided. A Krishiv server runs `transformWithState` of a
-  batch or streaming query and `applyInPandasWithState` of a streaming query for a PySpark client.
+- `TwsTester` (`pyspark.sql.streaming.tws_tester`) is not provided. `transformWithState` of a batch or
+  streaming query and `applyInPandasWithState` of a streaming query run in an embedded session and, for a PySpark
+  client, on a Krishiv server.
 
 ## Restarting from a checkpoint
 

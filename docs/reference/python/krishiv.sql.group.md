@@ -92,7 +92,13 @@ returns a `pandas.DataFrame`; `schema` is its result's `StructType` or DDL strin
 def applyInPandasWithState(self, func: Any, outputStructType: Any, stateStructType: Any, outputMode: str, timeoutConf: str) -> DataFrame
 ```
 
-Not available in an embedded session (`NOT_IMPLEMENTED`).
+Calls `func` once per group and micro-batch with the group's own state, in a streaming query
+(`pyspark/sql/pandas/group_ops.py` 4.2.0 `applyInPandasWithState`).
+
+`func` takes `(key, iterator of pandas.DataFrame, GroupState)` and yields `pandas.DataFrame`s of
+`outputStructType`; `GroupState.update` keeps a tuple of `stateStructType` for the next call.
+`outputMode` is `"append"` or `"update"` and must be the query's; `timeoutConf` is a value of
+`krishiv.sql.streaming.state.GroupStateTimeout`. New code should use `transformWithState`.
 
 ### `avg`
 
@@ -257,7 +263,14 @@ The sum per group of each numeric column, as `pyspark.sql.GroupedData.sum`.
 def transformWithState(self, statefulProcessor: Any, outputStructType: Any, outputMode: str, timeMode: str, initialState: GroupedData | None=None, eventTimeColumnName: str='') -> DataFrame
 ```
 
-Not available in an embedded session (`NOT_IMPLEMENTED`); a PySpark client of a Krishiv server runs it.
+Runs a `krishiv.sql.streaming.StatefulProcessor` over each group (`group_ops.py` 4.2.0
+`transformWithState`): `handleInputRows` takes an iterator of `Row` and yields `Row`s
+of `outputStructType`.
+
+The processor declares its state variables in `init` through the handle; they live as long as the
+streaming query, and for the one run of a batch query. `timeMode` (`"None"`, `"ProcessingTime"` or
+`"EventTime"`) says which timers it may set. `initialState` is a grouped DataFrame whose rows go to
+`handleInitialState` in the first batch. `eventTimeColumnName` is not supported yet.
 
 ### `transformWithStateInPandas`
 
@@ -265,7 +278,9 @@ Not available in an embedded session (`NOT_IMPLEMENTED`); a PySpark client of a 
 def transformWithStateInPandas(self, statefulProcessor: Any, outputStructType: Any, outputMode: str, timeMode: str, initialState: GroupedData | None=None, eventTimeColumnName: str='') -> DataFrame
 ```
 
-Not available in an embedded session (`NOT_IMPLEMENTED`); a PySpark client of a Krishiv server runs it.
+Runs a `krishiv.sql.streaming.StatefulProcessor` over each group (`group_ops.py` 4.2.0
+`transformWithStateInPandas`): `handleInputRows` takes an iterator of
+`pandas.DataFrame` and yields `pandas.DataFrame`s of `outputStructType`. See `transformWithState`.
 
 ## `PandasCogroupedOps`
 

@@ -366,6 +366,16 @@ class GroupedData:
     def pivot(self, col: Column, values: list[Column]) -> GroupedData: ...
     def agg(self, cols: list[Column]) -> DataFrame: ...
     def apply_in_python(self, udf: AnonymousPythonUdf) -> DataFrame: ...
+    def transform_with_state_in_python(
+        self,
+        udf: AnonymousPythonUdf,
+        output_mode: str,
+        time_mode: str,
+        initial_state: GroupedData | None = ...,
+    ) -> DataFrame: ...
+    def apply_in_pandas_with_state(
+        self, udf: AnonymousPythonUdf, state: str, output_mode: str, timeout: str
+    ) -> DataFrame: ...
 
 @final
 class Column:

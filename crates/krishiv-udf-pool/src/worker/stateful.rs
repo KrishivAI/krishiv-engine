@@ -4,14 +4,14 @@
 
 use std::collections::BTreeMap;
 use std::os::fd::{AsFd, BorrowedFd};
-use std::sync::Arc;
 
 use arrow_array::RecordBatch;
-use arrow_schema::{DataType, Field, Schema, SchemaRef};
+use arrow_schema::SchemaRef;
 use krishiv_common::error::KrishivError;
 use serde_json::{Value, json};
 
 use super::{Worker, decode_checked, write_input};
+use crate::stateful::change_schema;
 use crate::wire;
 
 /// What the worker of a stateful task sends.
@@ -39,17 +39,6 @@ pub(crate) struct StatefulStart<'a> {
     pub(crate) spec: &'a Value,
     pub(crate) conf: &'a BTreeMap<String, String>,
     pub(crate) max_rows: usize,
-}
-
-/// The columns of a [`StatefulEvent::Changes`] batch: the key's place in the call, what happened to its state
-/// (0 nothing, 1 set, 2 removed), the new state and its timeout.
-pub(crate) fn change_schema() -> SchemaRef {
-    Arc::new(Schema::new(vec![
-        Field::new("key", DataType::Int64, false),
-        Field::new("change", DataType::Int8, false),
-        Field::new("value", DataType::Binary, true),
-        Field::new("timeout", DataType::Int64, true),
-    ]))
 }
 
 impl Worker {

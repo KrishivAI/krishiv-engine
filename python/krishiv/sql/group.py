@@ -114,8 +114,34 @@ class GroupedData:
         outputMode: str,
         timeoutConf: str,
     ) -> DataFrame:
-        """Not available in an embedded session (``NOT_IMPLEMENTED``)."""
-        raise not_implemented("GroupedData.applyInPandasWithState (in an embedded session)")
+        """Calls ``func`` once per group and micro-batch with the group's own state, in a streaming query
+        (``pyspark/sql/pandas/group_ops.py`` 4.2.0 ``applyInPandasWithState``).
+
+        ``func`` takes ``(key, iterator of pandas.DataFrame, GroupState)`` and yields ``pandas.DataFrame``s of
+        ``outputStructType``; ``GroupState.update`` keeps a tuple of ``stateStructType`` for the next call.
+        ``outputMode`` is ``"append"`` or ``"update"`` and must be the query's; ``timeoutConf`` is a value of
+        :class:`krishiv.sql.streaming.state.GroupStateTimeout`. New code should use :meth:`transformWithState`.
+        """
+        from krishiv.sql.dataframe import DataFrame
+        from krishiv.sql.pandas.functions import pandas_udf
+        from krishiv.sql.streaming.state import GroupStateTimeout
+        from krishiv.sql.types import _parse_datatype_string
+        from krishiv.sql.udf import PythonEvalType, _engine_ddl
+
+        assert timeoutConf in [
+            GroupStateTimeout.NoTimeout,
+            GroupStateTimeout.ProcessingTimeTimeout,
+            GroupStateTimeout.EventTimeTimeout,
+        ]
+        if isinstance(stateStructType, str):
+            stateStructType = _parse_datatype_string(stateStructType)
+        udf = pandas_udf(
+            func, returnType=outputStructType, functionType=PythonEvalType.SQL_GROUPED_MAP_PANDAS_UDF_WITH_STATE
+        )
+        native = self._grouped.apply_in_pandas_with_state(
+            udf._unwrapped._handle, _engine_ddl(stateStructType, not_null=True), outputMode, timeoutConf
+        )
+        return DataFrame(native, self._source._session)
 
     def transformWithStateInPandas(
         self,
@@ -126,8 +152,13 @@ class GroupedData:
         initialState: GroupedData | None = None,
         eventTimeColumnName: str = "",
     ) -> DataFrame:
-        """Not available in an embedded session (``NOT_IMPLEMENTED``); a PySpark client of a Krishiv server runs it."""
-        raise not_implemented("GroupedData.transformWithStateInPandas (in an embedded session)")
+        """Runs a :class:`krishiv.sql.streaming.StatefulProcessor` over each group (``group_ops.py`` 4.2.0
+        ``transformWithStateInPandas``): ``handleInputRows`` takes an iterator of
+        ``pandas.DataFrame`` and yields ``pandas.DataFrame``s of ``outputStructType``. See :meth:`transformWithState`.
+        """
+        return self._transform_with_state(
+            statefulProcessor, outputStructType, outputMode, timeMode, True, initialState, eventTimeColumnName
+        )
 
     def transformWithState(
         self,
@@ -138,8 +169,58 @@ class GroupedData:
         initialState: GroupedData | None = None,
         eventTimeColumnName: str = "",
     ) -> DataFrame:
-        """Not available in an embedded session (``NOT_IMPLEMENTED``); a PySpark client of a Krishiv server runs it."""
-        raise not_implemented("GroupedData.transformWithState (in an embedded session)")
+        """Runs a :class:`krishiv.sql.streaming.StatefulProcessor` over each group (``group_ops.py`` 4.2.0
+        ``transformWithState``): ``handleInputRows`` takes an iterator of :class:`Row` and yields :class:`Row`s
+        of ``outputStructType``.
+
+        The processor declares its state variables in ``init`` through the handle; they live as long as the
+        streaming query, and for the one run of a batch query. ``timeMode`` (``"None"``, ``"ProcessingTime"`` or
+        ``"EventTime"``) says which timers it may set. ``initialState`` is a grouped DataFrame whose rows go to
+        ``handleInitialState`` in the first batch. ``eventTimeColumnName`` is not supported yet.
+        """
+        return self._transform_with_state(
+            statefulProcessor, outputStructType, outputMode, timeMode, False, initialState, eventTimeColumnName
+        )
+
+    def _transform_with_state(
+        self,
+        processor: Any,
+        output: Any,
+        output_mode: str,
+        time_mode: str,
+        use_pandas: bool,
+        initial: GroupedData | None,
+        event_time_column: str,
+    ) -> DataFrame:
+        from krishiv.sql.dataframe import DataFrame
+        from krishiv.sql.pandas.functions import pandas_udf
+        from krishiv.sql.streaming.stateful_processor_util import TransformWithStateInPandasUdfUtils
+        from krishiv.sql.udf import PythonEvalType
+
+        if initial is not None:
+            assert isinstance(initial, GroupedData)
+        if event_time_column:
+            raise not_implemented("GroupedData.transformWithState with eventTimeColumnName")
+        utils = TransformWithStateInPandasUdfUtils(processor, time_mode)
+        if initial is None:
+            func: Any = utils.transformWithStateUDF
+            eval_type = (
+                PythonEvalType.SQL_TRANSFORM_WITH_STATE_PANDAS_UDF
+                if use_pandas
+                else PythonEvalType.SQL_TRANSFORM_WITH_STATE_PYTHON_ROW_UDF
+            )
+        else:
+            func = utils.transformWithStateWithInitStateUDF
+            eval_type = (
+                PythonEvalType.SQL_TRANSFORM_WITH_STATE_PANDAS_INIT_STATE_UDF
+                if use_pandas
+                else PythonEvalType.SQL_TRANSFORM_WITH_STATE_PYTHON_ROW_INIT_STATE_UDF
+            )
+        udf = pandas_udf(func, returnType=output, functionType=eval_type)
+        native = self._grouped.transform_with_state_in_python(
+            udf._unwrapped._handle, output_mode, time_mode, None if initial is None else initial._grouped
+        )
+        return DataFrame(native, self._source._session)
 
     def _apply(self, udf: Any) -> DataFrame:
         from krishiv.sql.dataframe import DataFrame

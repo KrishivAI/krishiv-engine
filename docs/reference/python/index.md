@@ -42,6 +42,8 @@ description: "Every public module of the krishiv Python package: classes, functi
 | [`krishiv.sql.streaming.listener`](krishiv.sql.streaming.listener.md) | `StreamingQueryListener` and `StreamingQueryProgress`, as `pyspark.sql.streaming.listener`. |
 | [`krishiv.sql.streaming.query`](krishiv.sql.streaming.query.md) | `StreamingQuery` and `StreamingQueryManager` (`spark.streams`). |
 | [`krishiv.sql.streaming.readwriter`](krishiv.sql.streaming.readwriter.md) | `DataStreamReader` (`spark.readStream`) and `DataStreamWriter` (`df.writeStream`). |
+| [`krishiv.sql.streaming.state`](krishiv.sql.streaming.state.md) | The state of a group and its timeouts in `applyInPandasWithState`. |
+| [`krishiv.sql.streaming.stateful_processor`](krishiv.sql.streaming.stateful_processor.md) | The processor of `transformWithState` and the state and timers its handle gives. |
 | [`krishiv.sql.tvf`](krishiv.sql.tvf.md) | `spark.tvf`: the table-valued functions as methods, as `pyspark.sql.tvf.TableValuedFunction`. |
 | [`krishiv.sql.types`](krishiv.sql.types.md) | Spark data types, as `pyspark.sql.types`. |
 | [`krishiv.sql.udf`](krishiv.sql.udf.md) | `pyspark.sql.udf`: `UserDefinedFunction` and `UDFRegistration`. |

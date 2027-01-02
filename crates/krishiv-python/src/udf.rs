@@ -18,6 +18,7 @@ pub(crate) mod pool;
 pub(crate) mod relation;
 pub(crate) mod runtime;
 pub(crate) mod slots;
+pub(crate) mod stateful;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};

@@ -48,9 +48,8 @@ use krishiv_types::stream::{EpochContext, EpochId, QueryId, TaskId, WatermarkVie
 use krishiv_types::{DataType, StructField, StructType};
 
 use super::caller::{CallerFactory, StatefulCallSpec};
+use super::host::LaunchTask;
 use super::protocol::SchemaParser;
-use crate::calls::TaskSlot;
-use crate::relation::{PoolSlots, task_slot};
 
 /// The input port of the initial state in a [`StatefulOperator`]; its data comes on port 0.
 const INITIAL_STATE: u32 = 1;
@@ -80,7 +79,7 @@ fn keys(spec: &RelationCallSpec) -> impl Iterator<Item = (&String, &DataType)> {
     names.zip(types).take(spec.key_count)
 }
 
-/// The call of `spec` as the pool's stateful callers take it.
+/// The call of `spec` as the stateful callers take it.
 ///
 /// `watermark_present` is whether the query defines a watermark, which a batch query never does.
 pub(crate) fn call_spec(
@@ -121,7 +120,6 @@ pub(crate) fn call_spec(
 /// The call site `spec`, whose stateful part is `call`.
 pub(crate) fn prepare(
     factory: CallerFactory,
-    slots: Arc<PoolSlots>,
     spec: &RelationCallSpec,
     call: &StatefulCall,
 ) -> Result<Arc<dyn PreparedRelationUdf>> {
@@ -150,7 +148,6 @@ pub(crate) fn prepare(
         .ok_or_else(|| internal("the system clock is out of range"))?;
     Ok(Arc::new(BatchCall {
         factory: Arc::new(factory),
-        slots,
         processor: ProcessorSpec {
             kind: ProcessorKind::TransformWithState(mode),
             event_time_ttl: call.event_time_ttl,
@@ -191,7 +188,6 @@ fn operator_schema(names: &[String], types: &[DataType], keys: usize) -> SchemaR
 /// A prepared `transformWithState` of a batch query.
 struct BatchCall {
     factory: Arc<CallerFactory>,
-    slots: Arc<PoolSlots>,
     processor: ProcessorSpec,
     key_types: Vec<DataType>,
     /// When the query was prepared, in microseconds: the batch time of every task.
@@ -213,7 +209,7 @@ impl PreparedRelationUdf for BatchCall {
     ) -> Result<Box<dyn UdfTask>> {
         let context =
             context.ok_or_else(|| internal("a stateful Python task was opened outside a query"))?;
-        let slot = task_slot(&self.factory.pool, &self.factory.owner, slot)?;
+        let launch = self.factory.reserve_in(slot, pool)?;
         let (ended, end) = oneshot::channel();
         let exec = context();
         Ok(Box::new(BatchTask {
@@ -221,7 +217,7 @@ impl PreparedRelationUdf for BatchCall {
             ended: Mutex::new(Some(ended)),
             end: AsyncMutex::new(Some(end)),
             epoch: AsyncMutex::new(Epoch {
-                operator: self.operator(slot, pool)?,
+                operator: self.operator(launch)?,
                 input: Arc::clone(&self.processor.input_schema),
                 initial: self.processor.initial_state_schema.clone(),
                 keys: self.key_types.len(),
@@ -235,28 +231,23 @@ impl PreparedRelationUdf for BatchCall {
     }
 
     fn capacity(&self) -> Option<Arc<dyn RelationSlots>> {
-        Some(Arc::clone(&self.slots) as Arc<dyn RelationSlots>)
+        self.factory.host.capacity()
     }
 }
 
 impl BatchCall {
-    /// The operator of one task, whose caller holds `slot` and charges its worker to `pool`.
-    fn operator(&self, slot: TaskSlot, pool: &Arc<dyn MemoryPool>) -> Result<StatefulOperator> {
-        let memory = Arc::clone(pool);
+    /// The operator of one task, whose caller starts it with `launch`.
+    fn operator(&self, launch: LaunchTask) -> Result<StatefulOperator> {
         let factory = Arc::clone(&self.factory);
-        let slot = Mutex::new(Some(slot));
+        let launch = Mutex::new(Some(launch));
         let keys = self.key_types.len();
         let callers = move || -> Result<Box<dyn ProcessorCaller>> {
-            let slot = slot
+            let launch = launch
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .take()
                 .ok_or_else(|| internal("a stateful Python task asked for a second caller"))?;
-            Ok(Box::new(factory.caller_in(
-                slot,
-                true,
-                Some(Arc::clone(&memory)),
-            )?))
+            Ok(Box::new(factory.caller_in(launch, true)?))
         };
         let ordinals: Vec<usize> = (0..keys).collect();
         // The state lives for this query only, so its slot is the first one.
@@ -434,7 +425,7 @@ impl Epoch {
         Ok(())
     }
 
-    /// The next rows of the output; `None` at its end, when the worker is back in the pool.
+    /// The next rows of the output; `None` at its end, when the task holds nothing any more.
     async fn output(&mut self) -> Result<Option<RecordBatch>> {
         let Some(local) = &mut self.local else {
             return Ok(None);

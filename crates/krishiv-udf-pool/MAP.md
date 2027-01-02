@@ -45,7 +45,12 @@ Paths are relative to this crate.
   dropping the task cancels it; a thread that ends without `done` or a failure (a panic, a job dropped unrun) is
   `INTERNAL_ERROR` (`Ending`), never a clean end; a `want` after `end` is a protocol break. `PoolSlots`: the
   session's relation slots, the call sites' capacity hint (design P3-T085 §3.3a)
-- `src/stateful/` stateful Python streaming (G19, P4-T033; design `0.4-T033-stateful-python.md` §5), Linux only.
+- `src/stateful/` stateful Python streaming (G19, P4-T033; design `0.4-T033-stateful-python.md` §5), on every platform but
+  for the worker side.
+  `host.rs` `StatefulHost`, where the code runs (`reserve` a place, `launch` with a `TaskPort`), and `TaskPort`, the
+  code's side of one task: calls and group states in, results, changes and state requests out. `krishiv-python`
+  implements the host for an embedded session. Every wait of a port ends when the operator drops the caller.
+  `worker_host.rs` (Linux) the host over the pool: a thread per task that copies between a port and a worker.
   `batch.rs` `transformWithState` of a batch query as a relation call (`RelationCallSpec::stateful`): a `BatchTask`
   runs krishiv-stream's operator for one epoch over a state in memory. It opens with its first frame, joins frames to
   about 8,192 rows or 16 MiB in fresh buffers (`joined_frames`: the operator charges whole buffers; a waiting frame is
@@ -53,8 +58,8 @@ Paths are relative to this crate.
   wait), reads -1 as the watermark,
   fires the timers up to the time of `prepare` once after the rows, and ends the worker in order (`Order::End`), so
   that it is back in the pool; it needs `SessionUdfs::with_schema_parser` (PySpark sends state schemas as DDL).
-  `caller.rs` `StatefulCallSpec` and krishiv-stream's `ProcessorCaller` over a worker: one worker and one relation
-  slot for the streaming task's life, taken at once or not at all (tasks never give theirs back, so waiting could
+  `caller.rs` `StatefulCallSpec` and krishiv-stream's `ProcessorCaller` over a host: with the pool one worker and one
+  relation slot for the streaming task's life, taken at once or not at all (tasks never give theirs back, so waiting could
   hang the query); dropping the caller kills the worker. Each call's header has the epoch's number: the worker loads
   the function again for each epoch. `protocol.rs` `StateProtocol`: answers PySpark's own
   `StatefulProcessorApiClient` from a `KeyedStateServer`; our worker names a key by its

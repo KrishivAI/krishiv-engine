@@ -15,6 +15,9 @@
 //! A panic inside a job is caught at the job boundary: it never unwinds into
 //! Python or out of the thread, and the job's result channel is dropped, so
 //! the caller sees the call fail.
+//!
+//! A stateful task runs as long as its query, so it gets a pinned thread of
+//! its own ([`Pool::submit_long`]) that [`Pool::stop`] ends with the others.
 
 use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -24,12 +27,18 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use futures::FutureExt;
+use futures::channel::oneshot;
+use futures::future::Shared;
 use pyo3::ffi;
 use pyo3::intern;
 use pyo3::prelude::*;
 
 /// One unit of work, run attached to Python on a pool thread.
 pub(crate) type Job = Box<dyn FnOnce(Python<'_>) + Send>;
+
+/// Ready once the pool stops: a job of [`Pool::submit_long`] waits for it next to anything else it waits for.
+pub(crate) type Stopped = Shared<oneshot::Receiver<()>>;
 
 enum Message {
     /// A job; `scalar` jobs take the pool's scalar gate, if it has one.
@@ -93,6 +102,15 @@ pub(crate) struct Pool {
     abandoned: Arc<AtomicBool>,
     /// One relation task slot per thread (see `slots`).
     slots: Arc<super::slots::SlotHandle>,
+    long: Mutex<Long>,
+    stopped: Stopped,
+}
+
+/// The threads of [`Pool::submit_long`].
+struct Long {
+    /// Dropped by [`Pool::stop`], which makes [`Stopped`] ready; no thread starts after that.
+    stop: Option<oneshot::Sender<()>>,
+    threads: Vec<JoinHandle<()>>,
 }
 
 impl Pool {
@@ -136,7 +154,13 @@ impl Pool {
                 }
             }
         }
+        let (stop, stopped) = oneshot::channel();
         Ok(Self {
+            long: Mutex::new(Long {
+                stop: Some(stop),
+                threads: Vec::new(),
+            }),
+            stopped: stopped.shared(),
             jobs,
             threads: Mutex::new(threads),
             pid: std::process::id(),
@@ -163,15 +187,56 @@ impl Pool {
         let _ = self.jobs.send(Message::Run(job, false));
     }
 
+    /// Runs `job` on a new pinned thread of its own. The job must end soon after [`Self::stopped`] is ready.
+    ///
+    /// # Errors
+    /// The pool has stopped, or the thread cannot be spawned; `job` is dropped.
+    pub(crate) fn submit_long(&self, job: Job) -> std::io::Result<()> {
+        let mut long = self.long.lock().unwrap_or_else(PoisonError::into_inner);
+        if long.stop.is_none() {
+            return Err(std::io::Error::other("the interpreter is exiting"));
+        }
+        for ended in long.threads.extract_if(.., |t| t.is_finished()) {
+            let _ = ended.join();
+        }
+        let abandoned = Arc::clone(&self.abandoned);
+        let thread = std::thread::Builder::new()
+            .name("krishiv-python-stateful".to_owned())
+            .spawn(move || {
+                let pin = Pin::new();
+                if !abandoned.load(Ordering::SeqCst) {
+                    let _ = catch_unwind(AssertUnwindSafe(|| {
+                        Python::attach(|py| {
+                            inherit_thread_hooks(py);
+                            job(py);
+                        });
+                    }));
+                }
+                unpin(pin, &abandoned);
+            })?;
+        long.threads.push(thread);
+        Ok(())
+    }
+
+    /// Ready once [`Self::stop`] was called.
+    pub(crate) fn stopped(&self) -> Stopped {
+        self.stopped.clone()
+    }
+
     /// Stops every thread, which releases its pin; waits at most `limit`
     /// for them. Called detached from Python (the threads must attach to
     /// release their pins). The number of threads that did not stop in
     /// time (still inside a UDF): they are left running, their pins leaked.
     pub(crate) fn stop(&self, limit: Duration) -> usize {
-        let threads =
+        let mut threads =
             std::mem::take(&mut *self.threads.lock().unwrap_or_else(PoisonError::into_inner));
         for _ in &threads {
             let _ = self.jobs.send(Message::Stop);
+        }
+        {
+            let mut long = self.long.lock().unwrap_or_else(PoisonError::into_inner);
+            drop(long.stop.take());
+            threads.append(&mut long.threads);
         }
         let deadline = Instant::now() + limit;
         let mut stuck = 0;
@@ -247,6 +312,11 @@ fn worker(queue: &Mutex<Receiver<Message>>, abandoned: &AtomicBool, gate: Option
             Ok(Message::Stop) | Err(_) => break,
         }
     }
+    unpin(pin, abandoned);
+}
+
+/// Releases the pin of an ending thread, unless the exit hook gave up waiting for it.
+fn unpin(pin: Pin, abandoned: &AtomicBool) {
     if abandoned.load(Ordering::SeqCst) {
         // Past the exit deadline the interpreter may be finalizing: keep the
         // thread state (leaked) rather than touch it. A thread that read the
