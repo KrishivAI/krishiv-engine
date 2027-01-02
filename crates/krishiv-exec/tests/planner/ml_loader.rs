@@ -376,30 +376,37 @@ fn an_unfiltered_plan_takes_its_counts_from_the_footers() {
 fn decoded_bytes_cover_the_columns_a_query_only_reads() {
     let table = Table::new();
     let executor = executor(2);
-    let decoded = |sql: &str, filtered: bool| -> Vec<u64> {
+    let decoded = |sql: &str, filtered: bool| -> Vec<UnitSize> {
         let mut units = table.units();
         let reader = table.reader(sql, &executor, &pool(), true);
         table
             .rt
             .block_on(count_units(&reader, &mut units, filtered, 4, pool()))
             .unwrap();
-        units.iter().map(|u| u.size.decoded_bytes).collect()
+        units.iter().map(|u| u.size).collect()
     };
-    let covers = |sql: &str, filtered: bool, inputs: &[u64]| {
+    let covers = |sql: &str, filtered: bool, inputs: &[UnitSize]| {
         let got = decoded(sql, filtered);
+        let kept: Vec<_> = got.iter().zip(inputs).filter(|(u, _)| u.rows > 0).collect();
+        // A unit the filter leaves empty is never read again, so it is not measured.
+        assert!(kept.len() > inputs.len() / 2, "{sql}: {got:?}");
         assert!(
-            got.iter().zip(inputs).all(|(got, want)| got >= want),
+            kept.iter()
+                .all(|(u, want)| u.decoded_bytes >= want.decoded_bytes),
             "{sql}: {got:?} is less than its columns take, {inputs:?}"
         );
     };
     let text = decoded("SELECT s FROM t", false);
     let id = decoded("SELECT id FROM t", false);
     // The text is the larger column, or the cases below show nothing.
-    assert!(text.iter().zip(&id).all(|(text, id)| text > id));
-    // Read by an expression only, by a filter only, and by a filter no row passes.
+    assert!(
+        text.iter()
+            .zip(&id)
+            .all(|(text, id)| text.decoded_bytes > id.decoded_bytes)
+    );
+    // Read by an expression only, and by a filter only.
     covers("SELECT length(s) AS n FROM t", false, &text);
     covers("SELECT id FROM t WHERE s LIKE '%7'", true, &text);
-    covers("SELECT id FROM t WHERE length(s) > 100", true, &text);
 }
 
 #[test]

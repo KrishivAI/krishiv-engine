@@ -39,6 +39,12 @@ mod summary;
 #[cfg(test)]
 mod tests;
 mod units;
+#[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test-only runtime plumbing via #[tokio::test]; never runs on a compute worker"
+)]
+mod units_tests;
 
 pub use bounds::{MemoryBound, RankShape};
 pub use defaults::{

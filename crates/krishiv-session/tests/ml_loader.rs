@@ -122,15 +122,22 @@ fn the_memory_limit_is_the_smaller_of_the_process_and_the_session() {
         )
     };
     let process = ("krishiv.memory.limit", "256m");
-    // A limit the user set is one process's: the ranks do not divide it.
-    assert_eq!(limits(&[process]), (256 * MIB, 256 * MIB, true));
+    // A small machine or container lowers it. It is one process's: the ranks do not divide it.
+    let (own, four, set) = limits(&[process]);
+    assert!(own <= 256 * MIB && set);
+    assert_eq!(four, own);
     let session = ("krishiv.session.memoryLimit", "64m");
-    assert_eq!(limits(&[process, session]), (64 * MIB, 64 * MIB, true));
+    let least = own.min(64 * MIB);
+    assert_eq!(limits(&[process, session]), (least, least, true));
     // The default is the machine's, divided by its ranks; the session's limit still holds.
     let (one, four, set) = limits(&[]);
     assert!(!set);
     assert_eq!(four, one / 4);
-    assert_eq!(limits(&[session]), (64 * MIB, (64 * MIB).min(four), false));
+    let session_of = |limit: u64| limit.min(64 * MIB);
+    assert_eq!(
+        limits(&[session]),
+        (session_of(one), session_of(four), false)
+    );
 }
 
 #[test]

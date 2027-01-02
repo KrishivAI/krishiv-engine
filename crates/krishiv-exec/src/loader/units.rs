@@ -20,7 +20,9 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
-use arrow_array::RecordBatch;
+use arrow_array::{Array as _, RecordBatch};
+use arrow_buffer::NullBuffer;
+use arrow_data::ArrayData;
 use arrow_schema::Schema;
 use futures::stream::{self, BoxStream};
 use futures::{StreamExt, TryStreamExt};
@@ -358,32 +360,115 @@ fn scale(bytes: u64, rows: u64, to: u64) -> u64 {
     u64::try_from(scaled).unwrap_or(u64::MAX)
 }
 
-/// Rows and decoded bytes of the columns the query reads, of the unit with
-/// the most rows or the one with the most bytes in its file, whichever has
-/// more bytes per row.
-async fn measure_inputs(
+/// [`measure`] of what the query keeps of `unit`. The read starts when the
+/// future is polled, not when it is made.
+async fn measure_unit(
     reader: &dyn UnitReader,
-    units: &[LoaderUnit],
+    unit: &LoaderUnit,
     memory: &Arc<ConsumerHandle>,
 ) -> Result<(u64, u64)> {
-    let longest = units.iter().max_by_key(|u| u.group_rows);
-    let largest = units
-        .iter()
-        .max_by_key(|u| u.bytes.end.saturating_sub(u.bytes.start));
-    let (Some(longest), Some(largest)) = (longest, largest) else {
-        return Ok((0, 0));
-    };
-    let of_longest = measure(reader.read_inputs(longest), memory).await?;
-    if longest == largest {
-        return Ok(of_longest);
+    measure(reader.read(unit), memory).await
+}
+
+/// Adds the allocations `data` holds to `out`: where each starts, and its
+/// bytes.
+fn allocations(data: &ArrayData, out: &mut HashMap<usize, usize>) {
+    let nulls = data.nulls().map(NullBuffer::buffer);
+    for buffer in data.buffers().iter().chain(nulls) {
+        // A foreign buffer has no capacity.
+        let bytes = buffer.capacity().max(buffer.len());
+        out.insert(buffer.data_ptr().as_ptr().addr(), bytes);
     }
-    let of_largest = measure(reader.read_inputs(largest), memory).await?;
-    let per_row = |(rows, bytes)| scale(bytes, rows, 1 << 20);
-    Ok(if per_row(of_largest) > per_row(of_longest) {
-        of_largest
-    } else {
+    for child in data.child_data() {
+        allocations(child, out);
+    }
+}
+
+/// Decoded bytes of the columns the query reads of `unit`, as the scan gives
+/// them. A dictionary or page that neighbouring batches share counts once,
+/// and nothing is copied.
+async fn measure_inputs(
+    reader: &dyn UnitReader,
+    unit: &LoaderUnit,
+    memory: &Arc<ConsumerHandle>,
+) -> Result<u64> {
+    let mut batches = reader.read_inputs(unit);
+    let mut total = 0_u64;
+    // The batch before is held, so that no new allocation has its address.
+    let mut before: Option<(RecordBatch, HashMap<usize, usize>)> = None;
+    let mut reservation = memory.reservation();
+    while let Some(batch) = batches.next().await {
+        let batch = batch?;
+        let mut held = HashMap::new();
+        for column in batch.columns() {
+            allocations(&column.to_data(), &mut held);
+        }
+        let new: usize = held
+            .iter()
+            .filter(|(at, _)| {
+                before
+                    .as_ref()
+                    .is_none_or(|(_, last)| !last.contains_key(at))
+            })
+            .map(|(_, bytes)| bytes)
+            .sum();
+        reservation.try_grow(new)?;
+        total = total.saturating_add(new as u64);
+        let now: usize = held.values().sum();
+        before = Some((batch, held));
+        reservation.shrink(reservation.size().saturating_sub(now));
+    }
+    Ok(total)
+}
+
+/// The bytes of a unit in its file.
+fn file_bytes(unit: &LoaderUnit) -> u64 {
+    unit.bytes.end.saturating_sub(unit.bytes.start)
+}
+
+/// Raises `decoded_bytes` of the units the query keeps rows of to what the
+/// columns it reads take.
+///
+/// The unit with the most rows and the one with the most bytes in its file
+/// are measured. Any other unit is estimated from both, by its rows and by
+/// its bytes, which is never more than the two take. A unit without kept
+/// rows is never read again, so it is neither measured nor raised.
+async fn cover_inputs(
+    reader: &dyn UnitReader,
+    units: &mut [LoaderUnit],
+    memory: &Arc<ConsumerHandle>,
+) -> Result<()> {
+    let kept = || units.iter().enumerate().filter(|(_, u)| u.size.rows > 0);
+    let longest = kept().max_by_key(|(_, u)| u.group_rows).map(|(i, _)| i);
+    let largest = kept().max_by_key(|(_, u)| file_bytes(u)).map(|(i, _)| i);
+    let (Some(longest), Some(largest)) = (longest, largest) else {
+        return Ok(());
+    };
+    let of_longest = measure_inputs(reader, &units[longest], memory).await?;
+    let of_largest = if longest == largest {
         of_longest
-    })
+    } else {
+        measure_inputs(reader, &units[largest], memory).await?
+    };
+    let (most_rows, most_bytes) = (units[longest].group_rows, file_bytes(&units[largest]));
+    for (i, unit) in units.iter_mut().enumerate() {
+        if unit.size.rows == 0 {
+            continue;
+        }
+        let inputs = if i == longest {
+            of_longest
+        } else if i == largest {
+            of_largest
+        } else {
+            scale(of_longest, most_rows, unit.group_rows).max(scale(
+                of_largest,
+                most_bytes,
+                file_bytes(unit),
+            ))
+        };
+        unit.size.decoded_bytes = unit.size.decoded_bytes.max(inputs);
+    }
+    Ok(())
 }
 
 /// Fills in the sizes of `units`, reading `at_once` of them at a time.
@@ -393,8 +478,9 @@ async fn measure_inputs(
 /// per row.
 ///
 /// Decoding a unit holds the columns the query reads, also those it only
-/// filters by or computes from, so `decoded_bytes` is never less than those
-/// take ([`UnitReader::read_inputs`], measured on one or two units).
+/// filters by or computes from, so `decoded_bytes` is at least what those
+/// take ([`UnitReader::read_inputs`]): measured on one or two of the units
+/// that keep rows, estimated for the others.
 ///
 /// # Errors
 /// A read that fails, a batch `pool` cannot take, or `KRISHIV_ML_LOADER.UNIT_CHANGED` when an unfiltered
@@ -407,13 +493,11 @@ pub async fn count_units(
     pool: Arc<dyn MemoryPool>,
 ) -> Result<()> {
     let memory = ConsumerHandle::register(pool, "ml loader sizing", None);
-    let (input_rows, input_bytes) = measure_inputs(reader, units, &memory).await?;
-    let inputs_of = |unit: &LoaderUnit| scale(input_bytes, input_rows, unit.group_rows);
     if filtered {
         // Collected first: a stream that maps borrowed units is not `Send` for every lifetime.
         let reads: Vec<_> = units
             .iter()
-            .map(|unit| measure(reader.read(unit), &memory))
+            .map(|unit| measure_unit(reader, unit, &memory))
             .collect();
         let measured: Vec<(u64, u64)> = stream::iter(reads)
             .buffered(at_once.max(1))
@@ -422,17 +506,17 @@ pub async fn count_units(
         for (unit, (rows, bytes)) in units.iter_mut().zip(measured) {
             let decoded = if rows == 0 {
                 // Nothing was kept to measure: its size in the file.
-                unit.bytes.end.saturating_sub(unit.bytes.start)
+                file_bytes(unit)
             } else {
                 scale(bytes, rows, unit.group_rows)
             };
             unit.size = UnitSize {
                 rows,
                 bytes,
-                decoded_bytes: decoded.max(inputs_of(unit)),
+                decoded_bytes: decoded,
             };
         }
-        return Ok(());
+        return cover_inputs(reader, units, &memory).await;
     }
     for unit in units.iter_mut() {
         unit.size.rows = unit.group_rows;
@@ -440,14 +524,14 @@ pub async fn count_units(
     let Some(sample) = units.iter().max_by_key(|u| u.group_rows) else {
         return Ok(());
     };
-    let (rows, bytes) = measure(reader.read(sample), &memory).await?;
+    let (rows, bytes) = measure_unit(reader, sample, &memory).await?;
     if rows != sample.group_rows {
         return Err(wrong_rows(sample, rows));
     }
-    for unit in units {
+    for unit in units.iter_mut() {
         let bytes = scale(bytes, rows, unit.group_rows);
         unit.size.bytes = bytes;
-        unit.size.decoded_bytes = bytes.max(inputs_of(unit));
+        unit.size.decoded_bytes = bytes;
     }
-    Ok(())
+    cover_inputs(reader, units, &memory).await
 }
