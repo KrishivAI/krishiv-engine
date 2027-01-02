@@ -24,7 +24,9 @@ impl Session {
         session
     }
 
-    /// A handle of this session whose queries also resolve `locals` (outermost frame first).
+    /// A handle of this session whose queries also resolve `locals` (outermost frame first). What a
+    /// statement runs inside itself (a script's statements, an `EXECUTE IMMEDIATE` text) runs on
+    /// one, so it is never marked as [`Session::kept_for_statements`] marks the caller's own.
     pub(crate) fn with_locals(&self, locals: Vec<LocalFrame>) -> Session {
         Session {
             state: Arc::clone(&self.state),
@@ -40,6 +42,7 @@ impl Session {
             inbound_trace: self.inbound_trace.clone(),
             inbound_baggage: Arc::clone(&self.inbound_baggage),
             request_inbound: self.request_inbound.clone(),
+            kept_for_statements: false,
         }
     }
 }

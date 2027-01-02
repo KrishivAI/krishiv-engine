@@ -49,7 +49,7 @@ use audit_records::READ_ONLY_PROVIDER;
 pub(crate) use audit_records::{audit, audit_read, audit_read_only, log_access_change, log_denial};
 pub(crate) use guarded_write::refuse_guarded_write;
 pub use intersection::{IntersectionPolicy, SystemOnlyPolicy};
-pub(crate) use kept_session::MAX_KEPT_VIEWS;
+pub(crate) use kept_session::{MAX_RESTRICTED_VIEWS, is_kept_setting, too_many_views};
 pub use path_prefix::PathPrefixPolicy;
 pub(crate) use path_prefix::same_place;
 pub use path_prefix::{allowed_roots, overlap, resolve_links};
@@ -356,7 +356,7 @@ impl Session {
     /// names this session writes short, and `Session::exec_use` answers for an object the principal
     /// may not see as for a missing one. A `USE` inside a script, an `EXECUTE IMMEDIATE` or an
     /// `EXPLAIN ANALYZE` is refused with the statement that holds it. A session a server keeps between
-    /// statements also runs those of [`Session::keep_for_statements`].
+    /// statements also runs those of [`Session::kept_for_statements`].
     pub(crate) async fn authorize_statement(
         &self,
         statement: &Statement,
@@ -365,7 +365,7 @@ impl Session {
     ) -> Result<(), KrishivError> {
         self.app_statement(statement, class)?;
         match self.state.mode {
-            _ if self.state.kept_statement(statement, class) => {}
+            _ if self.kept_statement(statement, class, env) => {}
             SessionMode::ReadOnly | SessionMode::ReadOnlyBuiltins
                 if matches!(statement, Statement::Use(_)) => {}
             SessionMode::ReadOnly | SessionMode::ReadOnlyBuiltins => read_only_statement(
@@ -1289,18 +1289,18 @@ impl Session {
         let fold = !env.analysis.conf.case_sensitive;
         let parts = |name: &DdlName| ddl_parts(name, env);
         let table = |parts: &[String]| {
-            let ident = table_ident(catalogs, parts).ok_or_else(|| unplaceable("an empty name"))?;
-            // `global_temp.x` belongs to the session catalog's registry, whatever catalog is current.
-            Ok::<TableIdent, KrishivError>(
-                if parts.len() == 2 && parts[0].eq_ignore_ascii_case(GLOBAL_TEMP) {
-                    TableIdent {
-                        catalog: crate::catalog::CATALOG.to_owned(),
-                        ..ident
-                    }
-                } else {
-                    ident
-                },
-            )
+            // `global_temp.x` belongs to the session catalog's registry, whatever catalog is current
+            // and also when a declared catalog has that name: the statement runs on the view.
+            if let [namespace, name] = parts
+                && namespace.eq_ignore_ascii_case(GLOBAL_TEMP)
+            {
+                return Ok(TableIdent {
+                    catalog: crate::catalog::CATALOG.to_owned(),
+                    namespace: vec![namespace.clone()],
+                    name: name.clone(),
+                });
+            }
+            table_ident(catalogs, parts).ok_or_else(|| unplaceable("an empty name"))
         };
         let current_catalog = || catalogs.current_catalog().to_owned();
         let tables = |ident: TableIdent, view: bool| {
@@ -1423,8 +1423,12 @@ impl Session {
                     return Ok(namespaces(vec![crate::system::SYSTEM.to_owned()]));
                 }
                 let mut p = namespace_parts(catalogs, &written);
-                // The `global_temp` registry belongs to the session catalog, whatever catalog is current.
-                if p.len() == 2 && p[1].eq_ignore_ascii_case(GLOBAL_TEMP) {
+                // `global_temp` alone is the session catalog's registry, whatever catalog is current; a
+                // written catalog stays.
+                if p.len() == 2
+                    && p[1].eq_ignore_ascii_case(GLOBAL_TEMP)
+                    && (written.len() == 1 || p[0].eq_ignore_ascii_case(crate::catalog::CATALOG))
+                {
                     p[0] = crate::catalog::CATALOG.to_owned();
                 }
                 namespaces(p)

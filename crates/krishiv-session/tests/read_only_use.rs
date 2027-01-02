@@ -125,7 +125,7 @@ fn value(s: &Session, sql: &str, i: usize) -> String {
 #[test]
 fn a_kept_session_has_its_own_views_and_one_setting() {
     let (base, s) = sessions();
-    s.keep_for_statements();
+    let s = s.kept_for_statements();
     for sql in [
         "CREATE TEMPORARY VIEW v AS SELECT 1 AS a",
         "CREATE OR REPLACE TEMPORARY VIEW v AS SELECT 2 AS a",
@@ -158,7 +158,7 @@ fn a_kept_session_has_its_own_views_and_one_setting() {
 fn a_kept_read_only_session_runs_nothing_else() {
     let (base, s) = sessions();
     run(&base, "CREATE VIEW stored AS SELECT 1 AS a").unwrap();
-    s.keep_for_statements();
+    let s = s.kept_for_statements();
     run(&s, "CREATE TEMPORARY VIEW mine AS SELECT 1 AS a").unwrap();
     for sql in [
         "SET",
@@ -200,11 +200,59 @@ fn a_kept_read_only_session_runs_nothing_else() {
     assert_eq!(e.error_class().name(), REFUSED, "{e}");
 }
 
+/// Only the marked handle has the kept-session rules: another handle of the same session has not.
+#[test]
+fn another_handle_of_a_kept_session_stays_refused() {
+    let (_base, s) = sessions();
+    let kept = s.kept_for_statements();
+    run(&kept, "CREATE TEMPORARY VIEW v AS SELECT 1 AS a").unwrap();
+    for sql in [
+        "CREATE TEMPORARY VIEW w AS SELECT 1 AS a",
+        "DROP VIEW v",
+        "SET spark.sql.shuffle.partitions = 7",
+        "RESET spark.sql.shuffle.partitions",
+    ] {
+        let e = run(&s, sql).err().unwrap_or_else(|| panic!("{sql}: ran"));
+        assert_eq!(e.error_class().name(), REFUSED, "{sql}: {e}");
+    }
+    let key = "spark.sql.shuffle.partitions";
+    assert_eq!(
+        s.conf().set(key, "7").unwrap_err().error_class().name(),
+        REFUSED
+    );
+    run(&kept, "SET spark.sql.shuffle.partitions = 7").unwrap();
+    // It is one session: what the marked handle made is there for the other.
+    assert_eq!(value(&s, "SELECT a FROM v", 0), "1");
+}
+
+/// A comment does not change what a local view over a query is; a global view or one over files
+/// stays refused with it.
+#[test]
+fn a_kept_sessions_view_may_have_a_comment() {
+    let (_base, s) = sessions();
+    let s = s.kept_for_statements();
+    run(&s, "CREATE TEMPORARY VIEW v COMMENT 'c' AS SELECT 1 AS a").unwrap();
+    run(
+        &s,
+        "CREATE OR REPLACE TEMPORARY VIEW v COMMENT 'd' AS SELECT 2 AS a",
+    )
+    .unwrap();
+    assert_eq!(value(&s, "SELECT a FROM v", 0), "2");
+    for sql in [
+        "CREATE GLOBAL TEMPORARY VIEW g COMMENT 'c' AS SELECT 1 AS a",
+        "CREATE TEMPORARY VIEW f (a INT) USING parquet OPTIONS (path '/tmp/x')",
+        "CREATE VIEW p COMMENT 'c' AS SELECT 1 AS a",
+    ] {
+        let e = run(&s, sql).err().unwrap_or_else(|| panic!("{sql}: ran"));
+        assert_eq!(e.error_class().name(), REFUSED, "{sql}: {e}");
+    }
+}
+
 /// The number of views is bounded; a replace needs no place and a drop frees one.
 #[test]
 fn a_kept_session_holds_a_bounded_number_of_views() {
     let (_base, s) = sessions();
-    s.keep_for_statements();
+    let s = s.kept_for_statements();
     for i in 0..100 {
         run(
             &s,
@@ -215,6 +263,7 @@ fn a_kept_session_holds_a_bounded_number_of_views() {
     for sql in [
         "CREATE TEMPORARY VIEW more AS SELECT 1 AS a",
         "CREATE OR REPLACE TEMPORARY VIEW more AS SELECT 1 AS a",
+        "CREATE TEMPORARY VIEW more COMMENT 'c' AS SELECT 1 AS a",
     ] {
         let e = run(&s, sql).unwrap_err();
         assert_eq!(

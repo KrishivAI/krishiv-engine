@@ -910,6 +910,8 @@ pub struct RuntimeConf {
     /// `Some` for the configuration of an app session (DP-E2): the settings that let a write change
     /// a table's schema are refused.
     app: Option<std::sync::Weak<crate::session::SessionState>>,
+    /// The handle it came from may change the one setting of a kept restricted session.
+    kept: bool,
 }
 
 impl RuntimeConf {
@@ -918,11 +920,13 @@ impl RuntimeConf {
             store,
             read_only: None,
             app: None,
+            kept: false,
         }
     }
 
-    /// The configuration of `session`: read-only when the session is (ON-E1).
-    pub(crate) fn of(session: &Arc<crate::session::SessionState>) -> Self {
+    /// The configuration of `session`: read-only when the session is (ON-E1), but for the one
+    /// setting of a `kept` handle (`Session::kept_restricted`).
+    pub(crate) fn of(session: &Arc<crate::session::SessionState>, kept: bool) -> Self {
         Self {
             store: Arc::clone(&session.conf),
             read_only: session
@@ -930,6 +934,7 @@ impl RuntimeConf {
                 .restricted()
                 .then(|| (Arc::downgrade(session), session.mode)),
             app: (session.principal.acting_app.is_some()).then(|| Arc::downgrade(session)),
+            kept,
         }
     }
 
@@ -957,12 +962,12 @@ impl RuntimeConf {
 
     /// ON-E1: `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` (`SESSION`) for a change of a read-only session's
     /// configuration, as `SET` gives it; `Ok` for any other session, and for the one `key` a kept
-    /// session may change (`Session::keep_for_statements`).
+    /// handle may change (`Session::kept_for_statements`).
     fn refuse_read_only(&self, key: &str) -> Result<(), KrishivError> {
         let Some((state, mode)) = &self.read_only else {
             return Ok(());
         };
-        if state.upgrade().is_some_and(|s| s.kept_setting(key)) {
+        if self.kept && crate::access::is_kept_setting(key) {
             return Ok(());
         }
         let class = krishiv_sql::StatementClass::Session;
@@ -1114,7 +1119,7 @@ impl RuntimeConf {
     /// unknown `krishiv.*` key; `KRISHIV_INVALID_CONFIG_VALUE` for a value
     /// of the wrong type. Unknown keys of other prefixes are kept.
     /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` for a key of a read-only session (ON-E1),
-    /// but for the one a kept session may change ([`Session::keep_for_statements`](crate::Session::keep_for_statements)).
+    /// but for the one a kept session may change ([`Session::kept_for_statements`](crate::Session::kept_for_statements)).
     /// `INVALID_CONF_VALUE.TIME_ZONE` for a session time zone (`spark.sql.session.timeZone`
     /// or `krishiv.sql.session.timeZone`) no zone database entry or offset names.
     ///
@@ -1199,7 +1204,7 @@ impl RuntimeConf {
     /// # Errors
     /// `CANNOT_MODIFY_STATIC_CONFIG` or `CANNOT_MODIFY_CONFIG` as for [`Self::set`];
     /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` for a key of a read-only session (ON-E1),
-    /// but for the one a kept session may change ([`Session::keep_for_statements`](crate::Session::keep_for_statements)).
+    /// but for the one a kept session may change ([`Session::kept_for_statements`](crate::Session::kept_for_statements)).
     pub fn unset(&self, key: &str) -> Result<(), KrishivError> {
         self.refuse_read_only(key)?;
         if !self.is_modifiable(key) && !self.core_change_allowed(key) {

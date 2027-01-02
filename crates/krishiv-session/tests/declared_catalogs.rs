@@ -1288,3 +1288,48 @@ fn system_jobs_is_absent_without_the_setting_or_the_catalog_s_visibility() {
         ["x"]
     );
 }
+
+/// In a no-paths session only the session catalog's `global_temp` is the shared registry: the same
+/// name in a declared catalog is that catalog's own.
+#[test]
+fn a_declared_catalogs_global_temp_is_not_the_shared_one() {
+    const MODE: &str = "KRISHIV_SESSION_MODE_NOT_ALLOWED";
+    let rt = runtime(DeclMode::Embedded, &LAKE);
+    let base = Session::builder().runtime(rt).build().unwrap();
+    let s = base.new_no_paths_session_with_profile(base.spark_profile());
+    for (sql, shared) in [
+        ("DROP VIEW lake.global_temp.v", false),
+        ("DROP TABLE lake.global_temp.t", false),
+        ("CREATE SCHEMA lake.global_temp", false),
+        ("DROP VIEW global_temp.v", true),
+        ("DROP VIEW spark_catalog.global_temp.v", true),
+    ] {
+        // The fake catalog writes nothing, so each fails; only the shared one by the mode.
+        let e = run(&s, sql).err().unwrap_or_else(|| panic!("{sql}: ran"));
+        assert_eq!(e.error_class().name() == MODE, shared, "{sql}: {e}");
+    }
+}
+
+/// A declared catalog called `global_temp` does not change what a two-part `global_temp.v` is.
+#[test]
+fn a_catalog_called_global_temp_does_not_hide_the_shared_views() {
+    let rt = runtime(
+        DeclMode::Embedded,
+        &[("krishiv.catalog.global_temp.type", "memory")],
+    );
+    let base = Session::builder().runtime(rt).build().unwrap();
+    run(&base, "CREATE GLOBAL TEMPORARY VIEW g AS SELECT 'x' AS a").unwrap();
+    let s = base.new_no_paths_session_with_profile(base.spark_profile());
+    for sql in [
+        "DROP VIEW global_temp.g",
+        "ALTER VIEW global_temp.g AS SELECT 'y' AS a",
+    ] {
+        let e = run(&s, sql).err().unwrap_or_else(|| panic!("{sql}: ran"));
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_SESSION_MODE_NOT_ALLOWED",
+            "{sql}: {e}"
+        );
+    }
+    assert_eq!(strings(&base, "SELECT a FROM global_temp.g", 0), ["x"]);
+}

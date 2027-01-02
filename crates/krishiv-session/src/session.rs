@@ -138,6 +138,8 @@ pub struct Session {
     pub(crate) inbound_baggage: Arc<[(String, String)]>,
     /// The authentication of the request that started the statement, for delegated catalogs.
     pub(crate) request_inbound: Option<crate::catalog_registry::Inbound>,
+    /// The handle runs a statement of a session a server keeps ([`Session::kept_for_statements`]).
+    pub(crate) kept_for_statements: bool,
 }
 
 pub(crate) struct SessionState {
@@ -195,8 +197,6 @@ pub(crate) struct SessionState {
     pub(crate) number: u64,
     /// Set by [`Session::close`]: the session takes no new statement.
     pub(crate) closed: AtomicBool,
-    /// Set by [`Session::keep_for_statements`]; never handed on to another session.
-    pub(crate) kept_for_statements: AtomicBool,
     /// The platform's grant (SES-E1b); ends with the session.
     pub(crate) grant: crate::session_grant::GrantHolder,
     /// What `system.sessions` shows that changes per call.
@@ -550,7 +550,7 @@ impl Session {
     /// ```
     #[must_use]
     pub fn conf(&self) -> RuntimeConf {
-        RuntimeConf::of(&self.state)
+        RuntimeConf::of(&self.state, self.kept_restricted())
     }
 
     /// Runs `query` as Spark's `spark.sql` does: parses and analyzes it now

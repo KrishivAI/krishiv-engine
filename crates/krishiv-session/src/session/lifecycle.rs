@@ -94,6 +94,7 @@ impl Session {
             inbound_trace: None,
             inbound_baggage: Arc::from([]),
             request_inbound: None,
+            kept_for_statements: false,
         }
     }
 
@@ -250,7 +251,6 @@ impl Session {
             commit_log_probes: Mutex::new(HashMap::new()),
             number: runtime.next_session(),
             closed: AtomicBool::new(false),
-            kept_for_statements: AtomicBool::new(false),
             grant: crate::session_grant::GrantHolder::default(),
             activity: crate::sessions::Activity::default(),
             runtime,
@@ -1399,6 +1399,7 @@ impl Session {
                     crate::catalog_registry::Inbound::new(method, credential)
                 })
                 .or_else(|| self.request_inbound.clone()),
+            kept_for_statements: self.kept_for_statements,
         };
         Ok(handle)
     }

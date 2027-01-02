@@ -415,8 +415,9 @@ impl Session {
         .bound(binding);
         let limit = self
             .state
-            .kept_restricted()
-            .then_some(crate::access::MAX_KEPT_VIEWS);
+            .mode
+            .restricted()
+            .then_some(crate::access::MAX_RESTRICTED_VIEWS);
         match self
             .state
             .catalog
@@ -430,7 +431,7 @@ impl Session {
                 }
                 .into());
             }
-            Put::Full => return Err(self.state.too_many_kept_views()),
+            Put::Full => return Err(crate::access::too_many_views(self.state.mode)),
         }
         self.state.cache.forget_view(&v.name.value, case_sensitive);
         self.empty_frame().await

@@ -150,10 +150,6 @@ pub(super) async fn open_session(
                 }
                 .into());
             }
-            // Only a session made here: one of that id another transport made keeps its mode's rules.
-            if created {
-                entry.session().keep_for_statements();
-            }
             (id, entry)
         }
     };
@@ -162,6 +158,11 @@ pub(super) async fn open_session(
     let session = entry
         .session()
         .with_inbound_credential(caller.method, caller.credential.clone());
+    // On this request's handle only: another transport may use the same session, by its mode's rules.
+    let session = match kept {
+        Some(_) => session.kept_for_statements(),
+        None => session,
+    };
     Ok(StatementSession {
         inner: Arc::clone(inner),
         owner: SessionOwner::of(caller),

@@ -3,70 +3,85 @@
 //! one caller (the statement API's `session_id`): its own temporary views over a query, and one
 //! setting. Nothing else of class `SESSION` is opened.
 
-use std::sync::atomic::Ordering;
-
 use krishiv_common::error::KrishivError;
 use krishiv_sql::StatementClass;
 use krishiv_sql::ast::{Reset, Set, SetKind, Statement};
 
 use super::mode_not_allowed;
-use crate::session::{Session, SessionState};
+use crate::session::{QueryEnv, Session, SessionMode};
 
 /// The one setting a kept restricted session may change, by this exact spelling only.
 const KEPT_SETTING: &str = "spark.sql.shuffle.partitions";
 
-/// The most temporary views a kept restricted session holds at once.
-pub(crate) const MAX_KEPT_VIEWS: usize = 100;
+/// The most temporary views a restricted session creates with SQL.
+pub(crate) const MAX_RESTRICTED_VIEWS: usize = 100;
 
-impl Session {
-    /// Marks this session as one a server keeps between the SQL statements of one caller. A
-    /// read-only or no-paths session then also runs `CREATE [OR REPLACE] TEMPORARY VIEW .. AS
-    /// query`, `DROP VIEW` of such a view, and `SET` and `RESET` of `spark.sql.shuffle.partitions`;
-    /// every other statement, and the DataFrame and catalog API, keep the rules of its mode. In any
-    /// other session it changes nothing.
-    ///
-    /// A session cloned or derived from this one is not marked. For server adapters; not meant as
-    /// user API.
-    pub fn keep_for_statements(&self) {
-        self.state
-            .kept_for_statements
-            .store(true, Ordering::Release);
-    }
+/// Whether `key` is the setting a kept restricted session may change.
+pub(crate) fn is_kept_setting(key: &str) -> bool {
+    key == KEPT_SETTING
 }
 
-impl SessionState {
-    /// Whether the kept-session rules apply: a restricted session a server marked.
+/// The refusal of a temporary view past [`MAX_RESTRICTED_VIEWS`] in a session of `mode`.
+pub(crate) fn too_many_views(mode: SessionMode) -> KrishivError {
+    mode_not_allowed(
+        mode,
+        format!("more than {MAX_RESTRICTED_VIEWS} temporary views in one session"),
+    )
+}
+
+impl Session {
+    /// A handle of this session for one SQL statement of a caller whose session the server keeps.
+    /// In a read-only or no-paths session it also runs `CREATE [OR REPLACE] TEMPORARY VIEW .. AS
+    /// query`, `DROP VIEW` of such a view, and `SET` and `RESET` of `spark.sql.shuffle.partitions`;
+    /// every other statement, and the DataFrame and catalog API, keep the rules of the mode. In any
+    /// other session it changes nothing.
+    ///
+    /// Only the handle is marked, not the session: another handle of it, and what the statement
+    /// runs inside itself (a script, `EXECUTE IMMEDIATE`), keep the rules of the mode. For server
+    /// adapters; not meant as user API.
+    #[must_use]
+    pub fn kept_for_statements(&self) -> Self {
+        let mut handle = self.clone();
+        handle.kept_for_statements = true;
+        handle
+    }
+
+    /// Whether the kept-session rules apply: a marked handle of a restricted session.
     pub(crate) fn kept_restricted(&self) -> bool {
-        self.mode.restricted() && self.kept_for_statements.load(Ordering::Acquire)
+        self.state.mode.restricted() && self.kept_for_statements
     }
 
-    /// Whether `key` is the setting this session may change although it is restricted.
+    /// Whether `key` is the setting this handle may change although its session is restricted.
     pub(crate) fn kept_setting(&self, key: &str) -> bool {
-        key == KEPT_SETTING && self.kept_restricted()
+        is_kept_setting(key) && self.kept_restricted()
     }
 
-    /// The refusal of a temporary view past [`MAX_KEPT_VIEWS`].
-    pub(crate) fn too_many_kept_views(&self) -> KrishivError {
-        mode_not_allowed(
-            self.mode,
-            format!("more than {MAX_KEPT_VIEWS} temporary views in one session"),
-        )
-    }
-
-    /// Whether a kept restricted session runs `statement` beside what its mode runs. A
-    /// `CreateView` is always local and over a query: a global view and one over files
-    /// (`USING`) are other statements. A `DROP VIEW` of a stored view has the class `DDL`.
-    pub(super) fn kept_statement(&self, statement: &Statement, class: StatementClass) -> bool {
-        if class != StatementClass::Session {
+    /// Whether this handle runs `statement` beside what the session's mode runs. A `CreateView` is
+    /// always local and over a query; the long form is taken only when it means the same (a
+    /// `COMMENT` or a `session.` name), so neither a global view nor one over files (`USING`). A
+    /// `DROP VIEW` of a stored view has the class `DDL`.
+    pub(super) fn kept_statement(
+        &self,
+        statement: &Statement,
+        class: StatementClass,
+        env: &QueryEnv,
+    ) -> bool {
+        if class != StatementClass::Session || !self.kept_restricted() {
             return false;
         }
         match statement {
-            Statement::CreateView(_) | Statement::DropView(_) => self.kept_restricted(),
+            Statement::CreateView(_) | Statement::DropView(_) => true,
+            // A name that cannot be read is no such view: the mode's refusal stands.
+            Statement::CreatePermanentView(v) => {
+                !v.global
+                    && v.using.is_none()
+                    && self.is_requalified_temp_view(v, env).unwrap_or(false)
+            }
             Statement::Set(Set {
                 kind: SetKind::Assign { key, .. },
                 ..
             })
-            | Statement::Reset(Reset { key: Some(key), .. }) => self.kept_setting(key),
+            | Statement::Reset(Reset { key: Some(key), .. }) => is_kept_setting(key),
             _ => false,
         }
     }

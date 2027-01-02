@@ -408,10 +408,10 @@ impl Session {
     /// `KRISHIV_INSUFFICIENT_PERMISSIONS` (42501) when the principal lacks `Manage`; the
     /// denial is audited and counted like every other. `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` for
     /// a key in a read-only session ([`Self::is_read_only`]), but for the one of
-    /// [`Self::keep_for_statements`].
+    /// [`Self::kept_for_statements`].
     pub async fn authorize_set_key(&self, key: &str) -> Result<(), KrishivError> {
         // ON-E1: a read-only session changes no setting, but for the one of a kept session.
-        if self.state.mode.restricted() && !self.state.kept_setting(key) {
+        if self.state.mode.restricted() && !self.kept_setting(key) {
             return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
         }
         if krishiv_common::config::lookup(key)

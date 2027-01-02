@@ -479,9 +479,9 @@ fn a_kept_sessions_view_follows_a_later_policy() {
     let kept = [
         base.new_read_only_session_as_with_profile(ana(), shared(), profile),
         base.new_no_paths_session_as_with_profile(ana(), shared(), profile),
-    ];
+    ]
+    .map(|s| s.kept_for_statements());
     for s in &kept {
-        s.keep_for_statements();
         run(s, "CREATE TEMPORARY VIEW v AS SELECT a, b FROM u").unwrap();
         assert_eq!(ints(&run(s, "SELECT b FROM v").unwrap()), [10, 20, 30]);
     }

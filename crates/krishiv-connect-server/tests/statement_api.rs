@@ -38,7 +38,7 @@ use krishiv_connect_server::{
 use krishiv_session::auth::{
     AuthConfig, AuthFailure, Authenticated, Authenticator, Credentials, Method, Role, ServerAuth,
 };
-use krishiv_session::{BoxFuture, Session};
+use krishiv_session::{BoxFuture, Session, Transport};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
@@ -2507,10 +2507,13 @@ async fn a_restricted_kept_session_has_views_and_one_setting() {
     ] {
         let api = api();
         let extra = [(header, "true")];
-        let send = async |statement: &str, kept: bool| {
+        let send = async |statement: &str, kept: bool, observed: Option<&str>| {
             let mut body = json!({"statement": statement, "format": "json"});
             if kept {
                 body["session_id"] = json!(KEPT);
+            }
+            if let Some(observed) = observed {
+                body["server_side_session_id"] = json!(observed);
             }
             call_with(&api, "POST", BASE, Some(OPERATOR), None, &extra, Some(body))
                 .await
@@ -2518,21 +2521,73 @@ async fn a_restricted_kept_session_has_views_and_one_setting() {
         };
         let create = "CREATE TEMPORARY VIEW v AS SELECT id FROM range(3)";
         let set = "SET spark.sql.shuffle.partitions = 7";
+        let mut observed: Option<String> = None;
         for statement in [create, set] {
-            let s = send(statement, false).await;
+            let s = send(statement, false, None).await;
             assert_eq!(s["error"]["error_class"], class, "{statement}: {s}");
-            let s = send(statement, true).await;
+            let s = send(statement, true, observed.as_deref()).await;
             assert_eq!(s["state"], "succeeded", "{header} {statement}: {s}");
+            observed = s["server_side_session_id"].as_str().map(str::to_owned);
         }
-        let s = send("SELECT count(*) FROM v", true).await;
+        let s = send("SELECT count(*) FROM v", true, observed.as_deref()).await;
         assert_eq!(s["result"]["rows"], json!([["3"]]), "{header}: {s}");
         for statement in [
             "SET TIME ZONE 'UTC'",
             "CREATE GLOBAL TEMPORARY VIEW g AS SELECT 1 AS a",
             "CREATE TEMPORARY VIEW f USING parquet OPTIONS (path '/tmp/x')",
         ] {
-            let s = send(statement, true).await;
+            let s = send(statement, true, observed.as_deref()).await;
             assert_eq!(s["error"]["error_class"], class, "{statement}: {s}");
+        }
+    }
+}
+
+/// A session both surfaces use: the statement API's statements have the kept-session rules, a
+/// Connect request on the same session never has, whichever of the two opened it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connect_request_never_has_the_kept_session_rules() {
+    for (header, class) in [
+        ("x-krishiv-read-only", "KRISHIV_MCP_STATEMENT_NOT_ALLOWED"),
+        ("x-krishiv-no-paths", "KRISHIV_SESSION_MODE_NOT_ALLOWED"),
+    ] {
+        for connect_first in [true, false] {
+            let api = api();
+            let olga = Principal::new("olga", PrincipalKind::User);
+            let mut caller = Authenticated::new(olga, Some(Role::Operator), Method::Token);
+            if header == "x-krishiv-read-only" {
+                caller.read_only = true;
+            } else {
+                caller.no_paths = true;
+            }
+            let connect = async || {
+                api.manager
+                    .open_with(&caller, KEPT, None, "", Transport::Connect)
+                    .await
+                    .expect("the session")
+            };
+            if connect_first {
+                connect().await;
+            }
+            let body = json!({"statement": "CREATE TEMPORARY VIEW v AS SELECT 1 AS a",
+                              "format": "json", "session_id": KEPT});
+            let extra = [(header, "true")];
+            let s = call_with(&api, "POST", BASE, Some(OPERATOR), None, &extra, Some(body))
+                .await
+                .json();
+            assert_eq!(s["state"], "succeeded", "{header} {connect_first}: {s}");
+            let entry = connect().await;
+            assert_eq!(api.manager.counts().live, 1, "{header}: one session");
+            for sql in [
+                "CREATE TEMPORARY VIEW w AS SELECT 1 AS a",
+                "DROP VIEW v",
+                "SET spark.sql.shuffle.partitions = 7",
+            ] {
+                let e = entry.session().sql(sql).await.err();
+                let e = e.unwrap_or_else(|| panic!("{header} {connect_first} {sql}: ran"));
+                assert_eq!(e.error_class().name(), class, "{sql}: {e}");
+            }
+            let read = entry.session().sql("SELECT a FROM v").await;
+            read.expect("the view is the session's");
         }
     }
 }

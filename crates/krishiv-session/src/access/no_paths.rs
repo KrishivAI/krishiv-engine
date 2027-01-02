@@ -115,13 +115,18 @@ pub(super) fn refuse_global_temp(
     securable: &Securable,
     privilege: Privilege,
 ) -> Result<(), KrishivError> {
-    let namespace = match securable {
-        Securable::Table(t) | Securable::View(t) => t.namespace.as_slice(),
-        Securable::Namespace(parts) => parts.get(1..).unwrap_or_default(),
+    let (catalog, namespace) = match securable {
+        Securable::Table(t) | Securable::View(t) => (t.catalog.as_str(), t.namespace.as_slice()),
+        Securable::Namespace(parts) => match parts.split_first() {
+            Some((catalog, namespace)) => (catalog.as_str(), namespace),
+            None => return Ok(()),
+        },
         _ => return Ok(()),
     };
     if !state.mode.no_paths()
         || READ_ONLY_PRIVILEGES.contains(&privilege)
+        // A declared catalog may have a schema of that name; it is not the shared one.
+        || !catalog.eq_ignore_ascii_case(crate::catalog::CATALOG)
         || !matches!(namespace, [n] if n.eq_ignore_ascii_case(GLOBAL_TEMP))
     {
         return Ok(());

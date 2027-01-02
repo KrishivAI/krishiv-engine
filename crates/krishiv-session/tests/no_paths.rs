@@ -158,7 +158,7 @@ fn a_kept_session_has_its_own_views_but_no_path() {
     )
     .unwrap();
     run(&base, "CREATE TABLE t USING parquet AS SELECT 1 AS a").unwrap();
-    s.keep_for_statements();
+    let s = s.kept_for_statements();
     run(&s, "CREATE TEMPORARY VIEW v AS SELECT a FROM t WHERE a < 9").unwrap();
     assert_eq!(column(&s, "SELECT a FROM v"), ["1"]);
     // The view keeps its query, not its rows.
@@ -186,16 +186,39 @@ fn a_kept_session_has_its_own_views_but_no_path() {
     assert_eq!(rows(&s, "SELECT a FROM t"), 2);
 }
 
+/// What a kept statement runs inside itself has the rules of the mode: the table is made, the view
+/// after it is not.
+#[test]
+fn a_kept_sessions_script_makes_no_view() {
+    let (_dir, _base, s) = sessions();
+    let s = s.kept_for_statements();
+    refused(
+        &s,
+        "BEGIN CREATE TABLE made (a INT) USING parquet; \
+         CREATE TEMPORARY VIEW v AS SELECT 1 AS a; END",
+    );
+    assert_eq!(rows(&s, "SELECT * FROM made"), 0);
+    for sql in [
+        "EXECUTE IMMEDIATE 'CREATE TEMPORARY VIEW v AS SELECT 1 AS a'",
+        "EXECUTE IMMEDIATE 'SET spark.sql.shuffle.partitions = 7'",
+        "BEGIN INSERT INTO made VALUES (1); \
+         EXECUTE IMMEDIATE 'CREATE TEMPORARY VIEW v AS SELECT 1 AS a'; END",
+    ] {
+        refused(&s, sql);
+    }
+    assert_eq!(rows(&s, "SELECT * FROM made"), 1);
+    run(&s, "SELECT * FROM v").unwrap_err();
+    // The handle itself is as it was.
+    run(&s, "CREATE TEMPORARY VIEW v AS SELECT 1 AS a").unwrap();
+}
+
 /// Every session of a principal shares the global temporary views, so a no-paths session changes
 /// none, kept or not.
 #[test]
 fn a_global_temporary_view_is_never_changed() {
     let (_dir, base, s) = sessions();
     run(&base, "CREATE GLOBAL TEMPORARY VIEW g AS SELECT 1 AS a").unwrap();
-    for kept in [false, true] {
-        if kept {
-            s.keep_for_statements();
-        }
+    for s in [s.clone(), s.kept_for_statements()] {
         for sql in [
             "CREATE GLOBAL TEMPORARY VIEW h AS SELECT 1 AS a",
             "CREATE OR REPLACE GLOBAL TEMPORARY VIEW g AS SELECT 2 AS a",

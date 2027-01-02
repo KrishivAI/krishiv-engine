@@ -24,7 +24,7 @@ impl Session {
     /// Whether `v` is a `CREATE TEMPORARY VIEW .. AS query` the parser's short form did not take:
     /// a session-qualified name (quoted, or written as `IDENTIFIER(..)`) or a view-level
     /// `COMMENT`, which Spark accepts and does not keep. No other clause that form lacks.
-    pub(super) fn is_requalified_temp_view(
+    pub(crate) fn is_requalified_temp_view(
         &self,
         v: &CreatePermanentView,
         env: &QueryEnv,
