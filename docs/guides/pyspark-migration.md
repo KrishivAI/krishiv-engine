@@ -157,6 +157,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [`UNDROP` and `SHOW .. DROPPED` (Krishiv extensions)](../concepts/known-differences.md#undrop-and-show--dropped-krishiv-extensions) |
 | [`nullif`'s first argument and short circuits](../concepts/known-differences.md#nullifs-first-argument-and-short-circuits) |
 | [Conflicts of an Iceberg `DELETE` or `UPDATE` with a concurrent write](../concepts/known-differences.md#conflicts-of-an-iceberg-delete-or-update-with-a-concurrent-write) |
+| [Row ids of rows an Iceberg `MERGE` repeats](../concepts/known-differences.md#row-ids-of-rows-an-iceberg-merge-repeats) |
 | [Named arguments of functions that take none](../concepts/known-differences.md#named-arguments-of-functions-that-take-none) |
 | [Spark settings that are refused, or accepted without effect](../concepts/known-differences.md#spark-settings-that-are-refused-or-accepted-without-effect) |
 | [Features that the 3.5 and 4.0 profiles accept but Spark 3.5 and 4.0 refuse](../concepts/known-differences.md#features-that-the-35-and-40-profiles-accept-but-spark-35-and-40-refuse) |

@@ -114,6 +114,7 @@ use super::statistics_file::{TaskSketches, task_dropped};
 #[cfg(test)]
 use super::storage::StorageRegistration;
 use super::storage::{Registered, warn_left};
+use super::stored::stored_batch;
 use super::table_keys::FileKeys;
 use super::types::file_schema;
 use super::uuid;
@@ -212,6 +213,8 @@ pub(crate) struct DataFileWriter {
     format: WriteFormat,
     /// An encrypted table's: each file gets a key of its own.
     keys: Option<FileKeys>,
+    /// What the files hold when that is not every column of `arrow` ([`WriteFormat::stored`]).
+    stored: Option<arrow_schema::SchemaRef>,
     target_file_bytes: u64,
     /// The table sort order the batches come sorted by.
     sort_order_id: Option<i32>,
@@ -293,7 +296,8 @@ impl DataFileWriter {
         let arrow = file_schema(&schema)?;
         let spec = Arc::clone(metadata.default_partition_spec());
         let fields = partition_plan(metadata, &schema, &arrow)?;
-        format.check(&arrow, metadata.location())?;
+        let stored = format.stored(&arrow);
+        format.check(stored.as_ref().unwrap_or(&arrow), metadata.location())?;
         Ok(Self {
             io: registered.io,
             paths: registered.paths,
@@ -314,6 +318,7 @@ impl DataFileWriter {
             fields,
             format,
             keys,
+            stored,
             max_open_files: max_open_files.max(1),
             partition_id: ids.partition_id,
             attempt_id: ids.attempt_id,
@@ -391,6 +396,7 @@ impl DataFileWriter {
             fields,
             self.arrow.metadata().clone(),
         ));
+        self.stored = self.format.stored(&self.arrow);
         for (id, name) in [
             (lineage::ROW_ID_FIELD_ID, lineage::ROW_ID),
             (lineage::LAST_UPDATED_FIELD_ID, lineage::LAST_UPDATED),
@@ -476,6 +482,7 @@ impl DataFileWriter {
             table: self.table.clone(),
             format: self.format.clone(),
             keys: self.keys,
+            stored: self.stored.clone(),
             target_file_bytes: self.target_file_bytes,
             sort_order_id: self.sort_order_id,
             max_open_files: 1,
@@ -586,6 +593,11 @@ impl DataFileWriter {
         values: &[Option<ScalarValue>],
         batch: &RecordBatch,
     ) -> Result<(), KrishivError> {
+        let stored = match &self.stored {
+            Some(schema) => Some(stored_batch(batch, schema)?),
+            None => None,
+        };
+        let batch = stored.as_ref().unwrap_or(batch);
         let mut offset = 0;
         while offset < batch.num_rows() {
             let at = self.file_for(key, values).await?;
@@ -647,7 +659,13 @@ impl DataFileWriter {
         );
         let encoder = self
             .format
-            .encoder(&self.io, &self.arrow, seed, &[], &at.display)
+            .encoder(
+                &self.io,
+                self.stored.as_ref().unwrap_or(&self.arrow),
+                seed,
+                &[],
+                &at.display,
+            )
             .await?;
         let cipher = self.keys.map(EncryptedStream::new).transpose()?;
         let upload = self
@@ -1164,12 +1182,16 @@ pub(super) fn source_chain(top: &ArrayRef, path: &[String]) -> Result<Vec<ArrayR
 }
 
 /// The value of the last array of `chain` at `row`; `None` when it or a
-/// struct above it is null.
+/// struct above it is null. An `unknown` column is null in every row, though
+/// its array has no validity to say so.
 pub(crate) fn value_at(
     chain: &[ArrayRef],
     row: usize,
 ) -> Result<Option<ScalarValue>, KrishivError> {
-    if chain.iter().any(|a| a.is_null(row)) {
+    if chain
+        .iter()
+        .any(|a| a.is_null(row) || *a.data_type() == DataType::Null)
+    {
         return Ok(None);
     }
     let Some(a) = chain.last() else {

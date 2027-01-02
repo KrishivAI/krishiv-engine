@@ -24,7 +24,7 @@ use super::manifest_avro;
 use super::manifest_cache::{Cached, CachedEntry, ManifestCache, ManifestKey};
 use super::manifest_read::read_listed_manifest;
 use super::storage::from_iceberg;
-use super::types::spark_schema;
+use super::types::{LaterType, later_type, spark_schema};
 use crate::plan::bounds::min_be_bytes;
 use crate::plan::deletes::DeleteIndex;
 use crate::plan::entry::{
@@ -71,6 +71,12 @@ pub(crate) fn iceberg_type(p: &PrimitiveType) -> IcebergType {
         PrimitiveType::Uuid => IcebergType::Uuid,
         PrimitiveType::Fixed(n) => IcebergType::Fixed(*n),
         PrimitiveType::Binary => IcebergType::Binary,
+        // A type this crate does not name is never compared, like `unknown`.
+        other => match later_type(&other.to_string()) {
+            Some(LaterType::Geometry { .. }) => IcebergType::Geometry,
+            Some(LaterType::Geography { .. }) => IcebergType::Geography,
+            Some(LaterType::Unknown) | None => IcebergType::Unknown,
+        },
     }
 }
 
