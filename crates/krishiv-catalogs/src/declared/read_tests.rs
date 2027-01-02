@@ -28,7 +28,7 @@ const NO_TABLE: &str =
     r#"{"error": {"message": "no", "type": "NoSuchTableException", "code": 404}}"#;
 
 /// The `loadTable` body of `table` with `config` (a JSON object) and `extra` members.
-fn body(table: &WrittenTable, config: &str, extra: &str) -> String {
+pub(super) fn body(table: &WrittenTable, config: &str, extra: &str) -> String {
     format!(
         r#"{{"metadata-location": {}, "metadata": {}, "config": {config}{extra}}}"#,
         serde_json::Value::String(table.metadata_location.clone()),
@@ -37,7 +37,7 @@ fn body(table: &WrittenTable, config: &str, extra: &str) -> String {
 }
 
 /// A catalog with `db.t` answering `load` (and `db` in its listings).
-fn catalog(load: String) -> Server {
+pub(super) fn catalog(load: String) -> Server {
     serve(move |r| match path(r) {
         "/v1/config" => Reply::Json(200, r#"{"defaults": {}, "overrides": {}}"#.into()),
         "/v1/namespaces" => Reply::Json(200, r#"{"namespaces": [["db"]]}"#.into()),
@@ -120,7 +120,7 @@ pub(super) fn session_as(server: &Server, profile: SparkProfile) -> Session {
         .unwrap()
 }
 
-fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
+pub(super) fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
     block_on(async { s.sql(sql).await?.collect().await })
 }
 

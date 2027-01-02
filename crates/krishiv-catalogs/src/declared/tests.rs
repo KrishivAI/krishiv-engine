@@ -500,9 +500,10 @@ fn delegated_metadata_cache_keyed_by_identity() {
     );
 }
 
-/// §3.5: the `loadTable` cache belongs to a user and the claims of the token. With `delegation = forward` a token
-/// that names the catalog loads the table; the same user's token that does not name it is refused, also while the
-/// first answer is fresh. A refreshed token with the same claims is served from the cache.
+/// §3.5: the `loadTable` cache belongs to a user and the token the catalog answered. With `delegation = forward` a
+/// token that names the catalog loads the table; the same user's token that does not name it is refused, also while
+/// the first answer is fresh. The catalog may answer each forwarded token its own way, whatever the claims read here,
+/// so another token with the same claims is asked about once, and each is then served from the cache.
 #[test]
 fn delegated_metadata_cache_keyed_by_token_claims() {
     use krishiv_common::principal::{Principal, PrincipalKind};
@@ -548,13 +549,15 @@ fn delegated_metadata_cache_keyed_by_token_claims() {
         "{e}"
     );
     let refreshed = alice("refreshed", &["krishiv", "lake"]);
-    assert!(load_as(&catalog, &refreshed, &t).unwrap().is_some());
+    for caller in [&refreshed, &first, &refreshed] {
+        assert!(load_as(&catalog, caller, &t).unwrap().is_some());
+    }
     let loads = server
         .seen()
         .iter()
         .filter(|s| path(s) == "/v1/namespaces/db/tables/t")
         .count();
-    assert_eq!(loads, 1);
+    assert_eq!(loads, 2);
 }
 
 /// Review 58b2 F3 (§3.5): with both users granted, each gets an answer of their own (two loads,
@@ -669,6 +672,25 @@ fn caller_with(groups: &[&str], scope: &str, expires_in: i64) -> CatalogCaller {
             exp,
         )),
     )
+}
+
+/// One user's tokens of two scopes are two users to the metadata cache: the catalog may answer each differently.
+#[test]
+fn delegated_metadata_cache_one_entry_per_scope() {
+    let server = delegated_server();
+    let catalog = delegated_catalog(&server);
+    let t = ident(&["db"], "t");
+    let loads = || {
+        let seen = server.seen();
+        seen.iter()
+            .filter(|s| path(s) == "/v1/namespaces/db/tables/t")
+            .count()
+    };
+    for (scope, expected) in [("read", 1), ("read", 1), ("read write", 2), ("read", 2)] {
+        let caller = caller_with(&[], scope, 3600);
+        assert!(load_as(&catalog, &caller, &t).unwrap().is_some());
+        assert_eq!(loads(), expected, "{scope}");
+    }
 }
 
 fn limited_catalog(server: &Server, distinct: usize) -> Arc<dyn CallerCatalog> {

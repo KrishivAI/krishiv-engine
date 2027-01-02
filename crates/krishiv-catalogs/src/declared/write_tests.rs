@@ -47,7 +47,7 @@ pub(super) enum Fault {
     Answer,
     /// Applied; the connection closes without an answer.
     LostAfterApply,
-    /// Not applied: a 503.
+    /// Not applied: a 503, which does not say so.
     Unavailable,
     /// Not applied: a 403 with a `krishiv_error_class` ([`LEASE_LOST`]).
     RefusedWithClass,
@@ -66,6 +66,8 @@ pub(super) struct Lake {
     /// Where another writer moves the table (metadata, its location) before the next commit.
     overtaking: Option<(serde_json::Value, String)>,
     pub(super) rival: Option<Version>,
+    /// The `read-restrictions` of every `loadTable` answer.
+    pub(super) restrictions: Option<serde_json::Value>,
     /// `loadTable` says that the catalog plans the table's scans.
     server_planned: bool,
     /// Whether the catalog offers the planning call ([`CONFIG`]).
@@ -102,6 +104,7 @@ impl Lake {
         serde_json::json!({
             "metadata-location": self.location,
             "metadata": self.metadata,
+            "read-restrictions": self.restrictions,
             "config": if self.server_planned {
                 serde_json::json!({"scan-planning-mode": "server"})
             } else {
@@ -164,6 +167,7 @@ pub(super) fn catalog(table: &WrittenTable, script: &[Fault]) -> (Server, Arc<Mu
         script: script.iter().copied().collect(),
         overtaking: None,
         rival: None,
+        restrictions: None,
         server_planned: false,
         offers_plan: true,
     })
@@ -181,6 +185,7 @@ pub(super) fn fork(lake: &Mutex<Lake>) -> (Server, Arc<Mutex<Lake>>) {
         script: VecDeque::new(),
         overtaking: None,
         rival: None,
+        restrictions: None,
         server_planned: false,
         offers_plan: true,
     })

@@ -757,11 +757,17 @@ fn is_equi(c: &Expr, left: &Attrs, right: &Attrs) -> bool {
 }
 
 /// The clock functions: a query reading one changes its result as time passes, with no change in
-/// its sources.
+/// its sources. The salted mask of a catalog's read restrictions is one too: every query digests with its
+/// own salt.
 pub(super) fn is_clock(f: &ResolvedFunction) -> bool {
     match f.id.name().to_ascii_lowercase().as_str() {
-        "current_date" | "curdate" | "current_timestamp" | "now" | "localtimestamp"
-        | "current_time" => true,
+        "current_date"
+        | "curdate"
+        | "current_timestamp"
+        | "now"
+        | "localtimestamp"
+        | "current_time"
+        | krishiv_plan::analyzer::SALTED_MASK => true,
         "unix_timestamp" | "to_unix_timestamp" => f.args.is_empty(),
         _ => false,
     }

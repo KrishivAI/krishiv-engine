@@ -436,6 +436,7 @@ const RUN_DEPENDENT: &[&str] = &[
     "try_reflect",
     "input_file_block_start",
     "input_file_block_length",
+    krishiv_plan::analyzer::SALTED_MASK,
 ];
 
 pub(crate) fn survey(plan: &Arc<LogicalPlan>) -> Found {

@@ -145,6 +145,11 @@ message ExprEnv {
   // only for a plan that calls one of them (a reader without it would give NULL there).
   // feature: exception_time_parser
   optional bool exception_time_parser = 14;
+  // The random bytes (at least 16) the query puts before every value it digests for the
+  // `sha-256-query-local` column mask of an Iceberg REST catalog's read restrictions. Written only
+  // for a plan with such a mask, which does not run without them; a reader must not print them.
+  // feature: iceberg_column_masks
+  optional bytes query_salt = 15;
 }
 
 message ExplainNode {

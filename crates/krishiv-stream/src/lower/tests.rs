@@ -117,6 +117,7 @@ fn plan(root: PhysNode) -> PhysicalPlan {
             legacy_time_parser: false,
             exception_time_parser: false,
             no_second_offsets: false,
+            query_salt: None,
             binary_output_style: None,
             spark_version: None,
         },

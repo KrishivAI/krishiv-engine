@@ -50,6 +50,7 @@ pub mod error;
 pub mod float;
 pub mod float_sum;
 pub mod hash;
+pub mod iceberg_mask;
 pub mod integer;
 pub mod interval;
 pub mod interval_calendar;

@@ -71,14 +71,22 @@ fn catalog(table: &WrittenTable, answer: impl FnMut(&Seen) -> Reply + Send + 'st
 fn catalog_with(
     table: &WrittenTable,
     table_config: &Value,
-    mut answer: impl FnMut(&Seen) -> Reply + Send + 'static,
+    answer: impl FnMut(&Seen) -> Reply + Send + 'static,
 ) -> Server {
     let load = json!({
         "metadata-location": table.metadata_location,
         "metadata": table.metadata,
         "config": table_config,
-    })
-    .to_string();
+    });
+    catalog_loading(&load, answer)
+}
+
+/// [`catalog`] with its whole `loadTable` answer.
+fn catalog_loading(
+    load: &Value,
+    mut answer: impl FnMut(&Seen) -> Reply + Send + 'static,
+) -> Server {
+    let load = load.to_string();
     let config = json!({"defaults": {}, "overrides": {}, "endpoints": OFFERED}).to_string();
     serve(
         move |r| match r.target.split('?').next().unwrap_or_default() {
@@ -253,6 +261,28 @@ fn repeated_runs_keep_no_storage_registration() {
     let after = storage_registrations();
     assert_eq!(plan_bodies(&server).len(), RUNS + 1);
     assert_eq!(after, before);
+}
+
+/// The plan names whole files: the engine applies the row filter to the rows read from them.
+#[test]
+fn a_planned_table_applies_its_read_restrictions() {
+    let dir = tempfile::tempdir().unwrap();
+    let (table, tasks) = table(dir.path());
+    let filter = json!({"type": "gt", "left": {"type": "reference", "id": 1}, "right": 1});
+    let load = json!({
+        "metadata-location": table.metadata_location,
+        "metadata": table.metadata,
+        "config": {"scan-planning-mode": "server"},
+        "read-restrictions": {"required-row-filter": filter},
+    });
+    let plan = json!({"status": "completed", "file-scan-tasks": tasks});
+    let server = catalog_loading(&load, move |_| ok(&plan));
+    let s = session(&server, None);
+    assert_eq!(
+        rows(&s, "SELECT id, name FROM lake.db.t"),
+        named(&[(2, "b"), (3, "c")])
+    );
+    assert_eq!(calls(&server), ["POST plan"]);
 }
 
 #[test]

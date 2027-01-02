@@ -333,6 +333,19 @@ impl Tokens {
         matches!(self, Self::Delegated(_))
     }
 
+    /// Which of a user's tokens the catalog answers ([`Delegated::answers_for`]); `None` when it sees
+    /// no token of the user.
+    #[cfg_attr(
+        not(any(feature = "session", feature = "unity-session")),
+        expect(dead_code, reason = "only the declared catalogs cache per caller")
+    )]
+    pub(crate) fn answers_for(&self, caller: &super::delegated::RestCaller) -> Option<[u8; 16]> {
+        match self {
+            Self::Delegated(d) => d.answers_for(caller),
+            _ => None,
+        }
+    }
+
     /// Whether a 401 is worth one retry with a new token.
     pub(crate) fn refreshable(&self) -> bool {
         match self {

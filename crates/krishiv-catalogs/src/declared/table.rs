@@ -6,8 +6,11 @@
 //!   REST catalog takes it): its schema becomes the columns (Iceberg `doc` as the column comment),
 //!   the snapshot read becomes the version (the current snapshot, or the one an `AS OF` clause or a
 //!   name such as `t.branch_x` picks, `iceberg_read.rs`).
-//!   Read restrictions are refused by the client before anything is returned, and so is server-side planning at
-//!   a catalog that does not offer it.
+//!   Server-side planning is refused by the client at a catalog that does not offer it.
+//! - **Read restrictions** (`iceberg_rest/restrictions.rs`) are checked against the schema each read uses and go
+//!   to the analyzer with the table's metadata ([`TableMeta::restriction`]), which puts them below a security
+//!   barrier; one that cannot be applied refuses the read. A restricted table takes no procedure and no
+//!   `ALTER TABLE`: both read or rewrite whole files.
 //! - **Planned by the catalog** (`scan-planning-mode = server`). A read takes its files from the catalog's plan
 //!   (`table/plan.rs`) and no manifest is read; a write, a procedure or an `ALTER TABLE` is refused.
 //! - **Table `config`.** No key of it reaches a store: the reads use the server's store
@@ -23,9 +26,10 @@
 //!   With no signer (another storage, a signer off the catalog's origin) the table is refused
 //!   (`KRISHIV_UNSUPPORTED_FEATURE`). The commit itself is an ordinary catalog request, not signed.
 //! - **Metadata cache (§3.5).** A `loadTable` answer is kept [`METADATA_TTL`] per table and
-//!   cache identity (the caller's and its token's claims on a `delegated` catalog, the catalog's
-//!   otherwise; `cache_identity`), so a revoked grant is seen within the TTL; `REFRESH TABLE`
-//!   drops the table's entries for every identity and moves the catalog's epoch.
+//!   cache identity (the caller's and its token on a `delegated` catalog, the catalog's otherwise;
+//!   `cache_identity`), so what one token may read never serves another, and a revoked grant is
+//!   seen within the TTL; `REFRESH TABLE` drops the table's entries for every identity and moves
+//!   the catalog's epoch.
 //! - **Reads.** `storage = allowed-prefixes`: the query's I/O and path placement (confined by the
 //!   session in server mode). `storage = vended`: only the vended credentials, only under their prefixes
 //!   (`vended.rs`); no ambient fallback is tried.
@@ -53,7 +57,7 @@ use async_trait::async_trait;
 
 use krishiv_common::config::{CATALOG_MAX_METADATA_BYTES, ConfigValue};
 use krishiv_common::error::{
-    ErrorClass, KrishivError, KrishivIcebergCommitStateUnknown,
+    ErrorClass, KrishivCatalogTableUnsupported, KrishivError, KrishivIcebergCommitStateUnknown,
     KrishivIcebergProcedureTableNotFound, KrishivUnsupportedFeature, SchemaNotFound,
     TableOrViewAlreadyExists,
 };
@@ -89,7 +93,9 @@ use super::vended::{
     cache_identity, cache_scope,
 };
 use super::{quoted, rest_caller};
+use crate::iceberg_rest::restrictions;
 use crate::iceberg_rest::signer::{RestSigner, SignerKeys};
+use crate::iceberg_rest::types::RawRestrictions;
 use crate::iceberg_rest::types::error_model;
 use crate::iceberg_rest::{
     CommitFailure, CommitReply, LoadedTable, RestCaller, RestClient, RestError, RestLimits,
@@ -140,6 +146,8 @@ fn unsupported(feature: String) -> KrishivError {
 struct Loaded {
     metadata: IcebergMetadata,
     metadata_location: String,
+    /// What the caller may read of the table, as the catalog sent it: checked per read, by the schema it uses.
+    restrictions: Option<RawRestrictions>,
     /// The answer asks for remote signing (§4.5).
     signing: bool,
     /// The catalog plans the table's scans (`table/plan.rs`): its manifests are not to be read.
@@ -215,10 +223,11 @@ impl RestCatalog {
         }
     }
 
-    /// The cache key of `caller`'s load of `namespace.name`: per caller on a delegated
+    /// The cache key of `caller`'s load of `namespace.name`: per caller and token on a delegated
     /// catalog, per catalog otherwise (§3.5).
     fn key(&self, caller: &CatalogCaller, namespace: &[String], name: &str) -> Key {
-        let identity = cache_identity(caller, &self.name, self.delegated);
+        let token = self.client.answers_for(&rest_caller(caller));
+        let identity = cache_identity(caller, &self.name, self.delegated, token);
         (
             identity,
             namespace.to_vec(),
@@ -259,7 +268,7 @@ impl RestCatalog {
         selector: Option<Selector>,
         read: &TableRead,
     ) -> Result<Option<LoadedDeclared>, KrishivError> {
-        let Some((meta, spec)) = describe(
+        let Some((mut meta, spec, schema_id)) = describe(
             &self.name,
             namespace,
             name,
@@ -272,6 +281,12 @@ impl RestCatalog {
             return Ok(None);
         };
         let relation = self.relation(namespace, name);
+        if let Some(raw) = &loaded.restrictions {
+            // By the ids of the schema this read uses, which a time travel's is not the current one.
+            let r = restrictions::parse(raw, &loaded.metadata.fields(schema_id)?)
+                .map_err(|feature| self.not_supported(&relation, feature))?;
+            meta.restriction = (!r.is_empty()).then(|| Arc::new(r));
+        }
         let vended = self.vended_access(caller, namespace, name, &loaded, VendedOp::Read);
         // Only the current version and the head of a branch write: their commits are based on this answer's metadata.
         let branch = write_branch(&meta, read);
@@ -285,6 +300,7 @@ impl RestCatalog {
                     relation: relation.clone(),
                     cache: Arc::clone(&self.cache),
                     epoch: Arc::clone(&self.epoch),
+                    restricted: loaded.restrictions.is_some(),
                 }
             });
         let planner = loaded.server_plan.then(|| plan::Planner {
@@ -318,6 +334,16 @@ impl RestCatalog {
             registrations: Mutex::new(Vec::new()),
         };
         Ok(Some(LoadedDeclared::new(meta, Some(Arc::new(table)))))
+    }
+
+    /// The refusal of `feature` for the table `relation`.
+    fn not_supported(&self, relation: &str, feature: &str) -> KrishivError {
+        KrishivCatalogTableUnsupported {
+            catalog: quoted(&self.name),
+            relation_name: relation.to_owned(),
+            feature: feature.to_owned(),
+        }
+        .into()
     }
 
     /// Runs the blocking client call `call` off the compute workers (on the blocking pool inside
@@ -368,13 +394,20 @@ impl RestCatalog {
         // Read before the request: a `REFRESH TABLE` after it keeps this answer out of the vended cache.
         let drops = self.vended.drops();
         let epoch_before = self.epoch.load(Ordering::SeqCst);
-        let Some(found) = self
-            .blocking(move |c| c.load_table_as(&who, &ns, &table))
+        let Some((found, restrictions)) = self
+            .blocking(move |c| c.load_restricted_table_as(&who, &ns, &table, None))
             .await?
         else {
             return Ok(None);
         };
-        let loaded = Arc::new(self.keep(namespace, name, found, drops, caller.metadata_only)?);
+        let loaded = Arc::new(self.keep(
+            namespace,
+            name,
+            found,
+            restrictions,
+            drops,
+            caller.metadata_only,
+        )?);
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         // A `REFRESH TABLE` since the request (any table's, as in the vended cache), or a commit or refresh that
         // moved the epoch while this load ran: this answer serves its own query only, so no later query reuses
@@ -405,6 +438,7 @@ impl RestCatalog {
         namespace: &[String],
         name: &str,
         found: LoadedTable,
+        restrictions: Option<RawRestrictions>,
         drops: u64,
         metadata_only: bool,
     ) -> Result<Loaded, KrishivError> {
@@ -436,6 +470,7 @@ impl RestCatalog {
         Ok(Loaded {
             metadata,
             metadata_location,
+            restrictions,
             signing,
             server_plan,
             table_token,
@@ -728,6 +763,12 @@ impl CallerCatalog for RestCatalog {
         super::iceberg_read::base_ident(id)
     }
 
+    /// The catalog may change what a caller may read at any time, and tells no one: a frame kept longer than an
+    /// answer asks again.
+    fn answers_hold_for(&self) -> Option<Duration> {
+        Some(self.ttl)
+    }
+
     fn as_views(&self) -> Option<&dyn CallerViews> {
         self.client
             .keeps_metric_views()
@@ -910,6 +951,12 @@ impl RestProcedureTables {
     ) -> Result<IcebergTable, KrishivError> {
         let catalog = &self.catalog;
         let relation = catalog.relation(&namespace, &table);
+        if loaded.restrictions.is_some() {
+            return Err(catalog.not_supported(
+                &relation,
+                "a procedure or ALTER TABLE on a table with Iceberg REST read restrictions",
+            ));
+        }
         if loaded.server_plan {
             return Err(unsupported(format!(
                 "an Iceberg procedure or ALTER TABLE on the REST table {relation}, whose scans the catalog plans"
@@ -944,6 +991,7 @@ impl RestProcedureTables {
             relation,
             cache: Arc::clone(&catalog.cache),
             epoch: Arc::clone(&catalog.epoch),
+            restricted: false,
         });
         let registration = StorageRegistration::new(self.inputs.io.clone(), paths);
         let built = IcebergTable::from_metadata(
@@ -1518,6 +1566,9 @@ pub(crate) struct RestCommitter {
     /// (as `REFRESH TABLE` does) so the session's next read and write start from the new metadata.
     cache: SharedCache,
     epoch: Arc<AtomicU64>,
+    /// The write was planned on an answer with read restrictions, so it is one a restricted table takes (an append of
+    /// other rows). Any other write is refused when a fresh answer has them ([`RestCommitTransport::load`]).
+    restricted: bool,
 }
 
 impl std::fmt::Debug for RestCommitter {
@@ -1629,7 +1680,7 @@ impl RestCommitTransport for RestCommitter {
             Snapshots::Refs
         };
         let loaded = off_workers(move || {
-            client.load_table_snapshots_as(&caller, &ns, &table, Some(snapshots))
+            client.load_restricted_table_as(&caller, &ns, &table, Some(snapshots))
         })
         .await
         .map_err(|_| {
@@ -1639,7 +1690,7 @@ impl RestCommitTransport for RestCommitter {
                 &RestLimits::default(),
             )
         })??;
-        let Some(t) = loaded else {
+        let Some((t, _)) = loaded else {
             return Err(krishiv_common::error::KrishivCatalogFailure {
                 catalog: quoted(self.client.name()),
                 relation_name: self.relation.clone(),
@@ -1647,6 +1698,16 @@ impl RestCommitTransport for RestCommitter {
             }
             .into());
         };
+        // The catalog restricted the table after the write was planned on an unrestricted answer.
+        if t.restricted && !self.restricted {
+            return Err(KrishivCatalogTableUnsupported {
+                catalog: quoted(self.client.name()),
+                relation_name: self.relation.clone(),
+                feature: "a write planned before the table had Iceberg REST read restrictions"
+                    .to_owned(),
+            }
+            .into());
+        }
         // The catalog may have taken the planning over since the write began: its next attempt would read the
         // manifests. The commit loop sends nothing after this class of error; after a request whose answer was
         // lost, the outcome is unknown and the files are kept.

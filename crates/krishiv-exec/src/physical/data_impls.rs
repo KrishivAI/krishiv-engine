@@ -62,7 +62,8 @@ plan_data!(struct ExprEnv {
     exception_time_parser,
     no_second_offsets,
     binary_output_style,
-    spark_version
+    spark_version,
+    query_salt
 });
 plan_data!(
     enum TableWriteRequest {

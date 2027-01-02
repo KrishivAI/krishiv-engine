@@ -15,12 +15,13 @@
 //! the `relation_cache` memory pool (a pool consumer of that name), keyed by
 //! the plan's [`CacheKey`] without table versions (normalized plan hash,
 //! principal id, policy version, resolution configuration; [`key_of`]); the
-//! versions of the tables it was filled from stay on the entry.
+//! versions of the tables it was filled from, and the user tokens its catalogs
+//! answered for, stay on the entry.
 //! Materialization is lazy: the first action after `cache()` runs
 //! the query and keeps its batches when the stream completes; later actions
 //! substitute the cached snapshot for any matching (sub)plan (a subplan matches
-//! when the versions its query pins of the tables the subplan reads equal those
-//! it was filled from, else the next action refills it). Substitution
+//! when the versions its query pins of the tables the subplan reads, and the
+//! tokens, equal those it was filled from, else the next action refills it). Substitution
 //! replaces the matching subtree by a scan of an in-memory table, the same
 //! [`MemoryTable`] provider reads of created DataFrames use; no plan node is
 //! added and nothing is shared between sessions (a recorded difference from
@@ -82,7 +83,8 @@ mod checkpoint_stats;
 mod level;
 mod reads;
 pub(crate) use checkpoint_stats::CheckpointStats;
-pub(crate) use reads::{reads_pinned, unresolved_tables};
+pub(crate) use reads::{carried, reads_pinned, unresolved_tables};
+use reads::{filling, is_filling, tokens_of};
 pub(crate) use tier::{CacheDisk, Held};
 use tier::{CacheSpill, HeldTable, PoolHold, Tier};
 
@@ -311,24 +313,28 @@ pub(crate) struct CacheEntry {
     /// The versions of the tables it was filled from: a query matches it only
     /// when its own pins of those tables are the same.
     pins: BTreeMap<PinKey, Pin>,
+    /// The user tokens it was filled under ([`CacheKey::tokens`]): it answers no other.
+    tokens: BTreeMap<String, [u8; 16]>,
     /// Which version of which table its rows came from, for the events of the queries that read it.
     reads: Arc<[crate::events::ReadIdentity]>,
 }
 
 impl CacheEntry {
-    /// Whether the entry holds the data of `key`: filled from the versions it pins.
+    /// Whether the entry holds the data of `key`: filled from the versions it pins, under its tokens.
     fn holds(&self, key: &CacheKey) -> bool {
-        self.pins == key.pins
+        self.pins == key.pins && self.tokens == key.tokens
     }
 }
 
-/// The registry's key of `key`: the same without the table versions.
+/// The registry's key of `key`: the same without the table versions and the user tokens.
 /// Registrations, entries and hidden names are kept under it, so a write to a
 /// cached table keeps the registration (Spark's `recacheByPlan`, design §3.1);
-/// the versions an entry was filled from stay on the entry.
+/// the versions and tokens an entry was filled under stay on the entry, so a
+/// renewed token refills it.
 fn unpinned(key: &CacheKey) -> CacheKey {
     CacheKey {
         pins: BTreeMap::new(),
+        tokens: BTreeMap::new(),
         ..key.clone()
     }
 }
@@ -336,7 +342,8 @@ fn unpinned(key: &CacheKey) -> CacheKey {
 /// The relation-cache key of `node`, a (sub)plan of `analyzed`: its hash
 /// without table versions, and the pins of the tables it reads (not those of
 /// the whole query: a derived plan reading another versioned table still
-/// matches a cached subtree).
+/// matches a cached subtree). The tokens, too, are those of the catalogs it
+/// reads ([`tokens_of`]).
 pub(crate) fn key_of(node: &Arc<LogicalPlan>, analyzed: &AnalyzedPlan) -> CacheKey {
     let pins = if analyzed.pins.is_empty() {
         BTreeMap::new()
@@ -357,6 +364,7 @@ pub(crate) fn key_of(node: &Arc<LogicalPlan>, analyzed: &AnalyzedPlan) -> CacheK
         plan: unversioned_subtree_hash(node),
         pins,
         principal: analyzed.context.principal.clone(),
+        tokens: tokens_of(node, analyzed),
         policy: analyzed.context.policy,
         conf: analyzed.context.conf,
     }
@@ -946,12 +954,12 @@ impl RelationCache {
         Some(self.install(&mut state, &key, entry))
     }
 
-    /// Puts `entry` under `key`'s registry key with `key`'s pins (replacing
+    /// Puts `entry` under `key`'s registry key with `key`'s pins and tokens (replacing
     /// any entry there, which keeps its hidden name: plans substituted
     /// earlier still read the same name, and each holds the table it
     /// resolved) and returns the hidden name.
     fn install(&self, state: &mut CacheState, key: &CacheKey, entry: Placed) -> String {
-        let pins = key.pins.clone();
+        let (pins, tokens) = (key.pins.clone(), key.tokens.clone());
         let key = unpinned(key);
         if let Some(old) = state.entries.get(&key) {
             state.used = state.used.saturating_sub(old.bytes);
@@ -982,6 +990,7 @@ impl RelationCache {
                 reads_files: entry.reads_files,
                 tables: entry.tables,
                 pins,
+                tokens,
                 reads: entry.reads,
             }),
         );
@@ -1052,6 +1061,7 @@ impl RelationCache {
                         reads_files: entry.reads_files,
                         tables: entry.tables.clone(),
                         pins: entry.pins.clone(),
+                        tokens: entry.tokens.clone(),
                         reads: Arc::clone(&entry.reads),
                     });
                     state.entries.insert(key, disk);
@@ -1655,6 +1665,13 @@ impl Session {
                 return;
             }
         };
+        // Kept rows would carry one query's salt into the next: values masked with
+        // `sha-256-query-local` must not compare equal between queries.
+        if krishiv_plan::analyzer::needs_query_salt(analysis.analyzed.plan.root()) {
+            taken.item = None;
+            tracing::warn!(target: "krishiv::session", "Not cached: a column mask of the catalog holds for one query only");
+            return;
+        }
         let key = key_of(analysis.analyzed.plan.root(), &analysis.analyzed);
         let case_sensitive = analysis.env.analysis.conf.case_sensitive;
         let mut tables = read_tables(analysis.analyzed.plan.root(), case_sensitive);
@@ -1685,7 +1702,9 @@ impl Session {
     /// Runs, as queries of their own, the registered proper subtrees of `analyzed` that hold no
     /// data, so the plan reads their snapshots (Spark's "first use materializes"). A subtree whose
     /// fill is refused stays registered and runs inside the plan; one that fails is left to fail
-    /// there. A query at recorded table versions ([`reads_pinned`]) fills nothing.
+    /// there; one whose plan no longer analyzes to the registered one runs inside the plan, and so
+    /// does one the calling task chain is filling already. A query at recorded table versions
+    /// ([`reads_pinned`]) fills nothing.
     pub(crate) fn fill_registered_subtrees<'a>(
         &'a self,
         analyzed: &'a AnalyzedPlan,
@@ -1700,11 +1719,29 @@ impl Session {
                 let Some((plan, keep)) = self.state.cache.fill_source(&key) else {
                     continue;
                 };
-                let frame = DataFrame::over_plan(self.clone(), plan, keep);
-                let Ok(mut stream) = frame.internal().execute_stream().await else {
+                // The run of a fill analyzes its plan again, and the catalog may answer that one
+                // otherwise than the one checked below: it starts no fill of its own relation.
+                let reg_key = unpinned(&key);
+                if is_filling(&reg_key) {
+                    continue;
+                }
+                let frame = DataFrame::over_plan(self.clone(), plan, keep).internal();
+                // The registered plan may analyze to another one now (the catalog restricts the
+                // reads of this user's token), with the registered plan as a part of it. Its run
+                // would store nothing and would ask for this same fill again, without end.
+                let Ok(now) = frame.analysis().await else {
                     continue;
                 };
-                while let Some(Ok(_)) = futures::StreamExt::next(&mut stream).await {}
+                if unpinned(&key_of(now.analyzed.plan.root(), &now.analyzed)) != reg_key {
+                    continue;
+                }
+                filling(reg_key, async {
+                    let Ok(mut stream) = frame.execute_stream().await else {
+                        return;
+                    };
+                    while let Some(Ok(_)) = futures::StreamExt::next(&mut stream).await {}
+                })
+                .await;
             }
         })
     }

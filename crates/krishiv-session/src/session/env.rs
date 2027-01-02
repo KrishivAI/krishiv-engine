@@ -117,6 +117,8 @@ pub(crate) struct QueryEnv {
     pub(crate) catalog: Arc<QueryCatalog>,
     pub(crate) conf_version: u64,
     pub(crate) catalog_epoch: u64,
+    /// Which user token the declared catalogs were asked with (`DeclaredView::credential`).
+    pub(crate) credential: Option<[u8; 16]>,
     /// The variable version the query's snapshot was taken at: a cached
     /// resolved plan is reused only while it is unchanged.
     pub(crate) variables_version: u64,
@@ -363,12 +365,20 @@ impl QueryEnv {
     /// with that catalog's epoch, and a catalog no longer visible is absent here.
     ///
     /// [`ContextFingerprint::catalog_epochs`]: krishiv_plan::analyzer::ContextFingerprint::catalog_epochs
-    pub(crate) fn catalogs_at(&self, epochs: &BTreeMap<String, u64>) -> bool {
+    /// `age`: how long ago that analysis began, compared with `Catalog::answers_hold_for`. A catalog whose answers
+    /// hold for a time only may answer by the user's token, so `credential`, the analysis's, must be this query's.
+    pub(crate) fn catalogs_at(
+        &self,
+        epochs: &BTreeMap<String, u64>,
+        age: std::time::Duration,
+        credential: Option<[u8; 16]>,
+    ) -> bool {
         epochs.iter().all(|(name, &epoch)| {
-            self.analysis
-                .catalogs
-                .catalog(name)
-                .is_some_and(|c| c.epoch() == epoch)
+            self.analysis.catalogs.catalog(name).is_some_and(|c| {
+                c.epoch() == epoch
+                    && c.answers_hold_for()
+                        .is_none_or(|h| age < h && credential == self.credential)
+            })
         })
     }
 }

@@ -152,6 +152,9 @@ Files split to stay under 2,000 lines; the parent file keeps the types and the e
 ## Vector carrier (P3-T075)
 `carrier::fixed_to_list` turns a vector carrier into a plain list (shared values, offsets 0,N,2N; null rows get empty slots); `recarried_array` has the FSL to List branch. Expressions never see the carrier: `column()` and `Column::eval` (`planner/eval/mod.rs`) convert on input, while a bare projected column keeps it. Grouping and join keys on lists stay unsupported, vector or not.
 
+## Query salt (I7)
+`EvalEnv::query_salt` (`planner/eval/mod.rs`), sent as `ExprEnv::query_salt`: the salt of `sha-256-query-local` column masks, drawn once per physical plan and only when the plan has such a mask (`planner/build/passes.rs`). Every task digests alike; a worker never draws its own.
+
 `aggregate/one_phase.rs` whether an aggregate folds in one phase, as Spark 4.3 does over a single partition (`mode` tie order).
 
 `aggregate/theta_sketch.rs` (+ `theta_sketch/` tests) the Theta aggregates (`ThetaSketchAgg`, `ThetaUnionAgg`, `ThetaIntersectionAgg`): the partial state is the serialized sketch; wired through `accumulator`/`fold`/`output`; window use is refused.

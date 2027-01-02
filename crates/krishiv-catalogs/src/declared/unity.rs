@@ -165,7 +165,8 @@ impl UnityDeclared {
     ) -> Option<VendedRead> {
         (self.storage == CatalogStorage::Vended).then(|| {
             // Per caller on a delegated catalog, per catalog otherwise (as Iceberg REST's, §3.5).
-            let identity = cache_identity(caller, &self.name, self.delegated);
+            let token = self.catalog.client().answers_for(&rest_caller(caller));
+            let identity = cache_identity(caller, &self.name, self.delegated, token);
             VendedRead {
                 cache: Arc::clone(&self.vended),
                 key: (
@@ -275,6 +276,10 @@ impl CallerCatalog for UnityDeclared {
         self.iceberg
             .epoch()
             .wrapping_add(self.changes.load(Ordering::Acquire))
+    }
+
+    fn answers_hold_for(&self) -> Option<std::time::Duration> {
+        self.iceberg.answers_hold_for()
     }
 
     /// With `option.write = true` (UC-8): `CREATE`/`DROP SCHEMA`, `CREATE`/`DROP TABLE` of `EXTERNAL` tables.

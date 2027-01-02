@@ -41,6 +41,7 @@ use arrow_array::{Array, ArrowPrimitiveType, Int32Array, Int64Array};
 use arrow_buffer::{ArrowNativeType, NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, IntervalUnit, TimeUnit};
 
+pub(crate) use digest::hex_lower;
 pub use digest::{crc32, hmac, md5, sha1, sha2};
 pub use java_decimal::java_decimal_hash;
 

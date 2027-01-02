@@ -190,6 +190,7 @@ impl DataFrame {
         if let Some(e) = &self.invalid {
             return Err(e.clone());
         }
+        let began = std::time::Instant::now();
         let mut env = self.session.query_env();
         env.analysis.mode = AnalysisMode::Metadata;
         let plan = self.plan_with_checkpoints().await?;
@@ -201,6 +202,7 @@ impl DataFrame {
             env: Arc::new(env),
             analyzed: Arc::new(analyzed),
             policy_version,
+            began,
             // Never kept in the frame, so never run.
             unrun: std::sync::atomic::AtomicBool::new(false),
             ran: Arc::default(),

@@ -10,6 +10,13 @@
 //! through, read only if something above reads it. This over-approximates (a projected-away
 //! expression still counts), never under: a plan node this walk does not prove (an unresolved
 //! form) makes every table read whole rows.
+//!
+//! What a row policy or a catalog put under a [`PlanNode::SecurityBarrier`] is not the query's
+//! own read ([`Walk::guarded`]): a filter's column is not read by it, and a masked column is read
+//! when the query reads the mask's output, whatever the mask itself looks at. That holds only for a barrier Resolve
+//! placed, over a read of a table version that is guarded ([`guarded_reads`]): a plan's author can build a barrier
+//! too, and the expressions below that one are read as any other.
+//!
 //! Each scan is its own appearance: one that reads no column (as `count(*)` does) reads whole
 //! rows and asks the table, whatever other appearances of the same table read. A subtree shared
 //! through `Shift` instances is one appearance (the union of what its instances read), so the
@@ -17,7 +24,9 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::{ExprNode, JoinCondition, LogicalPlan, PlanNode, ReadSource, ResolvedExpr};
+use crate::{
+    Canonical, ExprNode, JoinCondition, LogicalPlan, Pin, PlanNode, ReadSource, ResolvedExpr,
+};
 
 use super::bind::{Bindings, BoundTable};
 
@@ -53,7 +62,14 @@ pub(super) fn column_reads(
     for (name, securable) in &b.scans {
         by_name.entry(name.clone()).or_default().push(*securable);
     }
-    let mut walk = Walk::default();
+    let guarded = guarded_reads(b);
+    let mut walk = Walk {
+        // The policy's read of a column, counted as the query's, must not stand in for the question
+        // about the whole table.
+        unproven: guarded.values().any(|g| *g == Guard::Unclear),
+        guarded,
+        ..Walk::default()
+    };
     walk.refs.extend(hinted.0.iter().copied());
     walk.unproven |= hinted.1;
     walk.plan(root);
@@ -131,6 +147,45 @@ pub(super) fn hint_reads(plan: &LogicalPlan) -> (HashSet<u64>, bool) {
     (ids, unproven)
 }
 
+/// What a scan in the resolved plan reads: the table's name parts, and which version of it. One table can be read at
+/// several versions, each loaded on its own and each with its own restriction.
+pub(super) type VersionRead = (Vec<String>, Canonical, Option<Pin>);
+
+/// Whose the expressions are between a scan of a guarded table version and the barrier over it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Guard {
+    /// Resolve's: every scan of the version is under a barrier of its own.
+    Resolve,
+    /// Resolve's or the query's: the version was bound both guarded and not (the catalog answered two loads of it
+    /// differently), and its scans cannot be told apart. What either would read counts as read.
+    Unclear,
+}
+
+/// The table versions Resolve puts a barrier of its own over, at every read: the policy answered a filter or masks for
+/// them, or their catalog restricts them. Bind refuses a scan of one that was resolved before, so the filters and
+/// projections between such a barrier and the scan are all Resolve's, and a barrier the plan came with never stands
+/// directly over the scan. A version that is also read unguarded is [`Guard::Unclear`].
+fn guarded_reads(b: &Bindings) -> HashMap<VersionRead, Guard> {
+    let mut guarded = HashMap::new();
+    let mut open = b.open_scans.clone();
+    for bound in b.tables.values() {
+        if let BoundTable::Found { meta, securable } = bound {
+            let read = (meta.ident.parts(), meta.canonical.clone(), meta.pin);
+            if meta.restriction.is_some() || b.policies.contains_key(securable) {
+                guarded.insert(read, Guard::Resolve);
+            } else {
+                open.insert(read);
+            }
+        }
+    }
+    for (read, guard) in &mut guarded {
+        if open.contains(read) {
+            *guard = Guard::Unclear;
+        }
+    }
+    guarded
+}
+
 /// One scan of a table: its name parts and its columns (attribute id as seen from the root,
 /// name).
 struct Scan {
@@ -145,6 +200,8 @@ struct Walk {
     /// `(a, b)`: if `a` is read, so is `b` (positional consumption).
     edges: Vec<(u64, u64)>,
     scans: Vec<Scan>,
+    /// The table versions whose reads Resolve guards ([`guarded_reads`]).
+    guarded: HashMap<VersionRead, Guard>,
     /// A node the walk does not prove: every read is whole rows.
     unproven: bool,
     /// Expressions visited, per offset (expressions are DAGs too).
@@ -179,6 +236,12 @@ impl Walk {
         let mut stack: Vec<(&LogicalPlan, u64)> = vec![(root, 0)];
         while let Some((p, off)) = stack.pop() {
             if !seen.insert((std::ptr::from_ref(p), off)) {
+                continue;
+            }
+            if let PlanNode::SecurityBarrier { input, .. } = &p.node
+                && let Some(scan) = self.guarded(input, off)
+            {
+                stack.push((scan, off));
                 continue;
             }
             let mut subplans: Vec<&LogicalPlan> = Vec::new();
@@ -340,6 +403,58 @@ impl Walk {
             }
             p.for_each_child(&mut |c| stack.push((c, off)));
         }
+    }
+
+    /// The table read under a barrier Resolve placed, below the filters and projections it put over it; `None` for
+    /// any other barrier, whose input is walked as the query's own. Resolve's expressions are the policy's, not the
+    /// query's: counted as reads, a filter on `id` would turn `count(*)` into a read of `id` alone, and a mask that
+    /// looks at no column would hide that its column was asked for. Each projection keeps its input's columns by
+    /// position, so a column read above is the same column read below; one that does not proves nothing.
+    ///
+    /// Under [`Guard::Unclear`] the answer is `None`, so that the expressions count too, and the columns are kept by
+    /// position only through a projection laid out as the masks' one is: every column of its input, in order and under
+    /// its name. Through any other, the query's own, the expressions say what is read.
+    fn guarded<'a>(&mut self, input: &'a LogicalPlan, off: u64) -> Option<&'a LogicalPlan> {
+        let mut projections = Vec::new();
+        let mut p = input;
+        let guard = loop {
+            match &p.node {
+                PlanNode::Filter { input, .. } => p = input,
+                PlanNode::Project { input, .. } => {
+                    projections.push((p, input));
+                    p = input;
+                }
+                PlanNode::Scan(crate::Scan {
+                    source:
+                        ReadSource::Table {
+                            name, time_travel, ..
+                        },
+                    version,
+                    ..
+                }) => {
+                    let canonical = Canonical::of_scan(time_travel.as_ref())?;
+                    break *self.guarded.get(&(name.clone(), canonical, *version))?;
+                }
+                _ => return None,
+            }
+        };
+        for (above, below) in projections {
+            match (above.resolved_output(), below.resolved_output()) {
+                (Some(above), Some(below))
+                    if guard == Guard::Unclear
+                        && !above
+                            .iter()
+                            .map(|c| &c.name)
+                            .eq(below.iter().map(|c| &c.name)) => {}
+                (Some(above), Some(below)) if above.len() == below.len() => {
+                    for (a, b) in above.iter().zip(&below) {
+                        self.edge(a.id.0, b.id.0, off, off);
+                    }
+                }
+                _ => self.unproven = true,
+            }
+        }
+        (guard == Guard::Resolve).then_some(p)
     }
 
     fn edge(&mut self, from: u64, to: u64, from_off: u64, to_off: u64) {

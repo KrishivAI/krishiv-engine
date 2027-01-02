@@ -110,6 +110,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/access/app.rs` app sessions (DP-E2): `AppPolicy`, `Session::refuse_app`; `src/auth/scope.rs` `ScopeGuard` (`krishiv.auth.oidc.scopeCheck`); `tests/app_sessions.rs`
 - `src/access/analysis_stage.rs` `AnalysisStage`
 - `src/access/intersection.rs` `IntersectionPolicy`
+- `src/access/guarded_write.rs` the write guards of filtered reads and of tables whose catalog restricts reads
 - `src/metric_view.rs` `parse_metric_view_yaml`, and `metric_view_outline` for the catalog crates
 - `src/access/quiet_policy.rs` `QuietPolicy`
 - `src/lerobot.rs` `format("lerobot")`: LeRobot datasets as tables, a plan rewrite after view expansion
@@ -137,6 +138,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/result_cache.rs` the result cache of an engine runtime
 - `src/dataframe.rs` `DataFrameWriter` and `DataFrameWriterV2`
 - `src/observation.rs` + `src/dataframe/observe.rs` `Observation` and `DataFrame::observe`
+- `src/dataframe/analysis.rs` `Analysis`, the analysis a frame keeps, and when a later action may use it again (`is_current`: every version, how long the catalogs' answers hold, and for those the same user token)
 - `src/dataframe/trial.rs` `DataFrame::trial_analysis` and `trial_analysis_for_record`: an analysis whose read denials write no audit record.
 - `src/dataframe/relist.rs` runs an action again when a listed file is gone before the first row
 - `src/explain.rs` EXPLAIN and `DataFrame::estimate`

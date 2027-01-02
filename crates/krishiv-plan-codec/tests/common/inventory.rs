@@ -60,6 +60,7 @@ pub(crate) fn env() -> ExprEnv {
         legacy_time_parser: false,
         exception_time_parser: false,
         no_second_offsets: false,
+        query_salt: None,
         binary_output_style: None,
         spark_version: None,
     }
@@ -3883,6 +3884,12 @@ pub(crate) fn cases() -> Vec<(String, PhysicalPlan)> {
         "exception_time_parser_unused".to_owned(),
         exception_time_parser_unused(),
     ));
+    for (name, salted) in [
+        ("iceberg_column_mask", false),
+        ("iceberg_column_mask_salted", true),
+    ] {
+        out.push((name.to_owned(), iceberg_column_mask(salted)));
+    }
     out.push(("spark_version".to_owned(), spark_version()));
     out.push(("session_zone_name".to_owned(), session_zone_name()));
     out.push(("shared_subplan".to_owned(), shared_subplan()));
@@ -3957,6 +3964,7 @@ fn legacy_charset_switches() -> PhysicalPlan {
         legacy_time_parser: false,
         exception_time_parser: false,
         no_second_offsets: false,
+        query_salt: None,
         binary_output_style: None,
         spark_version: None,
         ..env()
@@ -4023,6 +4031,60 @@ pub(crate) fn second_offsets() -> PhysNode {
         nullable: None,
         subqueries: Vec::new(),
     }
+}
+
+/// A column mask of an Iceberg REST catalog's read restrictions; the query-local digest travels with the
+/// salt of its query.
+pub(crate) fn iceberg_column_mask(salted: bool) -> PhysicalPlan {
+    let (name, action) = if salted {
+        (krishiv_plan::analyzer::SALTED_MASK, "sha-256-query-local")
+    } else {
+        (krishiv_plan::analyzer::MASK, "mask-alphanum")
+    };
+    let mask = Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
+        ResolvedFunction {
+            // The codec passes ids through; this is not the registry's.
+            id: FunctionId::Registry {
+                name: name.to_owned(),
+                id: 0,
+            },
+            kind: FunctionKind::Scalar,
+            args: vec![
+                Arc::new(Expr::new(ExprNode::Literal(Literal::String(action.into())))),
+                col(1, "a", DataType::String),
+            ],
+            distinct: false,
+            filter: None,
+            within_group: Vec::new(),
+            data_type: DataType::String,
+            nullable: true,
+            deterministic: true,
+        },
+    ))));
+    let node = PhysNode::Project {
+        input: boxed(PhysNode::Scan(file_scan())),
+        layout: vec![AttrId(1), AttrId(2)],
+        items: vec![ProjectItemPlan::Expr {
+            name: "a".to_owned(),
+            expr: mask,
+        }],
+        nullable: None,
+        subqueries: Vec::new(),
+    };
+    let query_salt = if salted {
+        let salt = krishiv_exec::physical::QuerySalt::from_bytes(&[7; 32]);
+        assert!(salt.is_ok(), "32 bytes are enough");
+        salt.ok()
+    } else {
+        None
+    };
+    plan_of_env(
+        node,
+        ExprEnv {
+            query_salt,
+            ..env()
+        },
+    )
 }
 
 /// A `from_json` call: under `timeParserPolicy = EXCEPTION` it lists `exception_time_parser`.

@@ -46,6 +46,7 @@ mod format;
 mod geo;
 mod hash;
 mod hll;
+mod iceberg_mask;
 mod interval;
 mod json;
 mod json_tuple;
@@ -75,6 +76,7 @@ mod vector;
 mod xml;
 mod xpath;
 
+pub use iceberg_mask::QuerySalt;
 pub use json::schema_of_json_ddl;
 pub use random::is_stateful;
 pub use regex::{Find, FullMatch, extract_all_pieces, split_regex};
@@ -200,6 +202,9 @@ pub struct BindOptions {
     /// `ResolveRandomSeed` assigns each its own seed), while one plan
     /// always draws the same streams.
     pub seed_salt: Arc<AtomicU64>,
+    /// The query's salt for the `sha-256-query-local` mask of an Iceberg REST catalog's read restrictions;
+    /// set only for a plan that has such a mask.
+    pub query_salt: Option<QuerySalt>,
 }
 
 impl BindOptions {
@@ -226,6 +231,7 @@ impl BindOptions {
             binary_style: krishiv_kernels::binary_style::BinaryStyle::HexDiscrete,
             user: Arc::from("unknown"),
             seed_salt: Arc::new(AtomicU64::new(0)),
+            query_salt: None,
         }
     }
 
@@ -333,6 +339,13 @@ impl BindOptions {
     #[must_use]
     pub fn with_user(mut self, user: impl Into<Arc<str>>) -> Self {
         self.user = user.into();
+        self
+    }
+
+    /// With this query salt (see [`Self::query_salt`]).
+    #[must_use]
+    pub fn with_query_salt(mut self, salt: Option<QuerySalt>) -> Self {
+        self.query_salt = salt;
         self
     }
 
@@ -588,6 +601,7 @@ const FAMILIES: &[(&[&str], Binder)] = &[
     (element::NAMES, element::bind),
     (time_window::NAMES, time_window::bind),
     (collation::NAMES, collation::bind),
+    (iceberg_mask::NAMES, iceberg_mask::bind),
     (array_edit::NAMES, array_edit::bind),
     (array_scan::NAMES, array_scan::bind),
     (array_set::NAMES, array_set::bind),

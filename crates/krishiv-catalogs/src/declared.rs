@@ -533,6 +533,10 @@ mod read_tests;
 #[cfg(test)]
 mod register_tests;
 #[cfg(test)]
+mod restricted_read_tests;
+#[cfg(all(test, unix))]
+mod restriction_tests;
+#[cfg(test)]
 mod rewrite_curve_tests;
 #[cfg(test)]
 mod rewrite_partial_tests;

@@ -13,7 +13,10 @@
 //!   neither found means "not applied", final, and the write is rebased; the
 //!   branch still at the base means the same attempt (same snapshot id, base
 //!   and manifest list) is resent. At most one request of a write can apply:
-//!   all carry one snapshot id, and each asserts its base.
+//!   all carry one snapshot id, and each asserts its base. A load that answers
+//!   and is refused (`KRISHIV_CATALOG_TABLE_UNSUPPORTED`, such as read
+//!   restrictions set since the write was planned) is no failed probe: nothing
+//!   more is sent, and the write ends `KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN`.
 //! - **Own-key search first** (§7.3 step 1). Every conflict refreshes the
 //!   table and looks for this write's snapshot before rebasing, which closes
 //!   "lost response, then 409" and "duplicated request, then 409". A 409 is
@@ -370,11 +373,15 @@ pub(crate) async fn commit_validated(
     }
 }
 
-/// Whether a load failed because the table it read may not be written ([`CommitTable::load`]).
+/// Whether a load failed because of what the catalog said of the table, which this write may then not change
+/// ([`CommitTable::load`]), not because no answer arrived: no later load changes that, and nothing is sent again.
+/// A refused location counts: the locations of an answer are checked before its restrictions are looked at.
 fn may_not_write(e: &KrishivError) -> bool {
     matches!(
         e.error_class(),
-        ErrorClass::KrishivUnsupportedFeature | ErrorClass::KrishivCatalogTableUnsupported
+        ErrorClass::KrishivUnsupportedFeature
+            | ErrorClass::KrishivCatalogTableUnsupported
+            | ErrorClass::KrishivCatalogLocationRefused
     )
 }
 
@@ -780,9 +787,10 @@ impl Loop<'_> {
             }
             let m = match self.table.load(true).await {
                 Ok(m) => m,
-                // A resend could commit to a table that may no longer be written.
+                // A resend could commit to a table that this write may no longer change. The request
+                // stays unresolved, so the files stay and the write ends as unknown.
                 Err(e) if may_not_write(&e) => return Err(End::Error(e)),
-                // A failed probe is "still unknown" (§7.2.1 step 1).
+                // Any other failed probe is "still unknown" (§7.2.1 step 1).
                 Err(_) => continue,
             };
             if self.found(&m)?.is_some() {

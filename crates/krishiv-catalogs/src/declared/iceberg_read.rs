@@ -138,8 +138,8 @@ fn write_read(
     }
 }
 
-/// The metadata of the table `catalog.namespace.name` as `read` and `selector` ask for it, and the version its scan
-/// opens. `None` when the selector makes the name no table.
+/// The metadata of the table `catalog.namespace.name` as `read` and `selector` ask for it, the version its scan
+/// opens and the id of the schema its columns are of. `None` when the selector makes the name no table.
 ///
 /// # Errors
 /// Iceberg's message for a clause and selector that contradict each other or name what is not there.
@@ -151,7 +151,7 @@ pub(super) fn describe(
     profile: SparkProfile,
     selector: Option<Selector>,
     read: &TableRead,
-) -> Result<Option<(TableMeta, VersionSpec)>, KrishivError> {
+) -> Result<Option<(TableMeta, VersionSpec, i32)>, KrishivError> {
     let (clause, options) = match read {
         // The name alone chooses here; `write_read` weighs it against the request.
         TableRead::Current
@@ -226,9 +226,10 @@ pub(super) fn describe(
         canonical: read.canonical,
         kind: TableKind::Table,
         file_metadata: FileMetadata::None,
+        restriction: None,
         column_comments,
     };
-    Ok(Some((meta, scan)))
+    Ok(Some((meta, scan, read.snapshot.schema_id)))
 }
 
 #[cfg(test)]
@@ -247,6 +248,7 @@ mod tests {
             canonical,
             kind: TableKind::Table,
             file_metadata: FileMetadata::None,
+            restriction: None,
             column_comments: std::collections::BTreeMap::new(),
         }
     }

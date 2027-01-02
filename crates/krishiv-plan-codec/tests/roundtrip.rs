@@ -842,6 +842,8 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "binary_output_style"
             | "second_offsets"
             | "exception_time_parser"
+            | "iceberg_column_mask"
+            | "iceberg_column_mask_salted"
             | "spark_version"
             | "session_zone_name"
             | "aggregate_filter"

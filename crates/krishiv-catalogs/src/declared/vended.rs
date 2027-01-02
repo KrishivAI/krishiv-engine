@@ -3,7 +3,7 @@
 //!
 //! - **Answers.** The vended part of a `loadTable` answer (its `storage-credentials`, the credential keys of its
 //!   `config`, the table location, when it was fetched) is kept in [`VendedCache`] per cache identity and table: the
-//!   caller's and its token's claims on a `delegated` catalog, the catalog's otherwise ([`cache_identity`]), never shared
+//!   caller's and its token on a `delegated` catalog, the catalog's otherwise ([`cache_identity`]), never shared
 //!   across them. The cache is one per process, bounded by `krishiv.catalog.vended.maxEntries` (least recently used out
 //!   first); an entry is dropped at its answer's expiry (the earliest credential expiry, else fetched plus `krishiv.catalog.vendedDefaultTtl`),
 //!   on `REFRESH TABLE`, when its catalog is dropped, or on eviction. Not when the last session of its identity
@@ -926,23 +926,29 @@ pub(crate) struct CacheIdentity {
     /// The kind and claims fingerprint of the token the answer was asked with; `None` for the server's own entry
     /// and for a caller without a token (`option.actAsUser`).
     pub(crate) claims: Option<(CredentialKind, [u8; 16])>,
+    /// The client's `answers_for`: a fingerprint of the token itself when the catalog gets it as it is, else of the
+    /// claims it is exchanged by. Never the token.
+    pub(crate) token: Option<[u8; 16]>,
 }
 
-/// The cache identity of `caller`: on a `delegated` catalog the caller's own identity and its token's claims, the
-/// server's otherwise (§3.5). The catalog answers the token, not only the person: one person's tokens may differ in
-/// audience or scope, so each set of claims has an entry of its own; a refreshed token with the same claims keeps its
-/// entry. The actor is left out: two agents of one person read as that person, so they share the entry. That is sound
+/// The cache identity of `caller`: on a `delegated` catalog the caller's own identity and its token, the server's
+/// otherwise (§3.5). The catalog answers the token, not only the person: one person's tokens may differ in audience
+/// or scope, and the catalog may restrict a table's rows, columns or credentials by the token. An exchanged token is
+/// told by its claims, so a refreshed one with the same claims keeps its entry; a forwarded one by itself (`token`).
+/// The actor is left out: two agents of one person read as that person, so they share the entry. That is sound
 /// only while the platform never gives an actor fewer rights than its person; if it starts to, the actor belongs in
 /// this key.
 pub(crate) fn cache_identity(
     caller: &CatalogCaller,
     catalog: &str,
     delegated: bool,
+    token: Option<[u8; 16]>,
 ) -> CacheIdentity {
     if !delegated {
         return CacheIdentity {
             identity: IdentityKey::server(catalog),
             claims: None,
+            token: None,
         };
     }
     let mut identity = caller.identity.clone();
@@ -953,6 +959,7 @@ pub(crate) fn cache_identity(
             .credential
             .as_ref()
             .map(|c| (c.kind(), c.claims_fingerprint())),
+        token,
     }
 }
 

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use arrow_array::RecordBatch;
 use futures::TryStreamExt;
 use iceberg::TableIdent;
-use iceberg::spec::{SnapshotReference, TableMetadata};
+use iceberg::spec::{NestedField, SnapshotReference, TableMetadata, Type};
 use iceberg::table::Table;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_plan::{Canonical, Pin, TableVersion, WriteBranchRequest};
@@ -26,8 +26,8 @@ use super::types::spark_schema;
 use crate::plan::deletes::DeleteIndex;
 use crate::plan::rest_filter::SnapshotNames;
 use crate::plan::{
-    ManifestFilter, PruneOptions, ReadDialect, ReadRequest, ScanPlan, TableSnapshot, VersionSpec,
-    WriterMetrics, choose_write_branch,
+    IcebergField, IcebergFieldType, ManifestFilter, PruneOptions, ReadDialect, ReadRequest,
+    ScanPlan, TableSnapshot, VersionSpec, WriterMetrics, choose_write_branch,
 };
 use crate::pointer_store::PointerStore;
 use crate::rest_commit::RestCommitTransport;
@@ -270,6 +270,25 @@ impl IcebergMetadata {
             .is_some_and(SnapshotReference::is_branch))
     }
 
+    /// The columns of the schema `schema_id` (a read's [`TableSnapshot::schema_id`]), with their field ids and
+    /// Iceberg types, which the Spark schema does not keep (`uuid` reads as a string).
+    ///
+    /// # Errors
+    /// `KRISHIV_UNSUPPORTED_FEATURE` when the table has no such schema.
+    pub fn fields(&self, schema_id: i32) -> Result<Vec<IcebergField>, KrishivError> {
+        let schema = self.0.schema_by_id(schema_id).ok_or_else(|| {
+            KrishivError::from(krishiv_common::error::KrishivUnsupportedFeature {
+                feature: format!("an Iceberg read of the missing schema {schema_id}"),
+            })
+        })?;
+        Ok(schema
+            .as_struct()
+            .fields()
+            .iter()
+            .map(|f| field(f))
+            .collect())
+    }
+
     /// The current snapshot's id; `None` for a table without one.
     #[must_use]
     pub fn current_snapshot_id(&self) -> Option<i64> {
@@ -295,6 +314,26 @@ impl IcebergMetadata {
             .or_else(|| get("write.object-storage.path").filter(|_| object_store))
             .or_else(|| get("write.folder-storage.path"));
         data.into_iter().chain(get(WRITE_METADATA_PATH)).collect()
+    }
+}
+
+fn field(f: &NestedField) -> IcebergField {
+    IcebergField {
+        id: f.id,
+        name: f.name.clone(),
+        required: f.required,
+        ty: match f.field_type.as_ref() {
+            Type::Primitive(p) => IcebergFieldType::Primitive(scan::iceberg_type(p)),
+            Type::Struct(s) => {
+                IcebergFieldType::Struct(s.fields().iter().map(|f| field(f)).collect())
+            }
+            Type::List(l) => IcebergFieldType::List(Box::new(field(&l.element_field))),
+            Type::Map(m) => IcebergFieldType::Map {
+                key: Box::new(field(&m.key_field)),
+                value: Box::new(field(&m.value_field)),
+            },
+            Type::Variant(_) => IcebergFieldType::Variant,
+        },
     }
 }
 

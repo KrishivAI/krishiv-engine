@@ -245,7 +245,7 @@ fn table(
         config: Arc::default(),
         key: (
             1,
-            cache_identity(&CatalogCaller::server("uc"), "uc", false),
+            cache_identity(&CatalogCaller::server("uc"), "uc", false, None),
             vec!["default".to_owned()],
             "marksheet".to_owned(),
             op,

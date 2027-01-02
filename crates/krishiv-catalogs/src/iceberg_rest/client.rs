@@ -12,11 +12,12 @@
 //!   exchanged token drops it and retries once.
 //! - **Locations.** `metadata-location`, the metadata's `location` and every storage credential's `prefix` pass
 //!   [`check_location`] before the table is returned.
-//! - **Refusals.** A table whose `read-restrictions` impose anything is refused (`KRISHIV_UNSUPPORTED_FEATURE`, T067
-//!   §4.1: Krishiv cannot apply them yet, and the spec says such a reader must fail), as is one whose `config` says
-//!   `scan-planning-mode=server` when the catalog does not offer the plan endpoint (or in a build without `session`,
-//!   which has nothing that asks for a plan). The planning calls are in `client/plan.rs`; a caller that reads the
-//!   manifests itself must refuse such a table.
+//! - **Refusals.** A table whose `read-restrictions` impose anything is refused (`KRISHIV_CATALOG_TABLE_UNSUPPORTED`)
+//!   by every public load. Only this crate's declared catalog gets such a table: it applies the restrictions
+//!   (`restrictions.rs`) or refuses the read. A table whose `config` says `scan-planning-mode=server` is refused when
+//!   the catalog does not offer the plan endpoint (or in a build without `session`, which has nothing that asks for a
+//!   plan). The planning calls are in `client/plan.rs`; a caller that reads the manifests itself must refuse such a
+//!   table.
 //! - **Limits.** Each call has one `request_timeout`, the first call's config fetch and every page of a listing
 //!   included; listings
 //!   stop at `max_pages` and `max_list_entries` and refuse a page token the server repeats or one past 4 KiB.
@@ -51,7 +52,9 @@ use super::encode::{
 };
 use super::error::{RestError, RestLimit, quoted};
 use super::transport::{Request, Signer, Transport};
-use super::types::{self, CatalogConfig, LoadedTable, Page, StorageCredential, TableIdent};
+use super::types::{
+    self, CatalogConfig, LoadedTable, Page, RawRestrictions, StorageCredential, TableIdent,
+};
 use crate::location::{LocationPolicy, check_location, check_scheme};
 
 mod views;
@@ -502,6 +505,13 @@ impl RestClient {
         }
     }
 
+    /// Which of `caller`'s tokens this catalog answers: a part of every key under which an answer is
+    /// kept for a user.
+    #[cfg(feature = "session")]
+    pub(crate) fn answers_for(&self, caller: &RestCaller) -> Option<[u8; 16]> {
+        self.tokens.answers_for(caller)
+    }
+
     /// The server's configuration, fetched on first use. For every mode but `delegated` it is the
     /// catalog's own, fetched with the catalog's token. A delegated catalog has no identity of its
     /// own at the catalog (the server's actor token is for the IdP only and never reaches the
@@ -749,8 +759,9 @@ impl RestClient {
     ///
     /// # Errors
     /// `KRISHIV_CATALOG_FAILURE`/`KRISHIV_CATALOG_LIMIT_EXCEEDED` for a failed call;
-    /// `KRISHIV_CATALOG_LOCATION_REFUSED` for a location the policy refuses; `KRISHIV_UNSUPPORTED_FEATURE` for read
-    /// restrictions, or server-side scan planning at a catalog that does not offer it.
+    /// `KRISHIV_CATALOG_LOCATION_REFUSED` for a location the policy refuses; `KRISHIV_CATALOG_TABLE_UNSUPPORTED` for
+    /// read restrictions that impose anything (whoever calls this does not apply them), or server-side scan planning
+    /// at a catalog that does not offer it.
     pub fn load_table(
         &self,
         namespace: &[String],
@@ -787,6 +798,51 @@ impl RestClient {
         snapshots: Option<Snapshots>,
     ) -> Result<Option<LoadedTable>, KrishivError> {
         self.load_table_with(caller, &mut None, namespace, table, snapshots)
+            .and_then(|loaded| self.unrestricted(namespace, table, loaded.map(|(t, _)| t)))
+    }
+
+    /// `loaded`, unless the catalog restricts what the caller may read of it: whoever asked does not apply that.
+    fn unrestricted(
+        &self,
+        namespace: &[String],
+        table: &str,
+        loaded: Option<LoadedTable>,
+    ) -> Result<Option<LoadedTable>, KrishivError> {
+        match loaded {
+            Some(t) if t.restricted => Err(self.unsupported_table(
+                &relation(namespace, Some(table)),
+                "Iceberg REST read restrictions",
+            )),
+            other => Ok(other),
+        }
+    }
+
+    /// `KRISHIV_CATALOG_TABLE_UNSUPPORTED` for the table `what`, in Krishiv's own text (the analyzer shows it, unlike
+    /// a provider's failure).
+    fn unsupported_table(&self, what: &str, feature: &str) -> KrishivError {
+        KrishivCatalogTableUnsupported {
+            catalog: quoted(&self.name),
+            relation_name: what.to_owned(),
+            feature: feature.to_owned(),
+        }
+        .into()
+    }
+
+    /// [`load_table_snapshots_as`](Self::load_table_snapshots_as) for a caller that applies the
+    /// restrictions returned with the table or refuses the read, or that shows nothing of the table (a commit, a
+    /// credential).
+    ///
+    /// # Errors
+    /// As [`load_table_as`](Self::load_table_as).
+    #[cfg(feature = "session")]
+    pub(crate) fn load_restricted_table_as(
+        &self,
+        caller: &RestCaller,
+        namespace: &[String],
+        table: &str,
+        snapshots: Option<Snapshots>,
+    ) -> Result<Option<(LoadedTable, Option<RawRestrictions>)>, KrishivError> {
+        self.load_table_with(caller, &mut None, namespace, table, snapshots)
     }
 
     /// [`load_table_as`](Self::load_table_as), sent with the catalog-supplied `table_token` of this table when given
@@ -800,9 +856,11 @@ impl RestClient {
         table: &str,
     ) -> Result<Option<LoadedTable>, KrishivError> {
         self.load_table_with(caller, table_token, namespace, table, None)
+            .map(|loaded| loaded.map(|(t, _)| t))
     }
 
-    /// The one `loadTable` request: `table_token` as [`load_table_for`](Self::load_table_for), `snapshots` as
+    /// The one `loadTable` request. It does not look at the read restrictions: each caller does.
+    /// `table_token` as [`load_table_for`](Self::load_table_for), `snapshots` as
     /// [`load_table_snapshots_as`](Self::load_table_snapshots_as).
     fn load_table_with(
         &self,
@@ -811,12 +869,12 @@ impl RestClient {
         namespace: &[String],
         table: &str,
         snapshots: Option<Snapshots>,
-    ) -> Result<Option<LoadedTable>, KrishivError> {
+    ) -> Result<Option<(LoadedTable, Option<RawRestrictions>)>, KrishivError> {
         // One deadline for the whole call: the config fetch on first use, every page, the token.
         let deadline = self.deadline();
         let server = self.server(caller, deadline)?;
         let what = relation(namespace, Some(table));
-        let mut run = || -> Result<Option<LoadedTable>, RestError> {
+        let mut run = || -> Result<Option<(LoadedTable, Option<RawRestrictions>)>, RestError> {
             check_namespace(namespace, Some(table))?;
             let ns = namespace_path(namespace, &server.separator);
             let name = path_segment(table);
@@ -839,33 +897,21 @@ impl RestClient {
                 deadline,
                 NO_SUCH_TABLE,
             )?
-            .map(LoadedTable::from_json)
+            .map(LoadedTable::with_restrictions)
             .transpose()
         };
-        let Some(loaded) = run().map_err(self.fail(&what))? else {
+        let Some((loaded, restrictions)) = run().map_err(self.fail(&what))? else {
             return Ok(None);
         };
-        // Krishiv's own text (the analyzer shows it, unlike a provider's failure).
-        let unsupported = |feature: &str| -> KrishivError {
-            KrishivCatalogTableUnsupported {
-                catalog: quoted(&self.name),
-                relation_name: what.clone(),
-                feature: feature.to_owned(),
-            }
-            .into()
-        };
-        if loaded.restricted {
-            return Err(unsupported("Iceberg REST read restrictions"));
-        }
         #[cfg(feature = "session")]
         let plans = plan::plans_scans(&server);
         #[cfg(not(feature = "session"))]
         let plans = false;
         if loaded.planned_by_server() && !plans {
-            return Err(unsupported("Iceberg REST server-side scan planning"));
+            return Err(self.unsupported_table(&what, "Iceberg REST server-side scan planning"));
         }
         self.check_locations(&what, &loaded)?;
-        Ok(Some(loaded))
+        Ok(Some((loaded, restrictions)))
     }
 
     /// `X-Iceberg-Access-Delegation` as `loadTable` and a commit send it.

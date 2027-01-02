@@ -145,6 +145,9 @@ pub struct TableMeta {
     pub file_metadata: FileMetadata,
     /// Column comments by column name (Spark's `comment` field metadata); a column without one is absent.
     pub column_comments: BTreeMap<String, String>,
+    /// The rows and values the catalog lets the caller read; every read of the table applies it, below a
+    /// security barrier. `None` when the catalog restricts nothing.
+    pub restriction: Option<Arc<super::ReadRestriction>>,
 }
 
 impl TableMeta {
@@ -216,6 +219,18 @@ pub trait Catalog: Send + Sync {
     /// Bumped on every change made through Krishiv; part of the context
     /// fingerprint.
     fn epoch(&self) -> u64;
+    /// How long an analysis may use what this catalog answered. `Some` for a catalog whose answers change without
+    /// [`Self::epoch`] moving, such as the read restrictions an Iceberg REST catalog returns: an older analysis is
+    /// made again. `None`: as long as the epoch stays.
+    fn answers_hold_for(&self) -> Option<std::time::Duration> {
+        None
+    }
+    /// The user token this catalog answers for, as [`krishiv_common::secret::SecretString::fingerprint`], when its
+    /// answers follow the token and not only the principal. Part of the context fingerprint and of the cache keys:
+    /// what was kept under one token answers no other.
+    fn answers_for(&self) -> Option<[u8; 16]> {
+        None
+    }
     /// Whether table names in this catalog take exactly one namespace part
     /// (Spark's session catalog): the analyzer raises
     /// `REQUIRES_SINGLE_PART_NAMESPACE` for any other name, without
@@ -924,9 +939,34 @@ impl MemoryCatalog {
             kind: TableKind::Table,
             file_metadata: FileMetadata::None,
             column_comments: BTreeMap::new(),
+            restriction: None,
         };
         self.tables.insert((namespace, ident.name), meta);
         self.epoch += 1;
+        self
+    }
+}
+
+impl MemoryCatalog {
+    /// Restricts the reads of a table added before (tests); a name it does not have changes nothing.
+    #[must_use]
+    pub fn with_restriction(
+        mut self,
+        namespace: &[&str],
+        name: &str,
+        restriction: super::ReadRestriction,
+    ) -> Self {
+        let namespace: Vec<String> = namespace
+            .iter()
+            .map(|s| krishiv_types::fold_name(s))
+            .collect();
+        if let Some(meta) = self
+            .tables
+            .get_mut(&(namespace, krishiv_types::fold_name(name)))
+        {
+            meta.restriction = Some(Arc::new(restriction));
+            self.epoch += 1;
+        }
         self
     }
 }

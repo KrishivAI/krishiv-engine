@@ -347,6 +347,18 @@ impl Delegated {
         !self.forward
     }
 
+    /// What tells `caller`'s token at the catalog from another one of the same identity: the
+    /// forwarded token itself, or the claims its exchange is kept by.
+    pub(crate) fn answers_for(&self, caller: &RestCaller) -> Option<[u8; 16]> {
+        caller.subject.as_ref().map(|s| {
+            if self.forward {
+                s.token.fingerprint()
+            } else {
+                s.claims
+            }
+        })
+    }
+
     /// Drops the exchanged token the catalog just refused, so the retry exchanges again.
     pub(crate) fn invalidate(&self, refused: &SecretString) {
         self.state().exchanged.retain(|_, e| e.token != *refused);

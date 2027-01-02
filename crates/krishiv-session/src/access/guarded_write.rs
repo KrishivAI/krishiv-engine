@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The write guard of row filters and column masks (QOD-R1 (b), E14).
+//! The write guards of row filters and column masks (QOD-R1 (b), E14), and of a table whose catalog restricts
+//! its reads (I7).
 
 use krishiv_common::error::KrishivError;
-use krishiv_plan::analyzer::{AnalyzedPlan, Privilege, Securable, insufficient_permissions};
+use krishiv_plan::analyzer::{
+    AnalyzedPlan, Privilege, Securable, TableMeta, insufficient_permissions,
+};
 
 use crate::session::Session;
 
@@ -21,6 +24,29 @@ pub(crate) fn refuse_guarded_write(
         return Ok(());
     }
     let securable = Securable::System("filtered_read".to_owned());
+    session
+        .state
+        .policy
+        .denied(&session.state.principal, &securable, Privilege::Modify);
+    Err(insufficient_permissions(
+        &session.state.principal,
+        &securable,
+        Privilege::Modify,
+    ))
+}
+
+/// A write that replaces, changes or removes rows of `target` is refused when the catalog restricts what this
+/// principal reads of it (I7, `TableMeta::restriction`): it would act on rows the principal does not see, or write
+/// masked values back over the real ones. Audited as a `Modify` refusal on the table. A plain append is not asked
+/// here: it reads and replaces nothing.
+pub(crate) fn refuse_restricted_target(
+    session: &Session,
+    target: &TableMeta,
+) -> Result<(), KrishivError> {
+    if target.restriction.is_none() {
+        return Ok(());
+    }
+    let securable = Securable::Table(target.ident.clone());
     session
         .state
         .policy

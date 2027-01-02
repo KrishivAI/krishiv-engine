@@ -39,6 +39,7 @@ fn key_of(instance: u64, identity: IdentityKey, table: &str) -> Key {
         CacheIdentity {
             identity,
             claims: None,
+            token: None,
         },
         vec!["db".to_owned()],
         table.to_owned(),
@@ -293,7 +294,7 @@ fn scope_text(s: CacheScope) -> String {
 fn two_actors_of_one_person_share_a_cache_entry() {
     let ana = user("ana", None).with_delegator("svc");
     let caller = |p: &Principal| CatalogCaller::new(IdentityKey::of("cat", p), None, None);
-    let of = |p: &Principal| cache_identity(&caller(p), "cat", true);
+    let of = |p: &Principal| cache_identity(&caller(p), "cat", true, Some([1; 16]));
     let plain = of(&ana);
     assert_eq!(plain, of(&ana.clone().with_actor("agent-1")));
     assert_eq!(plain, of(&ana.clone().with_actor("agent-2")));
@@ -301,13 +302,19 @@ fn two_actors_of_one_person_share_a_cache_entry() {
     assert_ne!(plain, of(&user("ana", None)));
     assert_ne!(plain, of(&user("bob", None).with_delegator("svc")));
     assert_eq!(
-        cache_identity(&caller(&ana), "cat", false),
-        cache_identity(&CatalogCaller::server("cat"), "cat", false)
+        cache_identity(&caller(&ana), "cat", false, Some([1; 16])),
+        cache_identity(&CatalogCaller::server("cat"), "cat", false, None)
+    );
+    // So does the token the catalog answered.
+    assert_ne!(
+        plain,
+        cache_identity(&caller(&ana), "cat", true, Some([2; 16]))
     );
 }
 
-/// A vended answer is kept per user and token claims: a refreshed token with the same claims shares it, one with
-/// another audience does not. A catalog that is not delegated has one entry.
+/// A vended answer is kept per user and token: a refreshed token with the same claims shares it when the catalog gets
+/// an exchanged token, and not when it gets the token itself; one with another audience never does. A catalog that is
+/// not delegated has one entry.
 #[test]
 fn a_cache_entry_belongs_to_the_claims_of_its_token() {
     let caller = |token: &str, audience: &str| {
@@ -322,8 +329,15 @@ fn a_cache_entry_belongs_to_the_claims_of_its_token() {
             )),
         )
     };
-    let of = |c: &CatalogCaller, delegated| {
-        let identity = cache_identity(c, "cat", delegated);
+    let keyed = |c: &CatalogCaller, delegated, forward: bool| {
+        let token = c.credential.as_ref().map(|i| {
+            if forward {
+                i.token().fingerprint()
+            } else {
+                i.claims_fingerprint()
+            }
+        });
+        let identity = cache_identity(c, "cat", delegated, token);
         (
             1,
             identity,
@@ -332,6 +346,7 @@ fn a_cache_entry_belongs_to_the_claims_of_its_token() {
             VendedOp::Read,
         )
     };
+    let of = |c: &CatalogCaller, delegated| keyed(c, delegated, false);
     let (first, refreshed, other) = (
         caller("t1", "lake"),
         caller("t2", "lake"),
@@ -341,6 +356,10 @@ fn a_cache_entry_belongs_to_the_claims_of_its_token() {
     cache.put(of(&first, true), answer("s3://b/t"), TTL, 10);
     assert!(cache.get(&of(&refreshed, true)).is_some());
     assert!(cache.get(&of(&other, true)).is_none());
+    let forwarded = test_cache();
+    forwarded.put(keyed(&first, true, true), answer("s3://b/t"), TTL, 10);
+    assert!(forwarded.get(&keyed(&first, true, true)).is_some());
+    assert!(forwarded.get(&keyed(&refreshed, true, true)).is_none());
     assert_eq!(of(&first, false), of(&other, false));
 }
 

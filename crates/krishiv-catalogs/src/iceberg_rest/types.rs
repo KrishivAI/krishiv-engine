@@ -300,16 +300,34 @@ pub struct LoadedTable {
     pub restricted: bool,
 }
 
-/// Whether a `ReadRestrictions` value imposes anything. Per the spec, a missing or empty object, no projections
-/// and an absent, null or literal-true row filter impose nothing; anything else does, including a shape this
-/// client does not know (it must fail closed).
+/// A `ReadRestrictions` value that imposes something, as the catalog sent it, not checked. `Debug` hides it: it is the catalog's rule, not
+/// the reader's to see.
+#[derive(Clone)]
+pub(crate) struct RawRestrictions(
+    #[cfg_attr(
+        not(feature = "session"),
+        expect(dead_code, reason = "only a declared catalog applies them")
+    )]
+    pub(crate) Value,
+);
+
+impl std::fmt::Debug for RawRestrictions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RawRestrictions(..)")
+    }
+}
+
+/// Whether a `ReadRestrictions` value imposes anything. Per the spec, a missing or empty object, absent,
+/// null or no projections and an absent, null or literal-true row filter impose nothing; anything else does,
+/// including a shape or a key this client does not know, whatever its value (it must fail closed).
 fn restricts(v: Option<&Value>) -> bool {
     let Some(v) = v else { return false };
     let Value::Object(m) = v else {
         return !v.is_null();
     };
     m.iter().any(|(k, v)| match (k.as_str(), v) {
-        (_, Value::Null) | ("required-row-filter", Value::Bool(true)) => false,
+        ("required-row-filter", Value::Null | Value::Bool(true))
+        | ("required-column-projections", Value::Null) => false,
         ("required-column-projections", Value::Array(a)) => !a.is_empty(),
         ("required-row-filter", Value::Object(f)) => {
             !(f.get("type").and_then(Value::as_str) == Some("true") && f.len() == 1)
@@ -327,8 +345,19 @@ impl LoadedTable {
     }
 
     pub(crate) fn from_json(v: Value) -> Result<Self, RestError> {
+        Self::with_restrictions(v).map(|(table, _)| table)
+    }
+
+    /// The table, and its `read-restrictions` when they impose something (`restricted`): a read applies them or is
+    /// refused.
+    pub(crate) fn with_restrictions(
+        v: Value,
+    ) -> Result<(Self, Option<RawRestrictions>), RestError> {
         let mut m = object(v, "the load-table result")?;
-        let restricted = restricts(m.get("read-restrictions"));
+        let restrictions = m
+            .remove("read-restrictions")
+            .filter(|v| restricts(Some(v)))
+            .map(RawRestrictions);
         let metadata = m
             .remove("metadata")
             .ok_or_else(|| protocol("the load-table result has no metadata"))?;
@@ -344,7 +373,7 @@ impl LoadedTable {
             .get("format-version")
             .and_then(Value::as_u64)
             .ok_or_else(|| protocol("the table metadata has no format-version"))?;
-        Ok(Self {
+        let table = Self {
             metadata_location: take_string(&mut m, "metadata-location", "the load-table result")?,
             location,
             format_version,
@@ -352,8 +381,9 @@ impl LoadedTable {
             storage_credentials: storage_credentials(m.remove("storage-credentials"))?,
             remote_signing: remote_signing(m.remove("remote-signing-config"))?,
             metadata,
-            restricted,
-        })
+            restricted: restrictions.is_some(),
+        };
+        Ok((table, restrictions))
     }
 }
 
@@ -524,6 +554,7 @@ mod tests {
             json!({}),
             json!({"required-column-projections": []}),
             json!({"required-row-filter": null}),
+            json!({"required-column-projections": null}),
             json!({"required-row-filter": true}),
             json!({"required-row-filter": {"type": "true"}}),
         ] {
@@ -533,6 +564,7 @@ mod tests {
             json!({"required-column-projections": [{"field-id": 4, "action": "show-last-4"}]}),
             json!({"required-row-filter": {"type": "eq", "left": {}, "right": {}}}),
             json!({"something-new": 1}),
+            json!({"something-new": null}),
             json!("x"),
         ] {
             assert!(restricts(Some(&some)), "{some}");

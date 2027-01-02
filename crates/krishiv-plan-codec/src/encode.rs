@@ -167,6 +167,7 @@ fn env(env: &ExprEnv, formats_offsets: bool) -> Result<pb::ExprEnv> {
         },
         binary_output_style: env.binary_output_style.as_deref().map(str::to_owned),
         spark_version: env.spark_version.as_deref().map(str::to_owned),
+        query_salt: env.query_salt.as_ref().map(|s| s.as_bytes().to_vec()),
     })
 }
 

@@ -48,6 +48,7 @@ use krishiv_exec::planner::{
     DELETE_WHERE_OPTION, INGEST_MARK_OPTION, TableBase, TableVersion, WriteMode,
 };
 use krishiv_exec::window::{FrameBound, WindowFrame, WindowFunction, WindowPlan};
+use krishiv_plan::analyzer::{MASK, SALTED_MASK};
 use krishiv_plan::{Expr, ExprNode, FunctionId, Literal, ResolvedExpr};
 use krishiv_types::DataType;
 use krishiv_types::arrow::SPARK_TYPE_METADATA_KEY;
@@ -153,6 +154,7 @@ registry! {
     (geo_types, GeoTypes, POST_MIGRATION_READER_VERSION, Semantic, "The `GEOMETRY` and `GEOGRAPHY` types, with their SRID."),
     (histogram_numeric, HistogramNumeric, POST_MIGRATION_READER_VERSION, Semantic, "The `histogram_numeric` aggregate (Spark's `NumericHistogram`, with its folded number of bins)."),
     (hll_sketch_aggregates, HllSketchAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The DataSketches HLL aggregates (`hll_sketch_agg` with its folded lgConfigK, `hll_union_agg` with its folded allowDifferentLgConfigK): a sketch per group."),
+    (iceberg_column_masks, IcebergColumnMasks, POST_MIGRATION_READER_VERSION, Semantic, "The column masks of an Iceberg REST catalog's read restrictions (`__iceberg_mask`, `__iceberg_mask_salted`), and the salt of the query that `sha-256-query-local` digests with."),
     (indeterminate_collation, IndeterminateCollation, POST_MIGRATION_READER_VERSION, Semantic, "STRING types of the INDETERMINATE collation (`string collate null`: a mixed expression's operands' collations conflict), by its name `null`, alone or inside a nested type."),
     (ingest_mark, IngestMark, POST_MIGRATION_READER_VERSION, Semantic, "An append that writes the offset of a push ingest stream in the commit of its rows (the write option `krishiv.write.ingestMark`, design 0.4-push-ingest §4). A reader without it would write the rows and lose the offset, so a client that resumes would send them again."),
     (interval_types, IntervalTypes, POST_MIGRATION_READER_VERSION, Semantic, "The year-month, day-time and calendar interval types, with their fields; calendar literals, and year-month and day-time literals as a cast or function argument. A bare year-month or day-time literal stays baseline."),
@@ -951,6 +953,9 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             FunctionId::WasmUdf { .. } => Some(Feature::WasmUdf),
             FunctionId::Builtin(b) if b.is_analyzer_internal() => Some(Feature::IntervalTypes),
             FunctionId::Builtin(_) => None,
+            FunctionId::Registry { name, .. } if name == MASK || name == SALTED_MASK => {
+                Some(Feature::IcebergColumnMasks)
+            }
             // A future identity is baseline until it is classified
             // (encoding refuses it first).
             FunctionId::Registry { .. } | _ => None,
@@ -1636,6 +1641,9 @@ pub fn plan_features(plan: &PhysicalPlan) -> BTreeSet<Feature> {
     }
     if plan.env().zone_name.is_some() {
         out.insert(Feature::SessionZoneName);
+    }
+    if plan.env().query_salt.is_some() {
+        out.insert(Feature::IcebergColumnMasks);
     }
     if plan.roots().any(partial_below_join) {
         out.insert(Feature::PartialAggregate);

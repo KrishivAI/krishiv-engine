@@ -61,6 +61,10 @@ impl FunctionRegistry for BuiltinFunctions {
         } else {
             profile
         };
+        // The masks of a catalog's read restrictions: only the analyzer builds them, a query cannot.
+        if name.eq_ignore_ascii_case(super::MASK) || name.eq_ignore_ascii_case(super::SALTED_MASK) {
+            return FunctionLookup::NotFound;
+        }
         match self.0.lookup(name, profile) {
             Lookup::Found(def) => FunctionLookup::Found(FunctionEntry {
                 id: FunctionId::Registry {
