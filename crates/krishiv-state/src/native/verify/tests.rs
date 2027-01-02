@@ -195,21 +195,58 @@ fn manifests_that_disagree_about_a_file_are_damage() {
     }
 }
 
+/// Gives the file `name` a version or a required feature of a later build, with a checksum that fits.
+/// `from_end`: where the last 18 bytes have the version (14) and the lowest byte of the required features (12).
+fn make_newer(files: &MemFiles, name: &str, from_end: usize) {
+    change(files, name, |bytes| {
+        let end = bytes.len();
+        bytes[end - from_end] = 9;
+        let len: [u8; 4] = bytes[end - 18..end - 14].try_into().unwrap();
+        let footer = end - 18 - u32::from_le_bytes(len) as usize;
+        let crc = crc32c(&bytes[footer..end - 8]);
+        bytes[end - 8..end - 4].copy_from_slice(&crc.to_le_bytes());
+    });
+}
+
+/// Large files are checked after the small ones, and the answer is still the first error in the order of the entries.
+#[test]
+fn a_later_error_does_not_hide_a_newer_version() {
+    let files = Arc::new(MemFiles::default());
+    let sound = file(&files, "sound", 900, 40);
+    let large = file(&files, "large", 3, 2 << 20);
+    let small = file(&files, "small", 900, 40);
+    make_newer(&files, "large", 14);
+    change(&files, "small", |bytes| bytes[100] ^= 1);
+    let reader = reader(&files);
+    let found = |entries: &[&Arc<FileEntry>]| {
+        let entries: Vec<_> = entries.iter().map(|e| Arc::clone(e)).collect();
+        check(&reader, &entries, VerifyDepth::Full).unwrap_err()
+    };
+    let newer = |e: &StoreError| matches!(e, StoreError::Version { .. });
+    let damaged = |e: &StoreError, name: &str| matches!(e, StoreError::Damaged { file, .. } if &**file == name);
+
+    let first = found(&[&sound, &large, &small]);
+    assert!(newer(&first), "{first:?}");
+    let first = found(&[&sound, &small, &large]);
+    assert!(damaged(&first, "small"), "{first:?}");
+
+    // The same for two manifests that disagree about a file after it.
+    let mut other = (*sound).clone();
+    other.at.epoch = EpochId(5);
+    let other = Arc::new(other);
+    let first = found(&[&sound, &large, &other]);
+    assert!(newer(&first), "{first:?}");
+    let first = found(&[&sound, &other, &large]);
+    assert!(damaged(&first, "sound"), "{first:?}");
+}
+
 /// T7: such a file is intact, so the start has to fail and must not fall back to an older checkpoint.
 #[test]
 fn a_newer_version_or_feature_is_never_damage() {
-    // Where the last 18 bytes have the version and the lowest byte of the required features.
     for from_end in [14, 12] {
         let files = Arc::new(MemFiles::default());
         let entry = file(&files, "a", 900, 40);
-        change(&files, "a", |bytes| {
-            let end = bytes.len();
-            bytes[end - from_end] = 9;
-            let len: [u8; 4] = bytes[end - 18..end - 14].try_into().unwrap();
-            let footer = end - 18 - u32::from_le_bytes(len) as usize;
-            let crc = crc32c(&bytes[footer..end - 8]);
-            bytes[end - 8..end - 4].copy_from_slice(&crc.to_le_bytes());
-        });
+        make_newer(&files, "a", from_end);
         for depth in BOTH {
             let newer = check(&reader(&files), &[Arc::clone(&entry)], depth).unwrap_err();
             assert!(matches!(newer, StoreError::Version { .. }), "{newer:?}");

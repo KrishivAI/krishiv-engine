@@ -221,11 +221,20 @@ mod tests {
 
     #[test]
     fn a_full_disk_is_named_whatever_the_system_calls_it() {
-        // ENOSPC and EDQUOT, as Linux words them.
-        for (code, full) in [(28, true), (122, true), (5, false)] {
+        let mut errors = vec![
+            (io::Error::from(io::ErrorKind::StorageFull), true),
+            (io::Error::from(io::ErrorKind::QuotaExceeded), true),
+            (io::Error::from(io::ErrorKind::InvalidData), false),
+        ];
+        // ENOSPC, EDQUOT and EIO: their numbers differ between systems.
+        if cfg!(target_os = "linux") {
+            let coded = [(28, true), (122, true), (5, false)];
+            errors.extend(coded.map(|(code, full)| (io::Error::from_raw_os_error(code), full)));
+        }
+        for (e, full) in errors {
             let e = object_store::Error::Generic {
                 store: "LocalFileSystem",
-                source: Box::new(io::Error::from_raw_os_error(code)),
+                source: Box::new(e),
             };
             let StoreError::Store(e) = StoreError::from_storage("g1/f/7", e) else {
                 panic!("another kind of error");

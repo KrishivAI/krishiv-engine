@@ -64,6 +64,17 @@ struct MemUpload {
     fail: Arc<AtomicUsize>,
 }
 
+/// Adds the object `name` unless there is one, which then stays as it is. Look and insert are one step, so that of
+/// two writers only one succeeds.
+fn insert_new(objects: &Mutex<BTreeMap<String, Bytes>>, name: &str, bytes: Bytes) -> bool {
+    let mut objects = objects.lock().unwrap();
+    let free = !objects.contains_key(name);
+    if free {
+        objects.insert(name.to_owned(), bytes);
+    }
+    free
+}
+
 impl MemUpload {
     fn step(&self) -> Result<(), StoreError> {
         let left = self.fail.load(Ordering::Relaxed);
@@ -96,8 +107,10 @@ impl Upload for MemUpload {
         self.open.fetch_sub(1, Ordering::Relaxed);
         if result.is_ok() {
             let bytes = Bytes::from(self.parts.concat());
-            let old = self.objects.lock().unwrap().insert(self.name, bytes);
-            assert!(old.is_none(), "a name was used twice");
+            assert!(
+                insert_new(&self.objects, &self.name, bytes),
+                "a name was used twice"
+            );
         }
         ready(result).boxed()
     }
@@ -128,16 +141,12 @@ impl StateFiles for MemFiles {
         name: &'a str,
         chunks: Vec<Bytes>,
     ) -> BoxFuture<'a, Result<(), StoreError>> {
-        let taken = self.find(name).is_ok();
-        if !taken {
-            self.put(name, Bytes::from(chunks.concat()));
-        }
-        let result = if taken {
+        let result = if insert_new(&self.objects, name, Bytes::from(chunks.concat())) {
+            Ok(())
+        } else {
             Err(StoreError::Exists {
                 file: Arc::from(name),
             })
-        } else {
-            Ok(())
         };
         ready(result).boxed()
     }

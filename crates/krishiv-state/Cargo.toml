@@ -20,7 +20,7 @@ workspace = true
 # `default-features = false` until a binary needs durable state, so the CLI and wheels do not link SlateDB before then.
 default = ["slatedb"]
 # Our own shared store (docs/own-store.md), under construction. It must build without `slatedb`.
-native = ["dep:krishiv-store", "dep:lz4_flex", "dep:object_store", "dep:prost", "dep:tokio", "dep:uuid", "tokio/time"]
+native = ["dep:krishiv-store", "dep:lz4_flex", "dep:object_store", "dep:prost", "dep:tokio", "dep:uuid", "futures/std", "tokio/time"]
 slatedb = ["dep:async-trait", "dep:krishiv-store", "dep:slatedb", "dep:object_store", "dep:thiserror", "dep:tokio", "dep:tracing", "dep:uuid"]
 # Test support is split so that a test of one backend does not link another; neither is ever on in a product build.
 # `StateStore::for_tests`: a backend over any object store (in-memory, fault-injecting). Turns no backend on.
