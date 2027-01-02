@@ -1210,8 +1210,9 @@ fn a_stream_joined_with_a_definer_view_keeps_to_its_owners_rights() {
         policy.version.fetch_add(1, Ordering::SeqCst);
         for query in &queries {
             let error = query.await_termination().await.unwrap_err();
-            let class = error.error_class();
-            assert_eq!(class.name(), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+            assert_eq!(error.error_class().name(), "STREAM_FAILED");
+            let cause = " privilege on ";
+            assert!(error.to_string().contains(cause), "{error}");
             // The refusal of the owner's read does not say what the view reads.
             assert!(!error.to_string().contains(".t"), "{error}");
         }
@@ -1257,8 +1258,9 @@ fn a_static_side_that_loses_a_file_fails_unless_missing_files_are_skipped() {
             } else {
                 ended(&query);
                 let error = query.exception().unwrap();
-                let class = error.error_class();
-                assert_eq!(class.name(), "FAILED_READ_FILE.FILE_NOT_EXIST", "{error}");
+                assert_eq!(error.error_class().name(), "STREAM_FAILED");
+                let cause = "[FAILED_READ_FILE.FILE_NOT_EXIST]";
+                assert!(error.to_string().contains(cause), "{error}");
             }
         }
         Ok::<_, KrishivError>(())
