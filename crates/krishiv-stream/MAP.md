@@ -74,7 +74,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   under way, so a partition may be larger than memory when the spec has a scope. An aggregate UDF is refused.
   `window/entry.rs`: the rows and the results sent, one table; `window/tests.rs`: against a reference model, restores,
   more tasks, a full pool, a spilled partition. `window/lower.rs`: `window_spec`, the plan node to a `StreamWindowSpec`.
-- `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1; `SplitEnd`: the unit and its split ended, S2 R3); a source whose offsets have an order overrides `reached`, and `cut_back` too when its log can be cut;
+- `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1; `SplitEnd`: the unit and its split ended, S2 R3); a source whose offsets have an order overrides `reached`, and `cut_back` too when its log can be cut (its readers then count their `requests`);
   `identity`, `same_identity`, `high_water`, `is_behind`: what a restart compares (design 0.4-state-format-1 §5; default: nothing).
 - `sink.rs`: `StreamSink`, `StreamSinkWriter`, `PreparedTxn`, `TxnPayload`, `StreamCommit`, `StreamCommitOutcome`,
   `Delivery` (S0 §6.2); `StreamSinkWriter::begin` tells a writer of a continuous run that its epoch started, before any row
@@ -283,7 +283,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   has a record, also one without starts, so a split found later starts at its earliest offset;
   a waiting `processAllAvailable` goal lists the sources, so it has the splits no record starts yet, each from where its first
   reader will start; a split that `StreamSource::cut_back` names (its position is past the newest offset: truncated, or a topic
-  created again) is not reached until the reader went back, whatever `reached` says of the numbers;
+  created again) is not reached, whatever `reached` says of the numbers, until the reader went back (a gap, a lower
+  position) or, once the log has grown to the position again, its `SplitReader::requests` show an answer asked for after that;
   at a restart it tells the source of the splits that are gone (`StreamSource::splits_lost`, asked also about the starts taken over from skipped records: an error, or the run goes on without
   them), and a replayed epoch takes the positions and ended splits that no task reports from its cut (`continuous/tests/resume.rs`);
   `continuous.rs` holds a due barrier back while the checkpoints in flight are at their maximum and counts each held

@@ -406,6 +406,8 @@ impl<C: ControlInput> FrameInput for ContinuousSourceInput<C> {
         let mut cut = SourceCut::default();
         for open in &mut self.units {
             cut.gaps.extend(open.reader.take_gaps());
+            let requests = open.reader.requests();
+            (cut.requests).extend(requests.map(|sent| (open.split.clone(), sent)));
             cut.positions.push((
                 open.split.clone(),
                 open.unit.clone(),

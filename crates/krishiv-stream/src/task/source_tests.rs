@@ -175,6 +175,10 @@ impl SplitReader for UnitReader {
     fn take_gaps(&mut self) -> Vec<crate::SourceGap> {
         std::mem::take(&mut self.gaps)
     }
+
+    fn requests(&self) -> Option<u64> {
+        (self.index == AFTER_A_GAP).then_some(3)
+    }
 }
 
 fn split(name: &str) -> SourceSplit {
@@ -275,6 +279,7 @@ async fn a_readers_gap_is_in_its_epochs_cut() {
         SourceControl::End,
     ]);
     let (_, cuts) = drain(&mut input).await.unwrap();
+    assert_eq!(cuts[0].requests, [(split("a"), 3)]);
     let gaps: Vec<_> = cuts.into_iter().map(|cut| cut.gaps).collect();
     assert_eq!(gaps, [vec![gap_before(split("a"))], vec![], vec![]]);
 }
@@ -315,11 +320,13 @@ async fn t5_epoch_batched_source_reads_every_unit_and_emits_its_barriers() {
                 positions: vec![with(u0, position(0)), with(u1, position(0))],
                 ended_splits: Vec::new(),
                 gaps: Vec::new(),
+                requests: Vec::new(),
             },
             SourceCut {
                 positions: vec![with(u2, position(1))],
                 ended_splits: Vec::new(),
                 gaps: Vec::new(),
+                requests: Vec::new(),
             },
             SourceCut::default(),
         ]
@@ -872,16 +879,19 @@ async fn r2_a_continuous_input_reads_its_units_and_opens_an_assigned_one_at_the_
                 positions: vec![with(a.clone()), with(b)],
                 ended_splits: vec![split("b")],
                 gaps: Vec::new(),
+                requests: Vec::new(),
             },
             SourceCut {
                 positions: vec![with(a.clone()), with(c.clone())],
                 ended_splits: Vec::new(),
                 gaps: Vec::new(),
+                requests: Vec::new(),
             },
             SourceCut {
                 positions: vec![with(a), with(c)],
                 ended_splits: Vec::new(),
                 gaps: Vec::new(),
+                requests: Vec::new(),
             },
         ]
     );
@@ -1193,16 +1203,19 @@ async fn r10_a_replay_barrier_waits_for_the_epochs_units_to_end() {
                 positions: vec![with(a), with(b)],
                 ended_splits: vec![split("b")],
                 gaps: Vec::new(),
+                requests: Vec::new(),
             },
             SourceCut {
                 positions: vec![with(c.clone())],
                 ended_splits: Vec::new(),
                 gaps: Vec::new(),
+                requests: Vec::new(),
             },
             SourceCut {
                 positions: vec![with(c)],
                 ended_splits: Vec::new(),
                 gaps: Vec::new(),
+                requests: Vec::new(),
             },
         ]
     );

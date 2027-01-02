@@ -279,6 +279,7 @@ async fn refresh(
             source_positions: &[],
             ended_splits: &[],
             source_gaps: &[],
+            source_requests: &[],
         };
         step.accept(edge, frame, &cut).await.unwrap();
         let mut ended = false;

@@ -137,7 +137,9 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
     /// offset [`StreamSource::latest_offset`] just gave. `at` is then a place in a log that is
     /// gone (a truncated Kafka partition, a topic created again), and the rows up to `latest` may
     /// all be unread, though [`StreamSource::reached`] compares the numbers only. Default: no; a
-    /// source whose positions may run ahead of its latest offset (`rate`) keeps it.
+    /// source whose positions may run ahead of its latest offset (`rate`) keeps it. A source that
+    /// answers yes needs readers that count their [`SplitReader::requests`]: a reader that never
+    /// notices the cut is waited for until they show that it asked the new log.
     fn cut_back(&self, _split: &SplitId, _at: &SourceOffset, _latest: &SourceOffset) -> bool {
         false
     }
@@ -366,6 +368,16 @@ pub trait SplitReader: Send {
     /// ([`DataLossGuard::take`](crate::DataLossGuard::take)). Asked at each cut. Default: none.
     fn take_gaps(&mut self) -> Vec<SourceGap> {
         Vec::new()
+    }
+
+    /// How many requests for rows the reader has sent, less the failed ones, when it last looked at
+    /// an answer and found its position still good. It sends one at a time, so two more than at an
+    /// earlier cut mean that one sent after that cut was answered, and that
+    /// [`position`](Self::position) and [`take_gaps`](Self::take_gaps) hold what it said. An empty
+    /// answer of [`next`](Self::next) does not mean that: the request may still be under way.
+    /// Default: `None`, not counted.
+    fn requests(&self) -> Option<u64> {
+        None
     }
 }
 

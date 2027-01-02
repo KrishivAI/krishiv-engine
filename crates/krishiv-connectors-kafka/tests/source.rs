@@ -977,6 +977,46 @@ async fn a_truncated_log_restarts_a_read_without_an_end() {
     assert!(reader.take_gaps().is_empty());
 }
 
+/// An idle reader counts its fetches, and never counts past an answer that it has not dealt with:
+/// two more than before the cut, and it has told the gap.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reader_counts_its_requests_only_after_it_told_a_gap() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 1);
+    fill(&broker, "t", 0, 5).await;
+    let source = source(
+        &broker,
+        &[
+            ("subscribe", "t"),
+            ("failOnDataLoss", "false"),
+            ("kafkaConsumer.pollTimeoutMs", "60000"),
+        ],
+    );
+    let mut reader = open_ended(&source).await;
+    assert_eq!(read_records(&mut reader, 5).await, vec![0, 1, 2, 3, 4]);
+    let wait = Duration::from_secs(30);
+    let before = reader.requests().expect("counted");
+    tokio::time::timeout(wait, async {
+        while reader.requests() < Some(before + 2) {
+            let _idle = reader.next().await.expect("idle");
+        }
+    })
+    .await
+    .expect("an idle reader goes on asking");
+    assert!(reader.take_gaps().is_empty());
+    // The log ends at 5 again, where the reader stands.
+    cut_and_refill(&broker, &mut reader, 3).await;
+    let before = reader.requests().expect("counted");
+    tokio::time::timeout(wait, async {
+        while reader.take_gaps().is_empty() {
+            assert!(reader.requests() < Some(before + 2), "counted, not told");
+            let _event = reader.next().await.expect("goes back");
+        }
+    })
+    .await
+    .expect("the gap is told");
+}
+
 /// The client goes back to the cut without an error, so the records written there since come with
 /// offsets the reader has already passed.
 #[tokio::test(flavor = "multi_thread")]
