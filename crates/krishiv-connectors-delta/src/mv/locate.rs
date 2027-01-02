@@ -725,77 +725,142 @@ fn order_of(keys: Vec<ArrayRef>) -> Option<UInt32Array> {
 const SORT_ROW: usize = 48;
 /// The most rows of [`Ordered::pick`].
 const CHUNK_ROWS: usize = 8_192;
-/// The most bytes of [`Ordered::pick`], unless one row has more.
+/// The most bytes of [`Ordered::pick`], in the copy and beside it, unless one row has more.
 const CHUNK_BYTES: usize = 16 << 20;
 /// The most bytes [`sorted`] joins in one batch: Delta's strings have 32-bit offsets.
 const JOINED_BYTES: usize = 1 << 30;
+/// What the sort holds for each batch of a key, beside its bytes: the reference kept here, the one
+/// Arrow is given and its own.
+const KEY_PART: usize = 64;
 
-/// The bytes the row `row` of `array` takes in an array that shares nothing with another row; `None`
-/// for a type whose copy is not sized here.
-fn row_bytes(array: &dyn Array, row: usize) -> Option<usize> {
-    /// The bytes of the rows `range` of `values`.
-    fn sum(values: &dyn Array, range: std::ops::Range<usize>) -> Option<usize> {
-        range.into_iter().try_fold(0_usize, |sum, i| {
-            Some(sum.saturating_add(row_bytes(values, i)?))
-        })
+// What Arrow's `interleave` holds while it copies, beside the copy.
+/// For each buffer of each array it is given, used or not: its number in the copy.
+const VIEW_BUFFER: usize = 4;
+/// For each value that is not in its view: the buffer's reference, in a list that grows by doubling
+/// and is copied once, and its entry in the tree of the buffers seen.
+const VIEW_LONG: usize = 144;
+/// For each element of a list or map: the array and the row in it.
+const ELEMENT: usize = 16;
+/// For each array: references to it. A type without a copy of its own is described for each array.
+const SOURCE: usize = 64;
+const SOURCE_DESCRIBED: usize = 512;
+
+/// The bytes of a row in a copy of a few rows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct RowCost {
+    /// In the copy, which shares nothing with another row.
+    bytes: usize,
+    /// Beside the copy, while `interleave` makes it.
+    scratch: usize,
+}
+
+impl RowCost {
+    fn plus(self, other: Self) -> Self {
+        Self {
+            bytes: self.bytes.saturating_add(other.bytes),
+            scratch: self.scratch.saturating_add(other.scratch),
+        }
     }
-    fn view(views: &[u128], row: usize) -> Option<usize> {
-        // The low 32 bits are the length.
+}
+
+/// What `interleave` holds for `array` whichever of its rows are copied.
+fn source_scratch(array: &dyn Array) -> usize {
+    let buffers = |n: usize| n.saturating_mul(VIEW_BUFFER).saturating_add(SOURCE);
+    let inside = match array.data_type() {
+        ArrowType::Utf8View => return buffers(array.as_string_view().data_buffers().len()),
+        ArrowType::BinaryView => return buffers(array.as_binary_view().data_buffers().len()),
+        ArrowType::Null | ArrowType::FixedSizeBinary(_) => return SOURCE_DESCRIBED,
+        ArrowType::List(_) => source_scratch(array.as_list::<i32>().values()),
+        ArrowType::LargeList(_) => source_scratch(array.as_list::<i64>().values()),
+        ArrowType::Map(..) => source_scratch(array.as_map().entries()),
+        ArrowType::Struct(_) => array
+            .as_struct()
+            .columns()
+            .iter()
+            .fold(0_usize, |sum, c| sum.saturating_add(source_scratch(c))),
+        _ => 0,
+    };
+    inside.saturating_add(SOURCE)
+}
+
+/// What the row `row` of `array` takes in an array that shares nothing with another row; `None` for a
+/// type whose copy is not sized here.
+fn row_cost(array: &dyn Array, row: usize) -> Option<RowCost> {
+    /// The rows `range` of `values`, the elements of a list whose own offset takes `offset`.
+    fn elements(
+        values: &dyn Array,
+        range: std::ops::Range<usize>,
+        offset: usize,
+    ) -> Option<RowCost> {
+        let own = RowCost {
+            bytes: offset,
+            scratch: range.len().saturating_mul(ELEMENT),
+        };
+        range
+            .into_iter()
+            .try_fold(own, |sum, i| Some(sum.plus(row_cost(values, i)?)))
+    }
+    fn view(views: &[u128], row: usize) -> Option<RowCost> {
+        // The low 32 bits are the length; up to 12 bytes are in the view itself.
         let length = *views.get(row)? & u128::from(u32::MAX);
-        Some(usize::try_from(length).ok()?.saturating_add(16))
+        Some(RowCost {
+            bytes: usize::try_from(length).ok()?.saturating_add(16),
+            scratch: if length > 12 { VIEW_LONG } else { 0 },
+        })
     }
     fn offsets<O: OffsetSizeTrait>(offsets: &[O], row: usize) -> Option<std::ops::Range<usize>> {
         Some(offsets.get(row)?.as_usize()..offsets.get(row.checked_add(1)?)?.as_usize())
     }
+    let flat = |bytes: usize| RowCost { bytes, scratch: 0 };
     let data_type = array.data_type();
-    let bytes = match data_type {
-        ArrowType::Null => 0,
-        ArrowType::Boolean => 1,
+    let cost = match data_type {
+        ArrowType::Null => flat(0),
+        ArrowType::Boolean => flat(1),
         ArrowType::Utf8View => view(array.as_string_view().views(), row)?,
         ArrowType::BinaryView => view(array.as_binary_view().views(), row)?,
-        ArrowType::Utf8 => offsets(array.as_string::<i32>().value_offsets(), row)?.len() + 4,
-        ArrowType::LargeUtf8 => offsets(array.as_string::<i64>().value_offsets(), row)?.len() + 8,
-        ArrowType::Binary => offsets(array.as_binary::<i32>().value_offsets(), row)?.len() + 4,
-        ArrowType::LargeBinary => offsets(array.as_binary::<i64>().value_offsets(), row)?.len() + 8,
-        ArrowType::FixedSizeBinary(width) => usize::try_from(*width).ok()?,
+        ArrowType::Utf8 => flat(offsets(array.as_string::<i32>().value_offsets(), row)?.len() + 4),
+        ArrowType::LargeUtf8 => {
+            flat(offsets(array.as_string::<i64>().value_offsets(), row)?.len() + 8)
+        }
+        ArrowType::Binary => {
+            flat(offsets(array.as_binary::<i32>().value_offsets(), row)?.len() + 4)
+        }
+        ArrowType::LargeBinary => {
+            flat(offsets(array.as_binary::<i64>().value_offsets(), row)?.len() + 8)
+        }
+        ArrowType::FixedSizeBinary(width) => flat(usize::try_from(*width).ok()?),
         ArrowType::List(_) => {
             let list = array.as_list::<i32>();
-            sum(list.values(), offsets(list.value_offsets(), row)?)?.saturating_add(4)
+            elements(list.values(), offsets(list.value_offsets(), row)?, 4)?
         }
         ArrowType::LargeList(_) => {
             let list = array.as_list::<i64>();
-            sum(list.values(), offsets(list.value_offsets(), row)?)?.saturating_add(8)
+            elements(list.values(), offsets(list.value_offsets(), row)?, 8)?
         }
         ArrowType::Map(..) => {
             let map = array.as_map();
-            sum(map.entries(), offsets(map.value_offsets(), row)?)?.saturating_add(4)
+            elements(map.entries(), offsets(map.value_offsets(), row)?, 4)?
         }
         ArrowType::Struct(_) => array
             .as_struct()
             .columns()
             .iter()
-            .try_fold(0_usize, |sum, c| {
-                Some(sum.saturating_add(row_bytes(c, row)?))
+            .try_fold(RowCost::default(), |sum, c| {
+                Some(sum.plus(row_cost(c, row)?))
             })?,
-        _ => data_type.primitive_width()?,
+        _ => flat(data_type.primitive_width()?),
     };
     // One more for whether the value is NULL.
-    Some(bytes.saturating_add(1))
-}
-
-/// The bytes the row `row` of `batch` takes in a batch of its own.
-fn batch_row_bytes(batch: &RecordBatch, row: usize) -> Option<usize> {
-    batch.columns().iter().try_fold(0_usize, |sum, c| {
-        Some(sum.saturating_add(row_bytes(c, row)?))
-    })
+    Some(cost.plus(flat(1)))
 }
 
 /// The bytes of all rows of `batches` when no two share any.
 fn joined_bytes(batches: &[RecordBatch]) -> Option<usize> {
     batches
         .iter()
-        .flat_map(|b| (0..b.num_rows()).map(move |row| batch_row_bytes(b, row)))
-        .try_fold(0_usize, |sum, bytes| Some(sum.saturating_add(bytes?)))
+        .flat_map(|b| b.columns().iter().map(|c| (c, b.num_rows())))
+        .flat_map(|(c, rows)| (0..rows).map(move |row| row_cost(c, row)))
+        .try_fold(0_usize, |sum, cost| Some(sum.saturating_add(cost?.bytes)))
 }
 
 /// The columns a full refresh is sorted by, each in the parts its batches have. The sort holds these
@@ -804,26 +869,40 @@ fn joined_bytes(batches: &[RecordBatch]) -> Option<usize> {
 pub(super) struct SortKeys(Vec<Vec<ArrayRef>>);
 
 impl SortKeys {
-    /// The columns `columns` of `rows`, and the bytes [`SortKeys::order`] needs; `None` when there is
-    /// nothing to sort, or more rows than Arrow numbers.
-    pub(super) fn of(rows: &[RecordBatch], columns: &[usize]) -> Option<(Self, usize)> {
+    /// The bytes [`SortKeys::of`] and [`SortKeys::order`] need, counted without taking any; `None`
+    /// when there is nothing to sort, or more rows than Arrow numbers.
+    pub(super) fn room(rows: &[RecordBatch], columns: &[usize]) -> Option<usize> {
         let count: usize = rows.iter().map(RecordBatch::num_rows).sum();
         if count == 0 || columns.is_empty() || !sortable(count) {
             return None;
         }
-        let keys: Option<Vec<Vec<ArrayRef>>> = columns
-            .iter()
-            .map(|i| rows.iter().map(|b| b.columns().get(*i).cloned()).collect())
-            .collect();
-        let keys = keys?;
-        let bytes: usize = keys
-            .iter()
-            .flatten()
-            .map(Array::get_array_memory_size)
-            .sum();
+        let mut bytes = 0_usize;
+        for batch in rows {
+            for column in columns {
+                let part = batch.columns().get(*column)?;
+                bytes = bytes.saturating_add(part.get_array_memory_size());
+            }
+        }
+        let parts = rows.len().saturating_mul(columns.len());
         // The parts stay until they are joined: the caller may give its rows up meanwhile.
-        let room = bytes.saturating_add(bytes.max(count.saturating_mul(SORT_ROW)));
-        Some((Self(keys), room))
+        Some(
+            bytes
+                .saturating_add(bytes.max(count.saturating_mul(SORT_ROW)))
+                .saturating_add(parts.saturating_mul(KEY_PART)),
+        )
+    }
+
+    /// The columns `columns` of `rows`, for which the caller has the [`SortKeys::room`].
+    pub(super) fn of(rows: &[RecordBatch], columns: &[usize]) -> Option<Self> {
+        let mut keys = Vec::with_capacity(columns.len());
+        for column in columns {
+            let mut parts = Vec::with_capacity(rows.len());
+            for batch in rows {
+                parts.push(ArrayRef::clone(batch.columns().get(*column)?));
+            }
+            keys.push(parts);
+        }
+        Some(Self(keys))
     }
 
     /// The order of the rows, the first column first; `None` when Arrow cannot sort them.
@@ -859,7 +938,10 @@ pub(super) struct Pick<'a> {
     used: Vec<&'a RecordBatch>,
     /// The batch and the row in it.
     rows: Vec<(usize, usize)>,
+    /// The bytes of the copy.
     bytes: usize,
+    /// What Arrow holds beside the copy for each column, which it copies one after the other.
+    scratch: Vec<usize>,
 }
 
 impl<'a> Ordered<'a> {
@@ -880,9 +962,13 @@ impl<'a> Ordered<'a> {
         self.order.len()
     }
 
-    /// The bytes held beside the rows.
+    /// The bytes held beside the rows, with those a [`Pick`] takes before it is copied: a number for
+    /// each batch, and for each of its rows the batch and the row, in lists that grow by doubling.
     pub(super) fn held(&self) -> usize {
-        self.order.get_array_memory_size()
+        let batches = self.ends.len().saturating_mul(8 + 16);
+        let picked = self.len().min(CHUNK_ROWS).saturating_mul((8 + 16) * 3);
+        let order = self.order.get_array_memory_size();
+        order.saturating_add(batches).saturating_add(picked)
     }
 
     /// The rows from `start` of the order on, as many as one chunk takes. Copies nothing. `None` at
@@ -892,7 +978,10 @@ impl<'a> Ordered<'a> {
             used: Vec::new(),
             rows: Vec::new(),
             bytes: 0,
+            scratch: Vec::new(),
         };
+        // What the next row adds to `pick.scratch`.
+        let mut more: Vec<usize> = Vec::new();
         let mut number = vec![None; self.rows.len()];
         for row in self.order.values().get(start..)?.iter().take(CHUNK_ROWS) {
             let row = usize::try_from(*row).ok()?;
@@ -902,14 +991,28 @@ impl<'a> Ordered<'a> {
                 .and_then(|b| self.ends.get(b))
                 .map_or(0, |end| *end);
             let batch = self.rows.get(at)?;
-            let bytes = pick
-                .bytes
-                .saturating_add(batch_row_bytes(batch, row - first)?);
-            if bytes > CHUNK_BYTES && !pick.rows.is_empty() {
+            let number = number.get_mut(at)?;
+            let mut bytes = pick.bytes;
+            let mut scratch = 0_usize;
+            more.clear();
+            pick.scratch.resize(batch.num_columns(), 0);
+            for (column, held) in batch.columns().iter().zip(&pick.scratch) {
+                let cost = row_cost(column, row - first)?;
+                bytes = bytes.saturating_add(cost.bytes);
+                let mut added = cost.scratch;
+                if number.is_none() {
+                    added = added.saturating_add(source_scratch(column));
+                }
+                scratch = scratch.max(held.saturating_add(added));
+                more.push(added);
+            }
+            if bytes.max(scratch) > CHUNK_BYTES && !pick.rows.is_empty() {
                 break;
             }
             pick.bytes = bytes;
-            let number = number.get_mut(at)?;
+            for (held, added) in pick.scratch.iter_mut().zip(&more) {
+                *held = held.saturating_add(*added);
+            }
             let n = if let Some(n) = *number {
                 n
             } else {
@@ -927,10 +1030,11 @@ impl Pick<'_> {
         self.rows.len()
     }
 
-    /// The bytes [`Pick::batch`] needs at most: a list grows by doubling, and the views are made
-    /// twice.
+    /// The bytes [`Pick::batch`] needs at most: a list grows by doubling, the views are made twice,
+    /// and what Arrow holds for a column goes before the next one.
     pub(super) fn room(&self) -> usize {
-        self.bytes.saturating_mul(2)
+        let scratch = self.scratch.iter().max().copied().unwrap_or(0);
+        self.bytes.saturating_mul(2).saturating_add(scratch)
     }
 
     /// The rows as one batch; `None` when Arrow cannot put them in one.

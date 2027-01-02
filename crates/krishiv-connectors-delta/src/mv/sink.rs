@@ -247,12 +247,15 @@ impl DeltaMvTable {
         columns: Vec<usize>,
         rows: &[RecordBatch],
     ) -> Result<Written, KrishivError> {
-        if let Some((keys, room)) = SortKeys::of(rows, &columns) {
+        if let Some(room) = SortKeys::room(rows, &columns) {
             // A consumer of its own, as in `write_inserts`: it goes with the reservation, and the
             // whole grant goes back.
             let mut held =
                 ConsumerHandle::register(Arc::clone(&w.pool), "delta MV sort", None).reservation();
-            if held.try_grow(room).is_ok() {
+            // The room first: many small batches have many references to their columns.
+            if held.try_grow(room).is_ok()
+                && let Some(keys) = SortKeys::of(rows, &columns)
+            {
                 let (order, mut held) = held_blocking(engine, held, move || keys.order()).await?;
                 if let Some(ordered) = order.and_then(|order| Ordered::of(rows, order))
                     && let Some(written) =
