@@ -572,6 +572,7 @@ fn delegated_exchange_and_forward_parse() {
         token_endpoint,
         scope,
         actor,
+        client,
     } = &decl.auth
     else {
         panic!("{:?}", decl.auth)
@@ -581,6 +582,7 @@ fn delegated_exchange_and_forward_parse() {
     assert_eq!(token_endpoint.as_deref(), Some("https://idp/token"));
     assert_eq!(scope.as_deref(), Some("lake"));
     assert_eq!(actor.as_ref().unwrap().client_id, "krishiv");
+    assert!(client.is_none());
     assert_eq!(decl.auth.name(), "delegated");
     assert_eq!(decl.declared_hosts(), ["h", "idp"]);
 
@@ -591,8 +593,30 @@ fn delegated_exchange_and_forward_parse() {
     let decl = &parse(&pairs, DeclMode::Server).unwrap().catalogs[0];
     assert!(matches!(
         &decl.auth,
-        CatalogAuth::Delegated { actor: None, .. }
+        CatalogAuth::Delegated {
+            actor: None,
+            client: None,
+            ..
+        }
     ));
+
+    // No actor token, but the server logs in as its client on the exchange (Keycloak).
+    let pairs = delegated_with(&[
+        ("krishiv.catalog.r.tokenEndpoint", "https://idp/token"),
+        ("krishiv.catalog.r.actorToken", "none"),
+        ("krishiv.catalog.r.clientId", "krishiv"),
+        ("krishiv.catalog.r.clientSecret", "env:R_SECRET"),
+    ]);
+    let decl = &parse(&pairs, DeclMode::Server).unwrap().catalogs[0];
+    let CatalogAuth::Delegated {
+        actor: None,
+        client: Some(client),
+        ..
+    } = &decl.auth
+    else {
+        panic!("{:?}", decl.auth)
+    };
+    assert_eq!(client.client_id, "krishiv");
 
     let pairs = delegated_with(&[("krishiv.catalog.r.delegation", "forward")]);
     let decl = &parse(&pairs, DeclMode::Server).unwrap().catalogs[0];
@@ -659,6 +683,23 @@ fn delegated_refusals_name_the_key() {
                 ("krishiv.catalog.r.actorToken", "user"),
             ],
             "krishiv.catalog.r.actorToken",
+        ),
+        // The client of an exchange without an actor token: both parts or neither.
+        (
+            vec![
+                ("krishiv.catalog.r.tokenEndpoint", "https://idp/token"),
+                ("krishiv.catalog.r.actorToken", "none"),
+                ("krishiv.catalog.r.clientId", "krishiv"),
+            ],
+            "krishiv.catalog.r.clientSecret",
+        ),
+        (
+            vec![
+                ("krishiv.catalog.r.tokenEndpoint", "https://idp/token"),
+                ("krishiv.catalog.r.actorToken", "none"),
+                ("krishiv.catalog.r.clientSecret", "env:R_SECRET"),
+            ],
+            "krishiv.catalog.r.clientId",
         ),
     ] {
         let e = parse(&delegated_with(&extra), DeclMode::Server).unwrap_err();

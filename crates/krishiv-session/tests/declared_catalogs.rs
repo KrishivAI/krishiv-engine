@@ -74,6 +74,7 @@ impl Catalog for OneTable {
                     kind: TableKind::Table,
                     file_metadata: Default::default(),
                     column_comments: Default::default(),
+                    identity: None,
                 }))
         })
     }

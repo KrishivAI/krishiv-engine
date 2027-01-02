@@ -4,7 +4,7 @@
 //! with plain HTTP (the client is read-only). Lines starting `probe:` record behaviour later work depends on and
 //! assert nothing.
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
 
@@ -24,8 +24,9 @@ impl LocationPolicy for AnyLocation {
     }
 }
 
-/// One request over a fresh connection; returns the status and the body.
-fn call(base: &Url, method: &str, path: &str, body: &str) -> (u16, String) {
+/// One request over a fresh connection; returns the status and the body, read to its own end: the server keeps the
+/// connection open for seconds after it.
+pub(crate) fn call(base: &Url, method: &str, path: &str, body: &str) -> (u16, String) {
     let host = format!(
         "{}:{}",
         base.host_str().unwrap(),
@@ -43,15 +44,43 @@ fn call(base: &Url, method: &str, path: &str, body: &str) -> (u16, String) {
         body.len()
     )
     .unwrap();
-    let mut answer = String::new();
-    s.read_to_string(&mut answer).unwrap();
-    let status = answer.split_whitespace().nth(1).unwrap().parse().unwrap();
-    let body = answer.split_once("\r\n\r\n").map_or("", |(_, b)| b);
-    (status, body.to_owned())
+    let mut reader = BufReader::new(s);
+    let line = |reader: &mut BufReader<TcpStream>| {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        line.trim_end().to_owned()
+    };
+    let status = line(&mut reader);
+    let status = status.split_whitespace().nth(1).unwrap().parse().unwrap();
+    let (mut length, mut chunked) = (None, false);
+    loop {
+        let header = line(&mut reader).to_ascii_lowercase();
+        match header.split_once(':') {
+            Some(("content-length", v)) => length = v.trim().parse().ok(),
+            Some(("transfer-encoding", v)) => chunked = v.trim() == "chunked",
+            Some(_) => {}
+            None => break,
+        }
+    }
+    let mut body = Vec::new();
+    if chunked {
+        loop {
+            let size = u64::from_str_radix(&line(&mut reader), 16).unwrap();
+            if size == 0 {
+                break;
+            }
+            (&mut reader).take(size).read_to_end(&mut body).unwrap();
+            line(&mut reader);
+        }
+    } else {
+        let length = length.unwrap_or(u64::MAX);
+        reader.take(length).read_to_end(&mut body).unwrap();
+    }
+    (status, String::from_utf8(body).unwrap())
 }
 
 /// Creates an entity; 409 (it is there from an earlier run) is as good as 200.
-fn create(base: &Url, path: &str, body: &str) {
+pub(crate) fn create(base: &Url, path: &str, body: &str) {
     let (status, answer) = call(base, "POST", path, body);
     assert!(
         status == 200 || status == 409 || answer.contains("ALREADY_EXISTS"),

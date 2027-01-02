@@ -8,7 +8,7 @@
 //! A scan of any other table opens what `unity_scan.rs` says it can; `storage = vended` (UC-3) reads with the
 //! table's `temporary-table-credentials` (`unity_vended.rs`), asked for at the first open; `REFRESH
 //! TABLE` drops them. With `option.write = true` (UC-6, default `false`) an `EXTERNAL` Delta table
-//! opened as a write target writes (the session routes no `INSERT` to declared tables yet, so only the write-open path is reachable), with a `READ_WRITE` answer under `storage = vended`. Error classes stay the client's `KRISHIV_CATALOG_*` until goldens from Spark
+//! opened as a write target (`INSERT INTO`) writes, with a `READ_WRITE` answer under `storage = vended`. Error classes stay the client's `KRISHIV_CATALOG_*` until goldens from Spark
 //! with Unity Catalog's connector say otherwise.
 
 use std::sync::Arc;
@@ -22,6 +22,7 @@ use krishiv_session::catalog_decl::{
 };
 use krishiv_session::catalog_registry::{
     CallerCatalog, CallerWrite, CatalogCaller, CatalogDeps, CatalogFactory, LoadedDeclared,
+    ScanInputs,
 };
 use krishiv_store::{PolicyConnector, Redirects};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -165,7 +166,7 @@ impl UnityDeclared {
     ) -> Option<VendedRead> {
         (self.storage == CatalogStorage::Vended).then(|| {
             // Per caller on a delegated catalog, per catalog otherwise (as Iceberg REST's, §3.5).
-            let identity = cache_identity(&caller.identity, &self.name, self.delegated);
+            let identity = cache_identity(caller, &self.name, self.delegated);
             VendedRead {
                 cache: Arc::clone(&self.vended),
                 key: (
@@ -353,6 +354,17 @@ impl CallerCatalog for UnityDeclared {
         read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
+        self.load_declared_with(caller, id, read, form, None)
+    }
+
+    fn load_declared_with<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        read: TableRead,
+        form: NameForm,
+        inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
         Box::pin(async move {
             // No temporary relation lives here.
             if form.temporary_only {
@@ -391,18 +403,15 @@ impl CallerCatalog for UnityDeclared {
                         namespace: vec![schema],
                         name: table,
                     };
-                    return self.iceberg.load_declared(caller, &id, read, form).await;
+                    return self
+                        .iceberg
+                        .load_declared_with(caller, &id, read, form, inputs)
+                        .await;
                 }
                 Some(UnityRouted::Table(table)) => *table,
             };
-            pin_without_time_travel(id, &read)?;
-            if read.pin().is_some() {
-                return Err(unsupported(format!(
-                    "time travel on the Unity catalog `{}`",
-                    self.name
-                )));
-            }
-            Ok(Some({
+            let pin = pin_without_time_travel(id, &read)?;
+            let (mut meta, scan) = {
                 let meta = table.meta.clone();
                 let vended = self.vended_access(caller, &schema, &relation, &table, VendedOp::Read);
                 // READ_WRITE is asked for only when the table is opened as a write target (§4.2, §5).
@@ -411,18 +420,34 @@ impl CallerCatalog for UnityDeclared {
                 } else {
                     None
                 };
-                LoadedDeclared::new(
-                    meta,
-                    Some(Arc::new(UnityScan {
-                        relation,
-                        table,
-                        vended,
-                        vended_write,
-                        writes: self.writes,
-                        held: std::sync::Mutex::default(),
-                    })),
-                )
-            }))
+                let scan = Arc::new(UnityScan {
+                    relation,
+                    table,
+                    vended,
+                    vended_write,
+                    writes: self.writes,
+                    held: std::sync::Mutex::default(),
+                    loaded: std::sync::OnceLock::new(),
+                });
+                (meta, scan)
+            };
+            // Only a load inside a query has inputs: `DESCRIBE` and listings read no log and ask for no
+            // credential.
+            if let Some(inputs) = inputs
+                && let Some((version, identity)) = scan.load_version(inputs).await?
+            {
+                meta.pin = Some(version.into());
+                meta.identity = Some(identity);
+            }
+            // A plan analysed again asks for the version it pinned: only the version the table
+            // is at now can be read, since there is no time travel here.
+            if pin.is_some() && meta.pin != pin {
+                return Err(unsupported(format!(
+                    "time travel on the Unity catalog `{}`",
+                    self.name
+                )));
+            }
+            Ok(Some(LoadedDeclared::new(meta, Some(scan))))
         })
     }
 

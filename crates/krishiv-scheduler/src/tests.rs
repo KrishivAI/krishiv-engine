@@ -342,6 +342,7 @@ fn scan(id: u64) -> PhysNode {
                 nullable: false,
             }],
             version: None,
+            identity: None,
         },
         projection: vec![krishiv_io::ColumnPath::new("id")],
         filter: None,
@@ -498,6 +499,8 @@ fn a_build_preserving_nested_loop_runs_as_one_task() {
     assert!(!stage(JoinType::Inner));
     assert!(!stage(JoinType::LeftOuter));
 }
+
+mod connector_splits;
 
 /// VS-1 note r7: a scan keeps Spark's dynamic partition pruning mark when the
 /// join that publishes the filter runs in the same fragment, so the scan waits

@@ -124,7 +124,8 @@ impl Session {
     /// Runs `run`, a statement that makes `change`, and keeps the ownership records in step
     /// (review B2, B3, m4): under the grants' DDL lock, the object's existence is read before and
     /// after, so only a statement that really created an object owns it (a no-op `IF NOT EXISTS`
-    /// takes nothing), a drop clears what was under the name, and a rename moves it. While a
+    /// takes nothing), a drop clears what was under the name, and a rename moves it. An object that a
+    /// failed statement created and left behind has its owner too. While a
     /// new object is being created, its own keys (and a managed location the statement makes for
     /// it) are allowed to this session (review open point 2).
     pub(crate) async fn with_owner_change<T>(
@@ -152,10 +153,24 @@ impl Session {
             _ => None,
         };
         let _creating = creating.map(|k| policy.creating(k));
-        let out = run.await?;
-        self.apply_owner_change(&policy, &change, before, env)
-            .await?;
-        Ok(out)
+        match run.await {
+            Ok(out) => {
+                self.apply_owner_change(&policy, &change, before, env)
+                    .await?;
+                Ok(out)
+            }
+            Err(e) => {
+                // A materialized view whose first refresh failed stays, and its creator has to be able to
+                // refresh or drop it.
+                if matches!(change, OwnerChange::Created(_))
+                    && let Err(lost) = self.apply_owner_change(&policy, &change, before, env).await
+                {
+                    tracing::warn!(target: "krishiv::grants", error = %lost,
+                        "the owner of an object that a failed statement created was not recorded");
+                }
+                Err(e)
+            }
+        }
     }
 
     /// Whether `securable` exists, as the catalog resolves its name; `None` when it cannot be
@@ -849,7 +864,7 @@ impl Session {
         Some(OwnerChange::Renamed { from, to })
     }
 
-    /// Records `change` after its statement succeeded (under the DDL lock, see
+    /// Records `change` after its statement ran (under the DDL lock, see
     /// [`Self::with_owner_change`]): the creator owns an object that did not exist `before` and
     /// does now, and anything left under its name (an object dropped out of band) goes; a
     /// dropped object's owner and every grant on it or under it go, so a later object of the same

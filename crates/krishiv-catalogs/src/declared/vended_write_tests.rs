@@ -167,6 +167,13 @@ fn session_with(catalogs: &[(&str, &Server)], s3: &S3Server) -> Session {
     session_of(catalogs, None, &settings)
 }
 
+/// As [`session_with`], with `endpoint` as `fs.s3a.endpoint`, or none set.
+fn session_at(catalogs: &[(&str, &Server)], endpoint: Option<&str>) -> Session {
+    let mut settings = vec![("fs.s3a.region", "us-east-1")];
+    settings.extend(endpoint.map(|e| ("fs.s3a.endpoint", e)));
+    session_of(catalogs, None, &settings)
+}
+
 /// A session with each of `catalogs` declared, their `allowConfigKeys`, and the server's own `settings`.
 fn session_of(
     catalogs: &[(&str, &Server)],
@@ -308,6 +315,31 @@ fn a_refused_write_key_fails_before_any_file_is_read() {
     }
     assert_eq!(posts(&server), 0);
     assert_eq!(ids(&s), vec![1, 2, 3], "the table still reads");
+}
+
+/// The table names a store that is not AWS, its `loadCredentials` answer does not: without an endpoint in the settings
+/// the write is refused before a write key is asked for.
+#[test]
+fn a_write_to_another_store_needs_an_endpoint_in_the_settings() {
+    if crate::s3_test_server::reran_without_s3_endpoint(
+        "declared::vended_write_tests::a_write_to_another_store_needs_an_endpoint_in_the_settings",
+    ) {
+        return;
+    }
+    let s3 = serve_s3();
+    let table = s3_table(&s3);
+    let config = r#"{"s3.endpoint": "http://minio.invalid:9000"}"#;
+    let server = catalog(&s3, &table, Grants::Write, config);
+    s3.clear_seen();
+    let e = call(&session_at(&[("lake", &server)], None), REWRITE);
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivCatalogLocationRefused,
+        "{e}"
+    );
+    assert!(e.to_string().contains("fs.s3a.endpoint"), "{e}");
+    assert!(asked(&server).is_empty());
+    assert!(s3.seen().is_empty(), "{:?}", s3.seen());
 }
 
 /// A catalog without `loadCredentials` gives its one kind of key with the table, so the table is loaded again for it.

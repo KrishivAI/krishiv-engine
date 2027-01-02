@@ -201,6 +201,7 @@ impl CallerCatalog for Writer {
             kind: TableKind::Table,
             file_metadata: Default::default(),
             column_comments: Default::default(),
+            identity: None,
         });
         Box::pin(async move { Ok(meta) })
     }

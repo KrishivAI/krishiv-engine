@@ -23,7 +23,8 @@
 //! - a word is one of `pwd`, `passwd`, `sas`, `sig`, `signature`, `jwt`; or
 //! - the words joined contain `password`, `passphrase`, `secret`, `token`,
 //!   `credential`, `accesskey`, `accountkey`, `privatekey`, `apikey`,
-//!   `keystorekey`, `sessionkey`, `jaasconfig` or `authorization`.
+//!   `keystorekey`, `sessionkey`, `jaasconfig`, `authorization` or
+//!   `connectionstring`.
 //!
 //! So `password`, `fs.s3a.access.key`, `sasl.jaas.config`, `apiKey` and
 //! `fs.azure.account.key.x` are secrets. The list errs towards hiding: an
@@ -316,6 +317,23 @@ impl fmt::Debug for SecretUrl {
     }
 }
 
+/// Whether a URL inside `list`, the text of several paths, carries credentials. It reads the
+/// text, not the JSON, and so may hide a list that has none.
+fn list_holds_credentials(list: &str) -> bool {
+    // JSON may write `/` as `\/`.
+    let text = SecretString::new(list.replace('\\', ""));
+    let text = text.expose_secret();
+    let in_scheme = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.' | ':');
+    let starts = text.match_indices("://").map(|(i, _)| {
+        let before = text.get(..i).unwrap_or_default();
+        before.trim_end_matches(in_scheme).len()
+    });
+    starts
+        .filter_map(|start| text.get(start..))
+        .chain(text.split('"'))
+        .any(|url| SecretUrl::parse(url).is_some())
+}
+
 /// A data source option value (ADR 0038). Build user-supplied values with
 /// [`Self::from_user`]; `Display` and `Debug` never print a secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -335,6 +353,10 @@ impl OptionValue {
     pub fn from_user(key: &str, value: impl Into<String>) -> Self {
         let value = SecretString::new(value);
         if is_sensitive_key(key) {
+            return Self::Secret(SecretValue::Inline(value));
+        }
+        // `paths` is a JSON array, so no URL in it starts the text.
+        if key.eq_ignore_ascii_case("paths") && list_holds_credentials(value.expose_secret()) {
             return Self::Secret(SecretValue::Inline(value));
         }
         // `value` is zeroed when dropped if it held a URL with credentials.

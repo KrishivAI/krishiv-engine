@@ -25,9 +25,7 @@ use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::{FileReads, LocalPaths, ObjectPaths, PathLocator as _};
 use krishiv_exec::physical::{SpillScopes, WorkerContext, WritePlan};
 use krishiv_exec::planner::{PhysicalPlan, PhysicalPlanner, PlanningContext, ProviderStatistics};
-use krishiv_exec::{
-    ExecConfig, Executor, MetricsSnapshot, QueryContext, QueryId, Scheduler, WorkloadClass,
-};
+use krishiv_exec::{ExecConfig, Executor, MetricsSnapshot, QueryContext, QueryId, WorkloadClass};
 use krishiv_io::{
     DirectoryWrite, IoScheduler, SaveMode, StoreId, is_spark_file_source, parse_object_url,
 };
@@ -714,6 +712,10 @@ impl Session {
             }
             Statement::Analyze(a) => Box::pin(self.exec_analyze(&a, query)).await,
             Statement::AnalyzeTables(a) => Box::pin(self.exec_analyze_tables(&a)).await,
+            #[cfg(feature = "delta")]
+            Statement::CreatePipelineDataset(c) if crate::mv::create::runs(&c) => {
+                Box::pin(self.exec_create_materialized_view(&c, query, &env, redacted)).await
+            }
             Statement::CreatePipelineDataset(c) => {
                 Box::pin(self.exec_create_pipeline_dataset(&c, &env, redacted)).await
             }
@@ -1847,7 +1849,7 @@ impl Session {
                 // caller is gone.
                 // The decided scans read first (`after_reads`), on this async task, against the query's cancel.
                 let (plan, reading) = (physical.clone(), Arc::clone(&query));
-                let submit = self.state.runtime.runner.submit(
+                let submit = self.state.runtime.scheduler.submit(
                     plan.clone(),
                     worker.clone(),
                     Arc::clone(&reading),

@@ -1644,11 +1644,14 @@ impl CatalogRegistry {
     }
 }
 
-/// What the declared catalogs tell the `CheckStatement` call they answer (ADR 0077 §4.3).
+/// What the declared catalogs and the substitution of variables tell the `CheckStatement` call they answer
+/// (ADR 0077 §4.3).
 #[derive(Debug, Default)]
 pub(crate) struct CheckNotes {
     /// The statement named a `delegated` catalog, which answers only a user's own token.
     delegated: AtomicBool,
+    /// A text of the statement names a variable of the process environment that its run would read.
+    environment: AtomicBool,
 }
 
 impl CheckNotes {
@@ -1665,6 +1668,16 @@ impl CheckNotes {
     /// Whether the statement named a `delegated` catalog.
     pub(crate) fn named_delegated(&self) -> bool {
         self.delegated.load(Ordering::SeqCst)
+    }
+
+    /// Notes that a run would read the process environment where the check leaves the reference as written.
+    pub(crate) fn note_environment(&self) {
+        self.environment.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether a run would have read the process environment.
+    pub(crate) fn named_environment(&self) -> bool {
+        self.environment.load(Ordering::SeqCst)
     }
 }
 
@@ -1710,8 +1723,8 @@ fn check_secrets(decl: &CatalogDecl) -> Result<(), KrishivError> {
         CatalogAuth::ClientCredentials { client_secret, .. } => {
             drop(client_secret.resolve(&key_of(&decl.name, "clientSecret"))?);
         }
-        CatalogAuth::Delegated { actor, .. } => {
-            if let Some(a) = actor {
+        CatalogAuth::Delegated { actor, client, .. } => {
+            for a in actor.iter().chain(client) {
                 drop(
                     a.client_secret
                         .resolve(&key_of(&decl.name, "clientSecret"))?,

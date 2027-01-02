@@ -38,6 +38,7 @@ fn scan(ids: &[u64], names: &[&str]) -> LogicalPlan {
         },
         output,
         version: None,
+        identity: None,
     }))
 }
 
@@ -838,6 +839,67 @@ fn the_unversioned_hash_leaves_out_scan_versions_only() {
     );
 }
 
+/// A table dropped and created again can be at the version the old one was at: its id tells
+/// them apart, in the hash and in the ids a cache entry is compared by. The metadata file does
+/// not enter, and neither does an id in the unversioned hash.
+#[test]
+fn the_hash_and_the_table_ids_tell_a_recreated_table_apart() {
+    use crate::{TableFormatIdentity, TableIdentity, TableStorage, TableVersion};
+    use krishiv_common::secret::OptionValue;
+    let plan = |format: Option<TableFormatIdentity>| {
+        let mut s = scan(&[1], &["a"]);
+        if let PlanNode::Scan(sc) = &mut s.node {
+            sc.version = Some(TableVersion(0).into());
+            sc.identity = format.map(|f| Arc::new(TableIdentity::new(f, TableStorage::Node)));
+        }
+        filter(s, gt(rcol(1, "a"), 1))
+    };
+    let delta = |id: &str| {
+        plan(Some(TableFormatIdentity::Delta {
+            metadata_id: id.to_owned(),
+            root: OptionValue::from_user("root", "/t"),
+        }))
+    };
+    let iceberg = |id: Option<&str>, file: &str| {
+        plan(Some(TableFormatIdentity::Iceberg {
+            table_uuid: id.map(str::to_owned),
+            ref_name: Some("main".to_owned()),
+            metadata_file: OptionValue::from_user("metadata_file", file),
+        }))
+    };
+    assert_ne!(
+        normalized_subtree_hash(&delta("one")),
+        normalized_subtree_hash(&delta("two"))
+    );
+    assert_ne!(
+        normalized_subtree_hash(&delta("one")),
+        normalized_subtree_hash(&plan(None))
+    );
+    assert_eq!(
+        unversioned_subtree_hash(&delta("one")),
+        unversioned_subtree_hash(&delta("two"))
+    );
+    assert_ne!(
+        normalized_subtree_hash(&iceberg(Some("one"), "v1.json")),
+        normalized_subtree_hash(&iceberg(Some("two"), "v1.json"))
+    );
+    assert_eq!(
+        normalized_subtree_hash(&iceberg(Some("one"), "v1.json")),
+        normalized_subtree_hash(&iceberg(Some("one"), "v2.json")),
+        "a metadata file is not the table's data"
+    );
+    assert_eq!(table_ids(&Arc::new(delta("one"))), ["one"]);
+    assert_eq!(
+        table_ids(&Arc::new(iceberg(Some("two"), "v1.json"))),
+        ["two"]
+    );
+    assert!(
+        table_ids(&Arc::new(iceberg(None, "v1.json"))).is_empty(),
+        "v1 without a UUID"
+    );
+    assert!(table_ids(&Arc::new(plan(None))).is_empty());
+}
+
 #[test]
 fn cache_keys_separate_principals_policies_and_pins() {
     let plan = Plan::try_new(project(scan(&[1], &["a"]), &[rcol(1, "a")])).unwrap();
@@ -1309,4 +1371,70 @@ fn the_shape_of_a_plan_ignores_frame_offsets_and_keeps_the_bound_kinds() {
         shape(&one),
         shape(&window(offset(-1), FrameBound::UnboundedFollowing))
     );
+}
+
+fn held(columns: &[(u64, u128)]) -> HashMap<AttrId, u128> {
+    (columns.iter())
+        .map(|(id, held)| (AttrId(*id), *held))
+        .collect()
+}
+
+fn renamed(e: Arc<Expr>, name: &str) -> Expr {
+    Expr::new(ExprNode::Resolved(ResolvedExpr::Alias {
+        expr: e,
+        output: bound(90, name),
+    }))
+}
+
+#[test]
+fn a_definition_leaves_out_ids_names_and_nullability() {
+    let base = DefinitionHasher::expr(&gt(rcol(1, "a"), 3), &held(&[(1, 7)]));
+    assert!(base.is_some());
+    // Another run numbers and names the column otherwise.
+    let other = DefinitionHasher::expr(&gt(rcol(5, "b"), 3), &held(&[(5, 7), (6, 8)]));
+    assert_eq!(other, base);
+    let alias = renamed(Arc::new(gt(Arc::new(renamed(rcol(1, "a"), "x")), 3)), "y");
+    assert_eq!(DefinitionHasher::expr(&alias, &held(&[(1, 7)])), base);
+    let mut nullable = gt(rcol(1, "a"), 3);
+    let ExprNode::Resolved(ResolvedExpr::Function(f)) = &mut nullable.node else {
+        panic!("a function");
+    };
+    f.nullable = true;
+    assert_eq!(DefinitionHasher::expr(&nullable, &held(&[(1, 7)])), base);
+}
+
+#[test]
+fn a_definition_shows_another_column_or_literal() {
+    let base = DefinitionHasher::expr(&gt(rcol(1, "a"), 3), &held(&[(1, 7)]));
+    assert_ne!(
+        DefinitionHasher::expr(&gt(rcol(1, "a"), 3), &held(&[(1, 8)])),
+        base
+    );
+    assert_ne!(
+        DefinitionHasher::expr(&gt(rcol(1, "a"), 4), &held(&[(1, 7)])),
+        base
+    );
+}
+
+#[test]
+fn a_column_alone_is_what_it_holds_and_an_unknown_one_is_no_guess() {
+    let columns = held(&[(1, 7)]);
+    assert_eq!(DefinitionHasher::expr(&rcol(1, "a"), &columns), Some(7));
+    assert_eq!(
+        DefinitionHasher::expr(&renamed(rcol(1, "a"), "b"), &columns),
+        Some(7)
+    );
+    assert_eq!(DefinitionHasher::expr(&rcol(2, "a"), &columns), None);
+    assert_eq!(DefinitionHasher::expr(&gt(rcol(2, "a"), 3), &columns), None);
+}
+
+#[test]
+fn a_types_nullability_is_no_part_of_a_definition() {
+    let of = |contains_null| {
+        let list = krishiv_types::ArrayType::new(DataType::Long, contains_null);
+        DefinitionHasher::new("t")
+            .data_type(&DataType::Array(Arc::new(list)))
+            .finish()
+    };
+    assert_eq!(of(true), of(false));
 }

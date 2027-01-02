@@ -24,7 +24,7 @@ pub mod credentials;
 mod drop_tests;
 pub mod error;
 #[cfg(test)]
-mod fixture_tests;
+pub(crate) mod fixture_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -34,5 +34,5 @@ pub use crate::auth::delegated::{DelegationLimits, RestCaller, SubjectToken};
 pub use catalog::{UnityCatalog, UnityFormat, UnityTable};
 pub use client::{UcNewTable, UcWriteError, UnityClient};
 pub use config::{DEFAULT_SCOPE, RestAuth, UnityConfig, UnityLimits};
-pub use credentials::{UcCredential, UcOperation, UcTemporaryCredentials};
+pub use credentials::{UcCredential, UcOperation, UcStoreEndpoint, UcTemporaryCredentials};
 pub use error::{UnityError, UnityLimit};

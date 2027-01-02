@@ -425,6 +425,7 @@ fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
                     output: Vec::new(),
                     version: None,
                     variant_requests: Vec::new(),
+                    identity: None,
                 },
                 projection: Vec::new(),
                 filter: None,
@@ -440,6 +441,7 @@ fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
         input: Box::new(feed(0)),
         operator_id: OperatorId(1),
         aggregate: single(),
+        time: None,
     };
     let side = |i| StreamJoinSide {
         input: Box::new(feed(i)),
@@ -551,6 +553,15 @@ fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
                 }],
                 time: None,
                 kind: StreamDedupKind::Keys,
+            }),
+            vec![0],
+        ),
+        (
+            PhysNode::StreamWatermark(crate::physical::StreamWatermarkPlan {
+                id: krishiv_types::stream::WatermarkId(0),
+                input: Box::new(feed(0)),
+                column: 0,
+                delay_us: 1,
             }),
             vec![0],
         ),
@@ -719,6 +730,7 @@ fn a_scan_that_cannot_read_variant_extractions_is_refused() {
                 output: Vec::new(),
                 version: None,
                 variant_requests,
+                identity: None,
             },
             projection: vec![krishiv_io::ColumnPath::new("id")],
             filter: None,

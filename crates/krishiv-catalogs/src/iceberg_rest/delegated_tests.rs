@@ -97,6 +97,7 @@ fn delegated(
         token_endpoint: (!forward).then(|| Url::parse(&format!("{}/token", server.base)).unwrap()),
         scope: Some("lake.read".to_owned()),
         actor: (!forward).then(|| ("krishiv".to_owned(), SecretString::new("actor-secret"))),
+        client: None,
         limits,
     };
     RestClient::new(audience, config, Arc::new(RemoteLocationPolicy::default())).unwrap()
@@ -224,6 +225,7 @@ fn exchange_without_an_actor_sends_none() {
         token_endpoint: Some(Url::parse(&format!("{}/token", server.base)).unwrap()),
         scope: None,
         actor: None,
+        client: None,
         limits: DelegationLimits::default(),
     };
     let client =
@@ -236,6 +238,91 @@ fn exchange_without_an_actor_sends_none() {
     let f = &exchange_forms(&server)[0];
     assert_eq!(field(f, "actor_token"), None);
     assert_eq!(field(f, "scope"), None);
+}
+
+/// A catalog whose exchange requests log in as the server's client and carry no actor token.
+fn client_login(server: &Server) -> RestClient {
+    let mut config = RestConfig::new(&server.base).unwrap();
+    config.allow_http = true;
+    config.auth = RestAuth::Delegated {
+        forward: false,
+        audience: "lake".into(),
+        token_endpoint: Some(Url::parse(&format!("{}/token", server.base)).unwrap()),
+        scope: None,
+        actor: None,
+        client: Some(("krishiv".to_owned(), SecretString::new("client-secret"))),
+        limits: DelegationLimits::default(),
+    };
+    RestClient::new("lake", config, Arc::new(RemoteLocationPolicy::default())).unwrap()
+}
+
+/// Keycloak's token exchange: the request logs in as a client and names an access token.
+#[test]
+fn an_exchange_with_a_client_login_sends_the_client_and_an_access_token() {
+    let (server, _) = idp_and_catalog(3600);
+    let client = client_login(&server);
+    let alice = user("alice", Some(subject("alice-token", 1, &[], HOUR)));
+    list(&client, &alice).unwrap();
+    let mut signed = subject("bob-assertion", 2, &[], HOUR);
+    signed.assertion = true;
+    list(&client, &user("bob", Some(signed))).unwrap();
+
+    let forms = exchange_forms(&server);
+    assert_eq!(forms.len(), 2, "{forms:?}");
+    for f in &forms {
+        assert_eq!(field(f, "client_id"), Some("krishiv"));
+        assert_eq!(field(f, "client_secret"), Some("client-secret"));
+        assert_eq!(field(f, "audience"), Some("lake"));
+        assert_eq!(field(f, "actor_token"), None);
+    }
+    let kind = |f| field(f, "subject_token_type");
+    assert_eq!(
+        kind(&forms[0]),
+        Some("urn:ietf:params:oauth:token-type:access_token")
+    );
+    // A signed assertion is no access token of the IdP.
+    assert_eq!(
+        kind(&forms[1]),
+        Some("urn:ietf:params:oauth:token-type:jwt")
+    );
+    // The client's secret goes to the token endpoint only, and no debug text shows it.
+    assert!(bearers(&server).iter().all(|b| b.ends_with("-lake")));
+    assert!(!format!("{client:?}").contains("client-secret"));
+}
+
+/// A refused client login is the catalog's failure, and one user's call answers for the next 30 s.
+#[test]
+fn a_refused_client_login_is_asked_once() {
+    let server = client_refusing_idp(false);
+    let client = client_login(&server);
+    for name in ["alice", "bob", "carol"] {
+        let who = user(name, Some(subject(name, 1, &[], HOUR)));
+        let e = list(&client, &who).unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::KrishivCatalogFailure, "{e}");
+    }
+    assert_eq!(exchange_forms(&server).len(), 1);
+}
+
+/// A 404 of the token endpoint is not the catalog's answer about its warehouse.
+#[test]
+fn a_missing_token_endpoint_is_not_a_missing_warehouse() {
+    let server = serve(|_| Reply::Json(404, "{}".into()));
+    let e = list(
+        &client_login(&server),
+        &user("alice", Some(subject("alice-jwt", 1, &[], HOUR))),
+    )
+    .unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivCatalogFailure);
+    let text = e.to_string();
+    assert!(
+        text.contains("the token endpoint answered HTTP 404"),
+        "{text}"
+    );
+    assert!(!text.contains("warehouse"), "{text}");
+    assert!(
+        config_bearers(&server).is_empty(),
+        "the catalog got a request"
+    );
 }
 
 #[test]
@@ -253,6 +340,7 @@ fn exchanged_token_never_sent_to_other_catalog() {
         token_endpoint: Some(Url::parse(&format!("{}/token", idp.base)).unwrap()),
         scope: None,
         actor: None,
+        client: None,
         limits: DelegationLimits::default(),
     };
     let b = RestClient::new("b", config, Arc::new(RemoteLocationPolicy::default())).unwrap();
@@ -381,6 +469,7 @@ fn expired_subject_token_fails_refresh() {
         token_endpoint: Some(Url::parse(&format!("{}/token", revoking.base)).unwrap()),
         scope: None,
         actor: None,
+        client: None,
         limits: DelegationLimits::default(),
     };
     let client =

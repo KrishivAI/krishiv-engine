@@ -13,19 +13,21 @@ use krishiv_exec::physical::{
     StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
     StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
     StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
-    StreamWindowOutput, StreamWindowPlan,
+    StreamWatermarkPlan, StreamWindowOutput, StreamWindowPlan,
 };
 use krishiv_plan::TableVersion;
+use krishiv_types::stream::WatermarkId;
 
 use crate::arrow::schema_from;
 use crate::decode::{
-    Decoder, aggregate, bound_column, enum_map, read_source, required, sort_keys, spark_type,
-    usizes,
+    Decoder, aggregate, bound_column, enum_map, required, sort_keys, spark_type, usizes,
 };
 use crate::decode_join::join_type;
 use crate::decode_window::{rank_like, window_function};
 use crate::error::{Result, corrupt};
 use crate::proto as pb;
+use crate::secrets::SecretSlots;
+use crate::source::decode_read_source;
 
 /// The key columns of a stream deduplication, or the partition columns of a stream top-N.
 fn stream_keys(keys: &[pb::StreamDedupKey]) -> Result<Vec<StreamDedupKey>> {
@@ -107,9 +109,12 @@ fn operator_id(id: u32) -> Result<OperatorId> {
 }
 
 /// A streaming query's source.
-pub(crate) fn stream_source(s: &pb::StreamSourceNode) -> Result<PhysNode> {
+pub(crate) fn stream_source(
+    s: &pb::StreamSourceNode,
+    secrets: &SecretSlots<'_>,
+) -> Result<PhysNode> {
     Ok(PhysNode::StreamSource(StreamSourcePlan {
-        source: read_source(required(&s.source, "a streaming source")?)?,
+        source: decode_read_source(required(&s.source, "a streaming source")?, secrets)?,
         output: s.output.iter().map(bound_column).collect::<Result<_>>()?,
     }))
 }
@@ -138,7 +143,7 @@ fn join_range(r: Option<&pb::StreamJoinRange>) -> Result<StreamJoinRange> {
     })
 }
 
-impl Decoder {
+impl Decoder<'_> {
     /// A change feed: a scan that is not a row-id scan. `from` and `to` are not compared: a version is an Iceberg
     /// snapshot id or a Delta table version, and Iceberg snapshot ids are not ordered (the change reader knows the
     /// source's order).
@@ -211,11 +216,16 @@ impl Decoder {
         if let Some(setting) = batch_only_setting(&aggregate) {
             return Err(corrupt(format!("a stream aggregate with {setting}")));
         }
-        Ok(StreamAggregatePlan {
+        let plan = StreamAggregatePlan {
             input: self.boxed(node.input)?,
             operator_id,
             aggregate,
-        })
+            time: stream_time(a.time.as_ref())?,
+        };
+        match plan.fault() {
+            Some(fault) => Err(corrupt(fault.to_owned())),
+            None => Ok(plan),
+        }
     }
 
     /// A distinct weight counter.
@@ -253,6 +263,20 @@ impl Decoder {
             input: self.boxed(l.input)?,
             limit: l.limit,
         }))
+    }
+
+    /// A stream's watermark ([`StreamWatermarkPlan::fault`] says which are corrupt).
+    pub(crate) fn stream_watermark(&mut self, w: &pb::StreamWatermarkNode) -> Result<PhysNode> {
+        let plan = StreamWatermarkPlan {
+            id: WatermarkId(w.id),
+            input: self.boxed(w.input)?,
+            column: position(w.column)?,
+            delay_us: w.delay_us,
+        };
+        match plan.fault() {
+            Some(fault) => Err(corrupt(fault)),
+            None => Ok(PhysNode::StreamWatermark(plan)),
+        }
     }
 
     /// A stream top-N ([`StreamTopNPlan::fault`] says which are corrupt).

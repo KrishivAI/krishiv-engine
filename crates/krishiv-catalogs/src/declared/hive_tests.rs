@@ -9,20 +9,24 @@ use std::path::Path;
 use std::sync::Arc;
 
 use futures::executor::block_on;
+use krishiv_common::config::Config;
 use krishiv_common::error::{ErrorClass, KrishivError};
-use krishiv_connectors_iceberg::testing::write_table;
+use krishiv_connectors_iceberg::testing::{LocalIo, write_table};
+use krishiv_plan::{TableFormatIdentity, TableRead, TableStorage, TableVersion};
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogDeclarations, CatalogType, DeclMode};
-use krishiv_session::catalog_registry::{CatalogFactory, CatalogSetup};
+use krishiv_session::catalog_registry::{
+    CatalogCaller, CatalogFactory, CatalogSetup, LoadedDeclared, ScanInputs, ScopedStores,
+};
 use krishiv_session::{EngineRuntime, Session};
 use krishiv_store::egress::PrivateAddresses;
 use thrift::protocol::{TListIdentifier, TOutputProtocol, TStructIdentifier, TType};
 
 use super::HiveFactory;
 use super::metastore_test_tables::{
-    EVOLVED_QUERY, delta_table, evolved_iceberg, evolved_result, evolved_rows,
+    EVOLVED_QUERY, delta_table, evolved_iceberg, evolved_result, evolved_rows, readd_name,
 };
 use super::read_tests::{FEW_THREADS, every_open_ends, pairs, rows};
-use super::tests::deps;
+use super::tests::{FORM, deps, ident};
 use crate::hive::test_server::fake::{
     field, map_field, reply_with, serve_connections, string_field, struct_field,
 };
@@ -197,6 +201,33 @@ fn every_uri_of_the_list_is_checked() {
     }
 }
 
+/// Loads of `db.t` from a catalog over the metastore at `address`, as a query makes them: with its
+/// scan inputs, so that the load reads the table's own metadata under `dir`.
+fn loader(
+    address: &str,
+    dir: &Path,
+) -> impl Fn(TableRead) -> Result<Option<LoadedDeclared>, KrishivError> + use<> {
+    let uri = format!("thrift://{address}");
+    let built = HiveFactory
+        .build(
+            &declaration(&[
+                ("krishiv.catalog.hms.type", "hive"),
+                ("krishiv.catalog.hms.uri", uri.as_str()),
+            ])
+            .unwrap(),
+            &deps(DeclMode::Embedded, PrivateAddresses::Allow),
+        )
+        .unwrap();
+    let io = LocalIo::new(dir).unwrap();
+    move |read| {
+        let config = Arc::new(Config::new());
+        let stores = ScopedStores::new(Arc::clone(&config), Arc::clone(io.io().scheduler()), "/");
+        let inputs = ScanInputs::new(io.io(), io.paths(), config, 1, stores);
+        let caller = CatalogCaller::server("hms");
+        block_on(built.load_declared_with(&caller, &ident(&["db"], "t"), read, FORM, Some(inputs)))
+    }
+}
+
 fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
     block_on(async { s.sql(sql).await?.collect().await })
 }
@@ -309,6 +340,48 @@ fn delta_opens_end_on_few_blocking_threads() {
     }
 }
 
+/// A schema change without a commit keeps the snapshot, so the pin names the schema too: only the
+/// state the plan was made over answers it again.
+#[test]
+fn an_iceberg_tables_pin_names_a_schema_that_is_not_its_snapshots() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = iceberg(dir.path(), vec![("id", "bigint"), ("name", "string")]);
+    let location = t.params[1].1.clone();
+    let (address, _server) = metastore(1, t);
+    let load = loader(&address, dir.path());
+    let pin = |read| load(read).map(|t| t.unwrap().meta.pin.unwrap());
+
+    let before = pin(TableRead::Current).unwrap();
+    assert_eq!(before.schema_id, None, "the snapshot's own schema");
+    readd_name(&location);
+    let after = pin(TableRead::Current).unwrap();
+    assert_eq!(after.version, before.version);
+    assert_eq!(after.schema_id, Some(1));
+
+    assert_eq!(pin(TableRead::Pinned(after)).unwrap(), after);
+    assert!(pin(TableRead::Pinned(before)).is_err());
+}
+
+/// A column dropped and added again with its name and type is another column: what the relation
+/// cache holds of the old one does not answer for it.
+#[test]
+fn a_cached_iceberg_table_does_not_answer_for_a_column_added_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = iceberg(dir.path(), vec![("id", "bigint"), ("name", "string")]);
+    let location = t.params[1].1.clone();
+    let (address, _server) = metastore(1, t);
+    let s = session(&address);
+    run(&s, "CACHE TABLE hms.db.t").unwrap();
+    assert!(s.cache_reserved() > 0);
+    let query = "SELECT id, coalesce(name, 'null') FROM hms.db.t";
+    assert_eq!(rows(&s, query), pairs(&[(1, "a"), (2, "b"), (3, "c")]));
+    readd_name(&location);
+    assert_eq!(
+        rows(&s, query),
+        pairs(&[(1, "null"), (2, "null"), (3, "null")])
+    );
+}
+
 /// Spark registers a Delta table with no usable columns and its directory as the serde `path`;
 /// the location is a placeholder. The load reads the columns from the log.
 #[test]
@@ -319,6 +392,47 @@ fn a_spark_delta_table_reads_its_log_at_the_serde_path() {
         rows(&session(&address), "SELECT id, name FROM hms.db.t"),
         pairs(&[(1, "a"), (2, "b")])
     );
+}
+
+/// A Delta table of the metastore names the log it reads: its version, its `metaData.id` and the
+/// serde `path`, not the placeholder location.
+#[test]
+fn a_spark_delta_table_names_its_version_and_its_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("t");
+    delta_table(&data);
+    let t = Table {
+        cols: vec![("col", "array<string>")],
+        location: krishiv_exec::files::file_url(&dir.path().join("t-__PLACEHOLDER__")),
+        input_format: "org.apache.hadoop.mapred.SequenceFileInputFormat",
+        serde: "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+        serde_params: vec![("path", krishiv_exec::files::file_url(&data))],
+        params: vec![("spark.sql.sources.provider", "delta".to_owned())],
+    };
+    let (address, _server) = metastore(1, t);
+    let load = loader(&address, dir.path());
+    let meta = load(TableRead::Current).unwrap().unwrap().meta;
+    assert_eq!(meta.version(), Some(TableVersion(0)));
+    let identity = meta.identity.unwrap();
+    assert_eq!(identity.storage, TableStorage::Node);
+    let TableFormatIdentity::Delta { metadata_id, root } = &identity.format else {
+        panic!("not a Delta identity: {identity:?}");
+    };
+    assert_eq!(metadata_id, "m");
+    let root = root.as_plain().expect("a local root is plain");
+    assert_eq!(
+        root.trim_end_matches('/'),
+        krishiv_exec::files::file_url(&data).trim_end_matches('/')
+    );
+
+    // A plan analysed again asks for the version it pinned: the current one is read, any other
+    // is time travel.
+    let at = |v| load(TableRead::Pinned(TableVersion(v).into()));
+    assert_eq!(
+        at(0).unwrap().unwrap().meta.version(),
+        Some(TableVersion(0))
+    );
+    assert!(at(1).is_err());
 }
 
 #[test]

@@ -78,14 +78,30 @@ const HEADER: usize = 5;
 /// `WKB_PARSE_ERROR` with Spark's message and position (see the module
 /// docs for the rules).
 pub fn rewrite(wkb: &[u8], kind: SpatialKind, order: ByteOrder) -> Result<Vec<u8>> {
-    if wkb.is_empty() {
-        return Err(error::wkb("WKB data is empty or null", 0));
-    }
-    let mut r = Reader { buf: wkb, pos: 0 };
     let mut w = Writer {
         out: Vec::with_capacity(wkb.len()),
         order,
     };
+    walk(wkb, kind, &mut w)?;
+    Ok(w.out)
+}
+
+/// What [`walk`] tells about a valid value, in the order of its bytes.
+trait Visit {
+    /// A geometry of this ISO type code begins.
+    fn header(&mut self, code: u32);
+    /// A count of elements, points or rings.
+    fn count(&mut self, n: u32);
+    /// One ordinate of a point of the geometry begun last, as bits.
+    fn ordinate(&mut self, bits: u64);
+}
+
+/// Validates `wkb` as a value of `kind`, telling `w` what it holds.
+fn walk(wkb: &[u8], kind: SpatialKind, w: &mut impl Visit) -> Result<()> {
+    if wkb.is_empty() {
+        return Err(error::wkb("WKB data is empty or null", 0));
+    }
+    let mut r = Reader { buf: wkb, pos: 0 };
     let geographic = kind == SpatialKind::Geography;
     let mut stack: Vec<Collection> = Vec::new();
     loop {
@@ -113,15 +129,15 @@ pub fn rewrite(wkb: &[u8], kind: SpatialKind, order: ByteOrder) -> Result<Vec<u8
         w.header(code);
         let mut finished = match base {
             POINT => {
-                r.point(big, dims, true, geographic, &mut w)?;
+                r.point(big, dims, true, geographic, w)?;
                 Some(base)
             }
             LINE_STRING => {
-                r.line_string(big, dims, geographic, &mut w)?;
+                r.line_string(big, dims, geographic, w)?;
                 Some(base)
             }
             POLYGON => {
-                r.polygon(big, dims, geographic, &mut w)?;
+                r.polygon(big, dims, geographic, w)?;
                 Some(base)
             }
             _ => {
@@ -132,7 +148,7 @@ pub fn rewrite(wkb: &[u8], kind: SpatialKind, order: ByteOrder) -> Result<Vec<u8
                     _ => "GeometryCollection geometries",
                 };
                 let count = r.count(big, what, HEADER)?;
-                w.u32(count);
+                w.count(count);
                 if count == 0 {
                     Some(base)
                 } else {
@@ -148,7 +164,7 @@ pub fn rewrite(wkb: &[u8], kind: SpatialKind, order: ByteOrder) -> Result<Vec<u8
         // Close every collection the finished geometry completes.
         while let Some(child) = finished {
             let Some(top) = stack.last_mut() else {
-                return Ok(w.out);
+                return Ok(());
             };
             let expected = match top.base {
                 MULTI_POINT => Some((POINT, "Expected Point in MultiPoint")),
@@ -253,7 +269,7 @@ impl Reader<'_> {
         dims: usize,
         allow_nan: bool,
         geographic: bool,
-        w: &mut Writer,
+        w: &mut impl Visit,
     ) -> Result<(f64, f64)> {
         let start = self.pos;
         let mut xy = (0.0, 0.0);
@@ -269,7 +285,7 @@ impl Reader<'_> {
                 1 => xy.1 = v,
                 _ => {}
             }
-            w.u64(bits);
+            w.ordinate(bits);
         }
         if geographic && (xy.0.abs() > 180.0 || xy.1.abs() > 90.0) {
             return Err(error::wkb(INVALID_COORDINATE, start));
@@ -282,30 +298,36 @@ impl Reader<'_> {
         big: bool,
         dims: usize,
         geographic: bool,
-        w: &mut Writer,
+        w: &mut impl Visit,
     ) -> Result<()> {
         let at = self.pos;
         let n = self.count(big, "LineString points", 8 * dims)?;
         if n == 1 {
             return Err(error::wkb("Too few points in linestring", at));
         }
-        w.u32(n);
+        w.count(n);
         for _ in 0..n {
             self.point(big, dims, false, geographic, w)?;
         }
         Ok(())
     }
 
-    fn polygon(&mut self, big: bool, dims: usize, geographic: bool, w: &mut Writer) -> Result<()> {
+    fn polygon(
+        &mut self,
+        big: bool,
+        dims: usize,
+        geographic: bool,
+        w: &mut impl Visit,
+    ) -> Result<()> {
         let rings = self.count(big, "polygon rings", 4)?;
-        w.u32(rings);
+        w.count(rings);
         for _ in 0..rings {
             let at = self.pos;
             let n = self.count(big, "ring points", 8 * dims)?;
             if n < 4 {
                 return Err(error::wkb("Too few points in ring", at));
             }
-            w.u32(n);
+            w.count(n);
             let first = self.point(big, dims, false, geographic, w)?;
             let mut last = first;
             for _ in 1..n {
@@ -325,23 +347,23 @@ struct Writer {
     order: ByteOrder,
 }
 
-impl Writer {
+impl Visit for Writer {
     fn header(&mut self, code: u32) {
         self.out.push(match self.order {
             ByteOrder::Ndr => 1,
             ByteOrder::Xdr => 0,
         });
-        self.u32(code);
+        self.count(code);
     }
 
-    fn u32(&mut self, v: u32) {
+    fn count(&mut self, v: u32) {
         match self.order {
             ByteOrder::Ndr => self.out.extend_from_slice(&v.to_le_bytes()),
             ByteOrder::Xdr => self.out.extend_from_slice(&v.to_be_bytes()),
         }
     }
 
-    fn u64(&mut self, v: u64) {
+    fn ordinate(&mut self, v: u64) {
         match self.order {
             ByteOrder::Ndr => self.out.extend_from_slice(&v.to_le_bytes()),
             ByteOrder::Xdr => self.out.extend_from_slice(&v.to_be_bytes()),
@@ -349,7 +371,10 @@ impl Writer {
     }
 }
 
+mod bounds;
 mod wkt;
+
+pub use bounds::{BoundingBox, Corner};
 
 #[cfg(test)]
 mod tests;

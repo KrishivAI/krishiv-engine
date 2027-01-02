@@ -13,10 +13,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use krishiv_common::secret::OptionValue;
+use krishiv_plan::event_time::watermark_delay_ms;
 use krishiv_plan::{
-    ALIAS_PART_SEP, AsOfDirection, AsOfMatch, Builtin, CastMode, ColumnNamesOp, Expr, ExprNode,
-    Grouping, JoinCondition, JoinKind, Literal, LogicalPlan, NearestBy, Origin, PivotValue, PlanId,
-    PlanNode, ReadSource, SampleBounds, SetOperation, SqlArgs, UnpivotColumnSet,
+    ALIAS_PART_SEP, AsOfDirection, AsOfMatch, Builtin, CastMode, ColumnNamesOp, ColumnRef, Expr,
+    ExprNode, Grouping, JoinCondition, JoinKind, Literal, LogicalPlan, NearestBy, Origin,
+    PivotValue, PlanId, PlanNode, ReadSource, SampleBounds, SetOperation, SqlArgs,
+    UnpivotColumnSet,
 };
 
 use super::data_source::DataSourceRead;
@@ -214,6 +216,17 @@ impl Translator<'_> {
                 input: self.input("Hint", h.input.as_deref())?,
                 name: h.name.clone(),
                 params: self.expressions(&h.parameters)?,
+            },
+            // Spark translates the input, then `Dataset.withWatermark` reads the delay before the column.
+            RelType::WithWatermark(w) => PlanNode::EventTimeWatermark {
+                input: self.input("WithWatermark", w.input.as_deref())?,
+                delay_ms: watermark_delay_ms(&w.delay_threshold)?,
+                column: Arc::new(Expr::new(ExprNode::Column(ColumnRef {
+                    name: parse_attribute_name(&w.event_time)?,
+                    plan_id: None,
+                    by_identifier: false,
+                    metadata: false,
+                }))),
             },
             RelType::Cov(c) => {
                 self.stat_pair("StatCov", c.input.as_deref(), &c.col1, &c.col2, "cov")?
@@ -473,9 +486,9 @@ impl Translator<'_> {
         })
     }
 
-    /// `Deduplicate`, as Spark's `transformDeduplicate`: over every column it is `distinct()`;
-    /// over a subset it keeps the first row per key, which needs the input's columns and so
-    /// waits for an IR node. `within_watermark` is a streaming operator.
+    /// `Deduplicate`, as Spark's `transformDeduplicate`: the first row of each key, over every
+    /// column as `distinct()` or over a subset. `within_watermark` is for streams only, which the
+    /// analyzer checks.
     fn deduplicate(&mut self, d: &pb::Deduplicate) -> Result<PlanNode> {
         use krishiv_common::error::{
             ConnectInvalidPlanDeduplicateAllColumnsAndSubset,
@@ -494,23 +507,17 @@ impl Translator<'_> {
         if all && !d.column_names.is_empty() {
             return Err(ConnectInvalidPlanDeduplicateAllColumnsAndSubset {}.into());
         }
-        if d.within_watermark.unwrap_or(false) {
-            return Err(unsupported_field(
-                "Deduplicate",
-                "within_watermark",
-                "dropDuplicatesWithinWatermark",
-            ));
-        }
         let input = self.relation(rel)?;
-        if !all {
-            return Ok(PlanNode::ColumnNames {
-                input,
-                op: ColumnNamesOp::Deduplicate {
-                    subset: d.column_names.clone(),
-                },
-            });
-        }
-        Ok(PlanNode::Distinct { input })
+        let subset = (!all).then(|| d.column_names.clone());
+        let op = if d.within_watermark.unwrap_or(false) {
+            ColumnNamesOp::DeduplicateWithinWatermark { subset }
+        } else {
+            match subset {
+                Some(subset) => ColumnNamesOp::Deduplicate { subset },
+                None => ColumnNamesOp::DeduplicateAll,
+            }
+        };
+        Ok(PlanNode::ColumnNames { input, op })
     }
 
     /// `RepartitionByExpression` without a partition count is `DISTRIBUTE BY exprs`; a count has

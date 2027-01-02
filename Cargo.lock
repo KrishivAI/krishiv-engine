@@ -4891,6 +4891,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "krishiv-connectors-cloudfiles"
+version = "0.3.0"
+dependencies = [
+ "arrow-cast 60.2.0",
+ "aws-lc-rs",
+ "chrono",
+ "futures",
+ "krishiv-aws",
+ "krishiv-common",
+ "krishiv-exec",
+ "krishiv-store",
+ "krishiv-stream",
+ "krishiv-workspace-hack",
+ "quick-xml 0.41.0",
+ "reqwest 0.13.5",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "krishiv-connectors-delta"
 version = "0.3.0"
 dependencies = [
@@ -5705,6 +5728,7 @@ dependencies = [
  "krishiv-plan",
  "krishiv-sql",
  "krishiv-types",
+ "krishiv-udf-sdk",
  "krishiv-workspace-hack",
  "object_store",
  "prost",
@@ -5749,6 +5773,7 @@ dependencies = [
  "arrow-schema 60.2.0",
  "futures",
  "krishiv-common",
+ "krishiv-connector-sdk",
  "krishiv-exec",
  "krishiv-io",
  "krishiv-memory",
@@ -5911,6 +5936,7 @@ dependencies = [
  "krishiv-plan",
  "krishiv-plan-codec",
  "krishiv-scheduler",
+ "krishiv-session",
  "krishiv-shuffle",
  "krishiv-sql",
  "krishiv-state",
@@ -5965,6 +5991,7 @@ dependencies = [
  "futures",
  "krishiv-alloc",
  "krishiv-common",
+ "krishiv-io",
  "krishiv-kernels",
  "krishiv-memory",
  "krishiv-state",
@@ -6037,6 +6064,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -6181,7 +6209,6 @@ dependencies = [
  "bitflags 2.13.2",
  "block-buffer 0.12.1",
  "bumpalo",
- "bytemuck",
  "bytes",
  "cbc",
  "cc",

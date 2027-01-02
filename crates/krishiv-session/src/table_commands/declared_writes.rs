@@ -867,6 +867,7 @@ impl Session {
             output: bound(&meta.columns),
             version: meta.pin,
             variant_requests: Vec::new(),
+            identity: None,
         };
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let mut request = WriteRequest::new(mode, &quoted, Arc::clone(physical.schema()));

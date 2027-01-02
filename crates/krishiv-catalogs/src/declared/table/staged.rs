@@ -162,6 +162,7 @@ impl RestCatalog {
             kind: TableKind::Table,
             file_metadata: FileMetadata::None,
             column_comments,
+            identity: None,
         };
         let relation = self.relation(namespace, name);
         let access = |op| self.vended_access(caller, namespace, name, &loaded, op);

@@ -21,6 +21,9 @@
 //!   location's, a negative expiry, a credential for a location that is no object store) is the same refusal with the
 //!   detail in the `krishiv::catalog` log, keys only, never a value. No credential is accepted only for `file:`: any
 //!   other location without one is refused here, whatever another crate's parser would make of it.
+//! - **S3-compatible storage.** Unity Catalog 0.8.0 says when a key is for storage at an endpoint of its own, and
+//!   that a client must not send such a key to AWS. Krishiv takes no endpoint from a catalog, so without one in the
+//!   server's settings the read or write is refused before any storage request ([`super::vended::VendedRead::paths`]).
 //! - **Scope.** The answer's `url` is the store scope of the scan, so a `url` that is a parent of the table location
 //!   (allowed, §4.2) lets the scan read any path the Delta log names under that parent, absolute `add` paths included.
 //!   That is the credential's own reach, and it is how Iceberg REST's prefixes are handled.
@@ -190,6 +193,7 @@ pub(crate) fn vended_answer(
             "a temporary credential of another cloud than the table location's",
         ));
     }
+    let store_endpoint = answer.store_endpoint;
     let expires = answer
         .expiration_time_ms
         .map(|ms| {
@@ -242,7 +246,8 @@ pub(crate) fn vended_answer(
         BTreeMap::new(),
         location.to_owned(),
         fetched,
-    ))
+    )
+    .on_store_endpoint(store_endpoint.as_ref()))
 }
 
 /// Whether `location` is a `file:` URL (scheme case ignored).
