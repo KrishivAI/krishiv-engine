@@ -10,7 +10,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Instant;
 
 use arrow_array::{RecordBatch, RecordBatchOptions};
 use arrow_schema::{DataType, Field, FieldRef, Fields, Schema, SchemaRef};
@@ -23,22 +22,28 @@ use krishiv_exec::mv_table::{
 };
 use krishiv_memory::MemoryPool;
 use krishiv_plan::analyzer::Privilege;
+#[cfg(feature = "streaming-state")]
+use krishiv_plan::ivm::reason::IncrementalMode;
+use krishiv_plan::ivm::reason::{RefreshReason, RefreshReasons};
 use krishiv_plan::{FINGERPRINT_VERSION, plan_fingerprint};
 use krishiv_sql::StatementClass;
 use krishiv_sql::ast::Statement;
 
 use crate::dataframe::{Analysis, DataFrame};
+use crate::mv::choose::{Choice, Found, choose, mode_of};
 use crate::mv::data_time::{Before, now_us};
+use crate::mv::refresher::{MvRefresher, RefreshMode, RefreshRequest};
 use crate::mv::store::{
     ENTRY_FORMAT_VERSION, MvDefinition, MvEntry, MvFormat, MvName, MvOwner, MvState, MvStorage,
-    RefreshOutcome, RefreshRecord, RefreshTrigger, StoredMv,
+    RefreshTrigger, SourceMark, StoredMv,
 };
 use crate::result_cache::survey;
 use crate::rows_reservation::RowsReservation;
 use crate::session::Session;
+use crate::store::CatalogStore as _;
 
 /// How many refresh records a view keeps.
-const HISTORY_KEEP: usize = 100;
+pub(super) const HISTORY_KEEP: usize = 100;
 
 /// The table properties of a materialized view's Delta table (design §2.1).
 const TABLE_PROPERTIES: [(&str, &str); 4] = [
@@ -49,16 +54,20 @@ const TABLE_PROPERTIES: [(&str, &str); 4] = [
 ];
 
 /// How long the table keeps the sink's mark (design §2.4).
-const RETENTION: &str = "interval 14 days";
+// `pending::REMEMBER_US` is the same time.
+pub(super) const RETENTION: &str = "interval 14 days";
+
+/// The sink's part of the mark of a view's commits: a refresh has one sink.
+pub(super) const SINK: &str = "0";
 
 /// How one successful refresh ended.
-enum Refreshed {
+pub(super) enum Refreshed {
     Committed {
         table_version: i64,
         rows: u64,
+        /// See [`RefreshRecord::rows_are_a_sum`](super::store::RefreshRecord::rows_are_a_sum).
+        rows_are_a_sum: bool,
         source_versions: BTreeMap<String, String>,
-        /// The reason code of what the external-write check found, if anything.
-        found: Option<&'static str>,
         /// The view's data time, `None` when unknown.
         data_time_us: Option<i64>,
     },
@@ -71,24 +80,24 @@ enum Refreshed {
 
 /// What a refresh reads, taken before its query runs, so a source that changes during the run is
 /// seen by the next refresh.
-struct Inputs {
-    plan_fp: String,
+pub(super) struct Inputs {
+    pub(super) plan_fp: String,
     /// `None` when the query's result can change while these do not: it is never skipped.
-    source_versions: Option<BTreeMap<String, String>>,
+    pub(super) source_versions: Option<BTreeMap<String, String>>,
     /// The root of every Delta table read at its latest version, and when that was committed.
     sources: Vec<(String, Option<i64>)>,
     /// Every Delta table read, recorded as the view's lineage.
     source_tables: BTreeMap<String, String>,
 }
 
-fn internal(message: impl Into<String>) -> KrishivError {
+pub(super) fn internal(message: impl Into<String>) -> KrishivError {
     InternalError {
         message: message.into(),
     }
     .into()
 }
 
-fn unsupported(feature: impl Into<String>) -> KrishivError {
+pub(super) fn unsupported(feature: impl Into<String>) -> KrishivError {
     krishiv_common::error::KrishivUnsupportedFeature {
         feature: feature.into(),
     }
@@ -97,7 +106,7 @@ fn unsupported(feature: impl Into<String>) -> KrishivError {
 
 /// The class and text of `e` for the view's history, which users read: the client form, with the
 /// parameters of an operator-only class redacted. The full error goes to the log.
-fn recorded_error(name: &MvName, what: &str, e: &KrishivError) -> (String, String) {
+pub(super) fn recorded_error(name: &MvName, what: &str, e: &KrishivError) -> (String, String) {
     let client = e.for_client();
     tracing::warn!(
         target: "krishiv::mv",
@@ -113,28 +122,17 @@ fn recorded_error(name: &MvName, what: &str, e: &KrishivError) -> (String, Strin
 }
 
 impl Session {
-    /// Records the materialized view `name` over `definition`, with its table at the local
-    /// directory `location`, and runs its first refresh. The view stays recorded when that
-    /// refresh fails, and `REFRESH MATERIALIZED VIEW` retries it.
+    /// The record of a new view `parts` over `definition`, with its table at the local directory
+    /// `location`, after every check of the caller's rights. Nothing is written.
     ///
     /// # Errors
-    /// `TABLE_OR_VIEW_ALREADY_EXISTS` for a taken name, a denial of `CREATE` on `location`, and
-    /// the errors of the first refresh.
-    // `pipeline deploy` (design 0.4-M4) is the caller to come; SQL CREATE stays refused.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "called by pipeline deploy, which is not built yet"
-        )
-    )]
-    pub(crate) async fn create_materialized_view(
+    /// A denial of `CREATE` on `location`, and a caller that acts for somebody else.
+    pub(super) async fn new_view_entry(
         &self,
         parts: &[String],
         definition: MvDefinition,
         location: &Path,
-    ) -> Result<(), KrishivError> {
-        let name = self.mv_name(parts);
+    ) -> Result<MvEntry, KrishivError> {
         let principal = &self.state.principal;
         if principal.delegated_by.is_some() {
             return Err(unsupported("a materialized view owned through delegation"));
@@ -142,10 +140,10 @@ impl Session {
         let checked = self
             .authorize_path(location, &[Privilege::Create], StatementClass::Ddl)
             .await?;
-        let entry = MvEntry {
+        Ok(MvEntry {
             entry_format_version: ENTRY_FORMAT_VERSION,
             id: crate::session::job_uuid(),
-            name: name.clone(),
+            name: self.mv_name(parts),
             owner: MvOwner::new(
                 principal.name.clone(),
                 principal.tenant.clone(),
@@ -160,14 +158,46 @@ impl Session {
             },
             table_id: None,
             state: MvState::default(),
-        };
-        if self.runtime().mvs.store.create(entry)?.is_none() {
-            return Err(TableOrViewAlreadyExists {
-                relation_name: quoted(&name),
-            }
-            .into());
+        })
+    }
+
+    /// Records `entry`.
+    ///
+    /// # Errors
+    /// `TABLE_OR_VIEW_ALREADY_EXISTS` for a taken name.
+    pub(super) fn record_view(&self, entry: MvEntry) -> Result<(), KrishivError> {
+        let relation_name = quoted(&entry.name);
+        match self.runtime().mvs.store.create(entry)? {
+            Some(_) => Ok(()),
+            None => Err(TableOrViewAlreadyExists { relation_name }.into()),
         }
-        self.run_refresh(&name, RefreshTrigger::Create, true).await
+    }
+
+    /// The first refresh of the recorded view `name`. The view stays recorded when it fails, and
+    /// `REFRESH MATERIALIZED VIEW` retries it.
+    ///
+    /// # Errors
+    /// The refresh's errors.
+    pub(super) async fn first_refresh(&self, name: &MvName) -> Result<(), KrishivError> {
+        let request = RefreshRequest::new(RefreshTrigger::Create, RefreshMode::Auto);
+        MvRefresher::new(self.clone())
+            .refresh(name, request)
+            .await?;
+        Ok(())
+    }
+
+    /// A view with its table at any `location`, as no statement creates one.
+    #[cfg(test)]
+    pub(crate) async fn create_materialized_view(
+        &self,
+        parts: &[String],
+        definition: MvDefinition,
+        location: &Path,
+    ) -> Result<(), KrishivError> {
+        let entry = self.new_view_entry(parts, definition, location).await?;
+        let name = entry.name.clone();
+        self.record_view(entry)?;
+        self.first_refresh(&name).await
     }
 
     /// `REFRESH MATERIALIZED VIEW`: `false`, doing nothing, when the principal owns no view of
@@ -185,13 +215,20 @@ impl Session {
         if !stored.is_some_and(|s| self.owns(&s.entry)) {
             return Ok(false);
         }
-        self.run_refresh(&name, RefreshTrigger::Manual, full)
+        let mode = if full {
+            RefreshMode::Full
+        } else {
+            RefreshMode::Auto
+        };
+        let request = RefreshRequest::new(RefreshTrigger::Manual, mode);
+        MvRefresher::new(self.clone())
+            .refresh(&name, request)
             .await?;
         Ok(true)
     }
 
     /// Whether the principal, acting for itself, is the view's owner.
-    fn owns(&self, entry: &MvEntry) -> bool {
+    pub(super) fn owns(&self, entry: &MvEntry) -> bool {
         let principal = &self.state.principal;
         principal.delegated_by.is_none()
             && entry.owner
@@ -203,7 +240,7 @@ impl Session {
     }
 
     /// The full name of the view `parts` names, folded unless the session is case sensitive.
-    fn mv_name(&self, parts: &[String]) -> MvName {
+    pub(super) fn mv_name(&self, parts: &[String]) -> MvName {
         let case_sensitive = self.parser_options().case_sensitive;
         let fold = |p: &String| {
             if case_sensitive {
@@ -222,126 +259,93 @@ impl Session {
         position.iter().map(fold).collect()
     }
 
-    /// One refresh of `name`, after those already running on it, recorded in its history.
-    async fn run_refresh(
+    /// Refreshes the view when there is something to do: recomputes it and overwrites its table, creating the
+    /// table the first time. `reasons` gets those of a full refresh once they are known, so a refresh that
+    /// fails after that is recorded with them.
+    pub(super) async fn refresh_once(
         &self,
-        name: &MvName,
-        trigger: RefreshTrigger,
-        full: bool,
-    ) -> Result<(), KrishivError> {
-        let lock = self.runtime().mvs.lock_of(name);
-        let _held = lock.lock().await;
-        let store = Arc::clone(&self.runtime().mvs.store);
-        let stored = store
-            .get(name)?
-            .ok_or_else(|| internal("the materialized view was removed during its refresh"))?;
-        let id = stored.entry.id.clone();
-        let initial = stored.entry.state.refreshed_def.is_none();
-        let data_time_before_us = stored.entry.state.data_time_us;
-        let started_us = now_us();
-        let start = Instant::now();
-        let result = self.refresh_once(stored, full).await;
-        let (outcome, source_versions) = match &result {
-            Ok(Refreshed::Committed {
-                table_version,
-                rows,
-                source_versions,
-                ..
-            }) => (
-                RefreshOutcome::Committed {
-                    table_version: *table_version,
-                    rows: *rows,
-                },
-                source_versions.clone(),
-            ),
-            Ok(Refreshed::Skipped {
-                source_versions, ..
-            }) => (RefreshOutcome::Skipped, source_versions.clone()),
-            Err(e) => {
-                let (class, message) = recorded_error(name, "refresh", e);
-                (RefreshOutcome::Failed { class, message }, BTreeMap::new())
-            }
-        };
-        let reason = match &result {
-            Ok(Refreshed::Skipped { .. }) => Some("no_source_change"),
-            _ if initial => Some("initial_refresh"),
-            _ if !full => Some("incremental_unavailable"),
-            _ => None,
-        };
-        let found = match &result {
-            Ok(Refreshed::Committed { found, .. }) => *found,
-            _ => None,
-        };
-        let data_time_after_us = match &result {
-            Ok(
-                Refreshed::Committed { data_time_us, .. } | Refreshed::Skipped { data_time_us, .. },
-            ) => *data_time_us,
-            Err(_) => data_time_before_us,
-        };
-        let reasons = reason.into_iter().chain(found).map(str::to_owned).collect();
-        let record = RefreshRecord {
-            started_us,
-            duration_us: u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX),
-            trigger,
-            reasons,
-            source_versions,
-            outcome,
-            data_time_before_us,
-            data_time_after_us,
-        };
-        let recorded = store.record(name, &id, record, HISTORY_KEEP);
-        // The refresh's own error is the one to report.
-        let refreshed = result?;
-        recorded?;
-        if matches!(refreshed, Refreshed::Skipped { .. }) {
-            // The refresh succeeded and is recorded: a store that fails the check does not undo it.
-            if let Err(e) = self.check_drift_when_due(name, now_us()).await {
-                tracing::warn!(
-                    target: "krishiv::mv",
-                    view = %quoted(name),
-                    error = %e,
-                    "the drift check of a materialized view was not recorded"
-                );
-            }
-        }
-        Ok(())
-    }
-
-    /// Recomputes the view and overwrites its table, creating the table the first time.
-    async fn refresh_once(&self, stored: StoredMv, full: bool) -> Result<Refreshed, KrishivError> {
+        stored: StoredMv,
+        mode: RefreshMode,
+        reasons: &mut RefreshReasons,
+    ) -> Result<Refreshed, KrishivError> {
         let StoredMv {
             mut entry,
             mut revision,
         } = stored;
         let location = self.check_refresh(&entry).await?;
-        if !full && entry.definition.incremental.eq_ignore_ascii_case("always") {
-            return Err(krishiv_common::error::KrishivMvNotIncrementalizable {
-                mv_name: quoted(&entry.name),
-                reason: "incremental_unavailable".to_owned(),
-            }
-            .into());
-        }
         // Before the query resolves any source, so the data time is never newer than the rows.
         let before = Before::new(now_us(), &self.runtime().mvs.store.list()?);
-        let df = self.mv_frame(&entry.definition.query).await?.refreshing();
-        let analysis = df.analysis().await?;
-        self.authorize_shown_definer_reads(&analysis.analyzed)
+        let (df, analysis) = self
+            .mv_query(&entry.definition.query, Some(&quoted(&entry.name)))
             .await?;
         let inputs = inputs_of(&analysis).await?;
+        #[cfg(feature = "streaming-state")]
+        self.settle_pending(&mut entry, &mut revision, mode, &inputs, &location)
+            .await?;
         let sink = sink_state(&entry, &analysis.env.catalog.delta, &location).await?;
-        if !full
-            && sink == SinkState::AsRecorded
-            && let Some(source_versions) = unchanged(&entry, &inputs)
+        // Without a recorded version the table was not looked at.
+        if entry.state.table_version.is_some() {
+            #[cfg(feature = "streaming-state")]
+            crate::mv::maintain::delete_old_roots(&location, &entry.state, now_us());
+            entry.state.forget_old_roots(now_us());
+        }
+        let found = Found {
+            entry: &entry,
+            mode,
+            plan_fp: &inputs.plan_fp,
+            sources_unchanged: unchanged(&entry, &inputs).is_some(),
+            sink,
+        };
+        #[cfg(feature = "streaming-state")]
+        let mut delta = None;
+        let choice = choose(&found, || {
+            let plan = self.plan_reasons(&analysis, &entry.definition.primary_key)?;
+            #[cfg(feature = "streaming-state")]
+            {
+                delta = plan.delta;
+            }
+            Ok(plan.reasons)
+        })?;
+        *reasons = match choice {
+            Choice::Skip => {
+                // Nothing new is also news: the view is now known to be complete up to a later time.
+                let query = entry.definition.query.clone();
+                before.record(&mut entry.state, &query, &inputs.sources);
+                let data_time_us = entry.state.data_time_us;
+                let source_versions = entry.state.source_versions.clone();
+                self.save(entry, revision)?;
+                return Ok(Refreshed::Skipped {
+                    source_versions,
+                    data_time_us,
+                });
+            }
+            Choice::Full(reasons) => reasons,
+            Choice::Incremental => RefreshReasons::default(),
+        };
+        #[cfg(feature = "streaming-state")]
+        if mode_of(&entry.definition) != IncrementalMode::Never
+            && let (Some(delta), Some(versions)) = (&delta, &inputs.source_versions)
+            && let Some(maintained) = self.maintained(&analysis, delta, versions).await?
         {
-            // Nothing new is also news: the view is now known to be complete up to a later time.
-            let query = entry.definition.query.clone();
-            before.record(&mut entry.state, &query, &inputs.sources);
-            let data_time_us = entry.state.data_time_us;
-            self.save(entry, revision)?;
-            return Ok(Refreshed::Skipped {
-                source_versions,
-                data_time_us,
-            });
+            let schema = df.schema().await?;
+            let view = crate::mv::maintain::View {
+                analysis: &analysis,
+                maintained: &maintained,
+                location: &location,
+                schema: nullable_schema(&schema),
+                plan_fp: &inputs.plan_fp,
+                before: &before,
+                sources: &inputs.sources,
+            };
+            // Boxed: most refreshes of most builds do not get here.
+            return Box::pin(self.refresh_maintained(&view, entry, revision, reasons)).await;
+        }
+        if reasons.is_empty() {
+            // This build cannot run the delta plan, so state that another build saved is of no use to it.
+            *reasons = RefreshReasons::new([RefreshReason::MissingOperatorState]);
+        }
+        if let Some(e) = reasons.mode_error(&quoted(&entry.name), mode_of(&entry.definition)) {
+            return Err(e);
         }
         // The rows are recorded as the sources' versions, so no cached relation may stand in:
         // `refreshing` above keeps the frame off the relation cache and the result cache. They go to
@@ -351,31 +355,16 @@ impl Session {
 
         let source = crate::table_commands::delta_source(&location);
         let env = self.query_env();
-        let table_id = if let Some(id) = entry.table_id.clone() {
-            id
-        } else {
-            let properties = TABLE_PROPERTIES
-                .iter()
-                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-                .collect();
-            let new =
-                env.catalog
-                    .delta
-                    .new_table(&source, &schema, Vec::new(), properties, None)?;
-            crate::table_commands::create_local_root(&source).await?;
-            // Refused when a table is already there: the view takes no existing table over.
-            // The id of this CREATE, so a retry after a failed first refresh finds its own table.
-            new.create_empty(&entry.id, None).await?;
-            let id = env.catalog.delta.mv_table(&source)?.table_id().await?;
-            entry.table_id = Some(id.clone());
-            revision = self.save(entry.clone(), revision)?;
-            id
-        };
+        revision = self
+            .view_table(&mut entry, revision, &location, &schema)
+            .await?;
+        let table_id = (entry.table_id.clone())
+            .ok_or_else(|| internal("the materialized view has no table"))?;
 
         let writer = MvWriter::new(Arc::clone(&self.state.memory), RetryLimits::default())
             .with_retention(RETENTION);
         let table: DeltaMvTable = env.catalog.delta.mv_table(&source)?.with_writer(writer);
-        let mark = SinkMark::new(entry.id.clone(), "0".to_owned())?;
+        let mark = SinkMark::new(entry.id.clone(), SINK.to_owned())?;
         let newest = table.newest_own_commit(&mark).await?;
         let epoch = newest
             .map_or(0, |c| c.epoch)
@@ -383,7 +372,10 @@ impl Session {
             .checked_add(1)
             .ok_or_else(|| internal("the materialized view's epochs are used up"))?;
         let commit = MvCommit::new(mark, epoch, std::collections::BTreeMap::new());
-        let done = commit_overwrite(&table, &commit, &table_id, schema, rows).await?;
+        let done = {
+            let _written = ViewWritten::new(self, &entry.name);
+            commit_overwrite(&table, &commit, &table_id, schema, rows).await?
+        };
         drop(reservation);
         let SinkCommit::Committed { version } = done else {
             return Err(internal(format!(
@@ -393,11 +385,10 @@ impl Session {
         let TableVersion::Delta { version } = version else {
             return Err(internal("a Delta commit reported another format's version"));
         };
-        // Right after the commit: the table changed even when a later step fails.
-        self.refresh_files();
         let table_version = i64::try_from(version)
             .map_err(|_| internal("the table version does not fit the catalog entry"))?;
         entry.state.table_version = Some(table_version);
+        entry.state.row_sum = None;
         let query = entry.definition.query.clone();
         // Before `refreshed_def` changes: it says whether the last refresh ran this definition.
         before.record(&mut entry.state, &query, &inputs.sources);
@@ -408,14 +399,41 @@ impl Session {
         let source_versions = inputs.source_versions.unwrap_or_default();
         entry.state.source_versions.clone_from(&source_versions);
         entry.state.source_tables = inputs.source_tables;
+        entry.state.source_reads = source_marks(&source_versions)?;
+        // This commit saved no state, and the state from before it is not that of the rows now in the table.
+        entry.state.abandon_roots(now_us());
         self.save(entry, revision)?;
         Ok(Refreshed::Committed {
             table_version,
             rows: count,
+            rows_are_a_sum: false,
             source_versions,
-            found: sink.reason(),
             data_time_us,
         })
+    }
+
+    /// Creates the view's table with the columns of `schema` when it has none, records its id in `entry`, and
+    /// returns the entry's new revision.
+    pub(super) async fn view_table(
+        &self,
+        entry: &mut MvEntry,
+        revision: u64,
+        location: &str,
+        schema: &SchemaRef,
+    ) -> Result<u64, KrishivError> {
+        if entry.table_id.is_some() {
+            return Ok(revision);
+        }
+        let source = crate::table_commands::delta_source(location);
+        let env = self.query_env();
+        let new = new_view_table(&env.catalog.delta, &source, schema)?;
+        crate::table_commands::create_local_root(&source).await?;
+        // Refused when a table is already there: the view takes no existing table over.
+        // The id of this CREATE, so a retry after a failed first refresh finds its own table.
+        new.create_empty(&entry.id, None).await?;
+        let id = env.catalog.delta.mv_table(&source)?.table_id().await?;
+        entry.table_id = Some(id);
+        self.save(entry.clone(), revision)
     }
 
     /// Refuses a session that cannot refresh `entry`, and returns the table's location.
@@ -443,27 +461,75 @@ impl Session {
             .ok()
             .and_then(|u| u.to_file_path().ok())
             .ok_or_else(|| unsupported("a materialized view outside the local filesystem"))?;
-        let checked = self
-            .authorize_path(&url, &[Privilege::Modify], StatementClass::Ddl)
-            .await?;
+        let managed = self.in_managed_table(&entry.name, &url);
+        let asked = self.authorize_path(&url, &[Privilege::Modify], StatementClass::Ddl);
+        let checked = crate::grants::engine_dir(managed, &url, asked).await?;
         // Callers read and write this path, never the recorded one.
         self.qualify_path(&checked.path.display().to_string())
     }
 
-    /// The view's query as a frame of this session.
-    async fn mv_frame(&self, query: &str) -> Result<DataFrame, KrishivError> {
+    /// Whether `location` is the directory the engine chose for the view `name`: that of its
+    /// managed table in the catalog.
+    fn in_managed_table(&self, name: &MvName, location: &Path) -> bool {
+        let [catalog, namespace, view] = name.as_slice() else {
+            return false;
+        };
+        catalog == crate::catalog::CATALOG
+            && self
+                .state
+                .catalog
+                .store
+                .table(namespace, view)
+                .is_some_and(|t| {
+                    t.managed && t.view.is_none() && resolved(&t.location) == resolved(location)
+                })
+    }
+
+    /// The view's query as a frame that reads its sources and no cached rows, and its analysis,
+    /// for a principal that may read everything it shows and write what it reads. `view` as for [`Self::mv_frame`].
+    pub(super) async fn mv_query(
+        &self,
+        query: &str,
+        view: Option<&str>,
+    ) -> Result<(DataFrame, Arc<Analysis>), KrishivError> {
+        let df = self.mv_frame(query, view).await?.refreshing();
+        let analysis = df.analysis().await?;
+        self.authorize_shown_definer_reads(&analysis.analyzed)
+            .await?;
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
+        Ok((df, analysis))
+    }
+
+    /// The view's query as a frame of this session. With the quoted name of the recorded `view`, a query that now
+    /// reads something only this session knows is refused.
+    async fn mv_frame(&self, query: &str, view: Option<&str>) -> Result<DataFrame, KrishivError> {
         // A definition that is not a query would run as a command.
         let statement = krishiv_sql::parse_statement(query, &self.parser_options())
             .map_err(|e| internal(format!("the view's definition does not parse: {e}")))?;
-        if !matches!(statement, Statement::Query(_)) {
+        let Statement::Query(parsed) = statement else {
             return Err(unsupported("a materialized view that is not a query"));
+        };
+        if let Some(view) = view {
+            let env = self.query_env();
+            Box::pin(self.refuse_session_reads(view, &parsed, &env)).await?;
         }
         // Boxed: a refresh is itself a statement, so the future would contain itself.
         Box::pin(self.sql_here_spanned(query, Vec::new())).await
     }
 
+    /// Drops what the sessions keep of the view's rows from before a commit: cached relations and listed
+    /// files, and for a table of the session catalog its statistics and its version, as any write does.
+    pub(super) fn view_written(&self, name: &[String]) {
+        if let [catalog, namespace, view] = name
+            && catalog == crate::catalog::CATALOG
+        {
+            self.table_data_changed(namespace, view);
+        }
+        self.refresh_files();
+    }
+
     /// Writes `entry` over `revision`, and returns the new revision.
-    fn save(&self, entry: MvEntry, revision: u64) -> Result<u64, KrishivError> {
+    pub(super) fn save(&self, entry: MvEntry, revision: u64) -> Result<u64, KrishivError> {
         self.runtime()
             .mvs
             .store
@@ -472,9 +538,56 @@ impl Session {
     }
 }
 
+/// Calls [`Session::view_written`] when it is dropped. Held around a commit: one that failed or was cancelled can be in
+/// the table all the same, and its rows replace the kept ones then too.
+pub(super) struct ViewWritten<'a> {
+    session: &'a Session,
+    name: &'a [String],
+}
+
+impl<'a> ViewWritten<'a> {
+    pub(super) fn new(session: &'a Session, name: &'a [String]) -> Self {
+        Self { session, name }
+    }
+}
+
+impl Drop for ViewWritten<'_> {
+    fn drop(&mut self) {
+        self.session.view_written(self.name);
+    }
+}
+
+/// `path` with the links of its existing part resolved: a view's directory is made by its first
+/// refresh, so it may not exist yet.
+pub(super) fn resolved(path: &Path) -> std::path::PathBuf {
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return real;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => resolved(parent).join(name),
+        _ => path.to_owned(),
+    }
+}
+
+/// The table of a new view with the columns of `schema`, checked and not created yet.
+///
+/// # Errors
+/// A column name or type Delta cannot store.
+pub(super) fn new_view_table(
+    tables: &crate::delta::DeltaReads,
+    source: &krishiv_plan::ReadSource,
+    schema: &SchemaRef,
+) -> Result<krishiv_connectors_delta::write::NewDeltaTable, KrishivError> {
+    let properties = TABLE_PROPERTIES
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+    tables.new_table(source, schema, Vec::new(), properties, None)
+}
+
 /// The view's table compared with what the catalog entry recorded (design §1 steps 2 and 3).
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SinkState {
+pub(super) enum SinkState {
     /// Nothing but what the entry records, compactions and accepted metadata commits.
     AsRecorded,
     /// The view's own commit did not reach the entry, so the entry's state is not the table's.
@@ -484,11 +597,11 @@ enum SinkState {
 }
 
 impl SinkState {
-    fn reason(self) -> Option<&'static str> {
+    pub(super) fn reason(self) -> Option<RefreshReason> {
         match self {
             Self::AsRecorded | Self::CommitNotRecorded => None,
-            Self::ModifiedExternally => Some("mv_table_modified_externally"),
-            Self::HistoryExpired => Some("mv_table_history_expired"),
+            Self::ModifiedExternally => Some(RefreshReason::MvTableModifiedExternally),
+            Self::HistoryExpired => Some(RefreshReason::MvTableHistoryExpired),
         }
     }
 }
@@ -507,7 +620,10 @@ async fn sink_state(
     let since = u64::try_from(since).map_err(|_| internal("a negative table version"))?;
     let source = crate::table_commands::delta_source(location);
     let table = tables.mv_table(&source)?;
-    let mark = SinkMark::new(entry.id.clone(), "0".to_owned())?;
+    // Saved state commits under its query's mark, a recompute without state under the view's.
+    let (writer, epoch) = (entry.state.root.as_ref())
+        .map_or((&entry.id, entry.state.epoch), |r| (&r.query_id, r.epoch));
+    let mark = SinkMark::new(writer.clone(), SINK.to_owned())?;
     let check = table
         .check(TableVersion::Delta { version: since }, &mark, table_id)
         .await?;
@@ -515,7 +631,7 @@ async fn sink_state(
         TableCheck::HistoryExpired { .. } => SinkState::HistoryExpired,
         TableCheck::Clean { .. } => {
             let newest = table.newest_own_commit(&mark).await?;
-            if newest.is_some_and(|c| c.epoch > entry.state.epoch) {
+            if newest.is_some_and(|c| c.epoch > epoch) {
                 SinkState::CommitNotRecorded
             } else {
                 SinkState::AsRecorded
@@ -534,6 +650,25 @@ fn unchanged(entry: &MvEntry, inputs: &Inputs) -> Option<BTreeMap<String, String
         && state.plan_fp.as_ref() == Some(&inputs.plan_fp)
         && inputs.source_versions.as_ref() == Some(&state.source_versions))
     .then(|| state.source_versions.clone())
+}
+
+/// Recorded source versions, `<table id>@<version>` by root, as marks.
+pub(super) fn source_marks(
+    versions: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, SourceMark>, KrishivError> {
+    versions
+        .iter()
+        .map(|(root, at)| {
+            let mark = at.rsplit_once('@').and_then(|(id, version)| {
+                Some(SourceMark {
+                    table_id: id.to_owned(),
+                    version: version.parse().ok()?,
+                })
+            });
+            mark.map(|mark| (root.clone(), mark))
+                .ok_or_else(|| internal(format!("`{at}` is not a table version")))
+        })
+        .collect()
 }
 
 /// What `analysis` reads.
@@ -578,7 +713,7 @@ async fn mv_rows(
 }
 
 /// `schema` as the view's table holds it: every field nullable.
-fn nullable_schema(schema: &Schema) -> SchemaRef {
+pub(super) fn nullable_schema(schema: &Schema) -> SchemaRef {
     let fields: Fields = schema.fields().iter().map(nullable).collect();
     Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone()))
 }
@@ -600,7 +735,7 @@ fn as_view_rows(batch: &RecordBatch, schema: &SchemaRef) -> Result<RecordBatch, 
         .map_err(|e| internal(format!("cannot build the view's rows: {e}")))
 }
 
-fn quoted(name: &[String]) -> String {
+pub(super) fn quoted(name: &[String]) -> String {
     name.iter()
         .map(|p| format!("`{}`", p.replace('`', "``")))
         .collect::<Vec<_>>()
@@ -640,4 +775,4 @@ fn map_entries(entries: &FieldRef) -> FieldRef {
 
 mod drift;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

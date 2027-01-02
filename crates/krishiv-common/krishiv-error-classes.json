@@ -865,6 +865,12 @@
     "sqlState" : "XX000",
     "audience" : "operator"
   },
+  "KRISHIV_MV_CONCURRENT_EXTERNAL_WRITE" : {
+    "message" : [
+      "The refresh of the materialized view <mvName> wrote nothing: another writer changed the view's table after the last refresh (<change>). Refresh <mvName> again; that refresh recomputes the whole view and replaces the other writer's change."
+    ],
+    "sqlState" : "40001"
+  },
   "KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR" : {
     "message" : [
       "The Delta table of the materialized view <mvName> at <tableRoot> (table id <tableId>, version <version>) no longer has the schema or properties the view's refresh puts on it: <reason>. Krishiv does not rewrite the metadata of a path-only Delta table (a rewrite cannot check the table's identity atomically with its commit, so it could write into a table that replaced this one). Restore the table's schema and properties by hand (ALTER TABLE), or drop the view's table and refresh again."
@@ -883,6 +889,12 @@
       "The materialized view <mvName> is declared INCREMENTAL ALWAYS, but its definition cannot be refreshed incrementally: <reason>. Change the definition, or declare INCREMENTAL AUTO or INCREMENTAL NEVER."
     ],
     "sqlState" : "0A000"
+  },
+  "KRISHIV_MV_TABLE_HISTORY_EXPIRED" : {
+    "message" : [
+      "The refresh of the materialized view <mvName> wrote nothing: the view's table no longer keeps the version the last refresh made, so changes by other writers cannot be ruled out. Refresh <mvName> again; that refresh recomputes the whole view. To avoid this, keep the table's history for longer than the time between two refreshes."
+    ],
+    "sqlState" : "55000"
   },
   "KRISHIV_MV_TABLE_METADATA_UNSUPPORTED" : {
     "message" : [
@@ -1629,6 +1641,12 @@
     ],
     "sqlState" : "22000"
   },
+  "KRISHIV_STREAM_KEYS_EMPTY" : {
+    "message" : [
+      "requirement failed: The expressions for hash of a StatefulOpClusteredDistribution should not be Nil. An AllTuples should be used to represent a distribution that only has a single partition."
+    ],
+    "sqlState" : "22023"
+  },
   "KRISHIV_STREAM_KEY_HASH_MISMATCH" : {
     "message" : [
       "The streaming query refused to start: checkpoint <file> keeps its state under version <found> of the key hash, and the stateful operators of this query need version <needed>. The key types of the query's aggregates, joins or deduplications changed since the checkpoint was written. Start the query with the plan that wrote the checkpoint, or with a new checkpoint location."
@@ -1874,6 +1892,12 @@
       "The feature <feature> is not supported by Krishiv yet."
     ],
     "sqlState" : "0A000"
+  },
+  "KRISHIV_WATERMARK_DELAY_NEGATIVE" : {
+    "message" : [
+      "requirement failed: delay threshold (<delay>) should not be negative."
+    ],
+    "sqlState" : "22023"
   },
   "KRISHIV_WEBHOOK_ADDRESS_REFUSED" : {
     "message" : [

@@ -144,6 +144,21 @@ pub fn check_future_rows(
     }
 }
 
+/// Refuses `side_output` for a query run by this process's session, which has no future-row table.
+///
+/// # Errors
+/// `KRISHIV_INVALID_CONFIG_VALUE` when `policy` is `side_output`.
+pub(crate) fn refuse_side_output(policy: Option<&FutureRowsPolicy>) -> Result<(), KrishivError> {
+    if policy.is_none_or(|p| p.action != FutureRowsAction::SideOutput) {
+        return Ok(());
+    }
+    Err(refused(
+        "side_output",
+        STREAM_FUTURE_ROWS_ACTION.key,
+        "a streaming query cannot write a future-row table yet; use 'ignore' or 'cap'".to_owned(),
+    ))
+}
+
 /// The future-row table of `target`: `<target>__future`, in the target's schema.
 #[must_use]
 pub fn future_rows_table(target: &str) -> String {

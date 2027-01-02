@@ -183,7 +183,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   no cache, time travel refused by name. `declared/unity_scan.rs` `UnityScan` (the `DeclaredTable`): `DELTA` through
   `krishiv-connectors-delta` at the latest version (no snapshot cache; log columns other than UC's are refused; catalog-managed tables by
   the connector's gate), unpartitioned `PARQUET` as a `FileTable`; CSV, partitioned Parquet and locations with glob characters are
-  `UNSUPPORTED_FEATURE.TABLE_OPERATION`. Locations are placed by the query's (confined) paths, or with `storage = vended` by the vended paths (kept on the scan while the query holds it: they own the query's store registry). A scan's provider is read-only (`unity_scan.rs` `ReadOnly`: a `READ` answer never serves a write). Writes (UC-6,
+  `UNSUPPORTED_FEATURE.TABLE_OPERATION`. Locations are placed by the query's (confined) paths, or with `storage = vended` by the vended paths (kept on the scan while the query holds it: they own the query's store registry). A scan's provider is read-only (`unity_scan.rs` `ReadOnly`: a `READ` answer never serves a write; it passes on what the table changed, for materialized views). Writes (UC-6,
   `0.4-unity.md` §5): `option.write = true` (default `false`; anything but true/false refused at startup) and
   `DeclaredTable::open_for_write` (krishiv-session; Iceberg procedures open their tables with it, the DML write path not yet, IS-0) open an
   `EXTERNAL` Delta table with a `READ_WRITE` answer (`storage = vended`; its own cache key) or the query's paths, written
