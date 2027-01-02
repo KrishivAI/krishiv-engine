@@ -1019,7 +1019,17 @@ async fn long_ranges(shown: u32) {
             cuts = cuts.max(merged("merge_cuts_bytes") - before.1);
             h.release(EpochId(epoch - 1)).await;
         }
-        assert!(cuts >= u64::from(RANGES) << 17, "{cuts} bytes of cuts");
+        let ranges = cuts >> 17;
+        if shown < RANGES {
+            // The seal waits until at most 64 new files are left, and no merge takes more than eight of them. The pool
+            // refuses each merge at its second range, and the merge then moves its files up unread.
+            let refused = u64::from(RANGES - 64) / 8;
+            assert!(ranges >= 2 * refused, "{ranges} ranges read");
+            // Up to eight more files are being read by then, but nothing after them.
+            assert!(ranges <= 2 * u64::from(RANGES), "{ranges} ranges read");
+        } else {
+            assert!(ranges >= u64::from(RANGES), "{ranges} ranges read");
+        }
         assert!(shown < RANGES || blocks >= 1_024, "{blocks} blocks");
         expected.insert(key(0, A, "last"), value(20));
         sealed
