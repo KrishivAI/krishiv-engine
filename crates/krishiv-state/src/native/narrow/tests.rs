@@ -167,6 +167,13 @@ fn many_overlapping_files_are_read_with_a_full_pool() {
     for (key, found) in keys.iter().zip(&found) {
         assert_eq!(found.as_ref(), model.get(*key));
     }
+    // In any order, and some twice.
+    let mixed: Vec<&[u8]> = keys.iter().rev().chain(&keys[..9]).copied().collect();
+    let found = block_on(store.data.get(&version, &mixed)).unwrap();
+    assert_eq!(found.len(), mixed.len());
+    for (key, found) in mixed.iter().zip(&found) {
+        assert_eq!(found.as_ref(), model.get(*key));
+    }
     for depth in [VerifyDepth::Structure, VerifyDepth::Full] {
         block_on(store.data.verify(version.files.iter().cloned(), depth)).unwrap();
     }

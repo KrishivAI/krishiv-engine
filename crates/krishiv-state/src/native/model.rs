@@ -434,7 +434,11 @@ impl World {
                 .flat_map(|(g, s)| users.iter().map(move |u| full(g, s, u)))
                 .collect();
             for step in [1, 7] {
-                let keys: Vec<&[u8]> = keys.iter().step_by(step).map(|k| &k[..]).collect();
+                let mut keys: Vec<&[u8]> = keys.iter().step_by(step).map(|k| &k[..]).collect();
+                // The order of the keys must not matter.
+                if step > 1 {
+                    keys.reverse();
+                }
                 for keys in keys.chunks(self.lookup.min(keys.len())) {
                     let found = block_on(self.data.get(&worker.version, keys)).unwrap();
                     for (key, found) in keys.iter().zip(&found) {

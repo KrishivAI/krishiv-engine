@@ -297,3 +297,61 @@ async fn retired_slots_take_no_write_buffer() {
         assert_eq!(rows(&*h, old[99], few, 2).await, [], "{name}");
     }
 }
+
+/// A lookup may name keys of several slots and key groups at once, in any order and some twice. A range delete in one
+/// slot hides its own rows only.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lookup_over_slots_in_any_order_gets_every_row() {
+    let both = StateSlots::new([A, B], []);
+    let row = |epoch: u8, slot: StateSlot, group: u32, k: u8| {
+        Bytes::from(format!("{epoch}/{slot}/{group}/{k}"))
+    };
+    for (name, be) in backends() {
+        let mut h = open(&*be, 1, 0..8, &both, &[]).await;
+        // Each epoch has keys of its own in every slot and group, so its files overlap those of the others.
+        for epoch in 1..=3_u8 {
+            for (slot, group) in [A, B].into_iter().flat_map(|s| (0..8).map(move |g| (s, g))) {
+                for k in (0..30).filter(|k| k % 3 == epoch - 1) {
+                    h.put(encode_key(g(group), slot, &[k]), row(epoch, slot, group, k));
+                }
+            }
+            let given = commit(&mut *h, u64::from(epoch)).await;
+            seal(&*be, u64::from(epoch), vec![given]).await;
+        }
+        for group in [0, 3, 7] {
+            let (from, to) = (
+                encode_key(g(group), A, &[10]),
+                encode_key(g(group), A, &[20]),
+            );
+            h.delete_range(KeyRef(&from), KeyRef(&to));
+        }
+        let given = commit(&mut *h, 4).await;
+        seal(&*be, 4, vec![given]).await;
+
+        // By user key, then slot `B` before `A`, then the group from the last; the first ones again at the end.
+        let mut asked: Vec<(StateSlot, u32, u8)> = (0..32)
+            .flat_map(|k| {
+                [B, A]
+                    .into_iter()
+                    .flat_map(move |s| (0..8).rev().map(move |g| (s, g, k)))
+            })
+            .collect();
+        asked.extend_from_within(..20);
+        for _ in 0..2 {
+            let keys: Vec<Bytes> = asked
+                .iter()
+                .map(|(slot, group, k)| encode_key(g(*group), *slot, &[*k]))
+                .collect();
+            let refs: Vec<KeyRef<'_>> = keys.iter().map(|k| KeyRef(k)).collect();
+            let found = h.multi_get(&refs, EpochId(4)).await;
+            let found = found.unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(found.len(), asked.len(), "{name}");
+            for ((slot, group, k), found) in asked.iter().zip(found) {
+                let deleted = *slot == A && [0, 3, 7].contains(group) && (10..20).contains(k);
+                let want = (*k < 30 && !deleted).then(|| row(k % 3 + 1, *slot, *group, *k));
+                assert_eq!(found, want, "{name}: slot {slot}, group {group}, key {k}");
+            }
+            asked.reverse();
+        }
+    }
+}

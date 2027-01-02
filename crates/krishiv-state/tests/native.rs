@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures::TryStreamExt as _;
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
 use krishiv_state::key::{KEY_HEAD_BYTES, encode_key, slot_end, slot_start};
 use krishiv_state::native::files::StateFiles as _;
@@ -937,4 +937,119 @@ async fn rows_cut_between_two_spills_of_epoch_0_stay_deleted() {
     let restarted = try_open(&again, 3, 0, 0..1, &live(&[A]), Some((40, &sealed))).await;
     let found = rows(&*restarted.unwrap(), 0..1, A, 40).await;
     assert_eq!(found, expected, "after merges and a restart");
+}
+
+/// The number of ranges of [`long_ranges`]: their bounds of 64 KiB take more than the 256 MiB a seal waits for.
+const RANGES: u32 = 2_100;
+
+/// The bounds that still show take more memory than a store has for cuts, and the pool gives none.
+#[tokio::test]
+async fn a_seal_waits_for_merges_of_long_overlapping_ranges_with_a_full_pool() {
+    long_ranges(40).await;
+}
+
+/// The same while every range still shows: old files are rewritten in hundreds of spans before the seal goes on.
+#[tokio::test]
+#[ignore = "takes about seven minutes in a debug build"]
+async fn a_seal_waits_for_old_files_below_long_ranges_that_all_show() {
+    long_ranges(RANGES).await;
+}
+
+/// Deletes `RANGES` ranges over one key, a spill after each, of which the newest `shown` each leave a piece of the one
+/// before. Seals epochs until the store waits no more.
+async fn long_ranges(shown: u32) {
+    let store: Arc<InMemory> = Arc::default();
+    let (pool, fill) = small_pool();
+    let files = PlainFiles::new(
+        StateStore::for_tests(Arc::clone(&store) as _),
+        Path::from("q"),
+    );
+    // An open epoch keeps its range deletes in memory until the seal, so all of them have to fit in here.
+    let options = NativeOptions {
+        write_buffer_bytes: 384 << 20,
+        ..NativeOptions::default()
+    };
+    let backend = NativeBackend::new(Arc::new(files), pool, options)
+        .unwrap()
+        .with_full_buffer_at(1);
+    let mut h = (try_open(&backend, 1, 0, 0..1, &live(&[A]), None).await).unwrap();
+    let others = fill();
+    let long = |first: char, i: u32| key(0, A, &format!("{first}{}{i:05}", "k".repeat(65_520)));
+    let held = key(0, A, "m");
+    let mut expected = Rows::new();
+    let merged = |name: &str| {
+        let counts = backend.read_counts().into_iter();
+        counts
+            .filter(|(k, _)| k.starts_with(name))
+            .map(|(_, n)| n)
+            .sum::<u64>()
+    };
+    let run = async {
+        for i in 0..RANGES {
+            // The range after them deletes the row in the middle; those at the two ends stay.
+            for k in [
+                held.clone(),
+                key(0, A, &format!("a{i:03}")),
+                key(0, A, &format!("z{i:03}")),
+            ] {
+                h.put(k.clone(), value(i));
+                expected.insert(k, value(i));
+            }
+            // The newest ranges each leave a piece of the one before; together they cover all the others.
+            let start = (i + shown).checked_sub(RANGES).unwrap_or(RANGES - i);
+            let (from, to) = (long('b', start), long('y', i));
+            h.delete_range(KeyRef(&from), KeyRef(&to));
+            expected.remove(&held);
+            h.flush().await.unwrap();
+        }
+        let mut sealed = checkpoint(&backend, 1, &mut [&mut h]).await;
+        // The most that merges read of old rows and of cuts while one seal waited.
+        let (mut blocks, mut cuts) = (0, 0);
+        for epoch in 2..=20 {
+            let k = key(0, A, "last");
+            h.put(k.clone(), value(epoch));
+            // In the last epoch the key comes back.
+            if epoch == 20 {
+                h.put(held.clone(), value("back"));
+                expected.insert(held.clone(), value("back"));
+            }
+            let before = (merged("merge_block_requested"), merged("merge_cuts_bytes"));
+            sealed = checkpoint(&backend, epoch, &mut [&mut h]).await;
+            blocks = blocks.max(merged("merge_block_requested") - before.0);
+            cuts = cuts.max(merged("merge_cuts_bytes") - before.1);
+            h.release(EpochId(epoch - 1)).await;
+        }
+        assert!(cuts >= u64::from(RANGES) << 17, "{cuts} bytes of cuts");
+        assert!(shown < RANGES || blocks >= 1_024, "{blocks} blocks");
+        expected.insert(key(0, A, "last"), value(20));
+        sealed
+    };
+    let limit = Duration::from_secs(if shown < RANGES { 300 } else { 2_400 });
+    let sealed = tokio::time::timeout(limit, run).await.unwrap();
+    if shown == RANGES {
+        // The old files leave in the background.
+        let gone = async {
+            while paths(&store).await.len() > RANGES as usize / 2 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        (tokio::time::timeout(Duration::from_secs(60), gone).await).unwrap();
+    }
+    drop(others);
+    if shown < RANGES {
+        assert_eq!(rows(&*h, 0..1, A, 20).await, expected);
+    } else {
+        // The write buffer and the reserve of the store leave 80 MiB of the pool, and a read needs all ranges at once.
+        let (from, to) = (slot_start(group(0), A), slot_end(group(0), A));
+        let scan = h.scan_range(KeyRef(&from), KeyRef(&to), EpochId(20));
+        let refused = scan.try_collect::<Vec<_>>().await.unwrap_err();
+        assert_eq!(refused.error_class(), ErrorClass::UnableToAcquireMemory);
+    }
+    let again = process(&store, ROOMY);
+    let restarted = try_open(&again, 2, 0, 0..1, &live(&[A]), Some((20, &sealed))).await;
+    assert_eq!(
+        rows(&*restarted.unwrap(), 0..1, A, 20).await,
+        expected,
+        "after a restart"
+    );
 }
