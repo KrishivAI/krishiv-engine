@@ -28,6 +28,7 @@ use krishiv_common::error::{KrishivError, TableOrViewAlreadyExists};
 use krishiv_types::DataType;
 use std::sync::Arc;
 
+use crate::pipelines::catalog_file::Tenure;
 use crate::pipelines::durable::{Opened, Writer};
 use crate::pipelines::store::{DeployRefused, DeployWrite, PipelineCatalog};
 use crate::sql_functions::Entry;
@@ -628,6 +629,7 @@ pub(crate) struct InMemoryCatalogStore {
 #[derive(Debug)]
 struct DurablePipelines {
     catalog_id: String,
+    tenure: Tenure,
     writer: Writer,
     /// The writer's files, whose creates a test can make fail.
     #[cfg(test)]
@@ -744,6 +746,7 @@ impl InMemoryCatalogStore {
         let catalog_id = opened.catalog_id().to_owned();
         self.durable.get_or_init(|| DurablePipelines {
             catalog_id,
+            tenure: opened.tenure(),
             #[cfg(test)]
             files: opened.files(),
             writer: opened.start(Arc::downgrade(self), executor),
@@ -753,6 +756,11 @@ impl InMemoryCatalogStore {
     /// The id of the durable pipeline catalog, `None` when pipelines are in memory only.
     pub(crate) fn pipeline_catalog_id(&self) -> Option<&str> {
         Some(&self.durable.get()?.catalog_id)
+    }
+
+    /// This server's hold on the durable pipeline catalog, `None` when pipelines are in memory only.
+    pub(crate) fn pipeline_tenure(&self) -> Option<&Tenure> {
+        Some(&self.durable.get()?.tenure)
     }
 
     /// The files of the durable pipeline catalog.

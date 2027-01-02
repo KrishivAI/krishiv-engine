@@ -10,6 +10,7 @@ use object_store::{
 };
 
 use super::*;
+use crate::checkpoint_log::Above;
 use crate::log_entry::OperatorBody;
 use crate::recovery::{NamedOutcome, StateFormatUpgrade};
 
@@ -318,6 +319,8 @@ async fn a_claim_is_checked_without_a_write() {
 struct BusyQuery {
     inner: Arc<InMemory>,
     next: Mutex<VecDeque<(Path, Vec<u8>)>>,
+    /// The checkpoint written last, when the query retains one only.
+    retained: Option<Mutex<Option<Path>>>,
 }
 
 impl BusyQuery {
@@ -325,6 +328,13 @@ impl BusyQuery {
         let next = self.next.lock().unwrap().pop_front();
         if let Some((path, bytes)) = next {
             self.inner.put(&path, PutPayload::from(bytes)).await?;
+            let retired = self
+                .retained
+                .as_ref()
+                .and_then(|last| last.lock().unwrap().replace(path));
+            if let Some(retired) = retired {
+                self.inner.delete(&retired).await?;
+            }
         }
         Ok(())
     }
@@ -375,6 +385,18 @@ impl ObjectStore for BusyQuery {
         self.inner.list(prefix)
     }
 
+    /// The listings of `above`. They are synchronous, and the store in memory never waits.
+    fn list_with_offset(
+        &self,
+        prefix: Option<&Path>,
+        offset: &Path,
+    ) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
+        if self.retained.is_some() {
+            futures::executor::block_on(self.write_next()).unwrap();
+        }
+        self.inner.list_with_offset(prefix, offset)
+    }
+
     async fn list_with_delimiter(&self, prefix: Option<&Path>) -> object_store::Result<ListResult> {
         self.write_next().await?;
         self.inner.list_with_delimiter(prefix).await
@@ -390,6 +412,71 @@ impl ObjectStore for BusyQuery {
     }
 }
 
+/// `count` checkpoints of the query with `head` in `slot`, whose epoch is 2, in the slots above it.
+fn checkpoints_above(slot: u64, mut head: EntryHeader, count: u64) -> VecDeque<(Path, Vec<u8>)> {
+    let generation = head.generation.unwrap();
+    let mut next = VecDeque::new();
+    for more in 1..=count {
+        let epoch = 2 + more;
+        head = EntryHeader::checkpoint(&head, head.token, generation, EpochId(epoch));
+        let body = EntryBody::Checkpoint(Box::new(manifest(epoch, generation)));
+        let path = Path::from(format!("q/{}", entry_path(slot + more)));
+        next.push_back((path, encode_entry(&head, &body, W).unwrap()));
+    }
+    next
+}
+
+/// A query that retains one checkpoint deletes the entry the first listing showed before the second, which shows a
+/// later one only: the entry in the freed slot below them is still not the newest.
+#[tokio::test]
+async fn an_entry_deleted_between_two_listings_still_stands_above() {
+    let (store, log) = ran(&[1]).await;
+    start(&log, &requested(5, "a"), &Fake::default())
+        .await
+        .unwrap();
+    checkpoint_after(&log, 2).await;
+    let (slot, head) = head_of(&log).await;
+    let busy = Arc::new(BusyQuery {
+        inner: Arc::clone(&store),
+        next: Mutex::new(checkpoints_above(slot, head, 2)),
+        retained: Some(Mutex::new(None)),
+    });
+    let log = CheckpointLog::new(CheckpointRoot::new(busy as _, Path::from("q")), W);
+    assert_eq!(
+        log.above(slot, Some(5)).await.unwrap(),
+        Some(Above::Other { slot: slot + 2 })
+    );
+    let left = Path::from(format!("q/{}", entry_path(slot + 1)));
+    assert!(store.head(&left).await.is_err(), "the first one is gone");
+}
+
+/// A fence in a slot that retention had freed is written again above the running query's checkpoints, also when the
+/// newest of them is deleted between the two listings of the second try: the first fence is not the newest entry.
+#[tokio::test]
+async fn a_fence_below_the_running_querys_checkpoints_is_never_the_head() {
+    let (store, log) = ran(&[1]).await;
+    start(&log, &requested(5, "a"), &Fake::default())
+        .await
+        .unwrap();
+    checkpoint_after(&log, 2).await;
+    let (_, head) = head_of(&log).await;
+    operator(&log, 6, false).await;
+    let (slot, _) = head_of(&log).await;
+    // One is written at each listing: of the hints, then the two of the log.
+    let busy = Arc::new(BusyQuery {
+        inner: store,
+        next: Mutex::new(checkpoints_above(slot, head, 3)),
+        retained: Some(Mutex::new(None)),
+    });
+    let log = CheckpointLog::new(
+        CheckpointRoot::new(Arc::clone(&busy) as _, Path::from("q")),
+        W,
+    );
+    let fenced = crate::recovery::fence(&log, 6, None).await.unwrap();
+    assert_eq!((fenced.slot, fenced.written), (slot + 4, true));
+    assert!(busy.next.lock().unwrap().is_empty());
+}
+
 /// A listing from the hint does not hold the running query's `start` entry, and the head moves before the whole log is
 /// listed.
 #[tokio::test]
@@ -398,20 +485,12 @@ async fn a_claim_is_checked_while_the_running_query_keeps_writing() {
     let ok = Fake::default();
     start(&log, &requested(5, "a"), &ok).await.unwrap();
     checkpoint_after(&log, 2).await;
-    let (slot, mut head) = head_of(&log).await;
+    let (slot, head) = head_of(&log).await;
     log.create_hint(slot).await.unwrap();
-    let generation = head.generation.unwrap();
-    let mut next = VecDeque::new();
-    for more in 1..=100 {
-        let epoch = 2 + more;
-        head = EntryHeader::checkpoint(&head, head.token, generation, EpochId(epoch));
-        let body = EntryBody::Checkpoint(Box::new(manifest(epoch, generation)));
-        let path = Path::from(format!("q/{}", entry_path(slot + more)));
-        next.push_back((path, encode_entry(&head, &body, W).unwrap()));
-    }
     let busy = Arc::new(BusyQuery {
         inner: store,
-        next: Mutex::new(next),
+        next: Mutex::new(checkpoints_above(slot, head, 100)),
+        retained: None,
     });
     let log = CheckpointLog::new(
         CheckpointRoot::new(Arc::clone(&busy) as _, Path::from("q")),

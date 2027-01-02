@@ -1574,7 +1574,7 @@
   },
   "info": {
     "title": "krishiv.admin.v1",
-    "version": "11"
+    "version": "12"
   },
   "openapi": "3.1.0",
   "paths": {
