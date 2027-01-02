@@ -14,7 +14,7 @@ use krishiv_common::config::{
     STREAM_RECOVERY_MAX_ANCESTORS, STREAM_RECOVERY_MAX_FAILED_STARTS,
     STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT, STREAM_RECOVERY_VERIFY_STATE,
 };
-use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_common::error::{ErrorClass, KrishivError, KrishivObjectStoreRequestFailed};
 use krishiv_exec::change_source::ChangeSource;
 use krishiv_exec::ivm::weighted::LateRetraction;
 use krishiv_exec::mv_table::{MvSink, MvTarget, TableVersion};
@@ -357,8 +357,7 @@ impl Session {
     ) -> Result<RefreshRun, KrishivError> {
         let state = &self.state;
         let folder = Path::new(job.root);
-        std::fs::create_dir_all(folder)
-            .map_err(|e| internal(format!("the view's checkpoint folder cannot be made: {e}")))?;
+        std::fs::create_dir_all(folder).map_err(|e| folder_error("made", folder, &e))?;
         let root = checkpoint_root(folder)?;
         let stream_id = uuid::Uuid::try_parse(job.query_id)
             .map_err(|e| internal(format!("the id of a view's checkpoint: {e}")))?;
@@ -500,8 +499,7 @@ impl Session {
         epoch: u64,
     ) -> Result<bool, KrishivError> {
         let folder = Path::new(folder);
-        let exists = (folder.try_exists())
-            .map_err(|e| internal(format!("the view's checkpoint folder cannot be read: {e}")))?;
+        let exists = (folder.try_exists()).map_err(|e| folder_error("read", folder, &e))?;
         Ok(!exists || !has_checkpoint_of(&checkpoint_root(folder)?, epoch).await?)
     }
 
@@ -519,12 +517,23 @@ impl Session {
     }
 }
 
+/// The error of a checkpoint folder that cannot be `done`. Its cause, `KRISHIV_OBJECT_STORE_REQUEST_FAILED`, says that the
+/// files stood in the way: the saved state is kept for the next refresh.
+fn folder_error(done: &str, folder: &Path, e: &dyn std::fmt::Display) -> KrishivError {
+    let failed = KrishivError::from(KrishivObjectStoreRequestFailed {
+        path: folder.display().to_string(),
+        attempts: "1".to_owned(),
+        reason: e.to_string(),
+    });
+    internal(format!(
+        "the view's checkpoint folder cannot be {done}: {e}"
+    ))
+    .with_cause(failed)
+}
+
 fn checkpoint_root(folder: &Path) -> Result<CheckpointRoot, KrishivError> {
-    let files = LocalFileSystem::new_with_prefix(folder).map_err(|e| {
-        internal(format!(
-            "the view's checkpoint folder cannot be opened: {e}"
-        ))
-    })?;
+    let files =
+        LocalFileSystem::new_with_prefix(folder).map_err(|e| folder_error("opened", folder, &e))?;
     Ok(CheckpointRoot::new(
         Arc::new(files),
         object_store::path::Path::default(),

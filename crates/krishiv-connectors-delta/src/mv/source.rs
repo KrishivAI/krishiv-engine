@@ -127,10 +127,13 @@ impl DeltaMvTable {
                 let log = (first.join("./")).map_err(|e| internal(format!("log folder: {e}")))?;
                 let listed =
                     (e.storage().list_from(&log)).map_err(|err| from_kernel(&err, &root))?;
+                // The kernel passes over an empty checkpoint file, and reads an empty commit.
                 let mut names = Vec::new();
                 for file in listed {
-                    let url = file.map_err(|err| from_kernel(&err, &root))?.location;
-                    if let Some(name) = url.as_str().strip_prefix(log.as_str()) {
+                    let file = file.map_err(|err| from_kernel(&err, &root))?;
+                    if let Some(name) = file.location.as_str().strip_prefix(log.as_str())
+                        && (file.size > 0 || !name.contains(".checkpoint."))
+                    {
                         names.push(name.to_owned());
                     }
                 }

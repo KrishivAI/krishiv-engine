@@ -197,6 +197,28 @@ fn a_start_version_that_cannot_be_built_is_history_expired() {
     assert_eq!(changes(&env, since), (head, SourceChange::HistoryExpired));
 }
 
+/// The kernel passes over an empty checkpoint file, so it builds no version.
+#[test]
+fn an_empty_checkpoint_does_not_build_the_start_version() {
+    let files: [&[&str]; 2] = [
+        &["checkpoint.parquet"],
+        &[
+            "checkpoint.0000000001.0000000002.parquet",
+            "checkpoint.0000000002.0000000002.parquet",
+        ],
+    ];
+    for checkpoint in files {
+        let mut env = Env::bare();
+        let since = write(&mut env, &[add("a.parquet", true)]);
+        let head = write(&mut env, &[add("b.parquet", true)]);
+        for file in checkpoint {
+            std::fs::write(env.log.join(format!("{since:020}.{file}")), "").unwrap();
+        }
+        std::fs::remove_file(env.log.join(format!("{:020}.json", 0))).unwrap();
+        assert_eq!(changes(&env, since), (head, SourceChange::HistoryExpired));
+    }
+}
+
 #[test]
 fn a_start_version_that_is_damaged_is_an_error() {
     let mut env = Env::bare();

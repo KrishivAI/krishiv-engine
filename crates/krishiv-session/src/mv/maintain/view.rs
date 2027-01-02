@@ -518,6 +518,11 @@ mod tests {
             &internal("a task failed".to_owned()).with_cause(store())
         ));
 
+        // So does a checkpoint folder that cannot be opened.
+        let dir = tempfile::tempdir().unwrap();
+        let folder = super::super::checkpoint_root(&dir.path().join("none")).unwrap_err();
+        assert!(may_pass_by_itself(&folder), "{folder}");
+
         // The same changes and the same state would fail again.
         let other = KrishivMvConcurrentExternalWrite {
             mv_name: "v".to_owned(),
