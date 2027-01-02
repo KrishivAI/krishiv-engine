@@ -1362,6 +1362,71 @@ fn idle_workers_make_room_for_a_query() {
     assert_eq!(root.reserved(), held.size());
 }
 
+/// A UDF that keeps `mib` MiB more in its worker at each call and raises. A few ten MiB are written between two readings
+/// of the pool's memory thread, so that the call itself has to read the worker again.
+fn keeping(py: &std::path::Path, mib: usize) -> PythonPayload {
+    command(
+        py,
+        &format!(
+            "def f(x):\n    import sys\n    sys.__dict__.setdefault('kept', []).append(b'x' * ({mib} << 20))\n    raise ValueError('kept it')"
+        ),
+        "LongType()",
+    )
+}
+
+/// A pool with an idle worker of `udfs`, and what that worker is charged to the process as.
+fn idle_worker(py: &std::path::Path, root: &Arc<TreePool>) -> (Pool, SessionUdfs, usize) {
+    let mut config = config(py);
+    config.idle_timeout = Duration::from_secs(600);
+    let pool = Pool::new(config).expect("pool");
+    pool.attach_memory(Arc::clone(root) as Arc<dyn MemoryPool>);
+    let udfs = SessionUdfs::new(pool.clone(), owner("s1"));
+    call_charged(
+        &udfs,
+        "warm",
+        allocating(py, 1, 0.0),
+        &root.child("q", None),
+    )
+    .expect("runs");
+    assert_eq!(pool.live_workers(), 1);
+    let idle = root.reserved();
+    (pool, udfs, idle)
+}
+
+#[test]
+fn a_worker_that_raised_is_charged_as_idle_with_what_it_kept() {
+    let Some(py) = python() else { return };
+    let root = memory_root(8 << 30);
+    let (pool, udfs, idle) = idle_worker(&py, &root);
+    for calls in 1..=5 {
+        let query = root.child("q", None);
+        let err = call_charged(&udfs, "f", keeping(&py, 48), &query).expect_err("raises");
+        assert!(err.to_string().contains("kept it"), "{err}");
+        assert_eq!(query.reserved(), 0);
+        assert_eq!(pool.live_workers(), 1, "the worker is kept");
+        // Less a margin for what the worker itself frees.
+        let kept = calls * 48 * MIB - 16 * MIB;
+        let charged = root.reserved();
+        assert!(charged >= idle + kept, "call {calls}: {idle}, {charged}");
+    }
+}
+
+#[test]
+fn a_worker_that_raised_and_has_no_room_is_refused() {
+    let Some(py) = python() else { return };
+    let root = memory_root(8 << 30);
+    let (pool, udfs, idle) = idle_worker(&py, &root);
+    let query = root.child("q", Some(idle + 32 * MIB));
+    let err = call_charged(&udfs, "f", keeping(&py, 64), &query).expect_err("no room");
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::KrishivPythonWorkerMemory,
+        "{err}"
+    );
+    assert_eq!(query.reserved(), 0);
+    assert_eq!(pool.live_workers(), 0);
+}
+
 #[test]
 fn a_crashed_worker_leaves_nothing_charged() {
     let Some(py) = python() else { return };

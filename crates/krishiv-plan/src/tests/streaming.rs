@@ -120,6 +120,7 @@ fn a_stream_and_a_table_of_one_name_encode_apart() {
         source: source.clone(),
         output: output.clone(),
         version: None,
+        identity: None,
         variant_requests: Vec::new(),
     }));
     assert_ne!(stream, table);

@@ -206,6 +206,7 @@ impl StoreCatalog {
                 .iter()
                 .filter_map(|c| Some((c.name.clone(), c.comment.clone()?)))
                 .collect(),
+            identity: None,
         }
     }
 

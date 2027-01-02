@@ -1,0 +1,2 @@
+- `CheckStatement` also lists what `CACHE TABLE v` and a `MERGE` from a named source read behind a view, the view that a bare `DROP VIEW v` drops in a declared catalog, and a write to an Iceberg branch (`t.branch_b`) as the write of its table.
+- A Python worker that stays alive after its function raised an exception is charged with all the memory it still holds.

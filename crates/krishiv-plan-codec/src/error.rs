@@ -42,11 +42,21 @@ pub enum CodecError {
     /// The plan is larger or deeper than the decoder's [`Limits`](crate::Limits).
     #[error("the plan exceeds a decode limit: {0}")]
     Limit(String),
-    /// The plan reads through an SDK connector (`ReadSource::Connector`).
-    /// Connectors run in embedded and single-process server mode only in 0.4
-    /// (IE-11d E7), so a plan that would travel to a worker is refused here.
+    /// The plan has a secret slot whose value was not given: the plan's
+    /// secrets were not sent with it (an engine bug), or it was decoded
+    /// without them.
+    #[error("the plan's option `{option}` is the task secret {slot}, which was not given")]
+    MissingSecret {
+        /// The option's name.
+        option: String,
+        /// The slot's number.
+        slot: u32,
+    },
+    /// The plan reads through a source that never travels in a plan: a JDBC
+    /// scan (its options hold the password) or a source without a version (a
+    /// stream source registered on the engine runtime).
     #[error(
-        "the connector {connector} cannot be shipped in a plan: connectors run only in embedded and single-process server mode"
+        "the connector {connector} cannot be shipped in a plan: it runs only in embedded and single-process server mode"
     )]
     ConnectorUnavailable {
         /// The connector's registered name.
