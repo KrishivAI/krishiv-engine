@@ -8,9 +8,9 @@
 //!
 //! The row filter is two-valued and is read two ways: by the Iceberg expression spec (a comparison with NULL is
 //! false, `<`, `<=`, `>`, `>=` with NaN are false, `-0.0` equals `0.0`) and by the order of Iceberg's Java evaluator
-//! (NULL, then the numbers with `-0.0` before `0.0`, then NaN). A row shows when both readings show it, so a test
-//! the two answer differently is false where it shows rows and true below a `NOT`. Anything that does not fit the
-//! columns read makes [`predicate`] or [`mask`] answer `None`, and the read is refused.
+//! (NULL, then the numbers with `-0.0` before `0.0`, then NaN). A row shows when both readings of the whole filter
+//! show it ([`Reading::Both`]). Anything that does not fit the columns read makes [`predicate`] or [`mask`] answer
+//! `None`, and the read is refused.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -176,21 +176,101 @@ impl fmt::Debug for RowPredicate {
 
 /// `p` over `columns` as a boolean that is never NULL; `None` if it does not fit them.
 pub(super) fn predicate(p: &RowPredicate, columns: &[&BoundColumn]) -> Option<Arc<Expr>> {
-    build(p, columns, true, MAX_FILTER_DEPTH)
+    build(p, columns, Reading::Both { shown: true }, MAX_FILTER_DEPTH)
 }
 
-/// `shown` is whether a true `p` shows the row; below an odd number of `NOT`s it hides the row.
+/// Which of the two readings of the module's text an expression answers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// The expression spec's.
+    Spec,
+    /// The order of Iceberg's Java evaluator.
+    Java,
+    /// Both in one test: true where both are true if `shown` (a true test shows the row), else, below an odd number
+    /// of `NOT`s, true where one of them is.
+    Both { shown: bool },
+}
+
+impl Reading {
+    /// The answer where the spec says `spec` and Java `java`.
+    fn of(self, spec: bool, java: bool) -> bool {
+        match self {
+            Self::Spec => spec,
+            Self::Java => java,
+            Self::Both { shown: true } => spec && java,
+            Self::Both { shown: false } => spec || java,
+        }
+    }
+
+    /// The reading of what a `NOT` negates.
+    fn negated(self) -> Self {
+        match self {
+            Self::Both { shown } => Self::Both { shown: !shown },
+            one => one,
+        }
+    }
+}
+
+/// Whether the two readings can answer `p` differently for some row. Past the depth [`build`] takes the answer does
+/// not matter: it refuses `p`.
+fn differs(p: &RowPredicate, columns: &[&BoundColumn], depth: usize) -> bool {
+    let Some(depth) = depth.checked_sub(1) else {
+        return false;
+    };
+    match p {
+        RowPredicate::And(parts) | RowPredicate::Or(parts) => {
+            parts.iter().any(|p| differs(p, columns, depth))
+        }
+        RowPredicate::Not(p) => differs(p, columns, depth),
+        RowPredicate::Compare {
+            op,
+            column: name,
+            value,
+        } => {
+            zero(value).is_some()
+                || column(name, columns).is_some_and(|c| match op {
+                    PredicateOp::Eq => false,
+                    PredicateOp::Lt | PredicateOp::LtEq => c.nullable,
+                    PredicateOp::Gt | PredicateOp::GtEq => {
+                        matches!(c.data_type, DataType::Float | DataType::Double)
+                    }
+                })
+        }
+        RowPredicate::In { values, .. } => lone_zero(values).is_some(),
+        RowPredicate::Always(_)
+        | RowPredicate::IsNull(_)
+        | RowPredicate::IsNan(_)
+        | RowPredicate::StartsWith { .. } => false,
+    }
+}
+
+/// `p` over `columns` under `reading`; `None` if it does not fit them.
 fn build(
     p: &RowPredicate,
     columns: &[&BoundColumn],
-    shown: bool,
+    reading: Reading,
     depth: usize,
 ) -> Option<Arc<Expr>> {
+    // Where a part's two answers joined part by part are not the answers of the whole (an `OR` of two parts, each
+    // true under one reading only, is true under both), each reading is built on its own.
+    if let Reading::Both { shown } = reading
+        && let (RowPredicate::Or(parts), true) | (RowPredicate::And(parts), false) = (p, shown)
+        && parts
+            .iter()
+            .filter(|p| differs(p, columns, depth))
+            .nth(1)
+            .is_some()
+    {
+        let spec = build(p, columns, Reading::Spec, depth)?;
+        let java = build(p, columns, Reading::Java, depth)?;
+        let op = if shown { Builtin::And } else { Builtin::Or };
+        return Some(boolean(op, vec![spec, java]));
+    }
     let depth = depth.checked_sub(1)?;
     let joined = |parts: &[RowPredicate], op: Builtin, empty: bool| -> Option<Arc<Expr>> {
         let mut built = parts
             .iter()
-            .map(|p| build(p, columns, shown, depth))
+            .map(|p| build(p, columns, reading, depth))
             .collect::<Option<Vec<_>>>()?;
         if built.is_empty() {
             return Some(constant(Literal::Boolean(empty)));
@@ -211,7 +291,7 @@ fn build(
         RowPredicate::Always(b) => Some(constant(Literal::Boolean(*b))),
         RowPredicate::And(parts) => joined(parts, Builtin::And, true),
         RowPredicate::Or(parts) => joined(parts, Builtin::Or, false),
-        RowPredicate::Not(p) => Some(negated(build(p, columns, !shown, depth)?)),
+        RowPredicate::Not(p) => Some(negated(build(p, columns, reading.negated(), depth)?)),
         RowPredicate::IsNull(name) => {
             let c = column(name, columns)?;
             Some(boolean(Builtin::IsNull, vec![column_expr(c)]))
@@ -227,7 +307,7 @@ fn build(
         } => {
             let c = column(name, columns)?;
             fits(value, c).then_some(())?;
-            compare(*op, c, value, shown)
+            compare(*op, c, value, reading)
         }
         RowPredicate::In {
             column: name,
@@ -241,13 +321,11 @@ fn build(
             let mut args = vec![column_expr(c)];
             args.extend(values.iter().cloned().map(constant));
             let mut test = boolean(Builtin::In, args);
-            if shown {
-                let zeros: Vec<_> = values.iter().filter_map(zero).collect();
-                for negative in [true, false] {
-                    if zeros.contains(&negative) && !zeros.contains(&!negative) {
-                        test = boolean(Builtin::And, vec![test, negated(is_zero(c, !negative))]);
-                    }
-                }
+            // The zero of the other sign is in the list by the spec, not by Java.
+            if let Some(negative) = lone_zero(values)
+                && !reading.of(true, false)
+            {
+                test = boolean(Builtin::And, vec![test, negated(is_zero(c, !negative))]);
             }
             present(c, test)
         }
@@ -266,8 +344,13 @@ fn build(
     }
 }
 
-/// `c <op> value`. Where the two readings of the module's text differ, the answer is false if `shown`, else true.
-fn compare(op: PredicateOp, c: &BoundColumn, value: &Literal, shown: bool) -> Option<Arc<Expr>> {
+/// `c <op> value` under `reading`.
+fn compare(
+    op: PredicateOp,
+    c: &BoundColumn,
+    value: &Literal,
+    reading: Reading,
+) -> Option<Arc<Expr>> {
     let builtin = match op {
         PredicateOp::Eq => Builtin::Eq,
         PredicateOp::Lt => Builtin::Lt,
@@ -284,7 +367,7 @@ fn compare(op: PredicateOp, c: &BoundColumn, value: &Literal, shown: bool) -> Op
         } else {
             matches!(op, PredicateOp::Lt | PredicateOp::LtEq)
         };
-        let wanted = if shown { spec && java } else { spec || java };
+        let wanted = reading.of(spec, java);
         // `test` compares as the spec does.
         if wanted != spec {
             let other = is_zero(c, !negative);
@@ -297,9 +380,11 @@ fn compare(op: PredicateOp, c: &BoundColumn, value: &Literal, shown: bool) -> Op
     }
     match op {
         // Java's order has NaN above every number, as Spark's: only the spec says false.
-        PredicateOp::Gt | PredicateOp::GtEq if shown => present(c, not_nan(c, test)?),
+        PredicateOp::Gt | PredicateOp::GtEq if !reading.of(false, true) => {
+            present(c, not_nan(c, test)?)
+        }
         // Java's order has NULL below every value: only the spec says false.
-        PredicateOp::Lt | PredicateOp::LtEq if !shown && c.nullable => {
+        PredicateOp::Lt | PredicateOp::LtEq if c.nullable && reading.of(false, true) => {
             let null = boolean(Builtin::IsNull, vec![column_expr(c)]);
             Some(boolean(Builtin::Or, vec![null, test]))
         }
@@ -312,6 +397,16 @@ fn zero(v: &Literal) -> Option<bool> {
     match v {
         Literal::Float(x) if *x == 0.0 => Some(x.is_sign_negative()),
         Literal::Double(x) if *x == 0.0 => Some(x.is_sign_negative()),
+        _ => None,
+    }
+}
+
+/// The sign ([`zero`]) of the one zero in `values`; `None` if they hold none or both.
+fn lone_zero(values: &[Literal]) -> Option<bool> {
+    let has = |negative| values.iter().any(|v| zero(v) == Some(negative));
+    match (has(true), has(false)) {
+        (true, false) => Some(true),
+        (false, true) => Some(false),
         _ => None,
     }
 }

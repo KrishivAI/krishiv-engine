@@ -193,6 +193,58 @@ fn an_entry_answers_the_token_it_was_filled_under() {
     assert_eq!(cache.stats().entries, 1);
 }
 
+/// A subtree's key has the tokens of the catalogs the subtree reads, subqueries included, and every
+/// token when it reads a table of a catalog the analysis did not record.
+#[test]
+fn a_key_has_the_tokens_of_the_catalogs_its_plan_reads() {
+    let s = session();
+    let tokens = |sql: &str, of: &[&str], asked: bool| {
+        let frame = block_on(s.sql(sql)).unwrap();
+        let mut a = (*block_on(frame.analysis()).unwrap().analyzed).clone();
+        assert!(a.context.catalog_epochs.contains_key("spark_catalog"));
+        a.context.catalog_tokens = of.iter().map(|c| ((*c).to_owned(), [1; 16])).collect();
+        if !asked {
+            a.context.catalog_epochs.clear();
+        }
+        let key = super::key_of(a.plan.root(), &a);
+        key.tokens.into_keys().collect::<Vec<_>>()
+    };
+    let none: [&str; 0] = [];
+    let both = ["lake", "spark_catalog"];
+    assert_eq!(tokens("SELECT * FROM t", &["lake"], true), none);
+    assert_eq!(tokens("SELECT * FROM t", &both, true), ["spark_catalog"]);
+    let nested = "SELECT (SELECT max(id) FROM t) AS m";
+    assert_eq!(tokens(nested, &both, true), ["spark_catalog"]);
+    assert_eq!(tokens("SELECT * FROM t", &both, false), both);
+}
+
+/// The relations a task chain fills go with the work it carries into another task.
+#[test]
+fn a_fill_is_known_to_the_tasks_it_starts() {
+    use super::{carried, filling, is_filling};
+    let other = || CacheKey {
+        plan: 8,
+        ..pinned(1)
+    };
+    let seen = async || (is_filling(&pinned(1)), is_filling(&other()));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        assert_eq!(seen().await, (false, false));
+        filling(pinned(1), async {
+            assert_eq!(seen().await, (true, false));
+            filling(other(), async { assert_eq!(seen().await, (true, true)) }).await;
+            let task = tokio::spawn(carried(async move {
+                (is_filling(&pinned(1)), is_filling(&pinned(2)))
+            }));
+            assert_eq!(task.await.unwrap(), (true, false));
+        })
+        .await;
+        assert_eq!(carried(seen()).await, (false, false));
+    });
+}
+
 /// A `persist` taken off the queue before a `CLEAR CACHE` or a close registers nothing when
 /// its analysis ends, and is not put back when its reader is dropped (review, Codex P2).
 #[test]

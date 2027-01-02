@@ -210,6 +210,9 @@ fn a_test_two_readings_answer_differently_hides_the_row() {
         }
     }
     let name = || cmp(PredicateOp::Lt, "name", Literal::String("b".to_owned()));
+    let equal = || cmp(PredicateOp::Eq, "x", Literal::Double(0.0));
+    let less = || cmp(PredicateOp::Lt, "x", Literal::Double(0.0));
+    let either = || RowPredicate::Or(vec![equal(), less()]);
     texts.extend([
         built(cmp(PredicateOp::Eq, "y", Literal::Float(0.0))),
         built(not(cmp(PredicateOp::Gt, "y", Literal::Float(1.0)))),
@@ -221,6 +224,15 @@ fn a_test_two_readings_answer_differently_hides_the_row() {
         built(list(&[-0.0])),
         built(list(&[0.0, -0.0])),
         built(not(list(&[0.0]))),
+        // Each part hides a row the other shows: read whole, one reading at a time.
+        built(either()),
+        built(not(RowPredicate::And(vec![not(equal()), not(less())]))),
+        built(RowPredicate::And(vec![equal(), less()])),
+        built(not(either())),
+        built(RowPredicate::Or(vec![
+            less(),
+            cmp(PredicateOp::Eq, "id", Literal::Long(1)),
+        ])),
     ]);
     insta::assert_snapshot!(texts.join("\n"));
 }

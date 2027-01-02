@@ -5,7 +5,7 @@
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use arrow_array::cast::AsArray;
 use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray};
@@ -538,6 +538,55 @@ impl CatalogFactory for NoCache {
     }
 }
 
+/// A session on `server`'s catalog `lake` that asks it again for every analysis.
+fn loading_each_time(server: &Server) -> Result<Session, KrishivError> {
+    let setup = CatalogSetup::new(DeclMode::Embedded)
+        .factory(Arc::new(NoCache))
+        .setting("krishiv.catalog.lake.type", "iceberg-rest")
+        .setting("krishiv.catalog.lake.uri", server.base.as_str())
+        .setting("krishiv.catalog.lake.storage", "allowed-prefixes");
+    let runtime = EngineRuntime::builder().catalogs(setup).build()?;
+    Session::builder().runtime(runtime).build()
+}
+
+/// A query over a registered table ends when the catalog restricts the table in every other answer, whichever
+/// answer comes first.
+#[test]
+fn a_query_ends_when_the_restrictions_change_with_each_answer() {
+    for first in [0, 1] {
+        let dir = tempfile::tempdir().unwrap();
+        let table = write_table(dir.path()).unwrap();
+        let (on, loads) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(first)),
+        );
+        let (now, count) = (Arc::clone(&on), Arc::clone(&loads));
+        let server = restricted(table, move |_| {
+            // The answers settle after 200, so a query that asks without end fails the count below.
+            let n = if now.load(Ordering::SeqCst) {
+                count.fetch_add(1, Ordering::SeqCst)
+            } else {
+                1
+            };
+            if n % 2 == 0 && n < 200 {
+                json!({"required-row-filter": up_to(1)})
+            } else {
+                Value::Null
+            }
+        });
+        let s = loading_each_time(&server).unwrap();
+        block_on(s.sql("CACHE LAZY TABLE lake.db.t")).unwrap();
+        block_on(async { s.sql("SELECT 1").await.unwrap().collect().await }).unwrap();
+        on.store(true, Ordering::SeqCst);
+        for _ in 0..3 {
+            let seen = rows(&s, READ).len();
+            assert!([1, 3].contains(&seen), "{seen} rows");
+        }
+        let asked = loads.load(Ordering::SeqCst) - first;
+        assert!((3..=30).contains(&asked), "{asked} loads");
+    }
+}
+
 /// A frame the program keeps does not go on reading what its catalog no longer allows.
 #[test]
 fn a_kept_frame_follows_a_changed_restriction() {
@@ -552,13 +601,7 @@ fn a_kept_frame_follows_a_changed_restriction() {
             Value::Null
         }
     });
-    let setup = CatalogSetup::new(DeclMode::Embedded)
-        .factory(Arc::new(NoCache))
-        .setting("krishiv.catalog.lake.type", "iceberg-rest")
-        .setting("krishiv.catalog.lake.uri", server.base.as_str())
-        .setting("krishiv.catalog.lake.storage", "allowed-prefixes");
-    let runtime = EngineRuntime::builder().catalogs(setup).build().unwrap();
-    let s = Session::builder().runtime(runtime).build().unwrap();
+    let s = loading_each_time(&server).unwrap();
     let frame = block_on(s.sql(READ)).unwrap();
     let count = || -> usize {
         let batches = block_on(frame.collect()).unwrap();

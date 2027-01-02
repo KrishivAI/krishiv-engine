@@ -83,7 +83,8 @@ mod checkpoint_stats;
 mod level;
 mod reads;
 pub(crate) use checkpoint_stats::CheckpointStats;
-pub(crate) use reads::{reads_pinned, unresolved_tables};
+pub(crate) use reads::{carried, reads_pinned, unresolved_tables};
+use reads::{filling, is_filling, tokens_of};
 pub(crate) use tier::{CacheDisk, Held};
 use tier::{CacheSpill, HeldTable, PoolHold, Tier};
 
@@ -341,7 +342,8 @@ fn unpinned(key: &CacheKey) -> CacheKey {
 /// The relation-cache key of `node`, a (sub)plan of `analyzed`: its hash
 /// without table versions, and the pins of the tables it reads (not those of
 /// the whole query: a derived plan reading another versioned table still
-/// matches a cached subtree). The tokens are those of every catalog the query asked.
+/// matches a cached subtree). The tokens, too, are those of the catalogs it
+/// reads ([`tokens_of`]).
 pub(crate) fn key_of(node: &Arc<LogicalPlan>, analyzed: &AnalyzedPlan) -> CacheKey {
     let pins = if analyzed.pins.is_empty() {
         BTreeMap::new()
@@ -362,7 +364,7 @@ pub(crate) fn key_of(node: &Arc<LogicalPlan>, analyzed: &AnalyzedPlan) -> CacheK
         plan: unversioned_subtree_hash(node),
         pins,
         principal: analyzed.context.principal.clone(),
-        tokens: analyzed.context.catalog_tokens.clone(),
+        tokens: tokens_of(node, analyzed),
         policy: analyzed.context.policy,
         conf: analyzed.context.conf,
     }
@@ -1700,7 +1702,9 @@ impl Session {
     /// Runs, as queries of their own, the registered proper subtrees of `analyzed` that hold no
     /// data, so the plan reads their snapshots (Spark's "first use materializes"). A subtree whose
     /// fill is refused stays registered and runs inside the plan; one that fails is left to fail
-    /// there; one whose plan no longer analyzes to the registered one runs inside the plan. A query at recorded table versions ([`reads_pinned`]) fills nothing.
+    /// there; one whose plan no longer analyzes to the registered one runs inside the plan, and so
+    /// does one the calling task chain is filling already. A query at recorded table versions
+    /// ([`reads_pinned`]) fills nothing.
     pub(crate) fn fill_registered_subtrees<'a>(
         &'a self,
         analyzed: &'a AnalyzedPlan,
@@ -1715,6 +1719,12 @@ impl Session {
                 let Some((plan, keep)) = self.state.cache.fill_source(&key) else {
                     continue;
                 };
+                // The run of a fill analyzes its plan again, and the catalog may answer that one
+                // otherwise than the one checked below: it starts no fill of its own relation.
+                let reg_key = unpinned(&key);
+                if is_filling(&reg_key) {
+                    continue;
+                }
                 let frame = DataFrame::over_plan(self.clone(), plan, keep).internal();
                 // The registered plan may analyze to another one now (the catalog restricts the
                 // reads of this user's token), with the registered plan as a part of it. Its run
@@ -1722,13 +1732,16 @@ impl Session {
                 let Ok(now) = frame.analysis().await else {
                     continue;
                 };
-                if unpinned(&key_of(now.analyzed.plan.root(), &now.analyzed)) != unpinned(&key) {
+                if unpinned(&key_of(now.analyzed.plan.root(), &now.analyzed)) != reg_key {
                     continue;
                 }
-                let Ok(mut stream) = frame.execute_stream().await else {
-                    continue;
-                };
-                while let Some(Ok(_)) = futures::StreamExt::next(&mut stream).await {}
+                filling(reg_key, async {
+                    let Ok(mut stream) = frame.execute_stream().await else {
+                        return;
+                    };
+                    while let Some(Ok(_)) = futures::StreamExt::next(&mut stream).await {}
+                })
+                .await;
             }
         })
     }
