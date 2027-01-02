@@ -747,6 +747,86 @@ fn a_rollback_past_a_gap_from_before_the_start_is_a_lost_mark() {
     }
 }
 
+/// The newest mark expired before the sink started, and an older one shows that the branch was put
+/// back to before both. The snapshot between expires after the start. Also when the branch goes on
+/// from there and that snapshot expires.
+#[test]
+fn a_rollback_that_only_an_older_mark_shows_is_a_lost_mark() {
+    for f in [Fixture::v1, || Fixture::new(false)] {
+        for goes_on in [false, true] {
+            let f = f();
+            let head = || f.catalog.metadata().current_snapshot_id().unwrap();
+            let change = |to: &dyn Fn(TableMetadata) -> TableMetadata| {
+                let (metadata, location) = f.catalog.state();
+                f.catalog.restore((to(metadata), location));
+            };
+            let mut made = Vec::new();
+            for epoch in 0..3 {
+                let from = i64::try_from(epoch).unwrap() * 10;
+                append_as_another(&f, epoch, (from, from + 10));
+                made.push(head());
+            }
+            let sink = f.restarted();
+            for epoch in 0..2 {
+                let from = 30 + i64::try_from(epoch).unwrap() * 10;
+                let txn = f.prepare(&sink, 1, epoch, (from, from + 10));
+                f.commit(&sink, epoch, false, &[txn]).unwrap();
+            }
+            let newest = head();
+            change(&|m| without(without(put_back(m, made[1]), made[0]), newest));
+            let sink = f.restarted();
+            if goes_on {
+                append_as_another(&f, 3, (50, 60));
+                change(&|m| without(m, made[1]));
+            }
+            change(&|m| without(m, made[2]));
+            let back = head();
+            let next = f.prepare(&sink, 2, 2, (60, 70));
+            for _ in 0..2 {
+                let again = std::slice::from_ref(&next);
+                assert_mark_lost(f.commit(&sink, 2, false, again));
+            }
+            assert_eq!(head(), back, "nothing is committed");
+        }
+    }
+}
+
+/// An older mark that a rollback left off the branch says nothing of a newer one that was made on
+/// the branch after it and expired there, whether the sink started before that or after it.
+#[test]
+fn an_older_mark_off_the_branch_is_no_loss_of_a_newer_one() {
+    for f in [Fixture::v1, || Fixture::new(false)] {
+        for before_expiry in [false, true] {
+            let f = f();
+            let head = || f.catalog.metadata().current_snapshot_id().unwrap();
+            let change = |to: &dyn Fn(TableMetadata) -> TableMetadata| {
+                let (metadata, location) = f.catalog.state();
+                f.catalog.restore((to(metadata), location));
+            };
+            append_as_another(&f, 0, (0, 10));
+            let root = head();
+            let mut o = options();
+            o.on_lost_mark = OnLostMark::Commit;
+            let sink = f.sink(o);
+            let txn = f.prepare(&sink, 1, 0, (10, 20));
+            f.commit(&sink, 0, false, &[txn]).unwrap();
+            change(&|m| put_back(m, root));
+            let txn = f.prepare(&sink, 1, 1, (20, 30));
+            f.commit(&sink, 1, false, &[txn]).unwrap();
+            let newest = head();
+            append_as_another(&f, 1, (30, 40));
+            let mut sink = f.restarted();
+            change(&|m| without(m, newest));
+            if !before_expiry {
+                sink = f.restarted();
+            }
+            let next = f.prepare(&sink, 2, 2, (40, 50));
+            let done = f.commit(&sink, 2, false, &[next]).unwrap();
+            assert_eq!(done, StreamCommitOutcome::Committed);
+        }
+    }
+}
+
 /// A sink that saw the history goes on when its mark and what came after it expire on the branch,
 /// and what it remembers does not grow with the snapshots that expired.
 #[test]

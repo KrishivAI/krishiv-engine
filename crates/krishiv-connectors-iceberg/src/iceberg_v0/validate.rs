@@ -273,10 +273,13 @@ impl SeenHistory {
         }
     }
 
-    /// Whether the mark of epoch `through` or a later one is certainly not below `head`.
-    fn lost(&self, head: Option<i64>, through: Option<u64>) -> bool {
-        self.marked.is_some_and(|n| Some(n.epoch) >= through)
-            && head.is_some_and(|id| self.above.get(&id) == Some(&Some(false)))
+    /// Whether the newest mark, and that of any later epoch, is certainly not below `head`.
+    ///
+    /// A later one that the sink never saw is not below it either. It was made after the newest
+    /// mark that the sink saw, and a snapshot known not to be above that one is older than it, or
+    /// was seen, without a later mark, down to an older one or to the start of its history.
+    fn lost(&self, head: Option<i64>) -> bool {
+        head.is_some_and(|id| self.above.get(&id) == Some(&Some(false)))
     }
 
     /// How many snapshots are held.
@@ -385,7 +388,8 @@ impl HeldMark {
     /// the clock. So in format version 1, without sequence numbers, only the parents show a loss.
     ///
     /// A sink that has seen the mark also knows which snapshots were made on top of it, after they
-    /// and the mark expired too ([`SeenHistory`]): it is lost when the branch's head was not.
+    /// and the mark expired too ([`SeenHistory`]): it is lost when the branch's head was not. An
+    /// older mark than that of `committed_through` shows the same.
     pub(crate) fn on(
         m: &TableMetadata,
         branch: &str,
@@ -414,9 +418,7 @@ impl HeldMark {
         let rolled_back = committed_through.is_some_and(|c| epoch < Some(c))
             && (epoch.is_some()
                 || known.len() == history.len()
-                || seen
-                    .with(m, branch, mark)
-                    .lost(history.first().copied(), committed_through)
+                || seen.with(m, branch, mark).lost(history.first().copied())
                 || known.last().is_none_or(|oldest| {
                     m.snapshots().any(|s| {
                         !line.contains(&s.snapshot_id())
