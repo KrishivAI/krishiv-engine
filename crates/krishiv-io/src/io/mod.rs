@@ -706,6 +706,7 @@ impl IoScheduler {
             memory: Arc::default(),
             read_budget: None,
             decryptors: None,
+            kept: None,
         }
     }
 
@@ -836,6 +837,9 @@ pub struct IoContext {
     read_budget: Option<Arc<ReadBudget>>,
     /// The encrypted files this context reads as plain ones ([`IoContext::with_decryptors`]).
     decryptors: Option<Arc<FileDecryptors>>,
+    /// Held, never read: what the stores this context reads from need to stay registered
+    /// ([`IoContext::keeping`]).
+    kept: Option<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 /// A speculative footer read: the offset of its first byte and the bytes.
@@ -946,6 +950,17 @@ impl IoContext {
     pub fn charging(&self, budget: Option<&Arc<ReadBudget>>) -> IoContext {
         IoContext {
             read_budget: budget.cloned(),
+            ..self.clone()
+        }
+    }
+
+    /// A clone of this context that keeps `value` until it and every clone of it are gone: the owner of a
+    /// store registered for one query (its path placement), so that the store lives as long as a scan that
+    /// reads through the clone. What this context keeps already is kept too.
+    #[must_use]
+    pub fn keeping(&self, value: impl Send + Sync + 'static) -> IoContext {
+        IoContext {
+            kept: Some(Arc::new((self.kept.clone(), value))),
             ..self.clone()
         }
     }

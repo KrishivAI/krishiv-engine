@@ -55,6 +55,7 @@ pub(crate) mod rolling;
 pub(crate) mod row_delta;
 pub(crate) mod row_level;
 pub(crate) mod scan;
+pub(crate) mod server_read;
 pub(crate) mod sink;
 pub(crate) mod statistics_file;
 pub(crate) mod stats;

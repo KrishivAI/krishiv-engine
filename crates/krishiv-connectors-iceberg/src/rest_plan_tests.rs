@@ -95,7 +95,7 @@ fn completed(paths: &[&str], more: &[&str]) -> Value {
 
 async fn fetch(catalog: &Arc<Catalog>, limits: &PlanLimits) -> Result<ServerPlan, KrishivError> {
     let transport: Arc<dyn RestPlanTransport> = Arc::clone(catalog) as _;
-    ServerPlan::fetch(transport, &snapshot(), false, limits).await
+    ServerPlan::fetch(transport, &snapshot(), PlanRequest::default(), limits).await
 }
 
 #[track_caller]
@@ -128,6 +128,42 @@ async fn a_completed_plan_is_one_request() {
 }
 
 #[tokio::test]
+async fn the_filter_and_the_columns_are_sent() {
+    let catalog = Arc::new(Catalog {
+        plan: completed(&["a"], &[]),
+        ..Catalog::default()
+    });
+    let snapshot = snapshot();
+    let column = snapshot.fields[0].path.clone();
+    let name = column.0.join(".");
+    let request =
+        PlanRequest::with_names(SnapshotNames::unchanged(&snapshot.fields), &snapshot.fields)
+            .with_filters(
+                &snapshot,
+                &[krishiv_io::PushdownExpr::IsNotNull(column.clone())],
+            )
+            .with_columns(&[column.clone(), column]);
+    let filter = json!({ "type": "not-null", "term": name });
+    assert_eq!(request.filter_text(), Some(filter.to_string()));
+    let transport: Arc<dyn RestPlanTransport> = Arc::clone(&catalog) as _;
+    ServerPlan::fetch(transport, &snapshot, request, &limits())
+        .await
+        .unwrap();
+    let seen = catalog.seen();
+    let sent: Value = serde_json::from_str(seen[0].strip_prefix("plan ").unwrap()).unwrap();
+    assert_eq!(
+        sent,
+        json!({
+            "snapshot-id": 7,
+            "case-sensitive": true,
+            "use-snapshot-schema": true,
+            "filter": filter,
+            "select": [name],
+        })
+    );
+}
+
+#[tokio::test]
 async fn a_table_without_a_snapshot_asks_nothing() {
     let catalog = Arc::new(Catalog::default());
     let empty = TableSnapshot {
@@ -135,7 +171,7 @@ async fn a_table_without_a_snapshot_asks_nothing() {
         ..snapshot()
     };
     let transport: Arc<dyn RestPlanTransport> = Arc::clone(&catalog) as _;
-    let plan = ServerPlan::fetch(transport, &empty, false, &limits())
+    let plan = ServerPlan::fetch(transport, &empty, PlanRequest::default(), &limits())
         .await
         .unwrap();
     assert_eq!(plan.locations().count(), 0);
@@ -151,7 +187,7 @@ async fn an_encrypted_snapshot_is_refused_and_nothing_is_asked() {
     let transport: Arc<dyn RestPlanTransport> = Arc::clone(&catalog) as _;
     let mut encrypted = snapshot();
     encrypted.encrypted = true;
-    let plan = ServerPlan::fetch(transport, &encrypted, false, &limits()).await;
+    let plan = ServerPlan::fetch(transport, &encrypted, PlanRequest::default(), &limits()).await;
     refused(plan, "the snapshot is encrypted");
     assert!(catalog.seen().is_empty());
 }

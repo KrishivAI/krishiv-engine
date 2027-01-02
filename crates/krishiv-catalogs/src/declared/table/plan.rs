@@ -2,8 +2,9 @@
 //! Reads of a table its REST catalog plans (`scan-planning-mode = server`; design `0.4-ice-rest-plan.md` §4): the
 //! connector's [`RestPlanTransport`] over the declared catalog's client, for the caller that loaded the table.
 //!
-//! The plan is asked for when a scan opens, for the snapshot of the metadata already loaded, before any storage is
-//! touched. With `storage = vended`, credentials the plan brings are this scan's alone: they are kept in a cache of
+//! The plan is asked for each time a query runs, just before it reads, with the filter and the columns of the scan
+//! ([`PlannedReads`]), for the snapshot of the metadata already loaded, before any storage is touched. Opening the
+//! table and `EXPLAIN` ask nothing. With `storage = vended`, credentials the plan brings are this scan's alone: they are kept in a cache of
 //! their own (never the table's, which other scans read) and renewed with `credentials?planId=`; a plan without any
 //! is read with the table's. Without vended storage they are dropped, as `loadTable`'s are.
 //!
@@ -16,16 +17,22 @@ use async_trait::async_trait;
 use krishiv_common::config::{CATALOG_MAX_METADATA_BYTES, Config, ConfigValue};
 use krishiv_common::error::{KrishivCatalogFailure, KrishivError};
 use krishiv_common::secret::SecretString;
-use krishiv_connectors_iceberg::plan::VersionSpec;
-use krishiv_connectors_iceberg::rest_plan::{PlanLimits, RestPlanTransport, ServerPlan};
+use krishiv_connectors_iceberg::ServerReads;
+use krishiv_connectors_iceberg::plan::{TableSnapshot, VersionSpec};
+use krishiv_connectors_iceberg::rest_plan::{
+    PlanLimits, PlanRequest, RestPlanTransport, ServerPlan,
+};
+use krishiv_exec::ScanPushdown;
 use krishiv_exec::files::PathLocator;
+use krishiv_exec::planner::TableProvider;
+use krishiv_plan::analyzer::BoxFuture;
 use krishiv_session::catalog_registry::ScanInputs;
 
 use super::super::vended::{
     Instance, VendedAnswer, VendedCache, VendedClock, VendedFetch, VendedOp, VendedRead,
     refused_for,
 };
-use super::{Loaded, off_workers, unsupported};
+use super::{Loaded, RestTable, off_workers, unsupported};
 use crate::iceberg_rest::{RestCaller, RestClient};
 use crate::location::LocationRule;
 
@@ -44,6 +51,27 @@ pub(super) struct Planner {
     pub(super) token: Arc<Mutex<Option<SecretString>>>,
 }
 
+/// The reads of one planned table in one query: each asks the catalog for its files, then opens them.
+pub(super) struct PlannedReads {
+    pub(super) table: Arc<RestTable>,
+    pub(super) inputs: ScanInputs,
+}
+
+impl ServerReads for PlannedReads {
+    fn read(
+        &self,
+        request: PlanRequest,
+    ) -> BoxFuture<'static, Result<Arc<dyn ScanPushdown>, KrishivError>> {
+        let (table, inputs) = (Arc::clone(&self.table), self.inputs.clone());
+        Box::pin(async move {
+            // The registration ends here: one kept per execution would grow with every run of the query. The
+            // scan's I/O keeps the paths, and with them the store of the plan's credentials, until its sources end.
+            let (provider, _registration) = table.open_files(&inputs, false, Some(request)).await?;
+            provider.scan()
+        })
+    }
+}
+
 impl std::fmt::Debug for Planner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Planner")
@@ -53,15 +81,24 @@ impl std::fmt::Debug for Planner {
 }
 
 impl Planner {
-    /// The catalog's plan of `loaded` at `spec`.
+    /// Refuses an encrypted `snapshot` before the table is opened for its schemas: that needs the key of the
+    /// manifest list, which the metadata alone does not open. [`ServerPlan::fetch`] refuses it too.
+    pub(super) fn check_plain(&self, snapshot: &TableSnapshot) -> Result<(), KrishivError> {
+        if snapshot.encrypted {
+            return Err(self.refuse("the snapshot is encrypted".to_owned()));
+        }
+        Ok(())
+    }
+
+    /// The catalog's answer to `request` for `loaded` at `spec`.
     pub(super) async fn plan(
         &self,
         loaded: &Loaded,
         spec: &VersionSpec,
+        request: PlanRequest,
         config: &Config,
     ) -> Result<ServerPlan, KrishivError> {
         let snapshot = loaded.metadata.snapshot(spec)?;
-        let own_schema = loaded.metadata.reads_snapshot_schema(&snapshot);
         let max_bytes = config
             .get(&CATALOG_MAX_METADATA_BYTES)
             .and_then(ConfigValue::as_size)
@@ -69,7 +106,7 @@ impl Planner {
         let limits = PlanLimits::new(max_bytes);
         let transport: Arc<dyn RestPlanTransport> = Arc::new(self.clone());
         let fetch = async {
-            let plan = ServerPlan::fetch(transport, &snapshot, own_schema, &limits).await?;
+            let plan = ServerPlan::fetch(transport, &snapshot, request, &limits).await?;
             self.call(move |p| {
                 p.client
                     .check_plan_locations(&p.namespace, &p.table, plan.locations())?;

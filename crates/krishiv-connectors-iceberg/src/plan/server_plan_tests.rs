@@ -2,10 +2,13 @@
 //! Tests of the scan tasks a REST catalog plans ([`super::server_plan`]): the
 //! JSON of the REST specification and of Java's client library, and what is refused.
 
-use krishiv_io::ColumnPath;
+use krishiv_io::{ColumnPath, ScalarValue};
 use krishiv_types::StructType;
 use serde_json::{Value, json};
 
+use super::bounds::decode;
+use super::entry::PartitionValue;
+use super::rest_filter::{SnapshotNames, rest_filter};
 use super::server_plan::{PlanBuilder, ScanTasks};
 use super::snapshot::TableSnapshot;
 use super::types::{IcebergType, PartitionFieldInfo, PartitionSpecInfo, SchemaField, Transform};
@@ -83,7 +86,7 @@ fn task(file: &Value, deletes: &[u64]) -> Value {
 }
 
 fn plan(answers: &[Value]) -> Result<(ScanPlan, DeleteIndex), String> {
-    let mut builder = PlanBuilder::new(&snapshot());
+    let mut builder = PlanBuilder::new(&snapshot(), &[], None);
     for answer in answers {
         let tasks: ScanTasks = serde_json::from_value(answer.clone()).map_err(|e| e.to_string())?;
         builder.add(
@@ -187,6 +190,124 @@ fn both_forms_of_a_partition_are_read() {
     assert!(read(java).is_empty());
 }
 
+/// The snapshot was written with `x float`, `n int` and `d date`, and is read with the types they were
+/// promoted to: the catalog writes the shortest text of the float, which is another `double`.
+#[test]
+fn values_are_read_with_the_types_of_the_snapshots_schema() {
+    let field = |id, name: &str, ty| SchemaField {
+        id,
+        path: ColumnPath::new(name),
+        ty,
+    };
+    let by = |field_id, source_id, name: &str, ty| {
+        let name = name.to_owned();
+        PartitionFieldInfo::new(field_id, source_id, name, Transform::Identity, Some(ty))
+    };
+    let mut snapshot = snapshot();
+    snapshot.fields = vec![
+        field(1, "x", IcebergType::Double),
+        field(2, "n", IcebergType::Long),
+        field(3, "d", IcebergType::Timestamp),
+    ];
+    let fields = vec![
+        by(1000, 1, "x", IcebergType::Double),
+        by(1001, 2, "n", IcebergType::Long),
+        by(1002, 3, "d", IcebergType::Timestamp),
+    ];
+    let spec = PartitionSpecInfo { spec_id: 1, fields };
+    snapshot.partition_specs = [(1, spec)].into();
+    let recorded = [
+        field(1, "x", IcebergType::Float),
+        field(2, "n", IcebergType::Int),
+        field(3, "d", IcebergType::Date),
+    ];
+    let read = |recorded: &[SchemaField], tuple: &Value| {
+        let bounds = json!({ "keys": [1, 2, 3], "values": tuple });
+        let file = with(
+            data("a"),
+            json!({ "spec-id": 1, "partition": tuple, "lower-bounds": bounds, "upper-bounds": bounds }),
+        );
+        let tasks: ScanTasks =
+            serde_json::from_value(answer(&[], &[task(&file, &[])])).map_err(|e| e.to_string())?;
+        let mut builder = PlanBuilder::new(&snapshot, recorded, None);
+        builder.add(Vec::new(), tasks.file_scan_tasks.unwrap_or_default())?;
+        Ok::<_, String>(builder.finish().0.tasks.remove(0).file.file.clone())
+    };
+    let float = f64::from(0.1_f32);
+    let day = 19_723 * 86_400_000_000;
+    let types = [
+        IcebergType::Double,
+        IcebergType::Long,
+        IcebergType::Timestamp,
+    ];
+    let want = [
+        ScalarValue::Float64(float),
+        ScalarValue::Int64(7),
+        ScalarValue::TimestampMicros(day),
+    ];
+    // The second tuple is of a catalog that answers in the promoted types.
+    for tuple in [
+        json!([0.1, 7, "2024-01-01"]),
+        json!([float, 7, "2024-01-01T00:00:00"]),
+    ] {
+        let file = read(&recorded, &tuple).unwrap();
+        for (i, (ty, want)) in types.iter().zip(&want).enumerate() {
+            let PartitionValue::Value(bytes) = &file.partition[i] else {
+                panic!("{tuple}: {:?}", file.partition);
+            };
+            assert_eq!(decode(bytes, ty).as_ref(), Some(want), "{tuple}");
+        }
+        for bounds in [&file.lower_bounds, &file.upper_bounds] {
+            assert_eq!(
+                decode(&bounds[&1], &types[0]).as_ref(),
+                Some(&want[0]),
+                "{tuple}"
+            );
+            assert_eq!(
+                decode(&bounds[&2], &types[1]).as_ref(),
+                Some(&want[1]),
+                "{tuple}"
+            );
+        }
+    }
+    // With no schema recorded the types are those of the read.
+    let file = read(&[], &json!([0.1, 7, "2024-01-01T00:00:00"])).unwrap();
+    assert_eq!(
+        decode(&file.upper_bounds[&1], &types[0]),
+        Some(ScalarValue::Float64(0.1))
+    );
+    assert!(read(&[], &json!([0.1, 7, "2024-01-01"])).is_err());
+    assert!(read(&recorded, &json!([0.1, 7, "x"])).is_err());
+    // Halfway between two floats, or past the largest: not the `double` of that number either.
+    for x in [
+        json!(16_777_217),
+        json!(18_014_399_583_223_809_i64),
+        json!(1e39),
+    ] {
+        let error = read(&recorded, &json!([x, 7, "2024-01-01"])).unwrap_err();
+        assert!(error.contains("partition value of x"), "{x}: {error}");
+        assert!(
+            read(&[], &json!([x, 7, "2024-01-01T00:00:00"])).is_ok(),
+            "{x}"
+        );
+    }
+    // A float's own text is taken, and so is one without a number.
+    for (x, want) in [
+        (json!(16_777_216), 16_777_216.0),
+        (json!("Infinity"), f64::INFINITY),
+    ] {
+        let file = read(&recorded, &json!([x, 7, "2024-01-01"])).unwrap();
+        let PartitionValue::Value(bytes) = &file.partition[0] else {
+            panic!("{x}: {:?}", file.partition);
+        };
+        assert_eq!(
+            decode(bytes, &types[0]),
+            Some(ScalarValue::Float64(want)),
+            "{x}"
+        );
+    }
+}
+
 #[test]
 fn only_a_residual_filter_that_is_true_is_taken() {
     let with_filter = |filter: &Value| {
@@ -211,6 +332,34 @@ fn only_a_residual_filter_that_is_true_is_taken() {
     ] {
         refused(&with_filter(&filter), "residual filter");
     }
+}
+
+#[test]
+fn with_a_filter_sent_a_residual_filter_is_what_is_left_of_it() {
+    let add = |filter: Value| {
+        let mut task = task(&data("a"), &[]);
+        task["residual-filter"] = filter;
+        let tasks: ScanTasks = serde_json::from_value(answer(&[], &[task])).unwrap();
+        let snapshot = snapshot();
+        let id = krishiv_io::PushdownExpr::cmp(
+            krishiv_io::ColumnPath::new("id"),
+            krishiv_io::CmpOp::Eq,
+            krishiv_io::ScalarValue::Int32(1),
+        );
+        let names = SnapshotNames::unchanged(&snapshot.fields);
+        let sent = rest_filter([&id], &snapshot.fields, &names);
+        let mut builder = PlanBuilder::new(&snapshot, &[], sent);
+        builder
+            .add(Vec::new(), tasks.file_scan_tasks.unwrap())
+            .map(|()| builder.finish().0.tasks.len())
+    };
+    let eq = |v: i64| json!({ "type": "eq", "term": "id", "value": v });
+    assert_eq!(add(json!(true)), Ok(1));
+    assert_eq!(add(eq(1)), Ok(1));
+    assert_eq!(add(json!(false)), Ok(0), "no row of the file matches");
+    // What the query did not ask for would be dropped without a word.
+    assert!(add(eq(2)).unwrap_err().contains("does not follow"));
+    assert!(add(json!(null)).unwrap_err().contains("null"));
 }
 
 /// Answers arrive in any order, so the first description of a delete file must not win over another.
