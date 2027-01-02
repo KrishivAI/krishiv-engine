@@ -91,8 +91,7 @@ impl KafkaReader {
         options: &KafkaOptions,
         source: SourceId,
         tp: Tp,
-        from: i64,
-        to: i64,
+        (from, to): (i64, i64),
         schema: SchemaRef,
         lost: Arc<AtomicBool>,
     ) -> Result<Self> {
