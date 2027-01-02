@@ -17,7 +17,7 @@ use crate::{
     AttrId, BoundColumn, CastMode, Cte, Expr, ExprNode, FrameBound, FrameUnits, JoinCondition,
     JoinKind, Literal, LogicalPlan, PlanFingerprint, PlanNode, PythonEvalType, PythonUdfRef,
     SubqueryKind, TableVersion, WindowExpr, WindowFrame, WindowSpec, WindowSpecRef,
-    key_fingerprint, plan_fingerprint,
+    key_fingerprint, plan_fingerprint, scan_columns_read,
 };
 
 fn col(name: &str, t: DataType) -> TableColumn {
@@ -67,6 +67,33 @@ fn fingerprint_same_on_recreated_source() {
         fp(q(), catalog(ab(), Some(TableVersion(3)))),
         fp(q(), catalog(ab(), Some(TableVersion(9)))),
     );
+}
+
+#[test]
+fn the_columns_read_are_those_a_query_names_anywhere() {
+    let read = |plan: LogicalPlan| {
+        let analyzed = run(
+            plan,
+            &context(catalog(ab(), None), ResolutionConf::default()),
+        )
+        .unwrap();
+        let ids = scan_columns_read(&analyzed.plan).unwrap();
+        let mut names = Vec::new();
+        let mut stack = vec![analyzed.plan.root()];
+        while let Some(p) = stack.pop() {
+            if let PlanNode::Scan(scan) = &p.node {
+                let kept = scan.output.iter().filter(|c| ids.contains(&c.id));
+                names.extend(kept.map(|c| c.name.clone()));
+            }
+            p.for_each_child(&mut |c| stack.push(c));
+        }
+        names
+    };
+    assert_eq!(read(t().project(vec![c("a")])), ["a"]);
+    let filtered = t().filter(eq(c("b"), int(1))).project(vec![c("a")]);
+    assert_eq!(read(filtered), ["a", "b"]);
+    assert!(read(t().project(vec![int(1)])).is_empty());
+    assert_eq!(read(t()), ["a", "b"]);
 }
 
 #[test]

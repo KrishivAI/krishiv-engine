@@ -11,7 +11,8 @@ use krishiv_types::batch::Weights;
 use proptest::prelude::*;
 
 use super::{
-    CompensatedSum, ExactSum, FloatAggregateClass, SumStrategy, float_aggregate_class, fold_grouped,
+    CompensatedSum, ExactSum, ExactSumParts, FloatAggregateClass, SumStrategy,
+    float_aggregate_class, fold_grouped,
 };
 
 /// The correctly rounded sum of finite `xs`, by Shewchuk's exact partials and Python's `math.fsum`
@@ -90,6 +91,30 @@ fn cancellation_is_exact() {
     );
     assert_eq!(exact(&[(0.1, 1), (0.2, 1)]).value(), 0.1 + 0.2);
     assert_eq!(exact(&[(0.1, 10)]).value(), fsum(&[0.1; 10]).unwrap());
+}
+
+#[test]
+fn the_parts_of_a_sum_have_one_form() {
+    let parts = exact(&[(1.5, 1), (-4.0, 1)]).to_parts().unwrap();
+    assert!(parts.negative);
+    assert_eq!(parts.words.len(), 1);
+    assert_eq!(ExactSum::from_parts(&parts).unwrap().value(), -2.5);
+    // Rows that cancel leave the parts of the empty sum, but for the rows.
+    let zero = exact(&[(1e300, 1), (0.1, 1), (1e300, -1), (0.1, -1)]);
+    assert_eq!(
+        zero.to_parts().unwrap(),
+        ExactSum::new().to_parts().unwrap()
+    );
+    let refused = |change: &dyn Fn(&mut ExactSumParts)| {
+        let mut other = parts.clone();
+        change(&mut other);
+        assert!(ExactSum::from_parts(&other).is_none(), "{other:?}");
+    };
+    refused(&|p| p.words.push(0));
+    refused(&|p| p.words.insert(0, 0));
+    refused(&|p| p.words.clear());
+    refused(&|p| p.first = u8::MAX);
+    refused(&|p| p.words = vec![1; 256]);
 }
 
 #[test]
@@ -395,6 +420,30 @@ proptest! {
     }
 
     /// Any multiset of finite doubles: equals the independent exact-partials oracle.
+    #[test]
+    fn a_sum_comes_back_from_its_parts(
+        xs in prop::collection::vec((mixed_double(), -3_i64..4), 0..40),
+        special in prop::option::of(prop::sample::select(vec![f64::NAN, f64::INFINITY, f64::NEG_INFINITY])),
+    ) {
+        let mut sum = exact(&xs);
+        if let Some(special) = special {
+            sum.add(special, 2).unwrap();
+        }
+        let parts = sum.to_parts().unwrap();
+        let back = ExactSum::from_parts(&parts).expect("the parts of a sum");
+        prop_assert!(same(back.value(), sum.value()));
+        prop_assert_eq!(back.to_parts().unwrap(), parts);
+        // Merged sums compare equal when their values do, whatever the order of the rows.
+        let merged = |rows: &mut dyn Iterator<Item = &(f64, i64)>| {
+            let mut all = ExactSum::new();
+            for row in rows {
+                all.merge(&exact(&[*row])).unwrap();
+            }
+            all
+        };
+        prop_assert_eq!(merged(&mut xs.iter()), merged(&mut xs.iter().rev()));
+    }
+
     #[test]
     fn many_terms_equal_fsum(xs in prop::collection::vec(mixed_double(), 0..40)) {
         if let Some(want) = fsum(&xs) {

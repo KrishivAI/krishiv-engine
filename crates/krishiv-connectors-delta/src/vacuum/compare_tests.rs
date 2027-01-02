@@ -26,8 +26,8 @@ use super::compare::{
 use super::tests::{META, add, remove, shuffled};
 use super::valid::valid_set_within;
 use super::{
-    DeleteSet, HiddenNames, ListedEntry, Origin, VacuumOutcome, VacuumRequest, ValidSet,
-    delete_set, delete_set_of, parents, vacuum, valid_set,
+    DeleteSet, HiddenNames, HistoryFloor, Horizon, ListedEntry, Origin, VacuumOutcome,
+    VacuumRequest, ValidSet, delete_set, delete_set_of, parents, vacuum, valid_set,
 };
 use crate::engine::tests::Fixture;
 use crate::table::DeltaTable;
@@ -440,8 +440,9 @@ fn the_hash_mode_gives_way_when_its_budget_refuses() {
     let snapshot = Arc::clone(table.snapshot());
     let refused = f
         .block_on(
-            f.engine
-                .delta_blocking(move |e| valid_set_within(e, &snapshot, 0, "t", budget)),
+            f.engine.delta_blocking(move |e| {
+                valid_set_within(e, &snapshot, &Horizon::at(0), "t", budget)
+            }),
         )
         .unwrap()
         .unwrap();
@@ -453,8 +454,9 @@ fn the_hash_mode_gives_way_when_its_budget_refuses() {
     let snapshot = Arc::clone(table.snapshot());
     let (kept, held) = f
         .block_on(
-            f.engine
-                .delta_blocking(move |e| valid_set_within(e, &snapshot, 0, "t", budget)),
+            f.engine.delta_blocking(move |e| {
+                valid_set_within(e, &snapshot, &Horizon::at(0), "t", budget)
+            }),
         )
         .unwrap()
         .unwrap()
@@ -463,7 +465,7 @@ fn the_hash_mode_gives_way_when_its_budget_refuses() {
     let plain = f
         .block_on(
             f.engine
-                .delta_blocking(move |e| valid_set(e, &snapshot, 0, "t")),
+                .delta_blocking(move |e| valid_set(e, &snapshot, &Horizon::at(0), "t")),
         )
         .unwrap()
         .unwrap();
@@ -518,6 +520,25 @@ fn a_run_over_its_budget_compares_in_the_spill_mode() {
         env.spills.load(std::sync::atomic::Ordering::Relaxed) > 0,
         "the valid set spilled"
     );
+    assert_eq!(env.pool.reserved(), 0);
+
+    // The history a reader needs is kept in both modes.
+    let read = |sorter: Option<Sorter>| VacuumRequest {
+        floors: vec![HistoryFloor {
+            version: 1,
+            reader: "v".to_owned(),
+        }],
+        ..request(sorter)
+    };
+    let hashed = run(&f, &read(None));
+    let VacuumOutcome::DryRun(rows) = &hashed else {
+        panic!("not a dry run");
+    };
+    assert!(rows.iter().any(|r| r.ends_with("p=a/old.parquet")));
+    assert!(!rows.iter().any(|r| r.contains("part-00000-")));
+    let env = Env::new(Some(2 << 20), tmp.path());
+    assert_eq!(run(&f, &read(Some(env.sorter.clone()))), hashed);
+    assert!(env.spills.load(std::sync::atomic::Ordering::Relaxed) > 0);
     assert_eq!(env.pool.reserved(), 0);
 }
 

@@ -142,7 +142,8 @@ pub fn lite_scan(
     })
 }
 
-fn log_root(table_root: &Url) -> Result<Url, KrishivError> {
+/// The URL of the table's `_delta_log/`.
+pub(super) fn log_root(table_root: &Url) -> Result<Url, KrishivError> {
     table_root.join("_delta_log/").map_err(|e| {
         InternalError {
             message: format!("VACUUM cannot name `_delta_log/` under its table root: {e}"),
@@ -154,7 +155,7 @@ fn log_root(table_root: &Url) -> Result<Url, KrishivError> {
 /// The commit files (`<20 digits>.json`) of versions `[start, end]` in the log, in order:
 /// delta-spark's `listFrom(start)` with `takeWhile(version <= end)`. A version missing from the
 /// listing is skipped.
-fn commits(
+pub(super) fn commits(
     engine: &DeltaEngine,
     log_root: &Url,
     start: u64,
@@ -195,7 +196,7 @@ pub(crate) fn commit_version(url: &Url) -> Option<u64> {
 }
 
 /// The `remove`/`cdc` fields a LITE run reads.
-static READ_SCHEMA: LazyLock<Arc<StructType>> = LazyLock::new(|| {
+pub(super) static READ_SCHEMA: LazyLock<Arc<StructType>> = LazyLock::new(|| {
     Arc::new(StructType::new_unchecked([
         StructField::nullable(
             "remove",
@@ -224,7 +225,8 @@ static READ_SCHEMA: LazyLock<Arc<StructType>> = LazyLock::new(|| {
     ]))
 });
 
-static COLUMNS: LazyLock<(Vec<ColumnName>, Vec<DataType>)> = LazyLock::new(|| {
+/// [`READ_SCHEMA`]'s leaves, in the order a visitor's getters come.
+pub(super) static COLUMNS: LazyLock<(Vec<ColumnName>, Vec<DataType>)> = LazyLock::new(|| {
     let s = DataType::STRING;
     let i = DataType::INTEGER;
     let l = DataType::LONG;

@@ -78,6 +78,8 @@ mod view_checks;
 pub(crate) use self::view_checks::{check_view_cycle, session_view_name};
 
 use self::file_tables::{FileScanOf, reference_key};
+#[cfg(all(feature = "delta", feature = "streaming-state"))]
+pub(crate) use self::scans::collect_scans;
 pub(crate) use self::scans::reads_source;
 pub(crate) use self::scans::reads_stored_table;
 pub(crate) use self::scans::scan_sources;
