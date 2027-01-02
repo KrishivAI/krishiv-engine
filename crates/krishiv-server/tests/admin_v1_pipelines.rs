@@ -21,7 +21,8 @@ use krishiv_server::guard::{Caller, Guard, GuardRequest, Refusal};
 use krishiv_session::auth::{Authenticated, Method, Role};
 use krishiv_session::events::{AuditEventKind, EngineEvent, EventSink};
 use krishiv_session::pipelines::{
-    Definition, DeployRequest, MemberKind, MemberSpec, PipelineGraph, PipelineKey, Surface,
+    Definition, DeployRequest, MemberKind, MemberSpec, PipelineGraph, PipelineKey, RunRequest,
+    RunTrigger, Surface,
 };
 use krishiv_session::{EngineRuntime, Principal, PrincipalKind, Session};
 use serde_json::Value;
@@ -266,6 +267,29 @@ async fn an_unknown_verb_is_no_route_and_changes_nothing() {
         .get(OWNER, &format!("/pipelines/{}/runs", server.id))
         .await;
     assert!(runs["runs"].as_array().is_none_or(Vec::is_empty), "{runs}");
+}
+
+/// The owner's own session runs it here: a viewer may not write the pipeline's storage. The refresh
+/// itself fails (the dataset is not an Iceberg table), and the record still says what was planned.
+#[tokio::test]
+async fn a_run_says_how_each_member_was_refreshed() {
+    let server = Server::new().await;
+    let key = PipelineKey::Id(server.id.clone());
+    let pipelines = server.owner.pipelines();
+    let request = RunRequest::new(key, RunTrigger::Manual);
+    pipelines.run(request, &mut |_| {}).await.unwrap_err();
+
+    let (status, body) = server
+        .get(OWNER, &format!("/pipelines/{}/runs", server.id))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let members = body["runs"][0]["members"].as_array().unwrap();
+    assert_eq!(members.len(), 1, "{body}");
+    assert_eq!(members[0]["status"], "failed", "{body}");
+    assert_eq!(members[0]["refreshKind"], "initial", "{body}");
+    // The JSON may leave an empty list out.
+    let reasons = members[0]["refreshReasons"].as_array();
+    assert!(reasons.is_none_or(Vec::is_empty), "{body}");
 }
 
 #[tokio::test]

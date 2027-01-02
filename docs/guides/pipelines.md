@@ -75,8 +75,8 @@ for member in plan.members:
 `change` says how the definition differs from the deployed one (`added`, `unchanged`, `definition_changed`, ...).
 `effect` says what a run does to the stored data: `none`, `initial`, `full` or `keep`.
 A run's record says what each dataset's refresh was, in `refresh_kind` (`initial`, `incremental` or `full`), and why in
-`refresh_reasons`: in Python, in the CLI's `--json` and, as `refreshKind` and `refreshReasons`, in Node.js. The admin API
-leaves them out. A refresh that recomputed a dataset the run planned as incremental is `full`, with the reason
+`refresh_reasons`: in Python, in the CLI's `--json` and, as `refreshKind` and `refreshReasons`, in Node.js and the admin
+API. A refresh that recomputed a dataset the run planned as incremental is `full`, with the reason
 `full_recompute_only`.
 
 A run refreshes a materialized view from what changed in its sources since the last run, when its query allows it, and

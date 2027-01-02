@@ -1453,6 +1453,22 @@
           "optional": false,
           "type": "string"
         },
+        "refresh_kind": {
+          "jsonName": "refreshKind",
+          "label": "singular",
+          "number": 6,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "refresh_reasons": {
+          "jsonName": "refreshReasons",
+          "label": "repeated",
+          "number": 7,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
         "status": {
           "jsonName": "status",
           "label": "singular",
@@ -3263,5 +3279,5 @@
     }
   },
   "package": "krishiv.admin.v1",
-  "revision": 12
+  "revision": 13
 }

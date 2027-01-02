@@ -829,6 +829,14 @@ pub struct PipelineMemberRun {
     /// The run added it because it reads a selected dataset.
     #[prost(bool, tag = "5")]
     pub downstream: bool,
+    /// From revision 13: how it was refreshed, `initial`, `incremental` or `full`. Empty when the
+    /// run record does not say.
+    #[prost(string, tag = "6")]
+    pub refresh_kind: ::prost::alloc::string::String,
+    /// From revision 13: why, when it was not the first or an ordinary refresh, such as
+    /// `full_refresh_requested` or `full_recompute_only`.
+    #[prost(string, repeated, tag = "7")]
+    pub refresh_reasons: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ListPipelinesRequest {
