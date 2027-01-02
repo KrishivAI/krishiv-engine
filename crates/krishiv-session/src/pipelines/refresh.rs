@@ -114,7 +114,8 @@ async fn refresh(job: RefreshJob<'_>, unanswered: &mut bool) -> Result<String, K
     )?;
     let newest = target.sink.newest_own_commit(&mark).await?;
     // After the epoch is read: a server that takes over later begins above every epoch this one could have read.
-    let term = match owner.state.runtime.catalog_store.pipeline_tenure() {
+    let tenure = owner.state.runtime.catalog_store.pipeline_tenure();
+    let term = match tenure {
         Some(tenure) => {
             tenure.check().await?;
             tenure.term()
@@ -145,9 +146,11 @@ async fn refresh(job: RefreshJob<'_>, unanswered: &mut bool) -> Result<String, K
             }
             .into());
         }
-        // Also a newer server's commit found at the end. This server was replaced then and cannot record the refresh
-        // either, so nothing more is told of it.
         other => {
+            // A newer server's commit is found here too, as a replay or as a newer epoch: then this server was replaced.
+            if let Some(tenure) = tenure {
+                tenure.check().await?;
+            }
             return Err(internal(format!(
                 "the refresh of {} was not committed: {other:?}",
                 quoted(&member.ident)
