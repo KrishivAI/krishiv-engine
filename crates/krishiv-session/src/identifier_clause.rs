@@ -90,6 +90,9 @@ pub(crate) struct Substituted<'a> {
     pub(crate) spans: Vec<Span>,
     /// The clause each name replaced, as written (`IDENTIFIER('c1.c2')`), one per span.
     pub(crate) written: Vec<String>,
+    /// Whether a clause was left as written because its name must be computed
+    /// ([`Session::substitute_literal_clauses`]).
+    pub(crate) computed: bool,
 }
 
 impl Session {
@@ -136,12 +139,33 @@ impl Session {
         sql: &'a str,
         options: &ParserOptions,
     ) -> Result<Substituted<'a>, KrishivError> {
+        self.substitute_clauses(sql, options, false).await
+    }
+
+    /// [`Self::substitute_identifier_clauses`] for the clauses whose argument is a string literal. Nothing is
+    /// evaluated: any other clause stays as written, and `computed` says so.
+    pub(crate) async fn substitute_literal_clauses<'a>(
+        &self,
+        sql: &'a str,
+        options: &ParserOptions,
+    ) -> Result<Substituted<'a>, KrishivError> {
+        self.substitute_clauses(sql, options, true).await
+    }
+
+    async fn substitute_clauses<'a>(
+        &self,
+        sql: &'a str,
+        options: &ParserOptions,
+        literals_only: bool,
+    ) -> Result<Substituted<'a>, KrishivError> {
+        let mut computed = false;
         let mut spans = Vec::new();
         let mut written = Vec::new();
-        let unchanged = |spans, written| Substituted {
+        let unchanged = |spans, written, computed| Substituted {
             text: Cow::Borrowed(sql),
             spans,
             written,
+            computed,
         };
         let legacy = options.legacy_identifier_clause;
         // The legacy mode reads `IDENTIFIER(expr)` as a function, which the grammar accepts only
@@ -149,7 +173,7 @@ impl Session {
         // (a column list, a rename target) keeps the parser's error.
         if legacy && !names_by_reference(sql) && krishiv_sql::parse_statement(sql, options).is_err()
         {
-            return Ok(unchanged(spans, written));
+            return Ok(unchanged(spans, written, computed));
         }
         let tokens: Vec<_> = tokenize(sql)
             .into_iter()
@@ -168,7 +192,7 @@ impl Session {
                 .is_some_and(|t| t.kind == TokenKind::Sym(Sym::Colon))
                 && word(2).eq_ignore_ascii_case("BEGIN"))
         {
-            return Ok(unchanged(spans, written));
+            return Ok(unchanged(spans, written, computed));
         }
         let mut out = String::new();
         let mut copied = 0;
@@ -267,6 +291,11 @@ impl Session {
                 i = close + 1;
                 continue;
             }
+            if literals_only && is_computed(inner, options) {
+                computed = true;
+                i = close + 1;
+                continue;
+            }
             let Some((name, parts)) = self.identifier_of(inner, options).await? else {
                 i = close + 1;
                 continue;
@@ -295,13 +324,14 @@ impl Session {
             i = close + 1;
         }
         if copied == 0 {
-            return Ok(unchanged(spans, written));
+            return Ok(unchanged(spans, written, computed));
         }
         out.push_str(sql.get(copied..).unwrap_or_default());
         Ok(Substituted {
             text: Cow::Owned(out),
             spans,
             written,
+            computed,
         })
     }
 
@@ -364,6 +394,17 @@ impl Session {
             .join(".");
         Ok(Some((name, parsed.parts.len())))
     }
+}
+
+/// Whether `inner` is an expression other than a string literal.
+fn is_computed(inner: &str, options: &ParserOptions) -> bool {
+    parse_named_expression(inner, options).is_ok_and(|item| {
+        item.alias.is_none()
+            && !matches!(
+                item.expr.kind,
+                ExprKind::Literal(krishiv_sql::ast::Literal::String(_))
+            )
+    })
 }
 
 /// Whether the clause starting at token `i` is an item of the column list of an alias

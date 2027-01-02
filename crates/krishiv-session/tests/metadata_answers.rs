@@ -202,7 +202,8 @@ const SHAPES: &[(&str, &str)] = &[
     ),
 ];
 
-/// `plan` without the `#n` of its attributes and without the source and path of its scans.
+/// `plan` without the `#n` of its attributes and without the source, path and table version of its
+/// scans (a Delta scan names the version it reads, a Parquet one has none).
 fn normalized(plan: &str) -> String {
     let mut out = String::new();
     let mut rest = plan;
@@ -221,7 +222,17 @@ fn normalized(plan: &str) -> String {
         let Some((head, scan)) = line.split_once("Scan ") else {
             return line.to_owned();
         };
-        let columns = scan.rsplit_once("] ").map_or(scan, |(_, columns)| columns);
+        // Only the number goes: a `(shared #n)` mark can follow it.
+        let scan = match scan.split_once(" @ version ") {
+            Some((before, after)) => {
+                let rest = after.trim_start_matches(|c: char| c.is_ascii_digit());
+                format!("{before}{rest}")
+            }
+            None => scan.to_owned(),
+        };
+        let columns = scan
+            .rsplit_once("] ")
+            .map_or(scan.as_str(), |(_, columns)| columns);
         format!("{head}Scan {columns}")
     });
     lines.collect::<Vec<_>>().join("\n")

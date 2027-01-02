@@ -329,6 +329,17 @@ pub fn resolve_links(path: &Path) -> Option<PathBuf> {
 /// `std::fs::canonicalize` gives the verbatim form on Windows, while a path made from a `file:/C:/x`
 /// location is plain. Any other prefix (a UNC share, a device) must match as written.
 pub(crate) fn same_place(a: &Path, b: &Path) -> bool {
+    let (mut x, mut y) = (a.components(), b.components());
+    loop {
+        match (x.next(), y.next()) {
+            (None, None) => return true,
+            (Some(p), Some(q)) if same_part(p, q) => {}
+            _ => return false,
+        }
+    }
+}
+
+fn same_part(p: Component<'_>, q: Component<'_>) -> bool {
     fn drive(c: Component<'_>) -> Option<u8> {
         match c {
             Component::Prefix(p) => match p.kind() {
@@ -338,23 +349,75 @@ pub(crate) fn same_place(a: &Path, b: &Path) -> bool {
             _ => None,
         }
     }
-    let (mut x, mut y) = (a.components(), b.components());
-    loop {
-        match (x.next(), y.next()) {
-            (None, None) => return true,
-            (Some(p), Some(q)) if p == q => {}
-            (Some(p), Some(q)) => match (drive(p), drive(q)) {
-                (Some(d), Some(e)) if d == e => {}
-                _ => return false,
-            },
-            _ => return false,
-        }
-    }
+    p == q || drive(p).is_some_and(|d| drive(q) == Some(d))
 }
 
 /// Whether one of two places is the other or lies inside it. Both must have their links resolved.
+///
+/// A part that does not exist yet has only the spelling it was given. Where the file system takes `State`
+/// and `state` for one name, so does this.
 pub fn overlap(a: &Path, b: &Path) -> bool {
-    a.ancestors().any(|p| same_place(p, b)) || b.ancestors().any(|p| same_place(p, a))
+    overlap_with(a, b, ignores_case)
+}
+
+fn overlap_with(a: &Path, b: &Path, ignores_case: impl Fn(&Path) -> bool) -> bool {
+    fn same_letters(p: Component<'_>, q: Component<'_>) -> bool {
+        match (p, q) {
+            (Component::Normal(p), Component::Normal(q)) => p
+                .to_str()
+                .zip(q.to_str())
+                .is_some_and(|(p, q)| p.to_lowercase() == q.to_lowercase()),
+            _ => false,
+        }
+    }
+    // The directory that both have in common so far, and what is known of it.
+    let mut common = PathBuf::new();
+    let mut ignored = None;
+    // The shorter one ends inside the longer one.
+    a.components().zip(b.components()).all(|(p, q)| {
+        let same = same_part(p, q)
+            || (same_letters(p, q) && *ignored.get_or_insert_with(|| ignores_case(&common)));
+        common.push(p);
+        same
+    })
+}
+
+/// Whether names in `dir` that differ only in the case of their letters are one name, or may be.
+///
+/// A missing directory will be made like the one above it. One that is there can differ from the one above
+/// (a volume mounted on it, a directory with a case-folding flag), so when it has no name to try, or cannot
+/// be listed, the answer is the careful one: they may be.
+fn ignores_case(dir: &Path) -> bool {
+    /// `None` for a missing directory.
+    fn tried(dir: &Path) -> Option<bool> {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if absent(&e) => return None,
+            Err(_) => return Some(true),
+        };
+        let names: std::collections::HashSet<_> = entries
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .collect();
+        let found = names.iter().find_map(|name| {
+            let other: String = name
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_uppercase() {
+                        c.to_ascii_lowercase()
+                    } else {
+                        c.to_ascii_uppercase()
+                    }
+                })
+                .collect();
+            if other == *name {
+                return None;
+            }
+            // Both are listed: they are two names.
+            Some(!names.contains(&other) && std::fs::symlink_metadata(dir.join(other)).is_ok())
+        });
+        Some(found.unwrap_or(true))
+    }
+    dir.ancestors().find_map(tried).unwrap_or(true)
 }
 
 /// Whether `e` says the entry is not there: missing, or below a file.
@@ -499,6 +562,61 @@ mod tests {
         }
         assert!(!allows(format!("file:{}", slashed(&sibling.join("b.csv")))));
         assert!(!allows(format!("file:{}/../other/b.csv", slashed(&root))));
+    }
+
+    #[test]
+    fn places_overlap_by_case_only_where_the_file_system_ignores_it() {
+        let over = |a: &str, b: &str, ignores: bool| {
+            let (a, b) = (Path::new(a), Path::new(b));
+            let one = overlap_with(a, b, |_| ignores);
+            assert_eq!(one, overlap_with(b, a, |_| ignores), "{a:?} {b:?}");
+            one
+        };
+        for ignores in [false, true] {
+            assert!(over("/x/state", "/x/state", ignores));
+            assert!(over("/x", "/x/state/c", ignores));
+            assert!(!over("/x/state", "/x/state-2", ignores));
+            assert!(!over("/x/a/c", "/x/b/c", ignores));
+            assert_eq!(over("/x/State", "/x/state", ignores), ignores);
+            assert_eq!(over("/x/STATE/c", "/x/state", ignores), ignores);
+        }
+        // Only the directory that holds both spellings counts.
+        let in_x = |dir: &Path| dir == Path::new("/x");
+        assert!(overlap_with(Path::new("/x/A"), Path::new("/x/a/b"), in_x));
+        assert!(!overlap_with(Path::new("/X/a"), Path::new("/x/a"), in_x));
+    }
+
+    #[test]
+    fn missing_parts_are_compared_as_the_volume_would() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let base = std::fs::canonicalize(tmp.path()).expect("canonical");
+        std::fs::write(base.join("probe"), "").expect("file");
+        let ignores = base.join("PROBE").exists();
+        assert_eq!(ignores_case(&base), ignores);
+        assert_eq!(ignores_case(&base.join("missing/too")), ignores);
+        assert_eq!(
+            overlap(&base.join("new/State"), &base.join("new/state/c")),
+            ignores
+        );
+        assert!(!overlap(&base.join("new/a"), &base.join("new/b")));
+    }
+
+    /// An empty directory can be a volume of its own, unlike the directory above it.
+    #[test]
+    fn a_directory_with_no_name_to_try_may_ignore_case() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let base = std::fs::canonicalize(tmp.path()).expect("canonical");
+        let volume = base.join("volume");
+        std::fs::create_dir(&volume).expect("directory");
+        let overlaps = || overlap(&volume.join("State"), &volume.join("state/raft/events"));
+        assert!(overlaps());
+        // A name without letters tells nothing.
+        std::fs::write(volume.join("1"), "").expect("file");
+        assert!(overlaps());
+        assert!(!overlap(&volume.join("a"), &volume.join("b")));
+        // A name with letters does.
+        std::fs::write(volume.join("probe"), "").expect("file");
+        assert_eq!(overlaps(), volume.join("PROBE").exists());
     }
 
     /// A canonical path is the same place as the path it came from, so the directory checks hold where

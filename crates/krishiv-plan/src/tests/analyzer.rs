@@ -684,6 +684,7 @@ fn scan(name: &[&str], columns: &[(&str, DataType)]) -> LogicalPlan {
             })
             .collect(),
         version: None,
+        identity: None,
     }))
 }
 

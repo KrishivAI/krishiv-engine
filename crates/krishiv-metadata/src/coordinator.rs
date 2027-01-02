@@ -355,9 +355,16 @@ impl Disk<'_> {
 
     fn first_start(&self, files: &Files, volume_id: Option<[u8; 16]>) -> Result<Started, LogError> {
         let names = self.names;
-        // The folder can be new, made by someone else a moment ago. When it
-        // is not, its parent may be closed to this process.
-        let _ = self.fs.sync_dir(above(&names.dir));
+        // The folder can be new, made by someone else a moment ago. Its
+        // parent may be closed to this process; then its name is the concern
+        // of whoever made it. Any other failure ends the start.
+        let above = above(&names.dir);
+        match self.fs.sync_dir(above) {
+            Err(e) if e.kind() != io::ErrorKind::PermissionDenied => {
+                return Err(LogError::io("sync", above)(e));
+            }
+            _ => {}
+        }
 
         // An id that is there was synced before it got its name; the name
         // may not be durable yet.
