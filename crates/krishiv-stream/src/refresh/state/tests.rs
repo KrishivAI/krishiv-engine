@@ -5,12 +5,16 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use futures::TryStreamExt as _;
 use krishiv_exec::aggregate::{AggregateExpr, AggregateFunction};
 use krishiv_exec::physical::{ScanFilter, StreamDeltaJoinPlan};
+use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_plan::{
     BoundColumn, Builtin, ExprNode, FunctionId, FunctionKind, Literal, ResolvedExpr,
     ResolvedFunction, TableVersionSpec, TimeTravel,
 };
+use krishiv_state::{KeyRef, StateSlot, StateSlots};
+use krishiv_types::stream::EpochId;
 
 use super::*;
 use crate::delta_scan::tests::MemoryChanges;
@@ -298,13 +302,40 @@ async fn a_descriptor_names_every_state_its_operator_writes() {
         ("recompute", recomputed()),
     ];
     for (what, plan) in plans {
-        let lowered = lower(plan, &tables(), (None, 0), &backend(), &Restore::new()).unwrap();
+        let kept = backend();
+        let lowered = lower(plan, &tables(), (None, 0), &kept, &Restore::new()).unwrap();
         let (_, state) = run(&lowered, 0, 2).await;
         assert!(!state.is_empty(), "{what}");
         // `lower` compares the names; every operator that has some writes a snapshot.
         for (id, descriptor) in lowered.operators() {
-            assert!(!descriptor.states.is_empty(), "{what}: {id:?}");
-            assert!(state.contains_key(id), "{what}: {id:?}");
+            let snapshots = &state[id];
+            // As `lower` places them: from slot 0, in the order the operator names them.
+            let named: BTreeSet<u16> = (0..).take(descriptor.states.len()).collect();
+            let slots = StateSlots::new(named.iter().copied().map(StateSlot), []);
+            let restore = krishiv_state::Restore {
+                epoch: EpochId(0),
+                snapshots,
+            };
+            let handle = kept
+                .open(
+                    &snapshots[0].namespace,
+                    2,
+                    0..KEY_GROUPS,
+                    &slots,
+                    Some(restore),
+                )
+                .await
+                .unwrap();
+            let rows: Vec<_> = handle
+                .scan_range(KeyRef(&[]), KeyRef(&[0xff; 2]), EpochId(0))
+                .try_collect()
+                .await
+                .unwrap();
+            // A key is its group, then its slot.
+            let written: BTreeSet<u16> = (rows.iter())
+                .map(|(key, _)| u16::from_be_bytes([key[2], key[3]]))
+                .collect();
+            assert_eq!(written, named, "{what}: {id:?}");
         }
     }
 }

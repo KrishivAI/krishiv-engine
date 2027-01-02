@@ -40,8 +40,8 @@ use krishiv_types::stream::EpochId;
 
 use crate::context::StreamTaskContext;
 use crate::ivm_state::{
-    Evaluated, LAST_COMMIT, LOAD_SLICE_BYTES, Table, concat, corrupt, internal, own_group, refused,
-    value_of, weight_value,
+    Evaluated, LAST_COMMIT, LOAD_SLICE_BYTES, Table, concat, corrupt, held_batch_bytes, internal,
+    own_group, refused, value_of, weight_value,
 };
 use crate::join::overlay::Overlay;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
@@ -329,7 +329,7 @@ impl StreamDistinct {
             )));
         }
         let batch = batch.project(&self.spec.columns)?;
-        let bytes = batch.data().get_array_memory_size() + batch.data().num_rows() * 8;
+        let bytes = held_batch_bytes(&batch);
         if task.memory.try_grow(bytes).is_err() {
             return Ok(OperatorOutput::NeedMemory { bytes });
         }

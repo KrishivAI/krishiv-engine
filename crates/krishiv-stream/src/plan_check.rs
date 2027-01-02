@@ -617,12 +617,7 @@ fn check_schemas(
     plan: &OperatorDescriptor,
 ) -> Result<(), KrishivError> {
     for (name, new) in &plan.states {
-        let same_base = || {
-            let base = keyed_base(name)?;
-            let mut states = stored.states.iter();
-            states.find_map(|(n, old)| (keyed_base(n) == Some(base)).then_some(old))
-        };
-        let Some(old) = stored.states.get(name).or_else(same_base) else {
+        let Some(old) = stored.states.get(name) else {
             continue;
         };
         if !fields_compatible(&new.key, &old.key) {
@@ -655,14 +650,6 @@ fn keeps_state(stored: &OperatorDescriptor, plan: &OperatorDescriptor) -> bool {
                 .keys()
                 .any(|old| state_base(old) == state_base(new))
         })
-}
-
-/// `agg` of `agg.k1` and `agg.k1.c1`; `None` for a name without a key format.
-fn keyed_base(name: &str) -> Option<&str> {
-    let (base, format) = name.split_once(".k")?;
-    format
-        .starts_with(|c: char| c.is_ascii_digit())
-        .then_some(base)
 }
 
 /// D5: a stored state whose value encoding is newer than the plan's operator reads is a hard

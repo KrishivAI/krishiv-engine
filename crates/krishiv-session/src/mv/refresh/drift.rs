@@ -20,6 +20,7 @@ use twox_hash::XxHash3_128;
 use super::*;
 use crate::delta::pins::{self, Pins};
 use crate::mv::store::{CheckOutcome, CheckRecord};
+use crate::mv::upkeep::RowSum;
 
 /// The groups the rows are compared in: one per value of the top byte of a row's hash.
 const GROUPS: usize = 256;
@@ -162,6 +163,16 @@ fn add(sums: &mut Sums, key: &[u8]) {
         sum.rows += 1;
         sum.hashes = sum.hashes.wrapping_add(hash);
     }
+}
+
+/// Whether the table, which holds `held`, has the row sum its refreshes kept; `None` when they kept none that this
+/// build can read.
+fn has_kept_sum(kept: Option<&str>, held: &Sums) -> Option<bool> {
+    let kept = RowSum::parse(kept?)?;
+    let (rows, hashes) = held.iter().fold((0_u64, 0_u128), |(rows, hashes), s| {
+        (rows.wrapping_add(s.rows), hashes.wrapping_add(s.hashes))
+    });
+    Some(kept == RowSum::of(rows, hashes))
 }
 
 /// The rows of `batches` that `net` still counts on the side of `sign`, with that weight; takes
@@ -377,6 +388,12 @@ impl Session {
         let rows = expected.iter().map(|s| s.rows).sum();
         let wanted: Vec<bool> = expected.iter().zip(&held).map(|(a, b)| a != b).collect();
         let groups = wanted.iter().filter(|w| **w).count();
+        let kept = has_kept_sum(entry.state.row_sum.as_deref(), &held);
+        if kept == Some(false) {
+            tracing::warn!(target: "krishiv::mv", view, "a materialized view's table does not hold the row sum its refreshes kept: something else changed it");
+        } else if kept == Some(true) && groups > 0 {
+            tracing::warn!(target: "krishiv::mv", view, "a refresh wrote other rows than the materialized view's query gives");
+        }
         if groups == 0 {
             return Ok(Compared::Same(rows));
         }

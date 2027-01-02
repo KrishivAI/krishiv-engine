@@ -74,6 +74,36 @@ fn a_check_is_due_after_its_interval_and_when_the_clock_went_back() {
     assert!(due(Some(10), 5, second));
 }
 
+/// The sum by group and the kept sum of the same rows are taken by different code.
+#[test]
+fn the_kept_sum_is_compared_with_the_rows_of_the_table() {
+    use crate::mv::upkeep::{RowSum, RowSummer};
+    let column = |values: &[i32]| -> arrow_array::ArrayRef {
+        Arc::new(arrow_array::Int32Array::from(values.to_vec()))
+    };
+    let rows = |values: &[i32]| RecordBatch::try_from_iter([("a", column(values))]).unwrap();
+    let batch = rows(&[1, 2, 2, 7]);
+    let encoder = MvDelta::new("v", None, vec![Batch::new(batch.slice(0, 0))])
+        .unwrap()
+        .encoder()
+        .unwrap();
+    let mut held = vec![Sum::default(); GROUPS];
+    for key in encoder.encode_batch(&batch).unwrap() {
+        add(&mut held, &key);
+    }
+    let kept = |values: &[i32]| {
+        let mut sum = RowSum::default();
+        let summer = RowSummer::new(&batch.schema()).unwrap();
+        summer.add(&mut sum, &rows(values)).unwrap();
+        sum.to_string()
+    };
+    assert_eq!(has_kept_sum(Some(&kept(&[7, 2, 1, 2])), &held), Some(true));
+    assert_eq!(has_kept_sum(Some(&kept(&[7, 2, 1])), &held), Some(false));
+    assert_eq!(has_kept_sum(Some(&kept(&[7, 2, 1, 3])), &held), Some(false));
+    assert_eq!(has_kept_sum(Some("of the rows before"), &held), None);
+    assert_eq!(has_kept_sum(None, &held), None);
+}
+
 #[test]
 fn no_check_runs_by_default() {
     let dir = tempfile::tempdir().unwrap();

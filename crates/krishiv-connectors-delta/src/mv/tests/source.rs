@@ -11,7 +11,7 @@ use crate::mv::source::{PartitionKey, Rebuild, SourceChange};
 fn changes(env: &Env, since: u64) -> (u64, SourceChange) {
     let read = env
         .rt
-        .block_on(env.mv.source_changes(since, TABLE_ID))
+        .block_on(env.mv.source_changes(since, None, TABLE_ID, None))
         .unwrap();
     (read.head, read.change)
 }
@@ -146,9 +146,35 @@ fn a_new_schema_or_another_table_is_not_read_as_changes() {
     assert_eq!(changes(&env, 0), (head, SourceChange::SchemaChanged));
     let read = env
         .rt
-        .block_on(env.mv.source_changes(0, "another-id"))
+        .block_on(env.mv.source_changes(0, None, "another-id", None))
         .unwrap();
     assert_eq!(read.change, SourceChange::TableReplaced);
+}
+
+/// A refresh that pinned `to` does not read what came after it.
+#[test]
+fn commits_after_the_pinned_version_do_not_count() {
+    let mut env = Env::bare();
+    let to = write(&mut env, &[add("a.parquet", true)]);
+    let mut fields = base_fields();
+    fields.as_array_mut().unwrap().push(field("x", true));
+    env.alter(&fields, &[], &mv_config());
+    let up_to = |env: &Env, since, to| {
+        let read = env.mv.source_changes(since, Some(to), TABLE_ID, None);
+        let read = env.rt.block_on(read).unwrap();
+        (read.head, read.change)
+    };
+    assert_eq!(changes(&env, 0).1, SourceChange::SchemaChanged);
+    assert_eq!(up_to(&env, 0, to), (to, SourceChange::Appended));
+    assert_eq!(up_to(&env, to, to), (to, SourceChange::Unchanged));
+    // A table created again at the same path can have got to the same version.
+    let read = env.mv.source_changes(to, Some(to), "another-id", None);
+    let read = env.rt.block_on(read).unwrap();
+    assert_eq!((read.head, read.change), (to, SourceChange::TableReplaced));
+    // Another table is there by now; the log up to `to` is still that of this one.
+    env.commit(&[metadata("another-id", &fields, &[], &mv_config())]);
+    assert_eq!(changes(&env, 0).1, SourceChange::TableReplaced);
+    assert_eq!(up_to(&env, 0, to), (to, SourceChange::Appended));
 }
 
 #[test]
@@ -157,4 +183,93 @@ fn a_cleaned_up_start_version_is_history_expired() {
     let head = write(&mut env, &[add("a.parquet", true)]);
     std::fs::remove_file(env.log.join(format!("{:020}.json", 0))).unwrap();
     assert_eq!(changes(&env, 0), (head, SourceChange::HistoryExpired));
+}
+
+/// What a view that reads the columns `read` does about the commits after `since`.
+fn reading(env: &Env, since: u64, read: &[&str]) -> SourceChange {
+    let read: BTreeSet<String> = read.iter().map(|c| (*c).to_owned()).collect();
+    env.rt
+        .block_on(env.mv.source_changes(since, None, TABLE_ID, Some(&read)))
+        .unwrap()
+        .change
+}
+
+/// `field` with a column id.
+fn with_id(name: &str, id: i64) -> Value {
+    let mut f = field(name, true);
+    f["metadata"] = json!({
+        "delta.columnMapping.id": id,
+        "delta.columnMapping.physicalName": format!("col-{id}"),
+    });
+    f
+}
+
+/// A table whose schemas were `schemas`, one commit each, and the version of the first.
+fn altered(schemas: &[Value], config: &Value) -> (Env, u64) {
+    let mut env = Env::bare();
+    let mut versions = Vec::new();
+    for fields in schemas {
+        versions.push(env.commit(&[metadata(TABLE_ID, fields, &[], config)]));
+    }
+    (env, versions[0])
+}
+
+#[test]
+fn a_column_the_view_does_not_read_may_be_added_and_dropped() {
+    let mapped = with(&mv_config(), "delta.columnMapping.mode", "name");
+    let (a, b, c) = (with_id("a", 1), with_id("b", 2), with_id("c", 3));
+    let (mut env, since) = altered(&[json!([a, b]), json!([a, b, c]), json!([a, c])], &mapped);
+    assert_eq!(reading(&env, since, &["a"]), SourceChange::Unchanged);
+    write(&mut env, &[add("n.parquet", true)]);
+    assert_eq!(reading(&env, since, &["A"]), SourceChange::Appended);
+    assert_eq!(
+        reading(&env, since, &["a", "b"]),
+        SourceChange::SchemaChanged
+    );
+    assert_eq!(changes(&env, since).1, SourceChange::SchemaChanged);
+}
+
+#[test]
+fn a_dropped_and_added_column_is_a_schema_change() {
+    // Without column ids the first and the last schema are equal.
+    let (a, b) = (field("a", true), field("b", true));
+    let (env, since) = altered(&[json!([a, b]), json!([a]), json!([a, b])], &mv_config());
+    assert_eq!(reading(&env, since, &["b"]), SourceChange::SchemaChanged);
+    assert_eq!(reading(&env, since, &["a"]), SourceChange::Unchanged);
+}
+
+#[test]
+fn columns_that_swapped_names_are_a_schema_change() {
+    let mapped = with(&mv_config(), "delta.columnMapping.mode", "name");
+    let before = json!([with_id("a", 1), with_id("b", 2)]);
+    let after = json!([with_id("b", 1), with_id("a", 2)]);
+    let (env, since) = altered(&[before, after], &mapped);
+    assert_eq!(reading(&env, since, &["a"]), SourceChange::SchemaChanged);
+}
+
+#[test]
+fn nullability_and_nested_fields_of_a_read_column_are_a_schema_change() {
+    let nested = |names: &[&str]| {
+        let fields: Vec<Value> = names.iter().map(|n| field(n, true)).collect();
+        let mut s = field("s", true);
+        s["type"] = json!({"type": "struct", "fields": fields});
+        s
+    };
+    let (env, since) = altered(
+        &[
+            json!([field("a", false), field("b", true), nested(&["x"])]),
+            json!([field("a", true), field("b", true), nested(&["x", "y"])]),
+        ],
+        &mv_config(),
+    );
+    assert_eq!(reading(&env, since, &["a"]), SourceChange::SchemaChanged);
+    assert_eq!(reading(&env, since, &["s"]), SourceChange::SchemaChanged);
+    assert_eq!(reading(&env, since, &["b"]), SourceChange::Unchanged);
+}
+
+#[test]
+fn a_column_the_start_version_does_not_have_is_a_schema_change() {
+    let (a, b) = (field("a", true), field("b", true));
+    let (env, since) = altered(&[json!([a]), json!([a, b])], &mv_config());
+    assert_eq!(reading(&env, since, &["b"]), SourceChange::SchemaChanged);
 }

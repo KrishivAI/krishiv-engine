@@ -189,7 +189,7 @@ fn segment_prefix(prefix: &str, path: &str) -> bool {
 /// The grant key of a path: scheme and host in lower case, the userinfo, query and fragment
 /// dropped (a credential never becomes a key), `.` and `..` resolved and repeated `/` folded; a
 /// bare absolute path and `file:/a` / `file:///a` are `file:///a`. A local path has no query or
-/// fragment: `?` and `#` are part of its names, as the reader takes them. `None` for a path that
+/// fragment: `#` is part of a name and `?` a wildcard, as the reader takes them, so both stay in the key. `None` for a path that
 /// climbs above its root, a relative path, or one with a redacted credential in its host or path.
 pub(crate) fn path_key(text: &str) -> Option<String> {
     let (scheme, rest) = match text.split_once(':') {

@@ -211,7 +211,7 @@ fn agg_epoch(
     for (k, delta) in per_group {
         groups
             .entry(k.to_vec())
-            .or_insert_with(|| GroupState::new(1))
+            .or_insert_with(|| GroupState::new(std::slice::from_ref(&spec)))
             .apply_delta(&delta)
             .expect("in range");
     }
