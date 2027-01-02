@@ -405,6 +405,7 @@ impl Session {
         }
         // Spark: a source's table has no partition column, so the first one named is refused.
         if let Some(part) = c.partition.as_ref().and_then(|p| p.parts.first())
+            && declared.is_none()
             && crate::table_commands::connector_tables::is_connector_table(&table)
         {
             return Err(krishiv_common::error::NonPartitionColumn {

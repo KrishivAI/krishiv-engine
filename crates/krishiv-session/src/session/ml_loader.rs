@@ -278,12 +278,11 @@ async fn refuse_lake_folders(io: &IoContext, files: &[SplitFileRef]) -> Result<(
             if !seen.insert((file.store.clone(), folder.clone())) {
                 break;
             }
-            let lake = match lake_of(io, file, &folder).await {
-                Ok(Some(lake)) => lake,
-                Ok(None) => continue,
-                // Above the allowed roots nothing is the session's to list, a marker or not.
-                Err(e) if denied(&e) && outside_roots(io, file, &folder).await => break,
-                Err(e) => return Err(e),
+            let lake = match lake_of(io, file, &folder).await? {
+                (Some(lake), _) => lake,
+                // Above the allowed roots there is nothing further the session may list.
+                (None, true) => break,
+                (None, false) => continue,
             };
             return Err(KrishivUnsupportedFeature {
                 feature: format!(
@@ -297,17 +296,27 @@ async fn refuse_lake_folders(io: &IoContext, files: &[SplitFileRef]) -> Result<(
     Ok(())
 }
 
-/// The kind of lake table whose marker `folder` holds.
+/// The kind of lake table whose marker `folder` holds, and whether the allowed roots refuse `folder`
+/// itself. A marker refused there is passed over, so that the other one, which a root may hold, is
+/// still looked at.
 async fn lake_of(
     io: &IoContext,
     file: &SplitFileRef,
     folder: &Path,
-) -> Result<Option<&'static str>, KrishivError> {
-    if holds(io, file, &folder.clone().join("_delta_log"), ".json").await? {
-        return Ok(Some("Delta"));
+) -> Result<(Option<&'static str>, bool), KrishivError> {
+    let mut outside = false;
+    for (lake, marker, suffix) in [
+        ("Delta", "_delta_log", ".json"),
+        ("Iceberg", "metadata", ".metadata.json"),
+    ] {
+        match holds(io, file, &folder.clone().join(marker), suffix).await {
+            Ok(true) => return Ok((Some(lake), outside)),
+            Ok(false) => {}
+            Err(e) if denied(&e) && outside_roots(io, file, folder).await => outside = true,
+            Err(e) => return Err(e),
+        }
     }
-    let iceberg = holds(io, file, &folder.clone().join("metadata"), ".metadata.json").await?;
-    Ok(iceberg.then_some("Iceberg"))
+    Ok((None, outside))
 }
 
 /// Whether the store refuses `folder` itself, and not only a marker in it that links out: a name
