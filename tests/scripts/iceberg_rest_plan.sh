@@ -28,8 +28,9 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# The warehouse is at the same path on the host and in the container: both read and write its files.
-docker run -d --rm --name "$name" --user "$(id -u)" -p 127.0.0.1::8181 -v "$work:$work" \
+# The warehouse is at the same path on the host and in the container: both read and write its files. The container
+# gets the host's user names: Hadoop's login fails for a user without one (HTTP 500 at the first table).
+docker run -d --rm --name "$name" --user "$(id -u)" -p 127.0.0.1::8181 -v "$work:$work" -v /etc/passwd:/etc/passwd:ro \
   -e CATALOG_WAREHOUSE="file://$work" "$IMAGE" >/dev/null
 port="$(docker port "$name" 8181/tcp | head -n1 | sed 's/.*://')"
 url="http://127.0.0.1:${port}"

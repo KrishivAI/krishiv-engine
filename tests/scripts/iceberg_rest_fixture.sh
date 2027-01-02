@@ -29,7 +29,8 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-docker run -d --rm --name "$name" -p 127.0.0.1::8181 -e CATALOG_WAREHOUSE=/tmp/warehouse "$ICEBERG_REST_IMAGE" >/dev/null
+# With the scheme: Krishiv refuses a table location without one.
+docker run -d --rm --name "$name" -p 127.0.0.1::8181 -e CATALOG_WAREHOUSE=file:///tmp/warehouse "$ICEBERG_REST_IMAGE" >/dev/null
 port="$(docker port "$name" 8181/tcp | head -n1 | sed 's/.*://')"
 url="http://127.0.0.1:${port}"
 for _ in $(seq 60); do
