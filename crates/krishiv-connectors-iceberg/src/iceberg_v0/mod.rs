@@ -20,7 +20,7 @@ pub(crate) mod deletes;
     not(test),
     expect(
         dead_code,
-        reason = "ice-dynamic-sink-1: the sink's commit and writers use it next"
+        reason = "I3: no query sends rows by table or commits in several tasks yet"
     )
 )]
 pub(crate) mod dynamic;

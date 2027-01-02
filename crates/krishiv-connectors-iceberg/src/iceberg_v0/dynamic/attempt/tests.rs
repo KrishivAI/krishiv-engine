@@ -265,7 +265,7 @@ fn deferred(groups: &[u64]) -> BTreeMap<u64, Deferred<()>> {
 const FRESH: Order<'static> = Order {
     uuid: "u",
     branch: "main",
-    floor: Some(0),
+    floor: Some(Floor::Group(0)),
     fresh: true,
     on_lost: OnLost::Fail,
 };

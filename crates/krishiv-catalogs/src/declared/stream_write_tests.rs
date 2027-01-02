@@ -31,7 +31,7 @@ use super::write_tests::{Fault, LEASE_LOST, catalog, catalog_beside};
 use crate::iceberg_rest::test_server::Server;
 
 /// What the table holds before a query writes it.
-const BEFORE: [(i64, &str); 3] = [(1, "a"), (2, "b"), (3, "c")];
+pub(super) const BEFORE: [(i64, &str); 3] = [(1, "a"), (2, "b"), (3, "c")];
 
 /// Columns that fit the table, named and ordered as the source of the test wants them.
 const FITTING: [&str; 2] = [
@@ -40,7 +40,7 @@ const FITTING: [&str; 2] = [
 ];
 
 /// A session with the catalog `lake` on `server`, writable or not.
-fn session(server: &Server, write: bool) -> Session {
+pub(super) fn session(server: &Server, write: bool) -> Session {
     let pairs = [
         ("krishiv.catalog.lake.type", "iceberg-rest"),
         ("krishiv.catalog.lake.uri", server.base.as_str()),
@@ -54,7 +54,7 @@ fn session(server: &Server, write: bool) -> Session {
 }
 
 /// Five rows an epoch: `value` 0, 1, 2 and so on.
-fn ticks(s: &Session) -> DataFrame {
+pub(super) fn ticks(s: &Session) -> DataFrame {
     s.read_stream()
         .format("rate-micro-batch")
         .option("rowsPerBatch", "5")
@@ -126,7 +126,7 @@ fn assert_evens(found: &[(i64, String)]) {
 }
 
 /// The Parquet files below `dir`.
-fn data_files(dir: &Path) -> BTreeSet<PathBuf> {
+pub(super) fn data_files(dir: &Path) -> BTreeSet<PathBuf> {
     let mut found = BTreeSet::new();
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -140,7 +140,7 @@ fn data_files(dir: &Path) -> BTreeSet<PathBuf> {
 }
 
 /// Waits for `query` to end with `STREAM_FAILED`, which quotes its cause: a text with `cause` in it.
-fn assert_ended_by(query: &StreamingQuery, cause: &str) {
+pub(super) fn assert_ended_by(query: &StreamingQuery, cause: &str) {
     let done = block_on(query.await_termination_timeout(Duration::from_secs(60)));
     let e = match done {
         Err(e) => e,

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
-use futures::future::{BoxFuture, FutureExt as _};
+use futures::future::BoxFuture;
 use krishiv_memory::SystemClock;
 use krishiv_plan_codec::ReaderFeatures;
 use krishiv_state::StateSnapshot;

@@ -158,6 +158,15 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   again, a path read never signed with the vended key (`vended_prefix_does_not_open_path_reads`), remote-signed reads
   through the signer, `vended_secrets_never_shown`; time moves by the cache's `VendedClock` (`VendedCache::with_clock`, the test factory `ClockedFactory`), never by sleeping). Feature `testing` exports the stand-in and `write_s3_table` for other crates' tests
   (krishiv-connect-server `tests/delegated_catalog.rs`: `vended_blocks_not_shared_across_delegated_users`, `catalog_mode_matrix`).
+- `src/declared/table/sink_tables.rs` (feature `session`) `RestSinkTables`, the connector's `SinkTables` over a declared REST
+  catalog for the caller that started the query; refused unless `option.write = true`. `open` asks the catalog every
+  time and never reads the metadata cache; a missing table is asked for as a view only when the catalog advertises
+  `loadView`. `iceberg_rest/client_sink.rs` sends the creations, again only once after a 401: a lost answer, a 5xx and a
+  200 that does not validate are `CreateOutcome::Unknown`; a request that was never sent is an error. Tests:
+  `sink_tables/tests.rs` (loopback HTTP).
+- `src/declared/dynamic_target.rs` (feature `streaming`) `open`: the `DynamicTarget` that `RestCatalog::open_dynamic_target` gives a
+  streaming query with `dynamicTableColumn`: the checked options and a `RestSinkTables`. Its sink reaches the tables through
+  `Allowed`, which asks the principal's rights before the catalog, on every open and creation.
 - `src/declared/iceberg_read.rs` (I1, ADR 0037, `0.4-iceberg-branches-tags.md`) what a read names of an Iceberg table, for every declared catalog that serves them:
   the full name is looked up first, then its prefix with the last part as a metadata table (any letter case, refused by name), then as a selector
   (`branch_x`, `tag_x`, `snapshot_id_<n>`, `at_timestamp_<millis>`; case-sensitive). `describe` returns the metadata a `TableRead` and a selector ask for,

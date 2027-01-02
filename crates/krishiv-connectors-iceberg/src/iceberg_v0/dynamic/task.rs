@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! One task of the dynamic sink in one epoch: the rows of its input, written to the tables they name.
+//! One task of the dynamic sink from one checkpoint to the next: the rows of its input, written to the tables they name.
 //!
 //! [`Task::write`] takes a batch through the parts of this folder: the router reads each row's table name, the rows of
 //! one table (and, for payload rows, of one row schema) form a group, the resolver answers with the table as it must
@@ -36,6 +36,7 @@ use super::dead_letter::{self, Dead, Source};
 use super::defer::Files;
 use super::evolve::Conflict;
 use super::files::TableFiles;
+use super::folders::Folders;
 use super::payload::{PayloadReader, arrow};
 use super::requests::{Changer, Refusal};
 use super::resolve::{Loader, Resolved, Resolver, full_name};
@@ -51,6 +52,8 @@ pub(crate) struct OpenTable {
     pub(crate) registered: Registered,
     /// The sink's target file size; the table's own property when `None`.
     pub(crate) target: Option<u64>,
+    /// The branch the sink writes: a setting of the session can name one for some tables only.
+    pub(crate) branch: String,
 }
 
 /// What is the same for every batch of a task.
@@ -62,8 +65,9 @@ pub(crate) struct Settings {
     pub(crate) partition_id: u32,
     /// Unique per attempt of the task.
     pub(crate) attempt_id: u64,
-    /// Unique per epoch of the query: it is part of every file name.
+    /// Unique per sink and generation. With the task's first epoch it is part of every file name.
     pub(crate) write_id: String,
+    pub(crate) folders: Folders,
     pub(crate) json: JsonOptions,
     pub(crate) zone: Arc<dyn TimeZoneRules>,
 }
@@ -165,6 +169,7 @@ pub(crate) struct Staged {
     /// The name the table was first met under.
     pub(crate) table: Target,
     pub(crate) uuid: Arc<str>,
+    pub(crate) branch: String,
     pub(crate) volume: Volume,
     pub(crate) files: Files<StagedFile>,
 }
@@ -173,8 +178,11 @@ pub(crate) struct Staged {
 pub(crate) struct Task<L: Loader<Table = OpenTable>, C: Changer, R: Runs> {
     resolver: Arc<Resolver<L, C>>,
     input: Input,
-    settings: Settings,
+    settings: Arc<Settings>,
     epoch: Epoch,
+    /// The epoch the task started with, whose folder its files go to.
+    first: u64,
+    write_id: String,
     writer: TaskWriter<TableFiles, R>,
     /// Sections by table uuid, schema id and spec id.
     known: HashMap<(Arc<str>, i32, i32), u32>,
@@ -183,11 +191,12 @@ pub(crate) struct Task<L: Loader<Table = OpenTable>, C: Changer, R: Runs> {
 }
 
 impl<L: Loader<Table = OpenTable>, C: Changer, R: Runs> Task<L, C, R> {
-    /// A task for `epoch`. The `resolver` belongs to this task alone and is kept from epoch to epoch.
+    /// A task that starts with `epoch`. The `resolver` belongs to this task alone and is kept from epoch to epoch.
+    /// No two tasks of one [`Settings`] may start with the same epoch: their files would share names.
     pub(crate) fn new(
         resolver: Arc<Resolver<L, C>>,
         input: Input,
-        settings: Settings,
+        settings: Arc<Settings>,
         epoch: Epoch,
         runs: R,
         max_open: usize,
@@ -198,13 +207,20 @@ impl<L: Loader<Table = OpenTable>, C: Changer, R: Runs> Task<L, C, R> {
         Self {
             resolver,
             input,
+            write_id: format!("{}-e{}", settings.write_id, epoch.number),
             settings,
+            first: epoch.number,
             epoch,
             writer: TaskWriter::new(TableFiles::default(), runs, max_open, mem),
             known: HashMap::new(),
             sections: Vec::new(),
             consumer,
         }
+    }
+
+    /// The rows from now on are of `epoch`: a checkpoint can cover several.
+    pub(crate) fn set_epoch(&mut self, epoch: Epoch) {
+        self.epoch = epoch;
     }
 
     /// Writes the rows of `batch`. After an error the task can only be dropped.
@@ -224,8 +240,16 @@ impl<L: Loader<Table = OpenTable>, C: Changer, R: Runs> Task<L, C, R> {
         self.bury(&names, &values, dead).await
     }
 
-    /// Closes the files. The caller owns them from here: they are deleted only by whoever abandons the epoch.
-    pub(crate) async fn finish(self) -> Result<Vec<Staged>, KrishivError> {
+    /// Closes the files, as those of `epoch`: the checkpoint that covers the task's epochs. Returns the input for the
+    /// next task. The caller owns the files from here: they are deleted only by whoever abandons the epoch.
+    pub(crate) async fn finish(self, epoch: u64) -> Result<(Vec<Staged>, Input), KrishivError> {
+        // A mark at a lower epoch would say that these rows are in the table.
+        if epoch < self.epoch.number {
+            return Err(internal(&format!(
+                "rows of epoch {} in the checkpoint of epoch {epoch}",
+                self.epoch.number
+            )));
+        }
         let written = self.writer.finish().await?;
         let mut staged = Vec::with_capacity(written.len());
         for part in written {
@@ -246,12 +270,13 @@ impl<L: Loader<Table = OpenTable>, C: Changer, R: Runs> Task<L, C, R> {
             staged.push(Staged {
                 table: section.table.clone(),
                 uuid: Arc::clone(&section.uuid),
+                branch: section.open.branch.clone(),
                 volume: Volume {
                     bytes: files.iter().map(StagedFile::size).sum(),
                     target,
                 },
                 files: Files {
-                    epoch: self.epoch.number,
+                    epoch,
                     schema_id: metadata.current_schema_id(),
                     spec_id: metadata.default_partition_spec_id(),
                     rows: part.rows,
@@ -259,7 +284,7 @@ impl<L: Loader<Table = OpenTable>, C: Changer, R: Runs> Task<L, C, R> {
                 },
             });
         }
-        Ok(staged)
+        Ok((staged, self.input))
     }
 
     /// The batch's rows as one column: the payload, or a struct of every column but the name.
@@ -360,6 +385,10 @@ impl<L: Loader<Table = OpenTable>, C: Changer, R: Runs> Task<L, C, R> {
             .buffered(self.settings.in_flight.max(1))
             .collect()
             .await;
+        let found = groups.iter().zip(&tables);
+        let found = found.filter_map(|(group, table)| Some((&group.target, table.as_ref().ok()?)));
+        let found: Vec<_> = found.map(|(name, table)| entry(name, table)).collect();
+        self.settings.folders.enter(found).await?;
         for (group, table) in groups.iter().zip(tables) {
             match table {
                 Ok(table) => {
@@ -374,7 +403,8 @@ impl<L: Loader<Table = OpenTable>, C: Changer, R: Runs> Task<L, C, R> {
         Ok(())
     }
 
-    /// Writes `group` into `table`; answers with the rows the table cannot hold.
+    /// Writes `group` into `table`, which was [entered](Folders::enter); answers with the rows the
+    /// table cannot hold.
     async fn put(
         &mut self,
         group: &Group,
@@ -424,14 +454,15 @@ impl<L: Loader<Table = OpenTable>, C: Changer, R: Runs> Task<L, C, R> {
         let id = u32::try_from(self.sections.len())
             .map_err(|_| internal("more sections than a u32 counts"))?;
         let schema = arrow_schema(open.metadata.current_schema())?;
+        let place = self.settings.folders.redirect(&open.metadata, self.first)?;
         self.writer.files().add_section(
             id,
-            &open.metadata,
+            &place,
             open.registered.clone(),
             TaskIds {
                 partition_id: self.settings.partition_id,
                 attempt_id: self.settings.attempt_id,
-                write_id: &self.settings.write_id,
+                write_id: &self.write_id,
             },
             open.target,
             self.consumer.reservation(),
@@ -498,11 +529,21 @@ impl<L: Loader<Table = OpenTable>, C: Changer, R: Runs> Task<L, C, R> {
             Ok(table) => table,
             Err(Refusal::Conflict(error) | Refusal::Failed(error)) => return Err(error),
         };
+        let folders = &self.settings.folders;
+        folders.enter([entry(&group.target, &table)]).await?;
         match self.put(&group, &table).await?.into_iter().next() {
             Some((_, error)) => Err(error),
             None => Ok(()),
         }
     }
+}
+
+/// What [`Folders::enter`] takes for one table.
+fn entry<'a>(
+    name: &'a Target,
+    table: &'a Resolved<OpenTable>,
+) -> (&'a Target, &'a str, &'a TableMetadata) {
+    (name, &table.uuid, &table.table.metadata)
 }
 
 type Routed = Vec<(Target, Vec<u32>)>;
@@ -580,4 +621,4 @@ fn internal(what: &str) -> KrishivError {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

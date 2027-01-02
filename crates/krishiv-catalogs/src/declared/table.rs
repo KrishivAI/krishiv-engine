@@ -76,7 +76,7 @@ use krishiv_session::catalog_registry::{
 };
 
 #[cfg(feature = "streaming")]
-use krishiv_session::catalog_registry::StreamTarget;
+use krishiv_session::catalog_registry::{DynamicTarget, StreamTarget};
 use krishiv_store::CredentialScope;
 use krishiv_store::RemoteSigner;
 
@@ -159,6 +159,8 @@ struct Loaded {
 mod create;
 mod ddl;
 mod plan;
+#[cfg(feature = "streaming")]
+pub(super) mod sink_tables;
 
 /// A `loadTable` cache key: the identity, the namespace and the table as asked, and whether only
 /// metadata was asked for (such an answer has no vended part, so a query never takes it).
@@ -793,6 +795,16 @@ impl CallerCatalog for RestCatalog {
             registrations: Mutex::new(Vec::new()),
         });
         Box::pin(async move { Ok(maintenance_procedure(name, tables)) })
+    }
+
+    #[cfg(feature = "streaming")]
+    fn open_dynamic_target(
+        &self,
+        caller: &CatalogCaller,
+        inputs: ScanInputs,
+        options: &std::collections::BTreeMap<String, krishiv_common::secret::OptionValue>,
+    ) -> Result<Option<Arc<dyn DynamicTarget>>, KrishivError> {
+        super::dynamic_target::open(self, caller, inputs, options).map(Some)
     }
 
     fn invalidate(&self, _caller: &CatalogCaller, id: &TableIdent) {

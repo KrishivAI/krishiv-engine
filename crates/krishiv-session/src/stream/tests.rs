@@ -547,6 +547,7 @@ fn a_query_keeps_one_progress_fewer_than_the_limit() {
                     super::SinkProgress {
                         description: "sink".to_owned(),
                         num_output_rows: 3,
+                        metrics: std::collections::BTreeMap::new(),
                     },
                 );
             }
@@ -581,6 +582,7 @@ fn the_newest_progress_reports_are_kept() {
                     super::SinkProgress {
                         description: "sink".to_owned(),
                         num_output_rows: 3,
+                        metrics: std::collections::BTreeMap::new(),
                     },
                 );
             }

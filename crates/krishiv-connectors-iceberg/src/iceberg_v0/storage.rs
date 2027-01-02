@@ -70,7 +70,7 @@ static PROCESS_TOKEN: LazyLock<u64> = LazyLock::new(|| {
 /// `paths` (the session's path placement, so the same stores and rules as a read by
 /// path). Load tables on the I/O side, never on a compute worker. A table already
 /// loaded keeps its storage (and so the `IoContext`) after this value is dropped; new
-/// loads and deserialised `FileIO`s under the name fail.
+/// loads through it and deserialised `FileIO`s under the name fail.
 #[derive(Debug)]
 pub struct StorageRegistration {
     name: String,
@@ -113,12 +113,13 @@ impl StorageRegistration {
         resolve(&self.name).map_err(from_iceberg)
     }
 
-    /// A `FileIO` over this registration.
+    /// A `FileIO` over this registration. It keeps the I/O, so it works after this value is dropped.
     pub(crate) fn file_io(&self) -> FileIO {
-        FileIOBuilder::new(Arc::new(KrishivStorageFactory {
-            name: self.name.clone(),
-        }))
-        .build()
+        let factory = KrishivStorageFactory::named(self.name.clone());
+        if let Ok(registered) = resolve(&self.name) {
+            let _ = factory.resolved.set(registered);
+        }
+        FileIOBuilder::new(Arc::new(factory)).build()
     }
 
     /// iceberg-rust's `Runtime` for this registration: the scheduler's I/O runtime for
@@ -214,10 +215,24 @@ pub(crate) fn warn_left(path: &str, error: &KrishivError) {
     tracing::warn!(%path, %error, "a file left by an Iceberg write could not be deleted");
 }
 
-/// The factory iceberg-rust builds [`KrishivStorage`] from: a registration name.
+/// The factory iceberg-rust builds [`KrishivStorage`] from: a registration name. iceberg-rust
+/// builds the storage at the first request, which can come after the registration is gone, so a
+/// factory made in this process holds what the name stood for.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct KrishivStorageFactory {
-    pub(crate) name: String,
+    name: String,
+    #[serde(skip)]
+    resolved: OnceLock<Registered>,
+}
+
+impl KrishivStorageFactory {
+    /// The factory of the registration `name`, looked up when the storage is built.
+    pub(crate) fn named(name: String) -> Self {
+        Self {
+            name,
+            resolved: OnceLock::new(),
+        }
+    }
 }
 
 #[typetag::serde(name = "krishiv")]
@@ -226,9 +241,10 @@ impl StorageFactory for KrishivStorageFactory {
         // Fail at build, not at the first request, when the name is gone. Properties
         // (`s3.*`, credentials) are ignored: the stores come from Krishiv's
         // configuration, never from a catalog (design/P3-lakehouse.md §5.6).
-        let registered = resolve(&self.name)?;
-        let resolved = OnceLock::new();
-        let _ = resolved.set(registered);
+        let resolved = self.resolved.clone();
+        if resolved.get().is_none() {
+            let _ = resolved.set(resolve(&self.name)?);
+        }
         Ok(Arc::new(KrishivStorage {
             name: self.name.clone(),
             resolved,

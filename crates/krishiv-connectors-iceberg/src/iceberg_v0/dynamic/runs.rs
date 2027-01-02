@@ -19,6 +19,7 @@ use super::writer::Runs;
 type Result<T> = std::result::Result<T, KrishivError>;
 
 /// Runs in the spill directory of a query.
+#[derive(Clone)]
 pub(crate) struct SpillRuns {
     blocking: Blocking,
     scope: SpillScope,

@@ -9,7 +9,7 @@ use krishiv_common::error::InternalError;
 
 use super::super::attempt::{History, OnLost, Refused};
 use super::super::decide::Node;
-use super::super::defer::{Deferred, Files, Skipped};
+use super::super::defer::{Deferred, Files, Skipped, table_key};
 use super::super::group::Failure;
 use super::super::intent::{IntentId, TableIntent};
 use super::super::records::{Intents, RecordsError};
@@ -199,7 +199,7 @@ async fn behind<'a>(names: &[&str], clock: &'a Clock, max_age: Duration) -> Tabl
     };
     let found = names
         .iter()
-        .map(|name| ((*name).to_owned(), BTreeMap::from([(3, record(name))])));
+        .map(|name| (table_key(name, "main"), BTreeMap::from([(3, record(name))])));
     tables.restore(found.collect(), Intents::default()).await;
     tables
 }
@@ -364,15 +364,4 @@ async fn a_stop_tries_each_table_once_and_names_the_rest() {
     assert_eq!(left[0].table, "db.b");
     assert!(left[0].error.contains("busy"));
     assert_eq!((remote["b"].loads(), clock.now_ms()), (1, 0));
-}
-
-#[test]
-fn progress_names_the_oldest_table() {
-    let none = metrics(&[]);
-    assert_eq!(none, BTreeMap::from([("deferredTables", "0".to_owned())]));
-    let two = metrics(&[waits("a", 7), waits("b", 9)]);
-    assert_eq!(two["deferredTables"], "2");
-    assert_eq!(two["oldestDeferredTable"], "db.a");
-    assert_eq!(two["oldestDeferredSinceMs"], "7");
-    assert_eq!(two["oldestDeferredError"], "busy");
 }

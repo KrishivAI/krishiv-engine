@@ -70,9 +70,27 @@ fn other_records_are_refused() {
 #[test]
 fn paths_read_back() {
     let uuid = "9c12d441-03fe-4693-9a96-a0705ddf69c1";
-    assert_eq!(parse_path(&path(uuid, 12)), Some((uuid, 12)));
+    // The second branch starts with an `e` in hexadecimal; the third is a path by itself.
+    for branch in ["main", "\u{e9}t\u{e9}", "a/../e1"] {
+        let key = table_key(uuid, branch);
+        assert_eq!(key.matches('/').count(), 1, "{key}");
+        assert_eq!(parse_path(&path(&key, 12)), Some((key.as_str(), 12)));
+        assert_eq!(uuid_of(&key), uuid);
+    }
+    assert_eq!(table_key("a", "main"), "a/6d61696e");
     for other in [
-        "", "e1", "/e1", "a/1", "a/e", "a/e01", "a/e1.tmp", "a/e1/e2",
+        "",
+        "e1",
+        "/e1",
+        "a/e1",
+        "/6d/e1",
+        "a//e1",
+        "a/6D/e1",
+        "a/6d/1",
+        "a/6d/e",
+        "a/6d/e01",
+        "a/6d/e1.tmp",
+        "a/6d/6d/e2",
     ] {
         assert_eq!(parse_path(other), None, "{other}");
     }

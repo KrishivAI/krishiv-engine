@@ -4,7 +4,7 @@
 
 use krishiv_common::error::KrishivStreamDynamicTableFailed;
 
-use super::super::intent::Landed;
+use super::super::intent::{Floor, Landed};
 use super::*;
 
 fn intent(n: u64) -> (IntentId, TableIntent) {
@@ -54,7 +54,7 @@ fn a_request_survives_the_way() {
         name: "db.t".to_owned(),
         uuid: "u".to_owned(),
         branch: "main".to_owned(),
-        floor: Some(1),
+        floor: Some(Floor::Group(1)),
         fresh: true,
         on_lost: OnLost::Skip,
         deferred: vec![(

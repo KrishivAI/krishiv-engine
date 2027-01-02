@@ -64,7 +64,9 @@ use crate::catalog_decl::{
     DeclMode, Delegation,
 };
 #[cfg(feature = "streaming")]
-pub use crate::stream_target::{StreamSink, StreamTarget, StreamWrite};
+pub use crate::stream_target::{
+    DynamicTarget, DynamicWrite, StreamSink, StreamTarget, StreamWrite, TableRights,
+};
 
 pub use server_identity::ServerIdentity;
 pub use sql_views::CallerSqlViews;
@@ -592,6 +594,22 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
             }
             .into())
         })
+    }
+
+    /// The tables that a column of a streaming query's rows names, for `caller` (`writeStream` with
+    /// `dynamicTableColumn`); `options` are the writer's. Makes no request. The default has none.
+    ///
+    /// # Errors
+    /// An option that is missing or wrong; a catalog declared read-only.
+    #[cfg(feature = "streaming")]
+    fn open_dynamic_target(
+        &self,
+        caller: &CatalogCaller,
+        inputs: ScanInputs,
+        options: &BTreeMap<String, krishiv_common::secret::OptionValue>,
+    ) -> Result<Option<Arc<dyn DynamicTarget>>, KrishivError> {
+        let _ = (caller, inputs, options);
+        Ok(None)
     }
 
     /// The cache half of [`Self::refresh`]: drops what the catalog keeps of `id` and moves

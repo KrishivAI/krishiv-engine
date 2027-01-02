@@ -39,6 +39,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `source.rs` the source traits; `sources.rs` + `sources/` the built-in ones (rate, memory, socket, file and `cloudFiles`)
 - `sources/time_string.rs` Spark's `timeStringAsMs` for source options
 - `sink.rs` the sink traits; `sinks.rs` + `sinks/` the built-in ones (console, memory, foreach)
+- `sink_run.rs` the run a sink is opened for, its folder and how it settles; `sink_staged.rs` the files staged there
 - `inbox.rs` + `inbox/` the durable buffer in the checkpoint for sources whose broker forgets a confirmed message
 - `checkpoint_file.rs` the versioned, checksummed form of every checkpoint file
 - `checkpoint_root.rs` create-if-absent over the checkpoint folder

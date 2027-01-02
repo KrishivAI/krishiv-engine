@@ -1861,6 +1861,8 @@ mod declared_ddl;
 mod declared_views;
 mod declared_writes;
 pub(crate) use declared_writes::wap_branch;
+#[cfg(feature = "streaming")]
+pub(crate) use declared_writes::write_branch;
 #[cfg(feature = "unstable-ir")]
 mod insert_parameters;
 mod view_insert;

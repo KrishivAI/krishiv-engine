@@ -186,6 +186,52 @@ pub(super) fn fork(lake: &Mutex<Lake>) -> (Server, Arc<Mutex<Lake>>) {
     })
 }
 
+/// The catalog of `t` with a second table `u` beside it, each with its own history.
+#[cfg(feature = "streaming")]
+pub(super) fn catalog_of_two(t: &WrittenTable, u: &WrittenTable) -> Server {
+    // Two tables that `write_table` makes have one uuid.
+    let uuids = [
+        "00000000-0000-4000-8000-00000000000a",
+        "00000000-0000-4000-8000-00000000000b",
+    ];
+    let [t, u] = [(t, uuids[0]), (u, uuids[1])].map(|(table, uuid)| {
+        let mut metadata = table.metadata.clone();
+        metadata["table-uuid"] = uuid.into();
+        Mutex::new(Lake {
+            metadata,
+            location: table.metadata_location.clone(),
+            root: table.location.clone(),
+            version: 100,
+            script: VecDeque::new(),
+            overtaking: None,
+            rival: None,
+            server_planned: false,
+            offers_plan: true,
+        })
+    });
+    serve(move |r: &Seen| {
+        let lake = match path(r) {
+            "/v1/config" => {
+                return Reply::Json(200, r#"{"defaults": {}, "overrides": {}}"#.into());
+            }
+            TABLE => &t,
+            "/v1/namespaces/db/tables/u" => &u,
+            _ => {
+                return Reply::Json(
+                    404,
+                    r#"{"error": {"message": "no", "type": "NoSuchTableException", "code": 404}}"#
+                        .into(),
+                );
+            }
+        };
+        let mut lake = lake.lock().unwrap();
+        match r.method.as_str() {
+            "POST" => lake.commit(r.body.as_bytes()),
+            _ => Reply::Json(200, lake.load_body()),
+        }
+    })
+}
+
 fn serve_lake(lake: Lake) -> (Server, Arc<Mutex<Lake>>) {
     serve_lake_at(lake, TABLE, None)
 }

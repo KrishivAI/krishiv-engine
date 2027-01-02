@@ -450,7 +450,9 @@ impl<R: Runs> Merge<R> {
             store.release(run);
         }
         let next = |r: &Spilled<R::Reader>| r.keys.front().is_some_and(|(k, _)| k == key);
-        if let Some(at) = self.runs.iter().position(next)
+        // Not in the `if`: the iterator would live over the await, and a reader need not be `Sync`.
+        let at = self.runs.iter().position(next);
+        if let Some(at) = at
             && let Some(Spilled { run, keys }) = self.runs.get_mut(at)
         {
             if let Some((_, left)) = keys.front_mut() {

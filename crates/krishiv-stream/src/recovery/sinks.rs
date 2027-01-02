@@ -12,7 +12,8 @@
 //! live commit always follows its manifest. It deletes only what writers of this root staged
 //! ([`CheckpointLog::start_writers`]); the rest is counted in [`SinkLedger::left_staged`].
 //!
-//! Not here: the transaction files under `sinks/*/txns/`, which nothing writes yet.
+//! Not here: the transaction files under `sinks/*/txns/`. A run in one process deletes them
+//! ([`crate::sink_staged`]); this ledger has no sink yet that writes any.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

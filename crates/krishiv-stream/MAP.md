@@ -77,6 +77,14 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `Delivery` (S0 §6.2); `StagedCleanup` (`recover` deletes staged files only of the `writers` that started in this
   root, below the floor; `writer` is the run that recovers, for a sink that fences older runs in its target) and `LeftStaged` (what it left); `enforces_writer_token` (default `false`); `stages_as` (default `true`): whether a transaction of the
   checkpoint is of this kind of sink; `TxnPayload::is_json` tells the sinks that write JSON from the binary ones.
+- `sink_run.rs`: what a run gives its sink at `StreamSink::open`: `SinkRun` (query, sink id, generation, `SinkFolder`, and
+  `known`, the commits its checkpoint can name), `Settle` (`Finish` when the trigger is done, `Stop` when the query is stopped), `TxnFile`.
+  A sink whose `defers_rows()` is true may keep rows of a committed epoch in its folder; `refuse_deferred_rows` refuses a
+  start that takes such a sink away, or gives its id to one that defers nothing (`KRISHIV_STREAM_SINK_ROWS_DEFERRED`),
+  before anything is written to the log and again after the start has taken the generation, as the run before may have added rows until then. `closed` is called only after the epoch's commit marker, and again after a restart.
+  An error of `background()` fails the query, also while no epoch runs.
+- `sink_staged.rs`: the files a sink stages in its folder: which paths are refused, and when each is deleted. Only a path that is a staged file's
+  name of the sink (`TxnFile::parse`) is deleted, whatever a manifest names.
 - `checkpoint_file.rs` (+ `checkpoint_file/tests.rs`): the file form of every checkpoint file (header line: kind,
   format version, length, `writer`, CRC32C of the body and, last, of the header itself, so a damaged body still
   leaves a readable header); `WriterId` (design D6); a newer
@@ -224,7 +232,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   A batch-scoped sink's epoch is committed before the manifest with the transactions of that epoch's acks
   (`BatchSinkHook::call`), so its ack may hold a staged one and the
   manifest names none of them.
-- `query.rs` (+ `query/tests.rs`, DS-2b): `run_query`, one whole run: `metadata`, `start`, the open group committed
+- `query.rs` (+ `query/tests.rs`, DS-2b; `query/sink_run_tests.rs`, a sink that holds rows back): `run_query`, one whole run: `metadata`, `start`, the open group committed
   again, the replay, new epochs, `.end`. The session's only entry; reads the `recovery::SourceFacts` for the start's
   source check; `Stateless` is the `StartChecks` of a query without state. Refuses continuous triggers, state and fall-back.
   For staged sinks `local_start` splits the restored manifest's transactions by the newest marker: those above it are

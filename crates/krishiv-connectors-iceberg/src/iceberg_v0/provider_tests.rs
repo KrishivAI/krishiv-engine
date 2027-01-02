@@ -51,7 +51,7 @@ pub(super) struct Env {
     pub(super) rt: tokio::runtime::Runtime,
     pub(super) dir: tempfile::TempDir,
     pub(super) _sched: Arc<krishiv_io::IoScheduler>,
-    pub(super) reg: StorageRegistration,
+    pub(super) reg: Arc<StorageRegistration>,
     pub(super) catalog: iceberg::memory::MemoryCatalog,
 }
 
@@ -84,9 +84,7 @@ pub(super) fn env_in(
         let _entered = rt.enter();
         local_on(dir.path(), store, config)
     };
-    let factory = Arc::new(KrishivStorageFactory {
-        name: reg.name().to_owned(),
-    });
+    let factory = Arc::new(KrishivStorageFactory::named(reg.name().to_owned()));
     let catalog = rt.block_on(async {
         let catalog = iceberg::memory::MemoryCatalogBuilder::default()
             .with_storage_factory(factory)
@@ -111,7 +109,7 @@ pub(super) fn env_in(
         rt,
         dir,
         _sched: sched,
-        reg,
+        reg: Arc::new(reg),
         catalog,
     }
 }

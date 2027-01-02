@@ -102,13 +102,6 @@ pub(crate) struct Parsed {
 }
 
 impl DynamicOptions {
-    /// Whether the user asks for the dynamic sink.
-    pub(crate) fn wanted(options: &BTreeMap<String, OptionValue>) -> bool {
-        options
-            .keys()
-            .any(|k| k.eq_ignore_ascii_case("dynamicTableColumn"))
-    }
-
     /// Reads and checks the options. `strict` is `krishiv.io.strictOptions`.
     pub(crate) fn parse(
         options: &BTreeMap<String, OptionValue>,
@@ -471,7 +464,8 @@ fn invalid(name: &str, value: &OptionValue, reason: &str) -> KrishivError {
     wrong(name, value.as_plain().unwrap_or("<secret>"), reason)
 }
 
-fn wrong(name: &str, value: &str, reason: &str) -> KrishivError {
+/// The refusal of `value` for the option `name`.
+pub(crate) fn wrong(name: &str, value: &str, reason: &str) -> KrishivError {
     KrishivInvalidFormatOptionValue {
         value: format!("'{value}'"),
         option: format!("\"{name}\""),

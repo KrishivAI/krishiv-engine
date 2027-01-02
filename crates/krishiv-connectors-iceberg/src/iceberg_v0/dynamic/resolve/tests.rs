@@ -23,6 +23,8 @@ struct Catalog {
     down: Mutex<bool>,
     /// Whether changes are refused as conflicts.
     refuse: bool,
+    /// The tables that the sink may not write.
+    closed: Mutex<HashSet<String>>,
 }
 
 impl Catalog {
@@ -54,6 +56,9 @@ impl Loader for Arc<Catalog> {
         let tables = lock(&self.tables);
         Ok(tables.get(&name.table).map(|(uuid, columns)| Found {
             uuid: uuid.clone(),
+            refused: lock(&self.closed)
+                .contains(&name.table)
+                .then(|| table_failed(&name.table, "closed")),
             schema: TableStruct::new(
                 (1..)
                     .zip(columns)
@@ -256,6 +261,27 @@ async fn a_conflict_is_kept_and_looked_at_once_per_epoch() {
     let good = rows(&[("a", DataType::Long)]);
     tables.resolve(&target("t"), &good).await.unwrap();
     assert_eq!(catalog.loads(), 2);
+}
+
+#[tokio::test]
+async fn a_table_that_may_not_be_written_is_looked_at_once_per_epoch() {
+    let catalog = Arc::new(Catalog::default());
+    catalog.put("t", "u", &[("a", PrimitiveType::Long)]);
+    lock(&catalog.closed).insert("t".to_owned());
+    let tables = resolver(&catalog, HOUR);
+    let fits = rows(&[("a", DataType::Long)]);
+    let wider = rows(&[("a", DataType::Long), ("b", DataType::Long)]);
+    for loads in 1..=2 {
+        for rows in [&fits, &wider, &fits] {
+            assert!(is_conflict(&tables.resolve(&target("t"), rows).await));
+        }
+        // It gets no new column either.
+        assert_eq!((catalog.loads(), catalog.changes()), (loads, 0));
+        tables.start_epoch(Instant::now());
+    }
+    lock(&catalog.closed).clear();
+    tables.resolve(&target("t"), &fits).await.unwrap();
+    assert_eq!((catalog.loads(), catalog.changes()), (3, 0));
 }
 
 #[tokio::test]

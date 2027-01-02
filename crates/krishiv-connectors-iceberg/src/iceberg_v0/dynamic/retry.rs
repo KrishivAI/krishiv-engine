@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The retry timer of a dynamic sink: when a deferred table is tried again without a new group,
-//! the last tries before the query ends, and what a progress event says about the tables that wait.
+//! and the last tries before the query ends.
 //!
 //! A group's commit takes a table's deferred sections along anyway. The timer is for the time
 //! between groups and for tables that get no more rows.
@@ -32,7 +32,7 @@ struct Next {
     told: bool,
 }
 
-/// When each deferred table is tried again, by uuid.
+/// When each deferred table is tried again, by [`Waiting::key`].
 #[derive(Debug, Default)]
 pub(crate) struct Retries(BTreeMap<String, Next>);
 
@@ -45,7 +45,7 @@ impl Retries {
             at_ms: 0,
             told: true,
         };
-        Self(waiting.iter().map(|w| (w.uuid.clone(), next(w))).collect())
+        Self(waiting.iter().map(|w| (w.key(), next(w))).collect())
     }
 
     /// Follows the list of deferred tables. It gives the tables that are newly deferred, each once;
@@ -59,7 +59,7 @@ impl Retries {
         self.update(waiting, clock);
         let mut new = Vec::new();
         for table in waiting {
-            if let Some(next) = self.0.get_mut(&table.uuid).filter(|next| !next.told) {
+            if let Some(next) = self.0.get_mut(&table.key()).filter(|next| !next.told) {
                 next.told = true;
                 new.push(table);
             }
@@ -71,7 +71,7 @@ impl Retries {
     fn update(&mut self, waiting: &[Waiting], clock: &dyn CommitClock) {
         let mut before = std::mem::take(&mut self.0);
         for table in waiting {
-            let known = before.remove(&table.uuid);
+            let known = before.remove(&table.key());
             let next = known
                 .filter(|next| next.since_ms == table.since_ms)
                 .unwrap_or_else(|| Next {
@@ -80,7 +80,7 @@ impl Retries {
                     at_ms: after(clock, 0),
                     told: false,
                 });
-            self.0.insert(table.uuid.clone(), next);
+            self.0.insert(table.key(), next);
         }
     }
 
@@ -99,7 +99,7 @@ impl Retries {
         let now_ms = now(clock);
         let mut due = Vec::new();
         for table in waiting {
-            let Some(next) = self.0.get_mut(&table.uuid) else {
+            let Some(next) = self.0.get_mut(&table.key()) else {
                 continue;
             };
             if next.at_ms <= now_ms {
@@ -112,7 +112,8 @@ impl Retries {
     }
 }
 
-fn now(clock: &dyn CommitClock) -> u64 {
+/// The clock's time.
+pub(crate) fn now(clock: &dyn CommitClock) -> u64 {
     u64::try_from(clock.now_ms()).unwrap_or(0)
 }
 
@@ -191,18 +192,6 @@ where
         }
         (left, report)
     }
-}
-
-/// What every progress event of the sink says about the deferred tables. `waiting` has the one that
-/// waits longest first.
-pub(crate) fn metrics(waiting: &[Waiting]) -> BTreeMap<&'static str, String> {
-    let mut metrics = BTreeMap::from([("deferredTables", waiting.len().to_string())]);
-    if let Some(oldest) = waiting.first() {
-        metrics.insert("oldestDeferredTable", oldest.table.clone());
-        metrics.insert("oldestDeferredSinceMs", oldest.since_ms.to_string());
-        metrics.insert("oldestDeferredError", oldest.error.clone());
-    }
-    metrics
 }
 
 #[cfg(test)]

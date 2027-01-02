@@ -2,7 +2,7 @@
 //! The sink contract (S0 §6.2): writers stage and prepare per epoch; the coordinator commits one
 //! lake-commit group at a time, idempotently by a high-water mark per (query id, sink id).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -14,6 +14,7 @@ use krishiv_types::stream::{EpochId, QueryId, SinkId};
 use crate::checkpoint_file::WriterId;
 use crate::context::StreamTaskContext;
 use crate::marked::MarkedSink;
+use crate::sink_run::{Settle, SinkRun};
 
 /// Which staged objects of a sink a recovery deletes: those of a writer in `writers`, of a
 /// generation before `generation`, in an epoch above `committed_through`, that are neither in
@@ -112,10 +113,73 @@ pub trait StreamSink: Send + Sync + fmt::Debug {
         sink_id: &'a SinkId,
         txns: Vec<PreparedTxn>,
     ) -> BoxFuture<'a, Result<()>>;
+
+    /// Whether the sink can hold rows back in `deferred/` of its [`SinkRun::folder`]. A query whose
+    /// sink does not is refused while rows of an earlier one wait there.
+    fn defers_rows(&self) -> bool {
+        false
+    }
+
+    /// The run is the checkpoint's only one: called once, before [`Self::recover`] and the first
+    /// [`Self::commit`].
+    ///
+    /// # Errors
+    /// The run fails with it.
+    fn open(&self, run: SinkRun) -> BoxFuture<'_, Result<()>> {
+        let _ = run;
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    /// The marker of group `key.c` is durable, and `oldest_manifest` is the oldest manifest kept:
+    /// what only older groups need can go. An error is logged and the next group's call makes up for it,
+    /// so a call must do what an earlier one left.
+    fn closed<'a>(
+        &'a self,
+        key: &'a StreamCommit,
+        oldest_manifest: EpochId,
+    ) -> BoxFuture<'a, Result<()>> {
+        let _ = (key, oldest_manifest);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    /// The sink's work between groups. Taken once, after the groups of earlier runs are committed; it
+    /// runs beside [`Self::commit`] until the run ends, and is then dropped. An error fails
+    /// the query, also an idle one.
+    fn background(&self) -> Option<BoxFuture<'static, Result<()>>> {
+        None
+    }
+
+    /// The end of a run that did not fail and was not cancelled, after the last group and after
+    /// [`Self::background`] was dropped: brings what is held back into the tables and
+    /// returns the names of the tables that still wait. Dropped on a cancel; a stop during
+    /// [`Settle::Finish`] drops it and calls it again with [`Settle::Stop`].
+    ///
+    /// # Errors
+    /// The run fails with it.
+    fn settle(&self, how: Settle) -> BoxFuture<'_, Result<Vec<String>>> {
+        let _ = how;
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+
+    /// The sink's metrics, read when an epoch's progress is made. Does no IO.
+    fn metrics(&self) -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
 }
 
 /// One task's writer.
 pub trait StreamSinkWriter: Send {
+    /// The rows from now on are of `epoch`, whose batch time is `at_us` (microseconds). Called
+    /// before the first rows of every epoch, a replayed one too, and also for one in which this
+    /// task has no input partition.
+    ///
+    /// # Errors
+    /// The task fails with it.
+    fn start_epoch(&mut self, epoch: EpochId, at_us: i64) -> Result<()> {
+        let _ = (epoch, at_us);
+        Ok(())
+    }
+
     /// Stages rows, invisible until committed.
     fn write<'a>(&'a mut self, batch: &'a Batch) -> BoxFuture<'a, Result<()>>;
 
@@ -219,14 +283,16 @@ pub enum TxnPayload {
 }
 
 impl TxnPayload {
-    /// Whether the content is inline and looks like a compact JSON object, also one that was cut off.
+    /// Whether the content is inline and looks like a compact JSON object or an array of
+    /// them, also one that was cut off.
     /// It tells the sinks that write JSON from those that write a binary form: such a form can start
     /// with the same two bytes, but its lengths and flags are control bytes, and JSON holds none
     /// outside its white space.
     #[must_use]
     pub fn is_json(&self) -> bool {
         matches!(self, Self::Inline(bytes)
-            if bytes.starts_with(b"{\"") && !bytes.iter().any(u8::is_ascii_control))
+            if (bytes.starts_with(b"{\"") || bytes.starts_with(b"[{\"") || bytes[..] == *b"[]")
+                && !bytes.iter().any(u8::is_ascii_control))
     }
 }
 
@@ -258,6 +324,8 @@ mod tests {
         let inline = |bytes: &[u8]| TxnPayload::Inline(bytes.into());
         assert!(inline(br#"{"table":"t"}"#).is_json());
         assert!(inline(br#"{"table":"#).is_json(), "cut off");
+        assert!(inline(br#"[{"table":"t"}]"#).is_json());
+        assert!(inline(b"[]").is_json());
         for other in [&b""[..], b"[1]", b"\x07\0\0\0", b"{\"\x01\0\x09\0\0\0"] {
             assert!(!inline(other).is_json(), "{other:?}");
         }

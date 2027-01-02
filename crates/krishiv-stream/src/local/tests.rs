@@ -168,6 +168,7 @@ impl Setup {
             },
             start: self.start.clone(),
             marks: None,
+            staged_files: None,
         }
         .start()
     }
@@ -629,10 +630,10 @@ async fn another_source_or_an_unknown_task_is_refused() {
     assert!(bad.is_err());
 }
 
-#[test]
-fn an_ack_with_state_the_manifest_would_lose_is_refused() {
-    let mut ack = BarrierAck {
-        epoch: EpochId(0),
+/// An ack of task 0 in generation 1 that holds nothing.
+fn empty_ack(epoch: u64) -> BarrierAck {
+    BarrierAck {
+        epoch: EpochId(epoch),
         generation: 1,
         task: task_id(0),
         source_positions: Vec::new(),
@@ -650,8 +651,13 @@ fn an_ack_with_state_the_manifest_would_lose_is_refused() {
         future_rows: Vec::new(),
         bad_records: 0,
         source_gaps: Vec::new(),
-    };
-    assert!(check_ack(&ack, false, None).is_ok());
+    }
+}
+
+#[test]
+fn an_ack_with_state_the_manifest_would_lose_is_refused() {
+    let mut ack = empty_ack(0);
+    assert!(check_ack(&ack, false, None, None).is_ok());
     ack.prepared.push(PreparedTxn {
         sink_id: sink_id(),
         epoch: EpochId(0),
@@ -662,14 +668,51 @@ fn an_ack_with_state_the_manifest_would_lose_is_refused() {
     });
     // A file's path is refused for every sink, an inline payload only when the manifest keeps none.
     for inline in [false, true] {
-        let error = check_ack(&ack, inline, None).unwrap_err().to_string();
+        let error = check_ack(&ack, inline, None, None).unwrap_err().to_string();
         assert!(error.contains("staged sink transaction"), "{error}");
     }
     // A batch-scoped sink committed its own before the manifest, not what another sink staged.
-    assert!(check_ack(&ack, false, Some(&sink_id())).is_ok());
+    assert!(check_ack(&ack, false, Some(&sink_id()), None).is_ok());
     ack.prepared[0].sink_id = SinkId::parse("side").unwrap();
-    check_ack(&ack, false, Some(&sink_id())).unwrap_err();
+    check_ack(&ack, false, Some(&sink_id()), None).unwrap_err();
     ack.prepared[0].payload = TxnPayload::Inline(vec![1].into());
-    assert!(check_ack(&ack, true, None).is_ok());
-    check_ack(&ack, false, None).unwrap_err();
+    assert!(check_ack(&ack, true, None, None).is_ok());
+    check_ack(&ack, false, None, None).unwrap_err();
+}
+
+/// The manifest's files are read and deleted by name, so a task may name only its own.
+#[test]
+fn an_ack_names_only_the_file_its_own_task_staged() {
+    let own = sink_id();
+    let named = |path: String, sink: &SinkId| {
+        let ack = BarrierAck {
+            prepared: vec![PreparedTxn {
+                sink_id: sink.clone(),
+                epoch: EpochId(4),
+                generation: 1,
+                format_version: 1,
+                has_file_actions: true,
+                payload: TxnPayload::Staged(path.into()),
+            }],
+            ..empty_ack(4)
+        };
+        check_ack(&ack, true, None, Some((&own, 1)))
+    };
+    named(format!("sinks/{own}/txns/g1/e4/0-0"), &own).unwrap();
+    for other in [
+        "g0/e4/0-0",
+        "g1/e3/0-0",
+        "g1/e4/1-0",
+        "g1/e4/0-1",
+        "g1/e4/../x",
+    ] {
+        let error = named(format!("sinks/{own}/txns/{other}"), &own).unwrap_err();
+        assert!(
+            error.to_string().contains("staged sink transaction"),
+            "{other}: {error}"
+        );
+    }
+    let side = SinkId::parse("side").unwrap();
+    named(format!("sinks/{own}/txns/g1/e4/0-0"), &side).unwrap_err();
+    named("sinks/side/txns/g1/e4/0-0".to_owned(), &side).unwrap_err();
 }

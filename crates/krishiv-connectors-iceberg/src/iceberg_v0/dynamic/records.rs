@@ -16,10 +16,10 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use super::clean::{IntentPlan, Touched, TouchedId, old_floors};
 use super::defer::{self, DeferError, Deferred, Skipped};
-use super::intent::{self, IntentError, IntentId, TableIntent};
+use super::intent::{self, Floor, IntentError, IntentId, TableIntent};
 
 /// Requests in flight for one call.
-const PARALLEL: usize = 64;
+pub(crate) const PARALLEL: usize = 64;
 
 /// How many numbers a record tries when its name is taken.
 const NUMBERS: u64 = 16;
@@ -65,7 +65,7 @@ pub(crate) struct Intents {
     /// The records that cannot be read, by their paths below `intents/`. They are never deleted.
     pub(crate) unreadable: Vec<String>,
     /// The floor in the files, for [`super::clean::plan_intents`].
-    pub(crate) floor: Option<u64>,
+    pub(crate) floor: Option<Floor>,
     /// The floor files, by their paths below `intents/`.
     floor_files: Vec<String>,
     /// Whether two listings around the reads agreed.
@@ -75,7 +75,7 @@ pub(crate) struct Intents {
 impl Intents {
     /// The floor that [`super::decide`] may use. `None` when an intent may be missing: then no
     /// section counts as "not tried".
-    pub(crate) fn proven_floor(&self) -> Option<u64> {
+    pub(crate) fn proven_floor(&self) -> Option<Floor> {
         self.floor
             .filter(|_| self.stable && self.unreadable.is_empty())
     }
@@ -298,10 +298,10 @@ impl Records {
         Ok(intents)
     }
 
-    /// Raises the floor to `group`. At a first start, when no manifest names the sink, `group`
-    /// is 0. In any other start a missing floor means that intents may be missing.
-    pub(crate) async fn write_floor(&self, group: u64, generation: u64) -> Result<()> {
-        let name = format!("intents/{}", intent::floor_path(group, generation));
+    /// Raises the floor. Only a first start, when no manifest names the sink, writes
+    /// [`Floor::Start`]. In any other start a missing floor means that intents may be missing.
+    pub(crate) async fn write_floor(&self, floor: Floor, generation: u64) -> Result<()> {
+        let name = format!("intents/{}", intent::floor_path(floor, generation));
         // Only the name counts. Not empty: a listing may take an empty object for a folder's marker.
         self.create(&name, br#"{"version":1}"#.to_vec()).await?;
         Ok(())
@@ -332,13 +332,14 @@ impl Records {
     /// as committed. Returns the record that is in storage: after a fall-back to an older
     /// checkpoint an earlier one may be there, and its files are the ones to commit.
     ///
-    /// The caller leaves out epochs that a deferred record of another group has.
+    /// The caller leaves out epochs that a deferred record of another group has. `key` is the
+    /// [`defer::table_key`] of the record's table and branch.
     ///
     /// # Errors
     /// [`RecordsError::Taken`] if the earlier record lacks an epoch of this one.
     pub(crate) async fn write_deferred<F: Serialize + DeserializeOwned>(
         &self,
-        uuid: &str,
+        key: &str,
         group: u64,
         record: Deferred<F>,
     ) -> Result<Deferred<F>> {
@@ -346,11 +347,11 @@ impl Records {
             let epochs: HashSet<u64> = found.sections.iter().map(|s| s.epoch).collect();
             found.branch == new.branch && new.sections.iter().all(|s| epochs.contains(&s.epoch))
         };
-        let name = format!("deferred/{}", defer::path(uuid, group));
+        let name = format!("deferred/{}", defer::path(key, group));
         self.create_or_keep(&name, record, covers).await
     }
 
-    /// All deferred records, by table uuid and group. A record that is gone since the listing
+    /// All deferred records, by [`defer::table_key`] and group. A record that is gone since the listing
     /// is left out: its sections are in the table.
     ///
     /// # Errors
@@ -360,26 +361,26 @@ impl Records {
     ) -> Result<BTreeMap<String, BTreeMap<u64, Deferred<F>>>> {
         let names = self.list("deferred").await?;
         let keys = names.into_iter().filter_map(|name| {
-            let (uuid, group) = defer::parse_path(&name)?;
-            Some(((uuid.to_owned(), group), name))
+            let (key, group) = defer::parse_path(&name)?;
+            Some(((key.to_owned(), group), name))
         });
         let mut tables = BTreeMap::<_, BTreeMap<_, _>>::new();
-        for ((uuid, group), name, bytes) in self.read_all("deferred", keys).await? {
+        for ((key, group), name, bytes) in self.read_all("deferred", keys).await? {
             let record = defer::parse(&bytes).map_err(|e| RecordsError::Unreadable {
                 path: self.at(&format!("deferred/{name}")).display,
                 reason: e.to_string(),
             })?;
-            tables.entry(uuid).or_default().insert(group, record);
+            tables.entry(key).or_default().insert(group, record);
         }
         Ok(tables)
     }
 
     /// Deletes a table's deferred records of these groups, once their sections are in the table
     /// ([`defer::Batch::taken`]) or their [`Skipped`] record is written.
-    pub(crate) async fn delete_deferred(&self, uuid: &str, groups: &[u64]) -> Result<()> {
+    pub(crate) async fn delete_deferred(&self, key: &str, groups: &[u64]) -> Result<()> {
         let names: Vec<_> = groups
             .iter()
-            .map(|group| defer::path(uuid, *group))
+            .map(|group| defer::path(key, *group))
             .collect();
         self.delete("deferred", names).await
     }
@@ -390,15 +391,31 @@ impl Records {
     /// [`RecordsError::Taken`] if an earlier record lacks an epoch of this one.
     pub(crate) async fn write_skipped(
         &self,
-        uuid: &str,
+        key: &str,
         group: u64,
         record: Skipped,
     ) -> Result<Skipped> {
         let covers = |found: &Skipped, new: &Skipped| {
             new.rows.keys().all(|epoch| found.rows.contains_key(epoch))
         };
-        let name = format!("skipped/{}", defer::path(uuid, group));
+        let name = format!("skipped/{}", defer::path(key, group));
         self.create_or_keep(&name, record, covers).await
+    }
+
+    /// Stores a prepared transaction that is too large for the manifest. `name` is its path below
+    /// `txns/`, whose files only the coordinator deletes.
+    pub(crate) async fn write_txn(&self, name: &str, bytes: Vec<u8>) -> Result<()> {
+        let name = format!("txns/{name}");
+        if self.create(&name, bytes).await? {
+            Ok(())
+        } else {
+            Err(RecordsError::Taken(self.at(&name).display))
+        }
+    }
+
+    /// Reads a file of `txns/`; `None` when it is gone.
+    pub(crate) async fn read_txn(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        self.read(&format!("txns/{name}")).await
     }
 
     /// Stores the folders that a task is about to write to for the first time. It opens no file
@@ -465,4 +482,4 @@ pub(crate) async fn missing_files<'a>(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

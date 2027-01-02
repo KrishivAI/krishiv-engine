@@ -63,8 +63,11 @@ fn a_target_size_of_zero_does_not_divide_by_zero() {
 
 #[test]
 fn rows_of_a_large_table_are_dealt_in_turn_across_batches() {
-    let (router, spread) = (router(), Spread::after([wrote("large", 300 * MB)], 16));
-    let mut salter = Salter::new(&router, &spread, 0);
+    let (router, spread) = (
+        Arc::new(router()),
+        Arc::new(Spread::after([wrote("large", 300 * MB)], 16)),
+    );
+    let mut salter = Salter::new(Arc::clone(&router), Arc::clone(&spread), 0);
     let first = salter.salts([Some("large"), Some("small"), Some("large"), None]);
     assert_eq!(first, [0, 0, 1, 0]);
     let second = salter.salts([Some("large"), Some("large"), Some("small")]);
@@ -73,8 +76,13 @@ fn rows_of_a_large_table_are_dealt_in_turn_across_batches() {
 
 #[test]
 fn producers_start_at_different_salts() {
-    let (router, spread) = (router(), Spread::after([wrote("large", 300 * MB)], 16));
-    let first = |producer| Salter::new(&router, &spread, producer).salts([Some("large")]);
+    let (router, spread) = (
+        Arc::new(router()),
+        Arc::new(Spread::after([wrote("large", 300 * MB)], 16)),
+    );
+    let first = |producer| {
+        Salter::new(Arc::clone(&router), Arc::clone(&spread), producer).salts([Some("large")])
+    };
     assert_eq!(first(0), [0]);
     assert_eq!(first(1), [1]);
     assert_eq!(first(2), [2]);
@@ -83,23 +91,29 @@ fn producers_start_at_different_salts() {
 
 #[test]
 fn a_name_that_does_not_resolve_gets_salt_zero() {
-    let (router, spread) = (router(), Spread::after([wrote("large", 300 * MB)], 16));
-    let mut salter = Salter::new(&router, &spread, 1);
+    let (router, spread) = (
+        Arc::new(router()),
+        Arc::new(Spread::after([wrote("large", 300 * MB)], 16)),
+    );
+    let mut salter = Salter::new(Arc::clone(&router), Arc::clone(&spread), 1);
     assert_eq!(salter.salts([Some(""), Some("a..b"), None]), [0, 0, 0]);
 }
 
 #[test]
 fn nothing_is_resolved_when_no_table_is_large() {
-    let (router, spread) = (router(), Spread::default());
-    let mut salter = Salter::new(&router, &spread, 7);
+    let (router, spread) = (Arc::new(router()), Arc::new(Spread::default()));
+    let mut salter = Salter::new(Arc::clone(&router), Arc::clone(&spread), 7);
     assert_eq!(salter.salts([Some("a"), None, Some("b")]), [0, 0, 0]);
     assert!(salter.turns.is_empty());
 }
 
 #[test]
 fn spellings_of_a_table_share_one_turn_and_the_name_cache_is_bounded() {
-    let (router, spread) = (router(), Spread::after([wrote("large", 300 * MB)], 16));
-    let mut salter = Salter::new(&router, &spread, 0);
+    let (router, spread) = (
+        Arc::new(router()),
+        Arc::new(Spread::after([wrote("large", 300 * MB)], 16)),
+    );
+    let mut salter = Salter::new(Arc::clone(&router), Arc::clone(&spread), 0);
     let spellings = [Some("large"), Some("`large`")];
     assert_eq!(salter.salts(spellings), [0, 1]);
     assert_eq!(salter.turns.len(), 1);
@@ -112,8 +126,11 @@ fn spellings_of_a_table_share_one_turn_and_the_name_cache_is_bounded() {
 
 #[test]
 fn the_salt_is_added_as_the_last_column() {
-    let (router, spread) = (router(), Spread::after([wrote("large", 300 * MB)], 16));
-    let mut salter = Salter::new(&router, &spread, 0);
+    let (router, spread) = (
+        Arc::new(router()),
+        Arc::new(Spread::after([wrote("large", 300 * MB)], 16)),
+    );
+    let mut salter = Salter::new(Arc::clone(&router), Arc::clone(&spread), 0);
     let names = [Some("large"), None, Some("large"), Some("small")];
     let spellings: [ArrayRef; 2] = [
         Arc::new(StringArray::from_iter(names)),
@@ -136,9 +153,11 @@ fn the_salt_is_added_as_the_last_column() {
 
 #[test]
 fn a_batch_without_rows_gets_an_empty_salt_column() {
-    let (router, spread) = (router(), Spread::default());
+    let (router, spread) = (Arc::new(router()), Arc::new(Spread::default()));
     let names: ArrayRef = Arc::new(StringArray::from(Vec::<&str>::new()));
     let batch = RecordBatch::try_from_iter([("t", names)]).unwrap();
-    let salted = Salter::new(&router, &spread, 0).append(&batch, 0).unwrap();
+    let salted = Salter::new(Arc::clone(&router), Arc::clone(&spread), 0)
+        .append(&batch, 0)
+        .unwrap();
     assert_eq!((salted.num_rows(), salted.num_columns()), (0, 2));
 }

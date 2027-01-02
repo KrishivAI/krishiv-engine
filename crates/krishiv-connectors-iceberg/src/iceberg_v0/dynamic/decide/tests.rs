@@ -199,14 +199,23 @@ fn row_4_a_section_that_was_not_tried_is_committed() {
         ..known(intent)
     };
     // Above the floor, and above the group of the newest intent.
-    assert_eq!(floor(Some(4), None).decide(gap, tried(7)), Action::Commit);
-    let newer = floor(Some(4), Some((6, &i)));
+    assert_eq!(
+        floor(Some(Floor::Group(4)), None).decide(gap, tried(7)),
+        Action::Commit
+    );
+    let newer = floor(Some(Floor::Group(4)), Some((6, &i)));
     assert_eq!(newer.decide(gap, tried(7)), Action::Commit);
+    // No group was tried yet, and the first one has the number 0.
+    let start = floor(Some(Floor::Start), None);
+    assert_eq!(start.decide(gap, tried(0)), Action::Commit);
+    let zero = floor(Some(Floor::Group(0)), None);
+    assert_eq!(zero.decide(gap, tried(0)), Action::LostMark);
+    assert_eq!(zero.decide(gap, tried(1)), Action::Commit);
     // Each of these may have been tried.
     for known in [
         floor(None, None),
-        floor(Some(7), None),
-        floor(Some(4), Some((7, &i))),
+        floor(Some(Floor::Group(7)), None),
+        floor(Some(Floor::Group(4)), Some((7, &i))),
         floor(None, Some((6, &i))),
     ] {
         assert_eq!(known.decide(gap, tried(7)), Action::LostMark);

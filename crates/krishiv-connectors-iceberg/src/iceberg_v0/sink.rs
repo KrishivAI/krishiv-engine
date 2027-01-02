@@ -91,6 +91,7 @@ use krishiv_common::error::{
 };
 use krishiv_exec::planner::{IngestMarks, RowLevelWrite, WriteOutcomeCell, WriteRequest};
 use krishiv_exec::{ExtraMetrics, GlobalState, LocalState, Sink, SinkStatus, TaskContext};
+use krishiv_io::IoContext;
 use krishiv_types::arrow::is_spatial_struct;
 use krishiv_types::batch::Batch;
 use tokio::sync::{mpsc, oneshot};
@@ -1187,14 +1188,17 @@ struct IoClock {
 /// # Errors
 /// `INTERNAL_ERROR` when the I/O scheduler has no runtime.
 pub(crate) fn io_clock(registered: &Registered) -> Result<Arc<dyn CommitClock>, KrishivError> {
-    let handle = registered
-        .io
-        .scheduler()
-        .runtime()
-        .cloned()
-        .ok_or_else(|| {
-            internal("an Iceberg commit needs the I/O scheduler's runtime".to_owned())
-        })?;
+    clock_of(&registered.io)
+}
+
+/// The production commit clock on the I/O runtime of `io`.
+///
+/// # Errors
+/// `INTERNAL_ERROR` when the I/O scheduler has no runtime.
+pub(crate) fn clock_of(io: &IoContext) -> Result<Arc<dyn CommitClock>, KrishivError> {
+    let handle = io.scheduler().runtime().cloned().ok_or_else(|| {
+        internal("an Iceberg commit needs the I/O scheduler's runtime".to_owned())
+    })?;
     Ok(Arc::new(IoClock { handle }))
 }
 

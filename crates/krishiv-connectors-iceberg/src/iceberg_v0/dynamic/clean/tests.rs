@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::iceberg_v0::dynamic::defer;
-use crate::iceberg_v0::dynamic::intent::{Landed, floor_path};
+use crate::iceberg_v0::dynamic::intent::{Floor, Landed, floor_path};
 
 const PREFIX: &str = "s3://b/t/data/krishiv-stream/s1/";
 
@@ -11,7 +11,8 @@ fn folder(uuid: &str) -> Folder {
     Folder {
         uuid: uuid.into(),
         prefix: PREFIX.into(),
-        table: format!("ns.{uuid}"),
+        namespace: vec!["ns".into()],
+        table: uuid.into(),
     }
 }
 
@@ -51,7 +52,7 @@ fn a_touched_record_has_a_stable_format_and_reads_back() {
         std::str::from_utf8(&bytes).unwrap(),
         concat!(
             r#"{"version":1,"folders":[{"uuid":"a","#,
-            r#""prefix":"s3://b/t/data/krishiv-stream/s1/","table":"ns.a"}]}"#
+            r#""prefix":"s3://b/t/data/krishiv-stream/s1/","namespace":["ns"],"table":"a"}]}"#
         )
     );
     assert_eq!(defer::parse::<Touched>(&bytes).unwrap(), record);
@@ -91,22 +92,34 @@ fn a_touched_record_stays_until_all_its_folders_are_clean() {
 
 #[test]
 fn only_unnamed_files_of_older_generations_above_the_commit_are_orphans() {
-    let path = |below: &str| format!("{PREFIX}{below}");
-    let orphan = path("g1/e6/0-0.parquet");
-    let named = path("g1/e6/1-0.parquet");
+    let (a, b) = ("0a".repeat(16), "0b".repeat(16));
+    let path = |below: &str| format!("{PREFIX}{}", below.replace('A', &a).replace('B', &b));
+    let orphan = path("g1-A/e6/0-0.parquet");
+    let named = path("g1-A/e6/1-0.parquet");
+    // A copy of the checkpoint root counted the same generation.
+    let foreign = path("g1-B/e6/0-0.parquet");
+    let foreign_named = path("g1-B/e6/1-0.parquet");
     let listed = [
         orphan.clone(),
         named.clone(),
-        path("g1/e5/0-0.parquet"),
-        path("g2/e6/0-0.parquet"),
-        path("g3/e6/0-0.parquet"),
+        foreign.clone(),
+        foreign_named.clone(),
+        path("g1-A/e5/0-0.parquet"),
+        path("g2-A/e6/0-0.parquet"),
+        path("g3-A/e6/0-0.parquet"),
+        path("g1-B/e5/0-0.parquet"),
+        path("g2-B/e6/0-0.parquet"),
         // Not the sink's own names.
-        path("g1/e6"),
-        path("g1/e6/"),
-        path("g01/e6/x"),
-        path("g1/e+6/x"),
+        path("g1-A/e6"),
+        path("g1-A/e6/"),
+        path("g01-A/e6/x"),
+        path("g1-A/e+6/x"),
+        path("g1-A0/e6/x"),
+        path("g1-/e6/x"),
+        path("g1-x/A/e6/x"),
+        path("g1/e6/x"),
         path("e6/x"),
-        "s3://b/t/data/krishiv-stream/s10/g1/e6/x".into(),
+        format!("s3://b/t/data/krishiv-stream/s10/g1-{a}/e6/x"),
         "s3://b/t/data/part-0.parquet".into(),
     ];
     let listed = || listed.iter().map(String::as_str);
@@ -115,11 +128,15 @@ fn only_unnamed_files_of_older_generations_above_the_commit_are_orphans() {
         committed_through: Some(5),
         floor: None,
     };
-    let keep = HashSet::from([named]);
-    assert_eq!(orphans(bounds, PREFIX, listed(), &keep), [orphan.as_str()]);
+    let keep = HashSet::from([named, foreign_named]);
+    let writers = BTreeSet::from([WriterId([0x0a; 16])]);
+    let found = orphans(bounds, PREFIX, listed(), &keep, &writers);
+    assert_eq!(found.own, [orphan.as_str()]);
+    assert_eq!(found.foreign, [foreign.as_str()]);
     // Without its `/` a prefix matches too much.
     for prefix in ["", "/", PREFIX.trim_end_matches('/')] {
-        assert!(orphans(bounds, prefix, listed(), &keep).is_empty());
+        let found = orphans(bounds, prefix, listed(), &keep, &writers);
+        assert_eq!(found, Orphans::default());
     }
 }
 
@@ -162,7 +179,7 @@ fn an_intent_goes_when_each_of_its_tables_has_a_newer_one() {
         (id(8, 2, 0), &["a"]),
     ]);
     // Group 7 is still needed for `b`; both of group 8 are newer than it for `a`.
-    let plan = plan_intents(&all, 7, &uuids(&[]), Some(0), 8);
+    let plan = plan_intents(&all, 7, &uuids(&[]), Some(Floor::Group(0)), 8);
     assert_eq!(plan.superseded, [id(8, 1, 0)]);
     assert_eq!((plan.floor, plan.expired), (None, vec![]));
 }
@@ -172,7 +189,7 @@ fn an_intent_of_another_branch_is_not_a_newer_one() {
     let mut all = intents(&[(id(7, 1, 0), &["a"]), (id(8, 1, 0), &["a"])]);
     all.get_mut(&id(8, 1, 0)).unwrap()[0].branch = "audit".into();
     assert_eq!(
-        plan_intents(&all, 7, &uuids(&[]), Some(0), 8),
+        plan_intents(&all, 7, &uuids(&[]), Some(Floor::Group(0)), 8),
         IntentPlan::default()
     );
 }
@@ -186,14 +203,24 @@ fn an_intent_behind_the_oldest_manifest_goes_after_the_floor_was_raised() {
         (id(6, 1, 0), &["e"]),
     ]);
     // `c` has deferred files, and a fall-back can still go to manifest 6.
-    let plan = plan_intents(&all, 6, &uuids(&["c"]), Some(1), 9);
+    let plan = plan_intents(&all, 6, &uuids(&["c"]), Some(Floor::Group(1)), 9);
     assert_eq!(plan.superseded, []);
-    assert_eq!(plan.floor, Some(5));
+    assert_eq!(plan.floor, Some(Floor::Group(5)));
     assert_eq!(plan.expired, [id(3, 1, 0), id(5, 1, 0)]);
     // A floor that is high enough is not written again.
-    let plan = plan_intents(&all, 6, &uuids(&["c"]), Some(5), 9);
+    let plan = plan_intents(&all, 6, &uuids(&["c"]), Some(Floor::Group(5)), 9);
     assert_eq!(plan.floor, None);
     assert_eq!(plan.expired.len(), 2);
+}
+
+#[test]
+fn the_floor_goes_from_the_start_to_group_zero() {
+    let all = intents(&[(id(0, 1, 0), &["a"])]);
+    let plan = plan_intents(&all, 1, &uuids(&[]), Some(Floor::Start), 0);
+    assert_eq!(plan.floor, Some(Floor::Group(0)));
+    assert_eq!(plan.expired, [id(0, 1, 0)]);
+    let plan = plan_intents(&all, 0, &uuids(&[]), Some(Floor::Start), 0);
+    assert_eq!(plan, IntentPlan::default());
 }
 
 #[test]
@@ -201,16 +228,16 @@ fn a_missing_floor_comes_back_at_the_last_group_tried() {
     let all = intents(&[(id(3, 1, 0), &["a"])]);
     for oldest_manifest in [2, 6] {
         let plan = plan_intents(&all, oldest_manifest, &uuids(&[]), None, 9);
-        assert_eq!(plan.floor, Some(9));
+        assert_eq!(plan.floor, Some(Floor::Group(9)));
     }
 }
 
 #[test]
 fn only_floors_below_the_highest_go() {
     let paths = [
-        floor_path(0, 1),
-        floor_path(7, 1),
-        floor_path(7, 2),
+        floor_path(Floor::Group(0), 1),
+        floor_path(Floor::Group(7), 1),
+        floor_path(Floor::Group(7), 2),
         "e1/g1-0".into(),
         "floor/x".into(),
     ];

@@ -110,10 +110,14 @@ impl Payload {
     }
 }
 
-/// Whether a sink of another kind prepared `txn`. Every version of this sink writes JSON; the payloads
-/// of the other sinks are binary.
+/// Whether a sink of another kind prepared `txn`. Every version of this sink writes a JSON object into
+/// the manifest. The sink of many tables writes a JSON array, or a file; the other sinks a binary form.
 pub(super) fn foreign(txn: &PreparedTxn) -> bool {
-    matches!(txn.payload, TxnPayload::Inline(_)) && !txn.payload.is_json()
+    match &txn.payload {
+        TxnPayload::None => false,
+        TxnPayload::Inline(bytes) => !(txn.payload.is_json() && bytes.starts_with(b"{")),
+        TxnPayload::Staged(_) => true,
+    }
 }
 
 fn internal(sink: &SinkId, message: &str) -> KrishivError {

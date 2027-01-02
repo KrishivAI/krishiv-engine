@@ -60,6 +60,13 @@ pub use views::ViewWrite;
 #[path = "client_ddl.rs"]
 mod ddl;
 #[cfg(feature = "session")]
+#[cfg_attr(
+    not(any(test, feature = "streaming")),
+    expect(dead_code, reason = "only the dynamic streaming sink calls it")
+)]
+#[path = "client_sink.rs"]
+mod sink;
+#[cfg(feature = "session")]
 pub(crate) use ddl::Ddl;
 #[cfg(feature = "session")]
 mod plan;

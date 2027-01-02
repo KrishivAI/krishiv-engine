@@ -162,9 +162,9 @@ async fn write(
     batches: &[RecordBatch],
 ) -> Result<WrittenTable, KrishivError> {
     let catalog = iceberg::memory::MemoryCatalogBuilder::default()
-        .with_storage_factory(Arc::new(KrishivStorageFactory {
-            name: reg.name().to_owned(),
-        }))
+        .with_storage_factory(Arc::new(KrishivStorageFactory::named(
+            reg.name().to_owned(),
+        )))
         .with_runtime(reg.runtime()?)
         .load(
             "mem",

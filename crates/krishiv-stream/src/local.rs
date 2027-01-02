@@ -11,6 +11,8 @@
 //! runs before staged before this run has a manifest.
 //! A batch-scoped sink may stage too: it gets its transactions at the barrier step, before the
 //! manifest, which names none of them.
+//! A sink that commits staged output may also put a large transaction into a file of its own
+//! ([`crate::sink_run::TxnFile`]), which the manifest names.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -24,7 +26,7 @@ use futures::future::BoxFuture;
 use futures::{FutureExt as _, StreamExt as _};
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::exchange::stream::StreamFrame;
-use krishiv_exec::{Executor, QueryContext, TaskHandle};
+use krishiv_exec::{Executor, QueryContext, TaskHandle, WorkloadClass};
 use krishiv_memory::Clock;
 use krishiv_types::stream::{
     EpochId, QueryId, SinkId, SourceId, SourceIdentity, SourceOffset, SourceSplit, SplitId, TaskId,
@@ -40,11 +42,14 @@ use crate::coordinator::store::{CheckpointStore, PutOutcome};
 use crate::data_loss::SourceGap;
 use crate::manifest::{ENGINE_VERSION, Manifest, SinkManifest};
 use crate::marked::{MarkedOutput, RecordIds};
+use crate::marker::marker_path;
 use crate::record::{decode_record, record_path};
 use crate::sink::{
     Delivery, PreparedTxn, StreamCommit, StreamCommitOutcome, StreamSink, StreamSinkWriter,
     TxnPayload,
 };
+use crate::sink_run::TxnFile;
+use crate::sink_staged::{StagedFiles, named_by};
 use crate::source::{ReadLimit, ReadUnit, StreamSource};
 use crate::task::{
     AckKind, AckSink, BarrierStep, ControlInput, EpochContexts, EpochSourceInput, FrameOutput,
@@ -152,6 +157,8 @@ pub struct LocalQuery {
     /// The marks the start read, by sink task, when the sink's tasks commit with marks
     /// ([`StreamSink::marks`]); `None` for every other sink.
     pub marks: Option<BTreeMap<u32, ProgressMark>>,
+    /// The transaction files that the kept manifests name; `None` keeps every file.
+    pub(crate) staged_files: Option<StagedFiles>,
 }
 
 impl fmt::Debug for LocalQuery {
@@ -264,6 +271,7 @@ impl LocalQuery {
                 sink_id: self.sink_id,
                 restored: self.start.restored,
                 record_ids,
+                staged_files: self.staged_files,
                 state: Mutex::new(WriterState {
                     records: BTreeMap::new(),
                     damaged_markers: BTreeSet::new(),
@@ -280,6 +288,9 @@ impl LocalQuery {
             events,
             inbox: futures::lock::Mutex::new(inbox),
             handles,
+            executor: self.executor,
+            class,
+            background: Mutex::new(None),
         })
     }
 }
@@ -379,10 +390,11 @@ impl FrameOutput for SinkOutput {
                         writer.prepare_unassigned(barrier.epoch).await?
                     })
                 }
-                (
-                    TaskWriter::Prepared(_),
-                    StreamFrame::Watermark(_) | StreamFrame::EpochStart(_) | StreamFrame::End,
-                ) => None,
+                (TaskWriter::Prepared(writer), StreamFrame::EpochStart(ctx)) => {
+                    writer.start_epoch(ctx.epoch, ctx.batch_timestamp_us)?;
+                    None
+                }
+                (TaskWriter::Prepared(_), StreamFrame::Watermark(_) | StreamFrame::End) => None,
             };
             if let Some(txn) = txn {
                 lock(&self.prepared).push(txn);
@@ -442,6 +454,10 @@ pub struct LocalIo {
     events: UnboundedSender<CoordinatorEvent>,
     inbox: futures::lock::Mutex<UnboundedReceiver<CoordinatorEvent>>,
     handles: Vec<TaskHandle>,
+    executor: Arc<dyn Executor>,
+    class: WorkloadClass,
+    /// The sink's [`StreamSink::background`] while it runs.
+    background: Mutex<Option<TaskHandle>>,
 }
 
 impl std::fmt::Debug for LocalIo {
@@ -455,7 +471,7 @@ impl std::fmt::Debug for LocalIo {
 
 impl Drop for LocalIo {
     fn drop(&mut self) {
-        for handle in &self.handles {
+        for handle in self.handles.iter().chain(&*lock(&self.background)) {
             handle.abort();
         }
     }
@@ -483,8 +499,19 @@ impl LocalIo {
         for handle in &self.handles {
             handle.abort();
         }
+        self.stop_background().await;
         for handle in std::mem::take(&mut self.handles) {
             // A failure was already reported as `TaskLost`; the rest is the abort itself.
+            let _ended = handle.await;
+        }
+    }
+
+    /// Drops the sink's background work and waits until it is gone; the sink is told of the run's end
+    /// only after that. An error it reported before stays in the inbox.
+    pub(crate) async fn stop_background(&self) {
+        let running = lock(&self.background).take();
+        if let Some(handle) = running {
+            handle.abort();
             let _ended = handle.await;
         }
     }
@@ -704,6 +731,72 @@ impl CoordinatorIo for LocalIo {
         lock(&self.writer.state).epoch_facts = Some((epoch, facts.clone()));
     }
 
+    fn recovered(&self) {
+        let Some(work) = self.writer.sink.background() else {
+            return;
+        };
+        let events = self.events.clone();
+        let task = async move {
+            let error = match AssertUnwindSafe(work).catch_unwind().await {
+                Ok(Ok(())) => return,
+                Ok(Err(error)) => error,
+                Err(panic) => internal(format!(
+                    "the background work of the query's sink panicked: {}",
+                    panic_text(panic.as_ref())
+                )),
+            };
+            // A closed inbox means the run is over.
+            let _ = events.unbounded_send(CoordinatorEvent::SinkFailed(error));
+        };
+        let handle = self.executor.spawn(self.class, Box::pin(task));
+        *lock(&self.background) = Some(handle);
+    }
+
+    fn group_closed(
+        &self,
+        epoch: EpochId,
+        oldest_manifest: EpochId,
+    ) -> BoxFuture<'_, Result<(), KrishivError>> {
+        Box::pin(async move {
+            let committed_through = {
+                let state = lock(&self.writer.state);
+                // That marker cannot be read, so the sink may not count the group as closed.
+                if state.damaged_markers.contains(&marker_path(epoch)) {
+                    return Ok(());
+                }
+                state.committed_through
+            };
+            let key = self.writer.group(epoch, committed_through, &[]);
+            if let Err(error) = self.writer.sink.closed(&key, oldest_manifest).await {
+                tracing::warn!(
+                    sink = %self.writer.sink_id,
+                    epoch = epoch.0,
+                    %error,
+                    "the sink did not clean up after a commit; the next commit tries again"
+                );
+            }
+            Ok(())
+        })
+    }
+
+    fn manifest_durable(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
+        Box::pin(async move {
+            if let Some(files) = &self.writer.staged_files {
+                files.durable(epoch).await;
+            }
+            Ok(())
+        })
+    }
+
+    fn manifest_released(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
+        Box::pin(async move {
+            if let Some(files) = &self.writer.staged_files {
+                files.released(epoch).await;
+            }
+            Ok(())
+        })
+    }
+
     /// The writer, for a batch-scoped sink: the user's function runs before the manifest.
     fn batch_sink(&self) -> Option<&dyn BatchSinkHook> {
         self.writer
@@ -851,6 +944,8 @@ struct LocalWriter {
     restored: Option<EpochId>,
     /// The ids of the records without a manifest, which the sink's tasks put in their marks.
     record_ids: RecordIds,
+    /// See [`LocalQuery::staged_files`].
+    staged_files: Option<StagedFiles>,
     state: Mutex<WriterState>,
 }
 
@@ -859,21 +954,31 @@ impl LocalWriter {
         self.sink.delivery() == Delivery::AtLeastOnceBatch
     }
 
-    async fn commit_sink(
+    /// The commit of the group that ends with `epoch`.
+    fn group(
         &self,
         epoch: EpochId,
         committed_through: Option<EpochId>,
-        txns: Vec<PreparedTxn>,
-    ) -> Result<StreamCommitOutcome, KrishivError> {
+        txns: &[PreparedTxn],
+    ) -> StreamCommit {
         let recovered = self.restored.is_some_and(|restored| epoch <= restored);
-        let key = StreamCommit {
+        StreamCommit {
             query_id: self.facts.query_id,
             sink_id: self.sink_id.clone(),
             c: epoch,
             committed_through,
             recovered,
             recovered_set_has_files: recovered && txns.iter().any(|t| t.has_file_actions),
-        };
+        }
+    }
+
+    async fn commit_sink(
+        &self,
+        epoch: EpochId,
+        committed_through: Option<EpochId>,
+        txns: Vec<PreparedTxn>,
+    ) -> Result<StreamCommitOutcome, KrishivError> {
+        let key = self.group(epoch, committed_through, &txns);
         self.sink.commit(key, txns).await
     }
 }
@@ -904,21 +1009,26 @@ impl BatchSinkHook for LocalWriter {
 
 /// Refuses what a manifest made here would lose; `inline` when it keeps the sink's inline payloads:
 /// the marks of its tasks, or staged output ([`commits_staged`]). The transactions of `committed`, the
-/// batch-scoped sink, are committed by then ([`BatchSinkHook::call`]).
+/// batch-scoped sink, are committed by then ([`BatchSinkHook::call`]). `staged` is a sink that commits
+/// staged output and the run's generation: only the file that the acking task itself stages for the
+/// epoch may be named, since a manifest's files are read and deleted by name.
 fn check_ack(
     ack: &BarrierAck,
     inline: bool,
     committed: Option<&SinkId>,
+    staged: Option<(&SinkId, u32)>,
 ) -> Result<(), KrishivError> {
     let lost = if !ack.state.is_empty() {
         "state"
     } else if !ack.watermarks.is_empty() || !ack.split_watermarks.is_empty() {
         "watermarks"
-    } else if ack.prepared.iter().any(|t| match t.payload {
+    } else if ack.prepared.iter().any(|t| match &t.payload {
         _ if committed == Some(&t.sink_id) => false,
         TxnPayload::None => false,
         TxnPayload::Inline(_) => !inline,
-        TxnPayload::Staged(_) => true,
+        TxnPayload::Staged(path) => !staged.is_some_and(|(sink, generation)| {
+            t.sink_id == *sink && TxnFile::is_of(path, sink, generation, t.epoch, ack.task)
+        }),
     }) {
         "a staged sink transaction"
     } else {
@@ -941,7 +1051,12 @@ impl CheckpointWriter for LocalWriter {
         let inline = staged || self.sink.marks().is_some();
         let committed = self.batch_scoped().then_some(&self.sink_id);
         for ack in acks {
-            check_ack(ack, inline, committed)?;
+            check_ack(
+                ack,
+                inline,
+                committed,
+                staged.then_some((&self.sink_id, self.facts.generation)),
+            )?;
         }
         // The carried ack of an ended task (R15) repeats the transactions of its own epoch.
         // Those of a batch-scoped sink are committed already, so a restart must not find them open.
@@ -1022,6 +1137,9 @@ impl CheckpointWriter for LocalWriter {
             source_loss: facts.source_loss,
             data_time_us: facts.data_time_us,
         };
+        if let Some(files) = &self.staged_files {
+            files.note(epoch, named_by(&manifest, &self.sink_id));
+        }
         let open = OpenEpoch { txns };
         state.open.insert(epoch, open);
         self.record_ids.forget_through(epoch);
