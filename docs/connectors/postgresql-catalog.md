@@ -24,7 +24,8 @@ SHOW TABLES IN shop.public;
 ```
 
 The keys are those of an [Iceberg REST catalog](iceberg-rest-catalog.md): `uri` and `warehouse` make the address the engine asks, and `auth`,
-`token` and `option.actAsUser` say who asks.
+`token` and `option.actAsUser` say who asks. A server without authentication (`krishiv.auth.*`) does not start with `option.actAsUser = true` on a
+catalog of this type, because nobody has checked the name it would send.
 
 **Where it is built.** The CLI release binaries and the container image enable `catalog-postgres`. The Python wheels, `cargo install krishiv-cli` and
 the npm addon do not. A build without it refuses to start on a declaration of this type and names the type.

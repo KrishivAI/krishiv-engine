@@ -53,6 +53,48 @@ fn an_unsupported_spark_connect_setting_is_refused() {
     assert!(err.contains("krishiv.connect.session.idleTimeout"), "{err}");
 }
 
+/// A `postgres` catalog names the person who asks, so the server must know that person (ADR 0089);
+/// an `iceberg-rest` catalog with the same option starts without.
+#[cfg(all(feature = "catalog-postgres", feature = "catalog-iceberg-rest"))]
+#[test]
+fn a_postgres_catalog_that_names_the_user_needs_authentication() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secret = |name: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, "0123456789abcdef0123456789abcdef").expect("write");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("mode");
+        }
+        format!("file:{}", path.display())
+    };
+    let catalog = |kind: &str| {
+        vec![
+            format!("krishiv.catalog.shop.type={kind}"),
+            "krishiv.catalog.shop.uri=https://platform.example.com/foreign/".to_owned(),
+            "krishiv.catalog.shop.warehouse=main/shop".to_owned(),
+            "krishiv.catalog.shop.auth=token".to_owned(),
+            format!("krishiv.catalog.shop.token={}", secret("catalog")),
+            "krishiv.catalog.shop.option.actAsUser=true".to_owned(),
+        ]
+    };
+    let postgres = catalog("postgres");
+    let err = refused(&postgres.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(
+        err.contains("krishiv.catalog.shop.option.actAsUser") && err.contains("krishiv.auth.*"),
+        "{err}"
+    );
+    let mut signed_in = postgres;
+    signed_in.extend([
+        format!("krishiv.auth.tokens.op.secret={}", secret("op")),
+        "krishiv.auth.tokens.op.principal=alice".to_owned(),
+        "krishiv.auth.tokens.op.role=operator".to_owned(),
+    ]);
+    drop(start_with(dir.path(), &signed_in));
+    drop(start_with(dir.path(), &catalog("iceberg-rest")));
+}
+
 /// `krishiv server` with `confs`, expected to refuse startup: its stderr.
 fn refused(confs: &[&str]) -> String {
     let mut cmd = krishiv();

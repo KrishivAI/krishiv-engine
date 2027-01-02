@@ -185,6 +185,30 @@ fn refuse_unauthenticated_providers(config: &Config) -> Result<(), String> {
     Ok(())
 }
 
+/// A `postgres` catalog with `option.actAsUser` tells its credential service who asks (ADR 0089).
+/// Without authentication nobody checked that name. An `iceberg-rest` catalog sends the local
+/// user's name there, as documented, and stays allowed.
+fn refuse_unauthenticated_act_as_user(
+    runtime: &krishiv_session::EngineRuntime,
+) -> Result<(), String> {
+    use krishiv_session::catalog_decl::CatalogType;
+    let refused = runtime.catalogs().declarations().find(|declared| {
+        declared.kind == CatalogType::Postgres
+            && declared
+                .options
+                .get("actAsUser")
+                .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+    });
+    match refused {
+        Some(declared) => Err(format!(
+            "krishiv.catalog.{}.option.actAsUser: a postgres catalog needs a server with \
+             authentication (krishiv.auth.*)",
+            declared.name
+        )),
+        None => Ok(()),
+    }
+}
+
 /// `krishiv.connect.sparkProfile` (ADR 0003 update 2026-11-27): how the Connect manager picks a
 /// session's Spark profile.
 fn profile_choice(config: &Config) -> Result<ProfileChoice, String> {
@@ -845,6 +869,7 @@ async fn run_listeners(
         SessionManager::new(caller_sessions(base, config, Arc::clone(&denials))?, limits)
     } else {
         refuse_unauthenticated_providers(config)?;
+        refuse_unauthenticated_act_as_user(&runtime)?;
         SessionManager::from_base(base, limits)
     }
     .with_profile_choice(profiles);

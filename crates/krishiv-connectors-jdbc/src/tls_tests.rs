@@ -93,3 +93,66 @@ fn a_check_without_a_usable_root_is_refused() {
     }
     assert!(client_config(Check::Nothing, b"", false).is_ok());
 }
+
+/// Runs in a process of its own, as the machine's certificates are found through the environment.
+#[test]
+fn a_checked_connection_trusts_the_machines_roots() {
+    const CHILD: &str = "KRISHIV_TEST_MACHINE_ROOTS";
+    if let Some(file) = std::env::var_os(CHILD) {
+        let (root, server) = authority();
+        std::fs::write(file, root).unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(trusts_the_machine(&server));
+        return;
+    }
+    let file = std::env::temp_dir().join(format!("krishiv-roots-{}.pem", std::process::id()));
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tls::tests::a_checked_connection_trusts_the_machines_roots",
+        ])
+        .env(CHILD, &file)
+        .env("SSL_CERT_FILE", &file)
+        .env_remove("SSL_CERT_DIR")
+        .output()
+        .unwrap();
+    // Only the child writes the file: without it no test of that name ran.
+    let ran = std::fs::remove_file(&file).is_ok();
+    assert!(
+        ran && child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stdout)
+    );
+}
+
+/// What a read and a write make of their URL, against a server whose authority the machine trusts.
+async fn trusts_the_machine(server: &TlsAcceptor) {
+    let session = crate::target::Given {
+        os_user: "u",
+        time_zone: "UTC",
+        max_message: 1024,
+        timeout: std::time::Duration::from_secs(1),
+    };
+    let given = crate::url::Properties::default();
+    for (host, query, accepted) in [
+        ("db.example", "ssl=true", true),
+        ("db.example", "sslmode=verify-full", true),
+        ("other.example", "sslmode=verify-full", false),
+        ("other.example", "sslmode=verify-ca", true),
+    ] {
+        let url = format!("jdbc:postgresql://{host}/d?{query}");
+        let read = crate::target::targets(&url, &given, &session).unwrap();
+        let props = crate::url::resolve(&url, &given, "u").unwrap();
+        let write = crate::write::connection::target(&props, Vec::new()).unwrap();
+        for target in read.targets.iter().chain([&write]) {
+            let check = Check::of(target.ssl_mode).unwrap();
+            let config = client_config(check, &target.roots, target.system_roots).unwrap();
+            let (near, far) = tokio::io::duplex(16 * 1024);
+            let (client, _server) =
+                tokio::join!(handshake(near, config, &target.host), server.accept(far));
+            assert_eq!(client.is_ok(), accepted, "{url}");
+        }
+    }
+}

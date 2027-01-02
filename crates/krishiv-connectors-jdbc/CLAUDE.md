@@ -6,7 +6,7 @@ ADR 0068 (krishiv-internal).
 ## Layout
 - `binary.rs`: the binary forms of `bool`, `numeric`, `uuid`, `jsonb` and `bit(n)` values (design 4.1).
 - `column.rs`: the Arrow builder of one column, filled from the `COPY` fields (design 3).
-- `connect.rs` (feature `postgres`): dial, TLS, the two checking streams, then the driver, under one time limit; `cancel` sends the cancel request to the address the session has.
+- `connect.rs` (feature `postgres`): dial, TLS, the two checking streams, then the driver, under one time limit; `cancel` sends the cancel request to the address the session has. A session that `allow` or `prefer` opens without TLS to another machine logs one warning, with the host only.
 - `read.rs` (feature `postgres`): one read on one session: the schema probe, then the `COPY` as batches,
   with a cancel request when it stops early (design 3, 3.1). `Guard` limits a lent session (read-only, time, rows, end), which then runs no `sessionInitStatement`; `rows` refuses columns whose types are not the described ones any more (`ColumnsChanged`), for a column asked for as text by the column of that name in the source's own list (`Statement::source`); `ReadError::reason` is the fixed word for a caller that shows no server text.
 - `table.rs` (feature `postgres`): the engine table and its scan; the only reading module that names engine types. Sessions come from `Connections`, one `Granted` each, with a `Lease` dropped when the session is closed.
@@ -16,7 +16,7 @@ ADR 0068 (krishiv-internal).
 - `signin.rs`: the stream between the socket and the driver that judges the server's sign-in request (design 1.2).
 - `dial.rs`: connects, asking the caller's rule about each address right before it is dialled (design 6.5).
 - `limits.rs`: bounds the size of each server message and reserves memory for it before the driver buffers it (design 1.2).
-- `tls.rs`: the request that asks the server to switch to TLS, and the handshake with each level of certificate check; `system_roots` adds the roots the machine trusts.
+- `tls.rs`: the request that asks the server to switch to TLS, and the handshake with each level of certificate check; `system_roots` adds the roots the machine trusts, which the targets of `target.rs` and `write/connection.rs` ask for unless `sslrootcert` names a file.
 - `array.rs`: one array column, the server's binary arrays gathered into nested lists.
 - `batch.rs`: rows of a `COPY` gathered into record batches of bounded rows and bytes.
 - `sql.rs`: the SQL text of the schema probe and of the `COPY` (design 3, 3.1).

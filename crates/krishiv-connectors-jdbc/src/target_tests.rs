@@ -32,6 +32,8 @@ fn one_target_for_each_host_with_its_port() {
     assert_eq!(found.root_file.as_deref(), Some("/ca.pem"));
     assert_eq!(found.targets[0].database.as_deref(), Some("db"));
     assert_eq!(found.targets[0].user, "me");
+    // The named file is the only source of roots.
+    assert!(found.targets.iter().all(|t| !t.system_roots));
 }
 
 #[test]

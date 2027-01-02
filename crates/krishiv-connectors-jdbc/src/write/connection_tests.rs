@@ -79,6 +79,10 @@ fn login_timeout_is_the_whole_limit() {
 #[test]
 fn the_root_file_counts_only_when_the_certificate_is_checked() {
     let url = |mode: &str| format!("jdbc:postgresql://h/d?sslrootcert=/r.pem&sslmode={mode}");
+    let trusts_machine = |url: &str| target(&props(url, &[]), Vec::new()).unwrap().system_roots;
+    assert!(!trusts_machine(&url("verify-full")));
+    assert!(trusts_machine("jdbc:postgresql://h/d?sslmode=verify-full"));
+    assert!(trusts_machine("jdbc:postgresql://h/d?ssl=true"));
     assert_eq!(root_file(&props(&url("require"), &[])), None);
     assert_eq!(root_file(&props(&url("verify-full"), &[])), Some("/r.pem"));
 }

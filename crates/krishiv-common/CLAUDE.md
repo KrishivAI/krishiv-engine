@@ -36,6 +36,7 @@ Paths are relative to this crate.
 - `build.rs` generates the error registry from `vendored/spark-error-conditions*.json` (4.2.1 and 4.3.0), `vendored/delta-error-classes.json`, `vendored/kafka-error-conditions.json` and `krishiv-error-classes.json`
 - `error-extra-parameters.json` the parameters Spark passes with a class although its message names none of them (`CAST_INVALID_INPUT` and `CAST_OVERFLOW` pass `ansiConfig`, Spark 4.3.0 `QueryExecutionErrors`/`DataTypeErrors`), each with its fixed value; the generated `From` impl appends them, so call sites do not set them
 - `src/secret/mod.rs` typed secrets; `OptionValue::from_user` is the single classifier (ADR 0038)
+- `src/secret/classify.rs` which names are secret and where a secret ends in a URL, by who reads the URL (`Syntax`, shared with `redact.rs`)
 - `src/redact.rs` redaction of untyped free text
 - `src/access_control.rs` (P3-T062) the IR of `GRANT` / `REVOKE` / `SHOW GRANTS` / role statements (`AccessCommand`, `GrantObject`, `Grantee`, `Privilege`, `GRANTABLE`), here so the parser can build without `krishiv-plan`; `krishiv_plan::analyzer` re-exports it
 - `src/names.rs` Spark's attribute-name syntax (`parse_attribute_name`), `toSQLId` quoting (`to_sql_id`, `quote_parts`) and `column_already_exists` and `check_column_name_duplication` (Spark's `SchemaUtils.checkColumnNameDuplication`: the smallest repeated name), used by every repeated-column check

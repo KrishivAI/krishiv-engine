@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Runs the live tests of the `postgres` catalog: a throwaway PostgreSQL server with TLS on a free local port.
+# Runs the live tests of the `postgres` catalog and of `format("jdbc")` with a checked certificate: a throwaway PostgreSQL server with TLS on a free local port.
 # Needs Docker and openssl. Arguments go to `cargo nextest run`.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -61,3 +61,13 @@ docker exec "$name" pg_isready -h 127.0.0.1 -U postgres
 SSL_CERT_FILE="$dir/ca.crt" KRISHIV_TEST_POSTGRES_TLS_PORT="$port" \
   cargo nextest run -p krishiv-catalogs --features postgres-session --run-ignored only \
   -E 'test(postgres_live_tests)' "$@"
+
+# An authority that did not sign the server's certificate.
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=another test authority" \
+  -addext "basicConstraints=critical,CA:TRUE" -keyout "$dir/other.key" -out "$dir/other.crt" 2>/dev/null
+jdbc() {
+  SSL_CERT_FILE="$1" KRISHIV_TEST_POSTGRES_TLS_PORT="$port" \
+    cargo nextest run -p krishiv-session --features postgres --test jdbc_tls_live --run-ignored only -E "test($2)"
+}
+jdbc "$dir/ca.crt" a_trusted_server
+jdbc "$dir/other.crt" an_untrusted_server

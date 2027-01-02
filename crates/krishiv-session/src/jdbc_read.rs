@@ -135,9 +135,7 @@ impl JdbcReads {
             SparkProfile::V3_5 => SparkLine::V3,
             _ => SparkLine::V4,
         };
-        // The rule is asked about the resolved address only: the read has no `fs.*` endpoint.
-        let scope = self.egress.scope(std::iter::empty::<&str>());
-        let allowed: AddressRule = Arc::new(move |ip| scope.permits(None, ip));
+        let allowed = address_rule(&self.egress);
 
         // Unregistered when the handle and its reservations are gone.
         let consumer = ConsumerHandle::register(Arc::clone(&self.memory), "jdbc table", None);
@@ -269,6 +267,13 @@ impl JdbcReads {
         }
         Ok(found.targets)
     }
+}
+
+/// Which addresses a JDBC connection may dial. The rule is asked about the resolved address only, never
+/// about the host: the caller wrote that name, and the policy lets some names reach more than others.
+pub(crate) fn address_rule(policy: &Arc<EgressPolicy>) -> AddressRule {
+    let scope = policy.scope(std::iter::empty::<&str>());
+    Arc::new(move |ip| scope.permits(None, ip))
 }
 
 /// Whether `principal` is the user of this process.

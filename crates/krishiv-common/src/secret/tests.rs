@@ -145,6 +145,48 @@ const URLS: &[(&str, &str)] = &[
         "jdbc:oracle:thin:scott/ti:g@rCanary-7f3a9c@//h:1521/svc;x=1",
         "jdbc:oracle:thin:scott/*********(redacted)@//h:1521/svc;x=1",
     ),
+    // pgjdbc ends a value at `&` only and knows no quotes.
+    (
+        "jdbc:postgresql://h/db?user=u&password=pa;ss#Canary-7f3a9c?x&ssl=true",
+        "jdbc:postgresql://h/db?user=u&password=*********(redacted)&ssl=true",
+    ),
+    (
+        "jdbc:postgresql://h/db?password={a}Canary-7f3a9c&ssl=true",
+        "jdbc:postgresql://h/db?password=*********(redacted)&ssl=true",
+    ),
+    (
+        "jdbc:postgresql:db?user={u&password=Canary-7f3a9c",
+        "jdbc:postgresql:db?user={u&password=*********(redacted)",
+    ),
+    (
+        "jdbc:mysql://u:a#Canary-7f3a9c@h/db?password=a#Canary-7f3a9c",
+        "jdbc:mysql://u:*********(redacted)@h/db?password=*********(redacted)",
+    ),
+    (
+        "postgresql://u:a#Canary-7f3a9c@h/db",
+        "postgresql://u:*********(redacted)@h/db",
+    ),
+    (
+        "jdbc:oracle:thin:scott/ti#Canary-7f3a9c@//h:1521/svc",
+        "jdbc:oracle:thin:scott/*********(redacted)@//h:1521/svc",
+    ),
+    (
+        "https://h/p?token=a;Canary-7f3a9c#top",
+        "https://h/p?token=*********(redacted)#top",
+    ),
+    // SQL Server ends a value at `;` only, and takes blanks before the brace.
+    (
+        "jdbc:sqlserver://h;password=a&b#c?Canary-7f3a9c;user=u",
+        "jdbc:sqlserver://h;password=*********(redacted);user=u",
+    ),
+    (
+        "jdbc:sqlserver:;serverName=h;password= {a;b}Canary-7f3a9c;user=u",
+        "jdbc:sqlserver:;serverName=h;password=*********(redacted);user=u",
+    ),
+    (
+        "jdbc:sqlserver://h;user={u;password=Canary-7f3a9c",
+        "jdbc:sqlserver://h;user={u;password=*********(redacted)",
+    ),
 ];
 
 #[test]

@@ -353,11 +353,7 @@ impl Session {
         address: &str,
         properties: &url::Properties,
     ) -> Result<(Arc<dyn Dial>, String), KrishivError> {
-        let scope = self
-            .state
-            .runtime
-            .egress_policy()
-            .scope(std::iter::empty::<&str>());
+        let allowed = crate::jdbc_read::address_rule(self.state.runtime.egress_policy());
         match database {
             Database::PostgreSql => {
                 let local = crate::jdbc_read::is_local_user(&self.state.principal);
@@ -374,10 +370,9 @@ impl Session {
                 let place = place(&resolved).map_err(|e| unsupported(&e.to_string()))?;
                 let target =
                     target(&resolved, Vec::new()).map_err(|e| unsupported(&e.to_string()))?;
-                let host = target.host.clone();
                 let server = Server {
                     target: Arc::new(target),
-                    allowed: Arc::new(move |ip| scope.permits(Some(&host), ip)),
+                    allowed,
                 };
                 Ok((Arc::new(server), place))
             }
@@ -389,10 +384,10 @@ impl Session {
                     }
                     _ => invalid("url", &e.to_string()),
                 })?;
-                let (host, place) = (target.host.clone(), target.place());
+                let place = target.place();
                 let server = mysql::server::Server {
                     target: Arc::new(target),
-                    allowed: Arc::new(move |ip| scope.permits(Some(&host), ip)),
+                    allowed,
                 };
                 Ok((Arc::new(server), place))
             }
@@ -403,10 +398,10 @@ impl Session {
                     | sqlserver::url::UrlError::Instance => unsupported(&e.to_string()),
                     _ => invalid("url", &e.to_string()),
                 })?;
-                let (host, place) = (target.host.clone(), target.place());
+                let place = target.place();
                 let server = sqlserver::server::Server {
                     target: Arc::new(target),
-                    allowed: Arc::new(move |ip| scope.permits(Some(&host), ip)),
+                    allowed,
                 };
                 Ok((Arc::new(server), place))
             }

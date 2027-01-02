@@ -186,6 +186,10 @@ name = "jdbc_read_live"
 required-features = ["postgres"]
 
 [[test]]
+name = "jdbc_tls_live"
+required-features = ["postgres"]
+
+[[test]]
 name = "jdbc_write_live"
 required-features = ["postgres"]
 

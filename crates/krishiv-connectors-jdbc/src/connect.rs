@@ -306,6 +306,12 @@ fn config(target: &Target) -> Config {
     config
 }
 
+/// Whether a session that `check` says to encrypt goes on in plain text to another machine: only
+/// `allow` and `prefer` get there, when the server has no TLS or the handshake fails.
+fn falls_back(check: Option<Check>, encrypted: bool, peer: IpAddr) -> bool {
+    check.is_some() && !encrypted && !is_loopback(peer)
+}
+
 /// The socket to `target`, encrypted as `ssl_mode` says, and what a sign-in over it binds to.
 async fn transport(
     target: &Target,
@@ -362,6 +368,12 @@ async fn open<M: Memory + Unpin>(
         }
     };
     let encrypted = matches!(transport, Transport::Tls(_));
+    if falls_back(check, encrypted, address.ip()) {
+        tracing::warn!(
+            host = %target.host,
+            "the connection to this PostgreSQL server is not encrypted; use sslmode=verify-full"
+        );
+    }
     let stream = BoundedStream::new(
         SignInStream::new(transport, policy),
         memory,
