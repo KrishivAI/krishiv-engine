@@ -308,6 +308,10 @@ fn a_change_of_a_planned_table_is_refused_before_a_request_for_a_plan() {
         "ALTER TABLE lake.db.t CREATE TAG t1",
         "CALL lake.system.rewrite_manifests('db.t')",
         "DELETE FROM lake.db.t WHERE id = 1",
+        "REPLACE TABLE lake.db.t (id INT) USING iceberg",
+        "CREATE OR REPLACE TABLE lake.db.t (id INT) USING iceberg",
+        "REPLACE TABLE lake.db.t USING iceberg AS SELECT 1 AS id",
+        "CREATE OR REPLACE TABLE lake.db.t USING iceberg AS SELECT 1 AS id",
     ] {
         let e = block_on(async { s.sql(sql).await?.collect().await }).unwrap_err();
         assert!(

@@ -32,7 +32,7 @@ const DOC_ROOT: &str = "https://spark.apache.org/docs/latest";
 /// The refusal of Iceberg's `migrate` on the session catalog, the one catalog it is for. Spark without Iceberg's session
 /// catalog answers `MISSING_CATALOG_ABILITY.PROCEDURES`, which does not say what to use instead.
 const MIGRATE_REFUSED: &str = "This release has no `migrate`: use CREATE TABLE ... AS SELECT \
-     into a connected Iceberg catalog, or the `snapshot` procedure.";
+     into a connected Iceberg catalog.";
 
 fn quote(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))

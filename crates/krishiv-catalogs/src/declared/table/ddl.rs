@@ -122,6 +122,13 @@ impl RestCatalog {
             }
             .into());
         };
+        let relation = self.relation(&id.namespace, &id.name);
+        // A table the catalog plans is read-only here, and a replacement changes it.
+        if found.planned_by_server() {
+            return Err(unsupported(format!(
+                "writing the Iceberg REST table {relation}, whose scans the catalog plans"
+            )));
+        }
         let base = IcebergMetadata::from_json(found.metadata.clone())?;
         let columns = StructType::new(
             info.columns
@@ -132,7 +139,6 @@ impl RestCatalog {
         let table = TableDefinition::new(location, &columns)
             .partitioned_by(&info.partition_columns)
             .with_properties(create::properties(info)?);
-        let relation = self.relation(&id.namespace, &id.name);
         let replacement = Replacement::new(&relation, &base, table)?;
         Ok(Some((found, replacement)))
     }

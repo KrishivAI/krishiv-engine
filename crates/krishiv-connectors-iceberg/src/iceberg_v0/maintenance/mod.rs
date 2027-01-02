@@ -415,8 +415,7 @@ fn refuse_migrate(args: &[ProcedureValue], catalog: &str) -> KrishivError {
         Some(ProcedureValue::String(table)) if !table.is_empty() => format!(
             "Cannot migrate a table from a non-Iceberg Spark Session Catalog. Found {catalog} of \
              class org.apache.iceberg.spark.SparkCatalog as the source catalog. This release has no \
-             `migrate`: use CREATE TABLE ... AS SELECT into a connected Iceberg catalog, or the \
-             `snapshot` procedure."
+             `migrate`: use CREATE TABLE ... AS SELECT into a connected Iceberg catalog."
         ),
         _ => "Cannot handle an empty identifier for argument table".to_owned(),
     };

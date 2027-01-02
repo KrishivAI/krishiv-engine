@@ -357,8 +357,8 @@ caller also needs `SELECT` on the source: on the folder's path, or on the table.
 mask is refused as a source.
 
 `migrate`, which replaces a table of the session catalog with an Iceberg table in place, is not in 0.4.0: every call is
-refused, and the error names the alternatives. To get an Iceberg table with the same rows, copy them with
-`CREATE TABLE ... AS SELECT` into a connected Iceberg catalog. The other alternative is `snapshot`, with the limit below.
+refused, and the error names the alternative. To get an Iceberg table with the same rows, copy them with
+`CREATE TABLE ... AS SELECT` into a connected Iceberg catalog.
 
 `snapshot`, which makes a new Iceberg table over the files of a session catalog table, checks its arguments and is then
 refused with `KRISHIV_UNSUPPORTED_FEATURE`: no catalog can create a table and its files in one commit yet. The call
