@@ -528,7 +528,8 @@ mod overwrite_tests;
 mod pipeline_cdc_tests;
 #[cfg(all(test, feature = "streaming"))]
 mod pipeline_flow_tests;
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod pipeline_run_tests;
 #[cfg(test)]
 mod pipeline_tests;
