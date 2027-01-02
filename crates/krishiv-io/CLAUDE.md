@@ -56,6 +56,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/key_bounds.rs` `key_bounds`: units' integer key ranges when exact statistics prove them disjoint but for shared ends
 - `src/scan.rs` `ScanStream`; `src/write.rs` `FileWriter`
 - `src/io/mod.rs` `IoContext` and `IoScheduler`, the only path to object stores; `src/io/listing.rs` listings, counted in the query's memory; `src/io/held.rs` `Held<T>`, a value with its reservation
+- `src/io/cached_secrets.rs` `CachedSecrets`, the secrets one query resolved, and `SecretRefresh`, when it asks again
 - `src/io/retry.rs` the retry policy of one store request
 - `src/io/location.rs` `LocationBytes`, a query's bytes per store with its cloud and region
 - `src/io/inferred.rs` `InferredSchemas`: the schemas formats inferred, per format, parsed options and file keys, next to the metadata cache
