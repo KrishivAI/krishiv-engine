@@ -561,9 +561,8 @@ impl CheckpointRoot {
         Ok(below.filter(|f| f.rel.starts_with(prefix)).collect())
     }
 
-    /// The names of the files directly in the directory `rel` (`manifests`), in no order.
-    /// Subdirectories are not listed ([`list_dirs`](Self::list_dirs) names them); recursive
-    /// listing belongs to retention (D7).
+    /// The names of the files directly in the directory `rel` (`epochs`), in no order. Subdirectories are not listed:
+    /// [`list_dirs`](Self::list_dirs) names them, [`CheckpointStore::list`] lists the files below.
     ///
     /// # Errors
     /// The store's error (after its retries).

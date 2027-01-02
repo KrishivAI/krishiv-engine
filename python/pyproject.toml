@@ -156,7 +156,7 @@ exclude = [
 [tool.ty.analysis]
 # The compiled extension only exists after `maturin develop`; when it is missing
 # (or its stub is), the import is allowed to stay unresolved.
-allowed-unresolved-imports = ["krishiv._native", "pandas", "plotly"]
+allowed-unresolved-imports = ["krishiv._native", "pandas", "plotly", "rerun"]
 
 # pyspark-client is optional: this test skips without it, so ty may not resolve its imports.
 [[tool.ty.overrides]]

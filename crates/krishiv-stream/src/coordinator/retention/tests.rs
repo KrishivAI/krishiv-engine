@@ -158,19 +158,19 @@ fn a_checkpoint_told_after_a_later_one_does_not_make_that_ones_limit_hold() {
 fn pinned_manifests_hold_the_limit_until_the_background_check_ends() {
     let mut r = Retention::new(1, usable(&[1, 2]), Inherited::FRESH);
     r.pin_start();
-    // Only 2 was retained at the start, so only 2 is pinned.
+    // Only 2 is retained, and 1 is what the query goes back to when the check of 2 fails.
     assert!(r.durable(at(3)).is_empty());
-    assert_eq!(r.durable(at(4)), leaving(&[1], &[], Some(1)));
+    assert!(r.durable(at(4)).is_empty());
     for n in 5..=20 {
-        assert_eq!(r.stamp(e(n)), e(2));
+        assert_eq!(r.stamp(e(n)), e(1));
         assert!(r.durable(at(n)).is_empty());
         assert_eq!(r.held_back(), n - 4);
     }
-    assert_eq!(r.oldest_retained(), Some(e(2)));
+    assert_eq!(r.oldest_retained(), Some(e(1)));
     r.unpin();
     assert_eq!(r.stamp(e(21)), e(21));
     assert!(r.durable(at(21)).is_empty());
-    let all: Vec<u64> = (2..=20).collect();
+    let all: Vec<u64> = (1..=20).collect();
     assert_eq!(r.durable(at(22)), leaving(&all, &[], Some(20)));
     assert_eq!(r.held_back(), 0);
 }

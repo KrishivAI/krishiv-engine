@@ -28,9 +28,9 @@ test-store = ["krishiv-state/test-store"]
 arrow-array.workspace = true
 arrow-buffer.workspace = true
 arrow-cast.workspace = true
-# The inbox segments' bodies.
-arrow-ipc = { workspace = true, features = ["zstd"] }
 arrow-data.workspace = true
+# The inbox segments' bodies, and the staged rows of a materialized view's sink.
+arrow-ipc = { workspace = true, features = ["zstd"] }
 # The lookup join's distinct keys (0.4 S18 part B).
 arrow-row.workspace = true
 arrow-schema.workspace = true
@@ -80,6 +80,5 @@ async-trait.workspace = true
 krishiv-kernels = { path = "../krishiv-kernels" }
 krishiv-plan = { path = "../krishiv-plan", features = ["testing"] }
 futures = { workspace = true, features = ["executor"] }
-# A checkpoint directory that is swapped for a link while the query runs.
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }

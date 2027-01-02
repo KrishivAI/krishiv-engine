@@ -85,6 +85,8 @@
 //! | `PlanNode::ColumnNames` | U | - | - |
 //! | `PlanNode::Repartition` | U, R | - | - |
 //! | `PlanNode::CollectMetrics` | U, R | - | `observe` |
+//! | `PlanNode::EventTimeWatermark` | U, R | - | `withWatermark` |
+//! | `PlanNode::StreamDeduplicate` | R | - | `dropDuplicates`, `dropDuplicatesWithinWatermark` |
 //! | `PlanNode::MetricViewRead` | U, R | - | - |
 //! | `PlanNode::JoinHint` | R | - | - |
 //! | `PlanNode::SecurityBarrier` | R | - | - |
@@ -141,6 +143,7 @@ pub mod cache;
 mod dag;
 mod display;
 mod encode;
+pub mod event_time;
 mod expr;
 mod fingerprint;
 pub mod function;
@@ -204,7 +207,8 @@ pub(crate) fn written_parts(name: &[String]) -> &[String] {
 
 pub use barrier::PolicyRef;
 pub use cache::{
-    CacheKey, normalized_plan_hash, normalized_subtree_hash, plan_shape_hash, semantic_plan_hash,
+    CacheKey, DefinitionHasher, normalized_plan_hash, normalized_subtree_hash, plan_shape_hash,
+    semantic_plan_hash,
 };
 pub use display::Annotated;
 #[doc(hidden)]
@@ -276,7 +280,7 @@ pub use plan::{
 };
 pub use python::{
     check_python_aggregates, check_python_relation_determinism, is_python_udaf,
-    plan_is_deterministic, python_relation_is_deterministic, user_function,
+    plan_is_deterministic, python_relation_is_deterministic, runs_client_function, user_function,
 };
 pub use raises::{
     conjuncts, decimal_never_raises, exact_decimal, has_subquery, is_deterministic, leakproof,

@@ -18,6 +18,7 @@ use krishiv_session::stream::StreamingQuery;
 use krishiv_session::{
     AccessDecision, AccessPolicy, BoxFuture, DataFrame, EngineRuntime, ForeachWriter,
     PathPrefixPolicy, PolicyVersion, Principal, PrincipalKind, Privilege, Securable, Session,
+    Trigger,
 };
 
 /// Five rows an epoch: `value` 0, 1, 2 and so on, one timestamp for each epoch.
@@ -82,6 +83,156 @@ fn a_memory_query_filters_projects_and_can_be_read_while_it_runs() {
         Ok::<_, KrishivError>(())
     })
     .unwrap();
+}
+
+/// A started count of the values by `value % 3` into the memory table `counts`, in complete mode.
+async fn counts(s: &Session, at: Option<&str>) -> Result<StreamingQuery, KrishivError> {
+    let mut writer = ticks(s)
+        .select_expr(["value % 3 AS k", "value"])?
+        .group_by(["k"])
+        .agg([
+            krishiv_session::functions::expr("count(value) AS n")?,
+            krishiv_session::functions::expr("sum(value) AS total")?,
+        ])
+        .write_stream()
+        .format("memory")
+        .output_mode("complete")
+        .query_name("counts");
+    if let Some(at) = at {
+        writer = writer.option("checkpointLocation", at);
+    }
+    writer.start().await
+}
+
+#[test]
+fn an_aggregate_without_a_location_keeps_its_groups_across_epochs() {
+    let s = Session::new().unwrap();
+    block_on(async {
+        let query = counts(&s, None).await?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        // Fifteen rows are three epochs, so the groups come from state and not from one batch.
+        while s
+            .sql("SELECT * FROM counts WHERE k = 0 AND n >= 5")
+            .await?
+            .count()
+            .await?
+            == 0
+        {
+            assert!(query.exception().is_none(), "{:?}", query.exception());
+            assert!(std::time::Instant::now() < deadline, "no fifteen rows");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        query.stop().await?;
+        assert!(query.exception().is_none());
+        // Group k holds k, k + 3, k + 6 and so on: its sum follows from its count.
+        let right = s
+            .sql("SELECT * FROM counts WHERE total = n * k + 3 * (n * (n - 1) DIV 2)")
+            .await?
+            .count()
+            .await?;
+        assert_eq!(right, 3);
+        Ok::<_, KrishivError>(())
+    })
+    .unwrap();
+}
+
+/// In update mode Spark drops the late rows of such a key and removes its groups once the watermark passes them.
+#[test]
+fn an_update_mode_aggregate_grouped_by_an_event_time_with_a_watermark_is_refused() {
+    let s = Session::new().unwrap();
+    let start = |keys: &str, watermark: bool, mode: &str| {
+        let mut rows = ticks(&s);
+        if watermark {
+            rows = rows.with_watermark("timestamp", "10 seconds").unwrap();
+        }
+        let counted = rows.select_expr([keys]).unwrap().group_by(["k"]).count();
+        let writer = counted.write_stream().format("noop").output_mode(mode);
+        let writer = writer.trigger(Trigger::AvailableNow);
+        block_on(async {
+            let query = writer.start().await?;
+            query.await_termination().await
+        })
+    };
+    let window = "window(timestamp, '10 seconds') AS k";
+    for keys in ["timestamp AS k", window] {
+        let error = start(keys, true, "update").unwrap_err();
+        assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+        let text = error.to_string();
+        assert!(text.contains("an event time with a watermark"), "{text}");
+        // Spark keeps every group, and every row, in these.
+        start(keys, true, "complete").unwrap();
+        start(keys, false, "update").unwrap();
+    }
+    start("value % 3 AS k", true, "update").unwrap();
+}
+
+/// Never state in memory behind a location that promises a restart.
+#[cfg(not(feature = "streaming-state"))]
+#[test]
+fn an_aggregate_with_a_location_is_refused_without_durable_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Session::new().unwrap();
+    let Err(error) = block_on(counts(&s, dir.path().to_str())) else {
+        panic!("the query started")
+    };
+    let refused = if cfg!(unix) {
+        "KRISHIV_UNSUPPORTED_FEATURE"
+    } else {
+        "KRISHIV_STATE_LOCAL_CHECKPOINT_UNSUPPORTED"
+    };
+    assert_eq!(error.error_class().name(), refused);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert!(s.streams().active().is_empty());
+}
+
+/// A folder above the location becomes a link to another one while the query runs: the checkpoint and its state go on
+/// in the folder that was opened, and nothing lands behind the link.
+#[cfg(all(unix, feature = "streaming-state"))]
+#[test]
+fn state_does_not_follow_a_folder_that_becomes_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let [parent, moved, outside] = ["a", "moved", "outside"].map(|name| dir.path().join(name));
+    std::fs::create_dir(&parent).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    let s = Session::new().unwrap();
+    block_on(async {
+        let query = counts(&s, parent.join("q").to_str()).await?;
+        filled(&s, "counts", 3).await?;
+        std::fs::rename(&parent, &moved).unwrap();
+        std::os::unix::fs::symlink(&outside, &parent).unwrap();
+        let swapped = query.last_progress().map_or(0, |p| p.batch_id);
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while query
+            .last_progress()
+            .is_none_or(|p| p.batch_id < swapped + 3)
+        {
+            assert!(query.is_active(), "{:?}", query.exception());
+            assert!(std::time::Instant::now() < deadline, "no further epochs");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        query.stop().await
+    })
+    .unwrap();
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    assert!(moved.join("q/metadata").is_file());
+    assert!(moved.join("q/state").is_dir());
+}
+
+/// The folder cannot be protected against a swapped link there, so the query is refused and the folder stays empty.
+#[cfg(all(not(unix), feature = "streaming-state"))]
+#[test]
+fn an_aggregate_with_a_local_location_is_refused_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Session::new().unwrap();
+    let Err(error) = block_on(counts(&s, dir.path().to_str())) else {
+        panic!("the query started")
+    };
+    assert_eq!(
+        error.error_class().name(),
+        "KRISHIV_STATE_LOCAL_CHECKPOINT_UNSUPPORTED"
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert!(s.streams().active().is_empty());
 }
 
 #[test]

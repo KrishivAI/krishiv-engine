@@ -183,6 +183,8 @@ impl CheckpointStore for LogStore {
 /// One `read_units` call: the split, its units' start and end.
 type Read = (SourceSplit, SourceOffset, Option<SourceOffset>);
 
+mod commit_retry;
+
 /// One ack a fake manifest got: its task partition and its positions' splits.
 type ManifestAck = (u32, Vec<SourceSplit>);
 
@@ -197,6 +199,8 @@ struct FakeWriter {
     manifests: Mutex<Vec<(u64, Vec<ManifestAck>)>>,
     /// Per manifest built, by epoch: the ended splits it was given (S0 §5.5).
     ended: Mutex<BTreeMap<u64, BTreeSet<SourceSplit>>>,
+    /// The errors of the next commits, the last one first.
+    failures: Mutex<Vec<KrishivError>>,
 }
 
 impl CheckpointWriter for FakeWriter {
@@ -254,6 +258,10 @@ impl CheckpointWriter for FakeWriter {
         Box::pin(async move {
             note(&self.log, format!("commit start {}", epoch.0));
             tokio::time::sleep(self.commit_takes).await;
+            if let Some(error) = self.failures.lock().ok().and_then(|mut f| f.pop()) {
+                note(&self.log, format!("commit failed {}", epoch.0));
+                return Err(error);
+            }
             note(&self.log, format!("commit end {}", epoch.0));
             Ok(())
         })
@@ -350,6 +358,7 @@ impl FakeIo {
                 seal_fails: None,
                 manifests: Mutex::new(Vec::new()),
                 ended: Mutex::new(BTreeMap::new()),
+                failures: Mutex::default(),
             },
             hook: None,
         }
@@ -592,11 +601,13 @@ fn config() -> LoopConfig {
             name: None,
         }],
         tasks: vec![task(0), task(1)],
+        task_sources: BTreeMap::new(),
         aligned_tasks: Vec::new(),
         limit: ReadLimit::All,
         conf: BTreeMap::new(),
         commit_every: 1,
         close_timeout: Duration::from_secs(10),
+        commit_retry: Duration::from_secs(60),
         previous: None,
         cancel_grace_period: Duration::from_secs(30),
         destructive_hold_back: false,
@@ -616,6 +627,7 @@ fn cadence(checkpoint: Duration, max_in_flight: u32, commit_every: u32) -> Caden
         max_epoch_attempts: 3,
         cancel_grace_period: Duration::from_secs(30),
         close_timeout: Duration::from_secs(10),
+        commit_retry: Duration::from_secs(60),
     }
 }
 
@@ -761,6 +773,8 @@ async fn requests_wait_at_max_in_flight_checkpoints_and_resume_when_durable() {
         held.release_all();
     });
     run_for(&mut lp, Duration::from_secs(12)).await;
+    // e2's barrier was due at 3 s and held to 5.5 s: the ticks at 4 s and 5 s started nothing.
+    assert_eq!(lp.held_ticks(), 2);
     let log = lines(&log);
     let released = index_of(&log, "released");
     let requests = |lines: &[String]| lines.iter().filter(|l| l.starts_with("request")).count();
@@ -780,6 +794,7 @@ async fn at_most_64_barriers_wait_for_their_acks() {
     let _start = started(&mut lp, &io).await;
     run_for(&mut lp, Duration::from_secs(100)).await;
     assert_eq!(io.requests(), 2 * 64, "the 65th barrier waits (R11)");
+    assert!(lp.held_ticks() >= 34, "{} ticks held", lp.held_ticks());
 }
 
 #[tokio::test(start_paused = true)]

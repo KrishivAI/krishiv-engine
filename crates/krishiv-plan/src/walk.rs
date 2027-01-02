@@ -261,6 +261,8 @@ pub(crate) fn all_resolved(root: Node<'_>) -> bool {
                 | PlanNode::JoinHint { .. }
                 | PlanNode::Repartition { .. }
                 | PlanNode::CollectMetrics { .. }
+                | PlanNode::EventTimeWatermark { .. }
+                | PlanNode::StreamDeduplicate { .. }
                 | PlanNode::Expand { .. }
                 | PlanNode::Window { .. }
                 | PlanNode::Sample { .. }
@@ -537,6 +539,10 @@ impl Teardown {
                 self.plans.push(input);
                 self.exprs.extend(params);
             }
+            PlanNode::EventTimeWatermark { input, column, .. } => {
+                self.plans.push(input);
+                self.exprs.push(column);
+            }
             PlanNode::MetricViewRead {
                 input,
                 dimensions,
@@ -551,7 +557,8 @@ impl Teardown {
                 self.plans.extend([left, right]);
             }
             PlanNode::MapPartitions { input, .. } => self.plans.push(input),
-            PlanNode::GroupMap { input, keys, .. } => {
+            PlanNode::GroupMap { input, keys, .. }
+            | PlanNode::StreamDeduplicate { input, keys, .. } => {
                 self.plans.push(input);
                 self.exprs.extend(keys);
             }

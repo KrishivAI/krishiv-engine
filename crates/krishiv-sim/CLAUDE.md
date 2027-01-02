@@ -32,6 +32,8 @@ Paths are relative to this crate.
   sleeps at every object-store request, a new one takes over or falls back, then the old one wakes, writes, commits, releases and sweeps; every
   checkpoint kept stays whole and a third process finds the right rows. Also: both asleep in turn, a sweep asleep through a fall-back, a late
   full check that finds damage, listings that leave out what changed
+- `tests/stream_session_kill.rs` (Unix only) a streaming aggregate started through the session API over a checkpoint
+  location, killed with SIGKILL in a real child process and restarted; its memory table must equal the answer computed here
 - `tests/stream_kill.rs` (+ `stream_kill/{kill,sink,store,query,child,syncs}.rs`; CHAOS-1, Unix only) a streaming query in
   a real child process (this test binary again), stopped at a named point of its epoch or restart, killed with SIGKILL
   and restarted on the same directory; the sink's committed files must equal the output computed without the engine;
@@ -68,7 +70,7 @@ Paths are relative to this crate.
 - Memory pressure: `HostSetup::task_memory` plus spill scopes from `HostSetup::worker` (`tpch_sim.rs` `Tight`); the client's root stage takes the pool and context the test passes.
 
 ## Invariants
-- Every run is reproducible from its seed: hosts use `TokioExecutor::deterministic` on turmoil's current-thread runtimes and memory pools on `TokioClock`; no wall clock, threads or ambient randomness. Exception: `tests/stream_kill.rs` runs real processes on real files; its seed fixes the kill plan, not the schedule.
+- Every run is reproducible from its seed: hosts use `TokioExecutor::deterministic` on turmoil's current-thread runtimes and memory pools on `TokioClock`; no wall clock, threads or ambient randomness. Exception: `tests/stream_kill.rs` runs real processes on real files; its seed fixes the kill plan, not the schedule. `tests/stream_session_kill.rs` does too, without a seed.
 - Nothing live crosses a host: plans as codec bytes, tasks as descriptors, rows as IPC frames.
 - `#![forbid(unsafe_code)]`.
 

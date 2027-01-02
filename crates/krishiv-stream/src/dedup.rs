@@ -40,7 +40,7 @@ use krishiv_state::key::{encode_key, encode_window_key};
 use krishiv_state::{KeyGroup, KeyRef, StateBackend, StateHandle, StateOperatorId, StateSlot};
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::{EpochId, WatermarkView};
+use krishiv_types::stream::{EpochId, NoDataEpoch, WatermarkView};
 
 use crate::columns::{event_times, key_column};
 use crate::context::StreamTaskContext;
@@ -50,6 +50,7 @@ use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 use crate::released::ReleasedThrough;
 use crate::state_layout::{OperatorLayout, RestoreFrom, StatePlace, open_state};
 
+pub mod arrival;
 pub mod lower;
 #[cfg(test)]
 mod tests;
@@ -675,6 +676,12 @@ impl StreamDedup {
 impl StreamStateOp for StreamDedup {
     fn schema(&self) -> SchemaRef {
         Arc::clone(&self.spec.schema)
+    }
+
+    /// Spark asks whenever the watermark moved, also when no entry can leave
+    /// (`BaseStreamingDeduplicateExec.shouldRunAnotherBatch`).
+    fn no_data_epoch(&self) -> NoDataEpoch {
+        NoDataEpoch::OnWatermarkAdvance
     }
 
     fn local_state<'a>(&'a self, ctx: &'a StreamTaskContext) -> BoxFuture<'a, Result<LocalState>> {

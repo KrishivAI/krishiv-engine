@@ -312,18 +312,6 @@ def test_input_files(spark, tmp_path) -> None:
     assert spark.range(3).inputFiles() == []
 
 
-@pytest.mark.parametrize(
-    "call",
-    [
-        lambda df: df.withWatermark("a", "1 minute"),
-        lambda df: df.dropDuplicatesWithinWatermark(),
-    ],
-)
-def test_names_the_engine_cannot_run_are_not_implemented(df, call) -> None:
-    with pytest.raises(errors.PySparkNotImplementedError, match="NOT_IMPLEMENTED"):
-        call(df)
-
-
 # the deprecated grouped-map apply takes only a grouped-map pandas_udf (PySpark 4.2.1) --------------
 
 
@@ -531,3 +519,34 @@ def test_with_columns_empty_keeps_duplicate_named_columns(spark: SparkSession) -
     right = spark.createDataFrame([(3, 2)], "a int, k int").alias("r")
     joined = left.join(right, F.col("l.k") == F.col("r.k"))
     assert joined.withColumns({}).columns == ["a", "k", "a", "k"]
+
+
+def test_with_watermark_changes_nothing_on_a_batch_frame(df) -> None:
+    rows = df.collect()
+    assert df.withWatermark("a", "1 minute").collect() == rows
+    # Spark drops the node of a batch input before it looks the column up.
+    assert df.withWatermark("nope", "1 minute").collect() == rows
+
+
+@pytest.mark.parametrize(
+    ("args", "name", "got"),
+    [
+        ((1, "1 minute"), "eventTime", "int"),
+        (("", "1 minute"), "eventTime", "str"),
+        (("a", 5), "delayThreshold", "int"),
+        (("a", None), "delayThreshold", "NoneType"),
+    ],
+)
+def test_with_watermark_checks_its_arguments(df, args, name, got) -> None:
+    with pytest.raises(errors.PySparkTypeError) as e:
+        df.withWatermark(*args)
+    assert e.value.getErrorClass() == "NOT_EXPECTED_TYPE"
+    assert e.value.getMessageParameters() == {"arg_name": name, "expected_type": "str", "arg_type": got}
+
+
+def test_with_watermark_reads_the_delay_at_the_call(df) -> None:
+    with pytest.raises(errors.AnalysisException) as e:
+        df.withWatermark("a", "soon")
+    assert e.value.getErrorClass() == "CANNOT_PARSE_INTERVAL"
+    with pytest.raises(errors.IllegalArgumentException, match="should not be negative"):
+        df.withWatermark("a", "-1 seconds")

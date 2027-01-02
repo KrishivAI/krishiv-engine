@@ -35,19 +35,21 @@ use krishiv_state::{
 use krishiv_state::{SlateDbBackend, SlateDbOptions, StateStore};
 use krishiv_store::{ParsedUrl, StoreRegistry};
 use krishiv_types::stream::{EpochId, QueryId};
-use object_store::ObjectStore;
+#[cfg(unix)]
 use object_store::path::Path;
 
 use super::recorded::RecordedStore;
 use super::source_check::{SourceFacts, check_sources, source_warning};
 use super::{StartChecks, Started, VerifyError};
-use crate::checkpoint_root::SyncFound;
+use crate::coordinator::log_position::LogPosition;
+use crate::coordinator::store::CheckpointStore;
+use crate::coordinator::sweep::Sweeper;
 use crate::manifest::Manifest;
 use crate::plan_check::{
     Matching, OnDefinitionChange, OperatorDescriptor, check_manifest_operators, check_plan_names,
     definition_changes,
 };
-use crate::state_layout::OperatorLayout;
+use crate::state_layout::{OperatorLayout, RestoreFrom};
 
 /// The name of the SlateDB store, in the setting and in its snapshots.
 pub(crate) const SLATEDB: &str = "slatedb";
@@ -72,15 +74,14 @@ pub enum CheckpointLocation {
     /// there: if a folder in it were swapped for a link, the state's files would be written and deleted elsewhere.
     Unprotected(PathBuf),
     /// A directory of this machine in a store that was opened once at a directory above it and follows no link.
-    /// Whoever builds it promises that a completed write is on disk, the file and its directories.
+    /// The state's writes are on disk when they complete, and it syncs the files that it finds: a file can be seen
+    /// before it is safe from a power loss, and the state rests on what it reads.
+    #[cfg(unix)]
     Anchored {
-        /// The store.
-        store: Arc<dyn ObjectStore>,
-        /// The checkpoint root in `store`.
-        dir: Path,
-        /// The same store as what syncs a file that is already there: a file can be seen before it
-        /// is safe from a power loss, and the state rests on what it reads.
-        sync: Arc<dyn SyncFound>,
+        /// The store that holds the directory open.
+        store: krishiv_io::BeneathStore,
+        /// The checkpoint root's path in the store.
+        root: Path,
     },
     /// An object store location.
     Remote {
@@ -92,21 +93,21 @@ pub enum CheckpointLocation {
 }
 
 /// The checkpoint root's sync, for the state's files in the same store.
-#[cfg(feature = "slatedb")]
+#[cfg(all(unix, feature = "slatedb"))]
 #[derive(Debug)]
-struct StateSync(Arc<dyn SyncFound>);
+struct StateSync(krishiv_io::BeneathStore);
 
-#[cfg(feature = "slatedb")]
+#[cfg(all(unix, feature = "slatedb"))]
 impl krishiv_state::SyncFile for StateSync {
     fn sync_file<'a>(
         &'a self,
         path: &'a Path,
     ) -> futures::future::BoxFuture<'a, object_store::Result<()>> {
-        self.0.sync_found(path)
+        Box::pin(self.0.sync_file(path))
     }
 
     fn is_final(&self, e: &object_store::Error) -> bool {
-        self.0.is_final(e)
+        krishiv_io::BeneathStore::is_final_error(e)
     }
 }
 
@@ -116,7 +117,8 @@ impl fmt::Debug for CheckpointLocation {
         match self {
             Self::OwnDirectory(path) => f.debug_tuple("OwnDirectory").field(path).finish(),
             Self::Unprotected(path) => f.debug_tuple("Unprotected").field(path).finish(),
-            Self::Anchored { dir, .. } => f.debug_tuple("Anchored").field(dir).finish(),
+            #[cfg(unix)]
+            Self::Anchored { root, .. } => f.debug_tuple("Anchored").field(root).finish(),
             Self::Remote { .. } => f.debug_struct("Remote").finish_non_exhaustive(),
         }
     }
@@ -208,12 +210,16 @@ impl QueryState {
                 }
                 .into());
             }
-            CheckpointLocation::Anchored { store, dir, sync } => SlateDbBackend::new(
-                StateStore::anchored(Arc::clone(store), dir.clone())
-                    .with_synced_reads(Arc::new(StateSync(Arc::clone(sync)))),
-                Path::default(),
-                &options,
-            ),
+            #[cfg(unix)]
+            CheckpointLocation::Anchored { store, root } => {
+                let store = store.durable();
+                SlateDbBackend::new(
+                    StateStore::anchored(Arc::new(store.clone()), root.clone())
+                        .with_synced_reads(Arc::new(StateSync(store))),
+                    Path::default(),
+                    &options,
+                )
+            }
             CheckpointLocation::Remote { registry, url } => SlateDbBackend::new(
                 StateStore::remote(registry, url)?,
                 url.key.clone(),
@@ -230,9 +236,9 @@ impl QueryState {
         _: &Arc<StateCache>,
     ) -> Result<Self, KrishivError> {
         Err(KrishivUnsupportedFeature {
-            feature: "a stateful streaming query with a checkpoint location in a build without \
-                      the `slatedb` feature, which keeps its state durable; use a build that has \
-                      it, or run the query without a checkpoint location"
+            feature: "durable state in a streaming query with a checkpoint location, in a build \
+                      without the `slatedb` feature; use a build that has it, or run the query \
+                      without a checkpoint location"
                 .to_owned(),
         }
         .into())
@@ -499,6 +505,21 @@ impl StateStart {
         }
     }
 
+    /// What removes the state that generations before `generation` left behind, over the query's
+    /// checkpoint `store`; `position` is that generation's. `None` for state that is not durable.
+    #[must_use]
+    pub fn sweeper(
+        &self,
+        store: Arc<dyn CheckpointStore>,
+        generation: u32,
+        position: LogPosition,
+    ) -> Option<Sweeper> {
+        // Only a durable backend has instances.
+        self.state.bytes_per_instance()?;
+        let backend = self.state.backend()?;
+        Some(Sweeper::new(store, backend, generation, position))
+    }
+
     /// The partitions of the stateful operators: the checkpoint's, unless it has none of them.
     fn partitions(&self, manifest: Option<&Manifest>) -> u32 {
         manifest
@@ -652,16 +673,8 @@ impl StateStart {
         Ok(openings)
     }
 
-    /// Opens the state of a start that passed its checks: from its restored manifest, or empty.
-    /// The claim moves into the [`OpenState`].
-    ///
-    /// # Errors
-    /// The backend's error, after the instances already opened were closed. The claim stays here,
-    /// so a retry on this start cannot lose its place to another query. Opens cut short by the
-    /// error end in the background: until they do, the process may hold up to 16 instances more
-    /// than it counts once the claim is given back. After [`OpenState::close`] the count is exact.
-    pub async fn open(&self, started: &Started) -> Result<OpenState, KrishivError> {
-        let manifest = started.restored.as_ref();
+    /// The ids of the plan's operators under a start, and its partition count, claimed.
+    fn assigned(&self, manifest: Option<&Manifest>) -> Result<Assigned, KrishivError> {
         let partitions = self.partitions(manifest);
         // The checks claimed this already, unless the caller skipped them.
         self.claim(partitions)?;
@@ -682,6 +695,115 @@ impl StateStart {
                 (id, false)
             });
         }
+        Ok(Assigned {
+            ids,
+            layouts,
+            next,
+            next_state_slot,
+            partitions,
+        })
+    }
+
+    /// What the run must say when a restart kept the checkpoint's partition count.
+    fn partitions_kept(&self, partitions: u32) -> Option<PartitionsKept> {
+        (partitions != self.plan.partitions).then_some(PartitionsKept {
+            configured: self.plan.partitions,
+            checkpointed: partitions,
+        })
+    }
+
+    /// Assigns the state of a start that passed its checks to the plan's operators, which open it
+    /// themselves ([`StreamStateOp::local_state`](crate::operator::StreamStateOp::local_state)):
+    /// each one's id, the slots of its states and the snapshots it restores. Nothing is opened here.
+    ///
+    /// The claim moves into the [`StateAssignment`], which must live until the operators closed
+    /// their state.
+    ///
+    /// # Errors
+    /// When the instances do not fit the process's budget, when the restored manifest lacks a
+    /// snapshot of a restored operator, or when the query has used every operator id.
+    pub fn assign(&self, started: &Started) -> Result<StateAssignment, KrishivError> {
+        let manifest = started.restored.as_ref();
+        let Assigned {
+            ids,
+            layouts,
+            next,
+            next_state_slot,
+            partitions,
+        } = self.assigned(manifest)?;
+        let mut operators: Vec<AssignedState> = (ids.iter().zip(layouts))
+            .zip(&self.plan.operators)
+            .map(|(((id, restored), layout), descriptor)| {
+                let stored = manifest
+                    .filter(|_| *restored)
+                    .and_then(|m| m.operators.get(id));
+                AssignedState {
+                    id: *id,
+                    descriptor: descriptor.clone(),
+                    new_states: (descriptor.states.keys())
+                        .filter(|name| stored.is_none_or(|op| !op.places.contains_key(*name)))
+                        .cloned()
+                        .collect(),
+                    layout,
+                    restore: manifest.map(|m| RestoreFrom {
+                        epoch: m.epoch,
+                        snapshots: Vec::new(),
+                    }),
+                }
+            })
+            .collect();
+        let backend = self.state.backend();
+        let mut claim = None;
+        if backend.is_some() {
+            for opening in self.openings(&ids, partitions, manifest)? {
+                if let Some(from) = opening.from
+                    && let Some(op) = operators.iter_mut().find(|op| op.id == opening.ns.operator)
+                    && let Some(restore) = &mut op.restore
+                {
+                    restore.snapshots.push(from.clone());
+                }
+            }
+            claim = self
+                .claim
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+        }
+        Ok(StateAssignment {
+            operators,
+            next_operator_id: next,
+            next_state_slot,
+            partitions,
+            partitions_kept: self.partitions_kept(partitions),
+            backend,
+            claim,
+        })
+    }
+
+    /// Takes back the claim of an assignment whose run ended, for an in-run retry on this start.
+    pub fn give_back(&self, claim: Option<StateClaim>) {
+        if claim.is_some() {
+            *self.claim.lock().unwrap_or_else(PoisonError::into_inner) = claim;
+        }
+    }
+
+    /// Opens the state of a start that passed its checks: from its restored manifest, or empty.
+    /// The claim moves into the [`OpenState`].
+    ///
+    /// # Errors
+    /// The backend's error, after the instances already opened were closed. The claim stays here,
+    /// so a retry on this start cannot lose its place to another query. Opens cut short by the
+    /// error end in the background: until they do, the process may hold up to 16 instances more
+    /// than it counts once the claim is given back. After [`OpenState::close`] the count is exact.
+    pub async fn open(&self, started: &Started) -> Result<OpenState, KrishivError> {
+        let manifest = started.restored.as_ref();
+        let Assigned {
+            ids,
+            layouts,
+            next,
+            next_state_slot,
+            partitions,
+        } = self.assigned(manifest)?;
 
         let mut state = OpenState {
             handles: BTreeMap::new(),
@@ -690,10 +812,7 @@ impl StateStart {
             next_operator_id: next,
             next_state_slot,
             partitions,
-            partitions_kept: (partitions != self.plan.partitions).then_some(PartitionsKept {
-                configured: self.plan.partitions,
-                checkpointed: partitions,
-            }),
+            partitions_kept: self.partitions_kept(partitions),
             claim: None,
         };
         if let Some(backend) = self.state.backend() {
@@ -742,6 +861,67 @@ impl StateStart {
             }
         }
         Ok(state)
+    }
+}
+
+/// The operators' ids of a start (`true`: restored) and their layouts, in the plan's order, the next free id and
+/// slot, and the partition count.
+struct Assigned {
+    ids: Vec<(StateOperatorId, bool)>,
+    layouts: Vec<OperatorLayout>,
+    next: u32,
+    next_state_slot: u32,
+    partitions: u32,
+}
+
+/// The state of one operator of the plan under a start ([`StateStart::assign`]).
+#[derive(Clone, Debug)]
+pub struct AssignedState {
+    /// Its id, the restored one or a new one.
+    pub id: StateOperatorId,
+    /// What it keeps.
+    pub descriptor: OperatorDescriptor,
+    /// The slots of its states.
+    pub layout: OperatorLayout,
+    /// Its states that the restored manifest does not have: they start empty.
+    pub new_states: Vec<String>,
+    /// Its snapshots in the restored manifest, one per partition, none when it had no state; `None`
+    /// when no checkpoint was restored.
+    pub restore: Option<RestoreFrom>,
+}
+
+/// The state of a start for operators that open their own.
+#[derive(Debug)]
+pub struct StateAssignment {
+    /// The plan's operators, the one nearest the sink first.
+    pub operators: Vec<AssignedState>,
+    /// The next id to give, for the manifest.
+    pub next_operator_id: u32,
+    /// The next state slot to give, for the manifest.
+    pub next_state_slot: u32,
+    /// The partition count the run uses: the checkpoint's, else the plan's.
+    pub partitions: u32,
+    /// Set when the checkpoint's partition count won over the configured one.
+    pub partitions_kept: Option<PartitionsKept>,
+    /// Where the state lives; `None` for a query that keeps none.
+    pub backend: Option<Arc<dyn StateBackend>>,
+    /// The instances and memory the state may use. Held until the operators closed their state.
+    pub claim: Option<StateClaim>,
+}
+
+impl StateAssignment {
+    /// The assignment of a query that keeps no state.
+    #[must_use]
+    pub fn stateless() -> Self {
+        Self {
+            operators: Vec::new(),
+            next_operator_id: 0,
+            next_state_slot: 0,
+            partitions: 1,
+            partitions_kept: None,
+            backend: None,
+            claim: None,
+        }
     }
 }
 

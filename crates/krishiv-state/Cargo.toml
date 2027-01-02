@@ -21,12 +21,22 @@ workspace = true
 default = ["slatedb"]
 # Our own shared store (docs/own-store.md), under construction. It must build without `slatedb`.
 native = ["dep:krishiv-store", "dep:lz4_flex", "dep:object_store", "dep:prost", "dep:tokio", "dep:uuid", "futures/std", "tokio/time"]
-slatedb = ["dep:async-trait", "dep:krishiv-store", "dep:slatedb", "dep:object_store", "dep:thiserror", "dep:tokio", "dep:tracing", "dep:uuid"]
+slatedb = [
+    "dep:async-trait",
+    "dep:krishiv-store",
+    "dep:slatedb",
+    "dep:slatedb-common",
+    "dep:object_store",
+    "dep:thiserror",
+    "dep:tokio",
+    "dep:tracing",
+    "dep:uuid",
+]
 # Test support is split so that a test of one backend does not link another; neither is ever on in a product build.
 # `StateStore::for_tests`: a backend over any object store (in-memory, fault-injecting). Turns no backend on.
 test-store = []
 # `SlateDbBackend::with_simulation`: SlateDB's clock and seed (krishiv-sim).
-test-slatedb = ["slatedb", "test-store", "dep:chrono", "dep:slatedb-common", "tokio/time"]
+test-slatedb = ["slatedb", "test-store", "dep:chrono", "tokio/time"]
 
 [dependencies]
 arrow-array.workspace = true

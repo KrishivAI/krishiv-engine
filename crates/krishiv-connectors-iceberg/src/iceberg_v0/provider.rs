@@ -408,7 +408,12 @@ impl IcebergTableProvider {
             index,
             arrow,
             name_mapping,
-            table.registered.io.clone(),
+            // The sources of the scan read after the registration may be gone: their I/O keeps its paths, and
+            // with them the store that vended credentials were registered as.
+            table
+                .registered
+                .io
+                .keeping(Arc::clone(&table.registered.paths)),
             locate,
             config,
             worker_slots,
@@ -869,6 +874,8 @@ impl TableProvider for IcebergTableProvider {
     /// `BATCH_WRITE`, `TRUNCATE`, `OVERWRITE_BY_FILTER` and
     /// `OVERWRITE_DYNAMIC` (as Iceberg's `SparkTable`) when the table has a
     /// committer and the provider reads its current state; else none.
+    /// Push ingest only on `main`: its marks belong to the whole table, and the
+    /// sink refuses them on another branch.
     fn capabilities(&self) -> TableCapabilities {
         let mut caps = TableCapabilities::default();
         let writes = self.write.is_some();
@@ -876,7 +883,7 @@ impl TableProvider for IcebergTableProvider {
         caps.truncate = writes;
         caps.overwrite_by_filter = writes;
         caps.overwrite_dynamic = writes;
-        caps.ingest_marks = writes;
+        caps.ingest_marks = self.write.as_ref().is_some_and(|w| w.branch == MAIN_BRANCH);
         caps
     }
 

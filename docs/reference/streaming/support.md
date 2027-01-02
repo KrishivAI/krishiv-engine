@@ -162,8 +162,8 @@ not hold, it uses the session's value; the last column is what Spark uses then.
 ### Changes to a query
 
 The changes that Spark's guide names under "Recovery Semantics after Changes in a Streaming Query".
-The queries that run today keep no state: a checkpoint that holds state is refused for them. The
-operator and schema checks below apply to the stored state of an operator.
+Aggregations and deduplications keep state, and the operator and schema checks below apply to it. A
+checkpoint that holds state is refused for a query that keeps none.
 
 | Change between restarts | Spark's guide | Krishiv | Test |
 |---|---|---|---|
@@ -227,8 +227,8 @@ operator and schema checks below apply to the stored state of an operator.
 | `DATA_SOURCE_STREAMING_WRITE_BUILD_NOT_SUPPORTED` | 4.2.1, 4.3.0 | never raised |  |
 | `DATA_SOURCE_STREAMING_WRITE_NOT_SUPPORTED` | 4.2.1, 4.3.0 | never raised |  |
 | `EMITTING_ROWS_OLDER_THAN_WATERMARK_NOT_ALLOWED` | 4.2.1, 4.3.0 | never raised |  |
-| `EVENT_TIME_IS_NOT_ON_TIMESTAMP_TYPE` | 4.2.1, 4.3.0 | never raised |  |
-| `EVENT_TIME_MUST_BE_TOP_LEVEL_COLUMN` | 4.2.1, 4.3.0 | never raised |  |
+| `EVENT_TIME_IS_NOT_ON_TIMESTAMP_TYPE` | 4.2.1, 4.3.0 | raised |  |
+| `EVENT_TIME_MUST_BE_TOP_LEVEL_COLUMN` | 4.2.1, 4.3.0 | raised |  |
 | `FLATMAPGROUPSWITHSTATE_USER_FUNCTION_ERROR` | 4.2.1, 4.3.0 | never raised |  |
 | `ILLEGAL_STATE_STORE_VALUE.EMPTY_LIST_VALUE` | 4.2.1, 4.3.0 | raised |  |
 | `ILLEGAL_STATE_STORE_VALUE.NULL_VALUE` | 4.2.1, 4.3.0 | never raised |  |
