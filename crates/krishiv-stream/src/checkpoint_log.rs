@@ -31,6 +31,9 @@ use crate::recovery::{ReplayFiles, StoredRecord};
 /// The directory of the hints: empty files, named by the slot of a durable checkpoint.
 pub(crate) const HINT_DIR: &str = "log-hints";
 
+/// How often [`CheckpointLog::slots`] lists the log at most.
+const LISTINGS: usize = 16;
+
 pub(crate) fn hint_path(slot: u64) -> String {
     format!("{HINT_DIR}/{slot:020}")
 }
@@ -105,26 +108,39 @@ impl CheckpointLog {
     /// newest one is missing, except those that retention deleted since.
     ///
     /// A local directory's listing is not one moment's: it can show an entry and miss the one
-    /// before it. So the log is listed twice, and the second list counts up to the newest entry of
-    /// the first: all of those were there before the second began. Entries that a running query
-    /// adds meanwhile ask for no further list.
+    /// before it. So the log is listed twice. Of the second list, all entries up to the newest of
+    /// the first are sure, since they were there before it began. An entry between that one and the
+    /// second list's own newest is looked up by name when the list does not show it. Nothing the
+    /// second list shows is left out: a slot that retention freed can be taken again, so an older
+    /// entry may be a new one with the newest checkpoint above it.
     ///
-    /// When the second list no longer has that newest entry, retention deleted it, which it does
-    /// only once a newer one is there. An older entry would then look like the newest, so the log is
-    /// listed again, now up to the newest entry of the second list.
+    /// The newest slot of the log never goes down, because retention deletes an entry only once a
+    /// newer one is there. So a list that ends below a slot seen before missed the newest entry,
+    /// and the log is listed again, [`LISTINGS`] times at most.
     ///
     /// # Errors
-    /// The store's error.
+    /// `CONCURRENT_STREAM_LOG_UPDATE` when every list missed the newest entry; the store's error.
     pub async fn slots(&self, from: Option<u64>) -> Result<Vec<u64>, KrishivError> {
-        let mut slots = self.list_slots(from).await?;
-        while let Some(newest) = slots.last().copied() {
-            slots = self.list_slots(from).await?;
-            if slots.binary_search(&newest).is_ok() {
-                slots.retain(|slot| *slot <= newest);
-                break;
+        let Some(seen) = self.list_slots(from).await?.last().copied() else {
+            return Ok(Vec::new());
+        };
+        for _ in 1..LISTINGS {
+            let mut slots = self.list_slots(from).await?;
+            let Some(newest) = slots.last().copied().filter(|newest| *newest >= seen) else {
+                continue;
+            };
+            let listed = slots.len();
+            for slot in seen.saturating_add(1)..newest {
+                if slots[..listed].binary_search(&slot).is_err()
+                    && self.root.get(&entry_path(slot)).await?.is_some()
+                {
+                    slots.push(slot);
+                }
             }
+            slots.sort_unstable();
+            return Ok(slots);
         }
-        Ok(slots)
+        Err(concurrent_update(&entry_path(seen)))
     }
 
     async fn list_slots(&self, from: Option<u64>) -> Result<Vec<u64>, KrishivError> {

@@ -75,6 +75,11 @@ async fn operator_entry(
             }
             check_not_lower(token, slot, &entry.header)?;
             if sealed || (!sealing && entry.header.max_token == Some(token)) {
+                // Another action may have put this entry into a slot that retention had freed, and it writes it
+                // again above the newest one. Until then the log is not fenced.
+                if entry.kind != EntryKind::Checkpoint && log.above(slot, None).await?.is_some() {
+                    continue;
+                }
                 return Ok(Fenced {
                     slot,
                     header: entry.header.clone(),
@@ -203,6 +208,11 @@ pub async fn fence_damaged(
                 && e.header.token == Some(action.token)
                 && e.header.rebuilt_slot == Some(slot) =>
         {
+            if let Some(Above::Replaced { slot, .. } | Above::Other { slot }) =
+                log.above(slot, None).await?
+            {
+                return Err(concurrent_update(&entry_path(slot)));
+            }
             return Ok(Fenced {
                 slot,
                 header: e.header.clone(),
