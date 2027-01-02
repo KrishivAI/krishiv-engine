@@ -27,7 +27,8 @@ pub(crate) fn round_trip(
     }
     if plan.has_decided_scan() {
         return Err(krishiv_common::error::KrishivUnsupportedFeature {
-            feature: "a Python data source in a distributed plan".to_owned(),
+            feature: "a Python data source, or a table its catalog plans, in a distributed plan"
+                .to_owned(),
         }
         .into());
     }

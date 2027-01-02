@@ -120,6 +120,7 @@ impl MvRefresher {
                 table_version,
                 rows,
                 source_versions,
+                rows_are_a_sum: _,
                 data_time_us,
             }) => (
                 RefreshOutcome::Committed {
@@ -157,6 +158,13 @@ impl MvRefresher {
             outcome: outcome.clone(),
             data_time_before_us,
             data_time_after_us,
+            rows_are_a_sum: matches!(
+                &refreshed,
+                Ok(Refreshed::Committed {
+                    rows_are_a_sum: true,
+                    ..
+                })
+            ),
         };
         let recorded = store.record(mv, &id, record, HISTORY_KEEP);
         // The refresh's own error is the one to report.

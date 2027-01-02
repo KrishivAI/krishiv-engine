@@ -279,9 +279,10 @@ fn two_drivers_deleting_from_one_file_are_merged() {
     }
 }
 
-/// A v3 merge-on-read `UPDATE` is refused before it runs, whether or not it hits a row.
+/// A v3 merge-on-read `UPDATE` whose rows lack the lineage columns is refused before it runs,
+/// whether or not it hits a row; with them it commits (`summary_golden_tests`).
 #[test]
-fn a_v3_merge_on_read_update_is_refused_up_front() {
+fn a_v3_merge_on_read_update_without_lineage_is_refused_up_front() {
     for cond in ["id = 4", "false"] {
         let env = env();
         let t = create(&env, 3, false, MOR);
@@ -289,7 +290,10 @@ fn a_v3_merge_on_read_update_is_refused_up_front() {
         append(&env, &catalog, range(0, 9));
         let snapshot = catalog.metadata().current_snapshot_id();
         let e = Dml::open(&env, &catalog, RowLevelOperation::Update)
-            .mor_update(cond, "'u'")
+            .merge_on_read(&format!(
+                "SELECT id, x, 'u' AS name, {ROW_FILE_COLUMN}, {ROW_POSITION_COLUMN} FROM t \
+                 WHERE {cond}"
+            ))
             .unwrap_err();
         assert_eq!(
             e.error_class(),
@@ -573,10 +577,10 @@ fn a_failed_or_cancelled_merge_leaves_nothing() {
     }
 }
 
-/// A v3 merge-on-read `MERGE` is refused before it runs, whether or not it has a row: its
-/// updated rows would lose their row ids.
+/// A v3 merge-on-read `MERGE` whose rows lack the lineage columns is refused before it runs,
+/// whether or not it has a row: its updated rows would lose their row ids.
 #[test]
-fn a_v3_merge_on_read_merge_is_refused_up_front() {
+fn a_v3_merge_on_read_merge_without_lineage_is_refused_up_front() {
     for cond in ["id = 4", "false"] {
         let env = env();
         let t = create(&env, 3, false, MOR);

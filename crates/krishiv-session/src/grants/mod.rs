@@ -285,7 +285,7 @@ impl GrantsPolicy {
     /// allows (review R2): the most specific table location containing it decides, so an
     /// external table's location inside another table's managed directory stays that table's
     /// (review re-check 2 r2-m1). A managed table's directory follows its table: reading needs
-    /// `Select` there, anything else `Modify` or `Drop` (an owner holds both). So does reading a view's saved
+    /// `Select` there, anything else `Modify` or `Drop` (an owner holds both). Only an owner reads a view's saved
     /// state: it holds rows of the sources that the view does not show. An external
     /// table's location (and what is under it) is left to path grants. The lookup is a
     /// precomputed table (no catalog walk, no filesystem call per check).
@@ -308,8 +308,12 @@ impl GrantsPolicy {
             return false;
         }
         let exact = self.exact_for(relation);
-        if privilege == Privilege::Select && !state_folder {
-            return state.allows(principal, relation, Privilege::Select, exact);
+        if privilege == Privilege::Select {
+            return if state_folder {
+                state.owns(principal, relation, exact)
+            } else {
+                state.allows(principal, relation, Privilege::Select, exact)
+            };
         }
         state.allows(principal, relation, Privilege::Modify, exact)
             || state.allows(principal, relation, Privilege::Drop, exact)

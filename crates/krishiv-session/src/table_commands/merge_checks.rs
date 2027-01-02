@@ -84,6 +84,8 @@ pub(super) struct Checks<'a> {
     /// The name the target is read under in the find and rewrite queries.
     pub(super) target_alias: &'a str,
     pub(super) columns: &'a [TableColumn],
+    /// What a clause can read of the target: `columns`, then the hidden ones (`with_row_id`).
+    pub(super) target_columns: &'a [TableColumn],
     /// The columns the statement writes: `columns`, then those schema evolution adds.
     pub(super) evolved: &'a [TableColumn],
     pub(super) source_columns: &'a [String],
@@ -430,7 +432,10 @@ impl Checks<'_> {
                 )),
                 ClauseKind::NotMatchedBySource => Some((
                     self.target_alias,
-                    self.columns.iter().map(|c| c.name.as_str()).collect(),
+                    self.target_columns
+                        .iter()
+                        .map(|c| c.name.as_str())
+                        .collect(),
                 )),
             };
             let parse = |value: &MergeExpr| -> Result<krishiv_plan::Expr, KrishivError> {
@@ -461,10 +466,10 @@ impl Checks<'_> {
     }
 }
 
-/// `e` with each column reference whose first name part is one of `names` (and not `alias`)
-/// qualified by `alias`. A lambda variable keeps its name inside the lambda that binds it only:
-/// `id = 1 AND exists(arr, id -> id > 0)` qualifies the first `id` and leaves the variable. Subquery
-/// plans are not entered (they resolve in their own scope).
+/// `e` with each column reference whose first name part is one of `names` (and not `alias`
+/// before a further part) qualified by `alias`. A lambda variable keeps its name inside the lambda
+/// that binds it only: `id = 1 AND exists(arr, id -> id > 0)` qualifies the first `id` and leaves
+/// the variable. Subquery plans are not entered (they resolve in their own scope).
 fn qualify(e: &Arc<krishiv_plan::Expr>, alias: &str, names: &[&str]) -> Arc<krishiv_plan::Expr> {
     qualify_in(Arc::clone(e), alias, names, &mut Vec::new())
 }
@@ -481,7 +486,8 @@ fn qualify_in(
         ExprNode::Column(c)
             if c.plan_id.is_none()
                 && c.name.first().is_some_and(|first| {
-                    !first.eq_ignore_ascii_case(alias)
+                    // `alias.column` is qualified already; a column named as the alias is not.
+                    !(c.name.len() > 1 && first.eq_ignore_ascii_case(alias))
                         && names.iter().any(|n| n.eq_ignore_ascii_case(first))
                         && !bound.iter().any(|b| b.eq_ignore_ascii_case(first))
                 }) =>

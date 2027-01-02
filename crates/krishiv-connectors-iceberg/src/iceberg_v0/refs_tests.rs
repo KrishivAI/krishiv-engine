@@ -30,7 +30,7 @@ use super::maintenance::refs::{
 use super::procedure_golden_tests::serve;
 use super::scan::snapshot_refs;
 use super::table::IcebergMetadata;
-use crate::plan::VersionSpec;
+use crate::plan::{TableSnapshot, VersionSpec};
 
 const UUID: &str = "9c12d441-03fe-4693-9a96-a0705ddf69c1";
 
@@ -972,6 +972,78 @@ fn a_pin_reads_the_same_state_again() {
         assert_eq!(
             second.snapshot.schema_id, first.snapshot.schema_id,
             "{version:?}"
+        );
+    }
+}
+
+/// A planning request names columns as the snapshot's own schema does, for a read and for the pin a query
+/// keeps of it, whatever schema the read has.
+#[test]
+fn a_planning_request_uses_the_names_of_the_snapshots_schema() {
+    let evolved = evolved();
+    // `c0` is called `was_c0` in the schema of snapshot 2, and `c1` is not in it.
+    let mut renamed = serde_json::to_value(evolved.document()).unwrap();
+    let schemas = renamed["schemas"].as_array_mut().unwrap();
+    let written = schemas.iter_mut().find(|s| s["schema-id"] == json!(1));
+    let c0 = &mut written.unwrap()["fields"][1]["name"];
+    assert_eq!(*c0, json!("c0"));
+    *c0 = json!("was_c0");
+    let renamed = IcebergMetadata::from_json(renamed).unwrap();
+    let sent = |meta: &IcebergMetadata, version: &VersionSpec, column: &str| {
+        let read = meta.resolve_read(version).unwrap();
+        let of = |snapshot: &TableSnapshot| {
+            let column = krishiv_io::ColumnPath::new(column);
+            let filter = krishiv_io::PushdownExpr::IsNotNull(column.clone());
+            let request = meta
+                .plan_request(snapshot)
+                .with_filters(snapshot, &[filter])
+                .with_columns(&[column]);
+            format!("{request:?} {:?}", request.filter_text())
+        };
+        let text = of(&read.snapshot);
+        let pinned = meta.snapshot(&read.version()).unwrap();
+        assert_eq!(of(&pinned), text, "{version:?} pinned");
+        text
+    };
+    let current = VersionSpec::Current;
+    let text = sent(&evolved, &current, "c0");
+    assert!(text.contains("use_snapshot_schema: true"), "{text}");
+    assert!(text.contains(r#"select: Some(["c0"])"#), "{text}");
+    assert!(text.contains("not-null"), "{text}");
+    let text = sent(&renamed, &current, "c0");
+    assert!(text.contains(r#"select: Some(["was_c0"])"#), "{text}");
+    assert!(text.contains(r#"\"term\":\"was_c0\""#), "{text}");
+    // A column the snapshot does not have names nothing.
+    for (meta, version, column) in [
+        (&evolved, current, "c1"),
+        (&evolved, VersionSpec::Branch("b".to_owned()), "c0"),
+    ] {
+        let text = sent(meta, &version, column);
+        assert!(text.contains("filtered: false, select: None"), "{text}");
+    }
+}
+
+/// Without a recorded schema the catalog's names are not known, so nothing is named.
+#[test]
+fn a_snapshot_without_a_schema_is_asked_for_whole() {
+    let mut meta = serde_json::to_value(evolved().document()).unwrap();
+    for s in meta["snapshots"].as_array_mut().unwrap() {
+        s.as_object_mut().unwrap().remove("schema-id");
+    }
+    let empty = serde_json::to_value(table(&[], json!({}))).unwrap();
+    for meta in [meta, empty] {
+        let meta = IcebergMetadata::from_json(meta).unwrap();
+        let read = meta.snapshot(&VersionSpec::Current).unwrap();
+        let request = meta
+            .plan_request(&read)
+            .with_columns(&[krishiv_io::ColumnPath::new("id")]);
+        assert!(
+            format!("{request:?}").contains("use_snapshot_schema: false"),
+            "{request:?}"
+        );
+        assert!(
+            format!("{request:?}").contains("select: None"),
+            "{request:?}"
         );
     }
 }

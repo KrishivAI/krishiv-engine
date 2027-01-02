@@ -1826,6 +1826,7 @@ Krishiv raises.
 | [`KRISHIV_CATALOG_LOCATION_REFUSED`](krishiv.md#krishiv_catalog_location_refused) | `58030` |
 | [`KRISHIV_CATALOG_SOFT_DELETE_UNSUPPORTED`](krishiv.md#krishiv_catalog_soft_delete_unsupported) | `0A000` |
 | [`KRISHIV_CATALOG_TABLE_UNSUPPORTED`](krishiv.md#krishiv_catalog_table_unsupported) | `0A000` |
+| [`KRISHIV_CLOUD_FILES_QUEUE_ERROR`](krishiv.md#krishiv_cloud_files_queue_error) | `08000` |
 | [`KRISHIV_COMMITTED_FILE_MISSING`](krishiv.md#krishiv_committed_file_missing) | `58030` |
 | [`KRISHIV_COMMIT_LOG_CORRUPT`](krishiv.md#krishiv_commit_log_corrupt) | `58030` |
 | [`KRISHIV_COMPRESSED_CHUNK_TOO_LARGE`](krishiv.md#krishiv_compressed_chunk_too_large) | `54000` |
@@ -2015,6 +2016,8 @@ Krishiv raises.
 | [`KRISHIV_ROW_TOO_LARGE_TO_READ`](krishiv.md#krishiv_row_too_large_to_read) | `54000` |
 | [`KRISHIV_SAMPLE_FRACTION_OUT_OF_RANGE`](krishiv.md#krishiv_sample_fraction_out_of_range) | `22023` |
 | [`KRISHIV_SCHEMA_ONLY_CORRUPT_RECORD`](krishiv.md#krishiv_schema_only_corrupt_record) | `0A000` |
+| [`KRISHIV_SECRET_NOT_FOUND`](krishiv.md#krishiv_secret_not_found) | `42704` |
+| [`KRISHIV_SECRET_UNAVAILABLE`](krishiv.md#krishiv_secret_unavailable) | `08000` |
 | [`KRISHIV_SERVER_DRAINING`](krishiv.md#krishiv_server_draining) | `08004` |
 | [`KRISHIV_SESSION_LIMIT`](krishiv.md#krishiv_session_limit) | `53400` |
 | [`KRISHIV_SESSION_MODE_NOT_ALLOWED`](krishiv.md#krishiv_session_mode_not_allowed) | `42501` |

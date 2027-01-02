@@ -1,0 +1,1 @@
+Rust API: `PlannedRead::read` is a `SourceRead`, no longer a `BatchSource`. A `SourcePlanner` returns `source.into()`. `Session::register_planned_source` takes `impl Into<SourceRead>`, so a closure in an `Arc` must first be bound as a `BatchSource`.

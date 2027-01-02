@@ -56,6 +56,7 @@ use crate::state_layout::{OperatorLayout, RestoreFrom, StatePlace, open_state};
 use crate::ttl::buffered::{BufferedTtl, INDEX_KEY_BYTES, Keep, Write};
 use crate::ttl::{TtlClock, TtlStart};
 
+pub mod arrival;
 pub mod lower;
 #[cfg(test)]
 mod tests;
