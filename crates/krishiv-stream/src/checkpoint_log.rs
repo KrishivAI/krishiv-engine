@@ -86,6 +86,25 @@ pub(crate) fn outrun(slot: Option<u64>) -> KrishivError {
     concurrent_update(&file).with_cause(cause.into())
 }
 
+/// Which of its three files a generation has under a name in `generations/`.
+enum GenerationFile {
+    Start,
+    Restore,
+    End,
+}
+
+/// The generation and the file that `name` in `generations/` stands for; `None` for a name that is not
+/// ours, as a copy someone left there (`7.bak`).
+fn generation_file(name: &str) -> Option<(u32, GenerationFile)> {
+    let (g, file) = match name.split_once('.') {
+        None => (name, GenerationFile::Start),
+        Some((g, "restore")) => (g, GenerationFile::Restore),
+        Some((g, "end")) => (g, GenerationFile::End),
+        Some(_) => return None,
+    };
+    Some((g.parse().ok()?, file))
+}
+
 /// A checkpoint root as one generation sees it: every file it creates carries `writer`.
 #[derive(Debug, Clone)]
 pub struct CheckpointLog {
@@ -553,21 +572,17 @@ impl CheckpointLog {
     ) -> Result<Vec<GenerationFiles>, KrishivError> {
         let mut seen = std::collections::BTreeMap::<u32, (bool, bool, bool)>::new();
         for name in self.root.list("generations").await? {
-            let (g, which) = match name.split_once('.') {
-                None => (name.as_str(), 0),
-                Some((g, "restore")) => (g, 1),
-                Some((g, "end")) => (g, 2),
-                Some(_) => continue,
+            let Some((g, which)) = generation_file(&name) else {
+                continue;
             };
-            let Ok(g) = g.parse::<u32>() else { continue };
             if after.is_some_and(|a| g <= a) {
                 continue;
             }
             let e = seen.entry(g).or_default();
             match which {
-                0 => e.0 = true,
-                1 => e.1 = true,
-                _ => e.2 = true,
+                GenerationFile::Start => e.0 = true,
+                GenerationFile::Restore => e.1 = true,
+                GenerationFile::End => e.2 = true,
             }
         }
         let mut out = Vec::with_capacity(seen.len());
@@ -736,7 +751,8 @@ impl CheckpointLog {
         Ok(bytes.map(|b| GenerationRestore::decode(&b)))
     }
 
-    /// The highest generation that has a record of any of its three files, from the listing only.
+    /// The highest generation that has any of its three files, from the listing only. Other names in the
+    /// directory do not count.
     ///
     /// # Errors
     /// The store's error.
@@ -746,10 +762,7 @@ impl CheckpointLog {
             .list("generations")
             .await?
             .iter()
-            .filter_map(|name| {
-                let g = name.split_once('.').map_or(name.as_str(), |(g, _)| g);
-                g.parse::<u32>().ok()
-            })
+            .filter_map(|name| Some(generation_file(name)?.0))
             .max())
     }
 
