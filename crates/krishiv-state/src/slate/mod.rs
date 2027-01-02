@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The `SlateDb` state backend (S0 §4, ADR 0019; SlateDB 0.18.1, WAL off).
 //!
-//! - **One instance per open handle**, at a new path `state/<op>/<start>-<end>/g<generation>-<uuid>` under the backend root;
-//!   it holds every state name of the operator, each in its own slot. A clone into a path that already holds one returns it as it is (SlateDB `clone.rs`), so a fixed path
-//!   would let a replacement task read a dead attempt's flushed, uncommitted writes.
+//! - **One instance per open handle**, at a path `state/<op>/<start>-<end>/g<generation>-<uuid>` under the backend
+//!   root, new for every open but one that goes on in place (`reopen.rs`); it holds every state name of the operator,
+//!   each in its own slot. A clone into a path that already holds one returns it as it is (SlateDB `clone.rs`), so a
+//!   fixed path would let a replacement task read a dead attempt's flushed, uncommitted writes.
 //! - `put`/`delete`/`delete_range` buffer in the handle; `flush` writes them into the instance (memtable, then L0
 //!   files). Reads go through the SlateDB snapshot taken at the last `commit_epoch`, so flushed writes stay
 //!   invisible until their epoch commits. The newest [`READ_EPOCHS`] committed epochs stay readable.
@@ -18,14 +19,16 @@
 //!   limited number of them and leaves the rest of the range for the next ones; until then reads and restores hide it
 //!   (`pending.rs`).
 //! - Restore is only `open(.., &[snapshot])`: a clone of the snapshot's checkpoint into a new instance,
-//!   projected to the handle's key groups. A snapshot that does not check out is a hard error, never empty state.
+//!   projected to the handle's key groups; or, when the run before ended cleanly, the snapshot's own instance.
+//!   A snapshot that does not check out is a hard error, never empty state.
 //! - **Nothing relies on SlateDB's writer fencing** (design §2 item 4): a late task of an old generation writes
 //!   only into its own instance, and a clone reads only files its checkpoint pins, so an old writer that keeps
 //!   writing and compacting does not change a clone's reads (`slate::tests`, the clone-isolation test).
 //! - A failed `flush` or `commit_epoch` (a fenced writer, a store error, a checkpoint whose outcome is unknown)
 //!   breaks the handle: every later `flush` and `commit_epoch` fails. The operator reopens from the manifest.
 //! - The flushed objects of an epoch that never commits stay in the old instance; the restore never reads them
-//!   (it clones a checkpoint into a new instance), and the sweep of a later generation removes the instance (`retention.rs`).
+//!   (it clones a checkpoint into a new instance, unless the close proved that there are none), and the sweep of a
+//!   later generation removes the instance (`retention.rs`).
 
 #[cfg_attr(
     not(test),
@@ -47,6 +50,7 @@ mod local_store;
 )]
 mod needed;
 mod pending;
+mod reopen;
 mod retention;
 #[cfg(feature = "test-slatedb")]
 mod simulation;
@@ -54,7 +58,7 @@ mod store;
 mod verify;
 mod versions;
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::error::Error;
 use std::fmt;
 use std::ops::Range;
@@ -76,7 +80,7 @@ use futures::stream::{self, BoxStream, StreamExt as _, TryStreamExt as _};
 use krishiv_common::config::{Config, ConfigValue, STATE_BLOCK_CACHE_BYTES};
 use krishiv_common::error::{
     CannotLoadStateStoreUncategorized, CannotLoadStateStoreUnexpectedVersion,
-    CannotWriteStateStoreCannotCommit, KrishivError,
+    CannotWriteStateStoreCannotCommit, KrishivError, KrishivStreamStateAncestryLimit,
 };
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_types::stream::EpochId;
@@ -95,7 +99,7 @@ use crate::backend::{
 };
 use crate::cache::StateCache;
 use crate::key::{KeyRef, in_groups};
-use crate::snapshot::{Restore, StateNamespace, StateSnapshot, check_sources, overlap};
+use crate::snapshot::{InPlace, Restore, StateNamespace, StateSnapshot, check_sources, overlap};
 use crate::verify::{VerifyDepth, VerifyError};
 
 /// The backend name in a [`StateSnapshot`] this backend wrote.
@@ -149,6 +153,10 @@ const DELETE_SCAN_CONCURRENCY: usize = 16;
 /// to 9 s. 64 is a minute of such commits. The price is paid only while the compactor is behind: a read may look into
 /// that many files.
 const L0_MAX_SSTS: usize = 64;
+
+/// How long a close waits for the newest manifest, which tells whether another writer has the instance. The time that
+/// SlateDB's own close takes before that has no limit.
+const CLOSE_READ: Duration = Duration::from_secs(10);
 
 /// How often the compactor looks for work, and its worker for a job. At SlateDB's default of 5 s, commits every second
 /// leave five files or more before a compaction can even start. The price is more requests of the store, also from an
@@ -282,7 +290,8 @@ impl SlateDbBackend {
     /// that a deterministic simulation gets the same paths on every run.
     ///
     /// An id must never come twice under one root, also not from another process or after a
-    /// restart: an instance opened at an existing path reads that instance's writes.
+    /// restart: an instance opened at an existing path reads that instance's writes (`reopen.rs` does
+    /// so on purpose).
     #[must_use]
     pub fn with_instance_ids(mut self, ids: impl Fn() -> u128 + Send + Sync + 'static) -> Self {
         self.instance_ids = Arc::new(ids);
@@ -434,6 +443,18 @@ impl SlateDbBackend {
                 .map_err(|why| load_err(&format!("restore of {ns:?}"), &why))?;
         }
         let restored = entered.filter(|_| !owned.is_empty());
+        if let Some(Restore {
+            epoch,
+            snapshots: [snapshot],
+            in_place: Some(in_place),
+        }) = from
+            && let [src] = &sources[..]
+            && let Some(handle) = self
+                .reopen(ns, &groups, slots, epoch, src, snapshot, in_place.verify)
+                .await
+        {
+            return Ok(Box::new(handle));
+        }
         let rel = Path::from_iter([
             STATE_DIR.to_owned(),
             ns.operator.to_string(),
@@ -459,6 +480,22 @@ impl SlateDbBackend {
                 spec = spec.with_projection_range(key_range(&part));
             }
             specs.push(spec);
+        }
+        // The caller counted no copy for a start that was to go on in place.
+        if let Some(InPlace { max_ancestors, .. }) = from.and_then(|r| r.in_place)
+            && max_ancestors != 0
+            && u32::from(depth) > max_ancestors
+        {
+            return Err(KrishivStreamStateAncestryLimit {
+                depth: depth.to_string(),
+                instance: format!(
+                    "operator {}, key groups {}..{}",
+                    ns.operator, groups.start, groups.end
+                ),
+                key: "`krishiv.stream.recovery.maxAncestors`".to_owned(),
+                limit: max_ancestors.to_string(),
+            }
+            .into());
         }
         let mut specs = specs.into_iter();
         if let Some(first) = specs.next() {
@@ -793,7 +830,8 @@ struct SlateDbHandle {
     snapshots: VecDeque<(EpochId, View)>,
     /// The newest [`READ_EPOCHS`] epochs `commit_epoch` was called for, or the restored checkpoint's, oldest first.
     called: VecDeque<EpochId>,
-    /// The last snapshot this handle stored: an epoch without changes reports it again.
+    /// The last snapshot this handle stored, or the one it went on from in place: an epoch without changes
+    /// reports it again.
     stored: Option<StateSnapshot>,
     /// This instance's own checkpoints not yet released, oldest first.
     checkpoints: VecDeque<(EpochId, Uuid)>,
@@ -804,7 +842,7 @@ struct SlateDbHandle {
     releasing: Option<JoinHandle<usize>>,
     /// Whether every epoch this instance committed still has its snapshot (not restored, none dropped).
     history_complete: bool,
-    /// The ancestry depth at open (one more than the source's; 0 for a new instance).
+    /// The ancestry depth at open (one more than the source's; 0 for a new instance; the recorded one in place).
     depth: u16,
     /// The deleted ranges whose rows the instance still holds.
     pending: Pending,
@@ -837,8 +875,8 @@ impl Drop for SlateDbHandle {
         if let Some(releasing) = self.releasing.take() {
             releasing.abort();
         }
-        // Stops the instance's background tasks. Nothing uncommitted needs saving: a later open restores a
-        // checkpoint into a new instance.
+        // Stops the instance's background tasks. Nothing uncommitted needs saving: after a drop a later open
+        // restores a checkpoint into a new instance, as only `close` says what the instance holds.
         if self.closed {
             return;
         }
@@ -957,6 +995,19 @@ impl SlateDbHandle {
             .filter(|e| !e.sst_ids.is_empty())
             .count();
         capped_depth(self.depth, still_read)
+    }
+
+    /// About how many bytes the files of the live manifest take, each file once however many ranges of it are read.
+    /// Overwritten and deleted rows count until a compaction drops them, and a file shared with another instance (a
+    /// clone's parent) counts whole.
+    fn stored_bytes(&self) -> u64 {
+        let manifest = self.db.manifest();
+        let mut seen = HashSet::new();
+        manifest
+            .all_sst_views()
+            .filter(|view| seen.insert(view.sst.id))
+            .map(|view| view.sst.estimate_size())
+            .fold(0, u64::saturating_add)
     }
 
     async fn get_all(&self, keys: &[KeyRef<'_>], at: EpochId) -> Result<Vec<Option<Bytes>>> {
@@ -1122,7 +1173,8 @@ impl SlateDbHandle {
             SLATEDB_BACKEND,
             SLATEDB_FORMAT_VERSION,
             &handle,
-        );
+        )
+        .with_stored_bytes(self.stored_bytes());
         self.stored = Some(snapshot.clone());
         Ok(snapshot)
     }
@@ -1246,7 +1298,7 @@ impl StateHandle for SlateDbHandle {
         .boxed()
     }
 
-    fn close(mut self: Box<Self>) -> BoxFuture<'static, ()> {
+    fn close(mut self: Box<Self>) -> BoxFuture<'static, Option<StateSnapshot>> {
         Box::pin(async move {
             // Not waited for to the end: with the store down it would try for ever. The sweep removes the rest.
             if let Some(releasing) = self.releasing.take() {
@@ -1254,12 +1306,35 @@ impl StateHandle for SlateDbHandle {
                 drop(releasing.await);
             }
             let db = self.db.clone();
-            // An error leaves nothing to undo: a later open never reuses this instance. A close
+            // The close writes the memtable out, so writes after the last commit do become part of the instance.
+            let clean = !self.unflushed.wrote
+                && self.buffer.is_empty()
+                && self.invalid.is_none()
+                && self.broken.is_none();
+            // The writer epoch this instance was opened with: a newer writer has a higher one.
+            let own = db.manifest().writer_epoch();
+            // An error leaves nothing to undo: a later open then never reuses this instance. A close
             // cancelled half way leaves `closed` false, so the drop starts it again.
-            drop(db.close().await);
+            let closed = db.close().await;
             self.closed = true;
+            // A close also returns `Ok` after a newer writer fenced this one, and then it stored nothing.
+            let whole = closed.is_ok() && db.status().close_reason == Some(CloseReason::Clean);
+            if !(clean && whole) {
+                return None;
+            }
+            // SlateDB may not have noticed the newer writer, so ask the store. One that opens after this read is for
+            // the caller's record of the runs.
+            let newest = newest_writer(&self.admin).await;
+            self.stored.take().filter(|_| newest == Some(own))
         })
     }
+}
+
+/// The epoch of the newest writer of the instance, or `None` when the store does not tell it within [`CLOSE_READ`]:
+/// with the store down the read would try for ever.
+async fn newest_writer(admin: &Admin) -> Option<u64> {
+    let manifest = tokio::time::timeout(CLOSE_READ, admin.read_manifest(None)).await;
+    Some(manifest.ok()?.ok()??.writer_epoch())
 }
 
 #[cfg(test)]

@@ -118,6 +118,10 @@ impl DriverEnv for Env {
         }
     }
 
+    fn state_size(&self, bytes: u64) {
+        self.launch.state_size(bytes);
+    }
+
     fn tick(&self) {
         self.launch.tick();
     }

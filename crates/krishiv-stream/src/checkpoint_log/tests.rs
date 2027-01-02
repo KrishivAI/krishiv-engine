@@ -62,6 +62,7 @@ fn end() -> GenerationEnd {
         verify: VerifyOutcome::NotNeeded,
         state_removed: false,
         last_manifest: None,
+        closed_at: None,
     }
 }
 

@@ -644,6 +644,9 @@ async fn a_refresh_removes_the_state_of_an_attempt_that_failed() {
     assert!(files_of(1).await > 0);
     mv.refresh(Ask::Delta, 1).await;
     assert_eq!(mv.view.rows(), values(&[1, 3, 4]));
+    // The refresh before ended as planned, so this one went on in its instance.
+    assert_eq!(files_of(2).await, 0);
+    assert!(files_of(1).await > 0);
 }
 
 #[tokio::test]

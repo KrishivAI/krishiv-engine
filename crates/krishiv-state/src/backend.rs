@@ -82,7 +82,8 @@ impl StateSlots {
 /// A state backend (`Memory` now, `SlateDb` in S6).
 pub trait StateBackend: Send + Sync + fmt::Debug {
     /// Opens the state of `ns` for the key groups `groups` (`end <= KEY_GROUPS`): empty when `from`
-    /// has no snapshot, else as its snapshots left it, entered at the checkpoint's epoch. This is the only restore path.
+    /// has no snapshot, else as its snapshots left it, entered at the checkpoint's epoch. This is the only
+    /// restore path; with [`Restore::in_place`] the backend may go on in the instance of the snapshot.
     /// `generation` is the query generation of the task that opens it: [`sweep`](Self::sweep) goes
     /// by it. The handle writes only keys of the live `slots`; the rows of the retired ones are
     /// deleted by the first commit.
@@ -190,8 +191,9 @@ pub trait StateHandle: Send + Sync {
     /// always before. `epoch` is above every epoch this was called for before, and above the epoch of the restored checkpoint.
     ///
     /// Without a write since the last commit (a `delete_range` that found no key is none) it stores nothing
-    /// and returns the last snapshot again. The first commit after the open always stores one: the state
-    /// must not stay in the instance of an older generation, which a sweep could then never remove.
+    /// and returns the last snapshot again. The first commit after the open always stores one, because the state
+    /// must not stay in the instance of an older generation, which a sweep could then never remove; only a handle
+    /// that went on in the restored instance itself ([`Restore::in_place`]) returns the restored snapshot.
     fn commit_epoch(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<StateSnapshot>>;
 
     /// Lets go of this handle's own snapshots that only checkpoints of epochs up to `through` name: those
@@ -205,9 +207,15 @@ pub trait StateHandle: Send + Sync {
 
     /// Closes the handle and waits until its background work has stopped. Uncommitted writes are
     /// lost. Dropping a handle closes it too, without waiting.
-    fn close(self: Box<Self>) -> BoxFuture<'static, ()> {
+    ///
+    /// Returns the snapshot whose state the closed instance holds exactly, for a later
+    /// [`Restore::in_place`]. `None` when there is none or it is not certain: a write after the last
+    /// commit, a failure, a newer writer in the same instance, or a backend that always restores into a copy (the
+    /// default). A writer that opens the instance after this close is not seen: the caller's record of the runs must
+    /// tell that.
+    fn close(self: Box<Self>) -> BoxFuture<'static, Option<StateSnapshot>> {
         drop(self);
-        Box::pin(std::future::ready(()))
+        Box::pin(std::future::ready(None))
     }
 }
 

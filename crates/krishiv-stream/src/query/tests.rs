@@ -19,11 +19,15 @@ use object_store::memory::InMemory;
 use object_store::path::Path;
 
 use super::*;
+use crate::context::StreamTaskContext;
 use crate::coordinator::drive::{OperatorNoData, Progress};
 use crate::generation::{OnCorruptCheckpoint, VerifyDepth, VerifyOutcome};
 use crate::local::tests::{rows, runtime, sink_id, values};
 use crate::lower::tests::{leaf, lowered};
 use crate::recovery::{VerifyError, WriterClaim};
+use crate::sink::{
+    Delivery, LeftStaged, PreparedTxn, StreamCommit, StreamCommitOutcome, StreamSinkWriter,
+};
 use crate::sinks::foreach::{ForeachBatchSink, ForeachSink, ForeachWriter};
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
 use crate::source::{ReadUnit, SplitReader, StreamSource};
@@ -394,6 +398,59 @@ async fn a_continuous_trigger_is_refused_before_anything_is_written() {
     assert!(error.contains("continuous"), "{error}");
     assert!(!started);
     assert!(query.names("").await.is_empty());
+}
+
+/// A sink that no start may reach.
+#[derive(Debug)]
+struct Untouched;
+
+impl StreamSink for Untouched {
+    fn delivery(&self) -> Delivery {
+        Delivery::AtLeastOnceBatch
+    }
+
+    fn writer(&self, _: &StreamTaskContext) -> krishiv_exec::Result<Box<dyn StreamSinkWriter>> {
+        panic!("the sink was asked for a writer")
+    }
+
+    fn commit(
+        &self,
+        _: StreamCommit,
+        _: Vec<PreparedTxn>,
+    ) -> BoxFuture<'_, krishiv_exec::Result<StreamCommitOutcome>> {
+        panic!("the sink was told to commit")
+    }
+
+    fn recover<'a>(
+        &'a self,
+        _: QueryId,
+        _: &'a SinkId,
+        _: StagedCleanup<'a>,
+    ) -> BoxFuture<'a, krishiv_exec::Result<LeftStaged>> {
+        panic!("the sink was told to recover")
+    }
+
+    fn abort<'a>(
+        &'a self,
+        _: QueryId,
+        _: &'a SinkId,
+        _: Vec<PreparedTxn>,
+    ) -> BoxFuture<'a, krishiv_exec::Result<()>> {
+        panic!("the sink was told to abort")
+    }
+}
+
+#[tokio::test]
+async fn a_bad_state_size_limit_is_refused_before_the_sink_or_the_caller_hears_of_the_run() {
+    let query = Query::new();
+    let mut run = query.run(Arc::new(Untouched), StreamTrigger::AvailableNow);
+    let key = "krishiv.stream.stateSize.warnBytes";
+    run.settings.insert(key.to_owned(), "0".to_owned());
+    let mut started = false;
+    let refused = run_query(run, &Checks, &Env::default(), |_| started = true).await;
+    let error = refused.unwrap_err().to_string();
+    assert!(error.contains(key), "{error}");
+    assert!(!started);
 }
 
 /// A memory source that refuses the bounded triggers, as an inbox source does.

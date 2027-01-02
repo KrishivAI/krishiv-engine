@@ -3,11 +3,14 @@
 //! only thing a restore needs.
 
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
 
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_types::stream::{EpochId, QueryId};
+
+use crate::verify::VerifyDepth;
 
 /// One of the [`KEY_GROUPS`] key groups (`key_group(H_kg(keys))`, S0 §4). The first two bytes of
 /// every state key, big-endian.
@@ -68,8 +71,9 @@ pub struct StateNamespace {
 }
 
 /// The snapshot of one state handle at a checkpoint (S0 §4, §5.2): namespace, key-group range,
-/// backend, format version, opaque handle bytes and their checksum.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// backend, format version, opaque handle bytes and their checksum. Two snapshots are equal when all but
+/// [`Self::stored_bytes`] is, so one from a backend equals the same one read back from a manifest.
+#[derive(Debug, Clone)]
 pub struct StateSnapshot {
     /// The operator.
     pub namespace: StateNamespace,
@@ -87,9 +91,50 @@ pub struct StateSnapshot {
     /// CRC32C of `epoch`, `backend`, `format_version` and `handle` ([`StateSnapshot::digest`]), so a
     /// flipped version reads as damage, never as a newer format (S6/S7 design D5).
     pub checksum: u32,
+    /// About how many bytes of storage the handle's state takes, for reports only: `None` from a backend
+    /// that does not know it and for a snapshot read back from a manifest, which does not store it. Not
+    /// under the checksum.
+    pub stored_bytes: Option<u64>,
+}
+
+impl PartialEq for StateSnapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity() == other.identity()
+    }
+}
+
+impl Eq for StateSnapshot {}
+
+impl Hash for StateSnapshot {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.identity().hash(state);
+    }
 }
 
 impl StateSnapshot {
+    /// What makes it this snapshot. A new field has to be named here: in the tuple, or as left out.
+    fn identity(&self) -> impl Eq + Hash + '_ {
+        let Self {
+            namespace,
+            groups,
+            epoch,
+            backend,
+            format_version,
+            handle,
+            checksum,
+            stored_bytes: _,
+        } = self;
+        (
+            namespace,
+            groups,
+            epoch,
+            backend,
+            format_version,
+            handle,
+            checksum,
+        )
+    }
+
     /// A snapshot whose checksum is computed from `epoch`, `backend`, `format_version` and `handle`.
     #[must_use]
     pub fn new(
@@ -108,7 +153,15 @@ impl StateSnapshot {
             format_version,
             handle: Arc::from(handle),
             checksum: Self::digest(epoch, backend, format_version, handle),
+            stored_bytes: None,
         }
+    }
+
+    /// The snapshot with [`Self::stored_bytes`] set.
+    #[must_use]
+    pub fn with_stored_bytes(mut self, bytes: u64) -> Self {
+        self.stored_bytes = Some(bytes);
+        self
     }
 
     /// CRC32C of `epoch` (little-endian), `backend`, a zero byte, `format_version` (little-endian) and
@@ -141,6 +194,22 @@ pub struct Restore<'a> {
     pub epoch: EpochId,
     /// The snapshots, each at or below `epoch`; none for a state the checkpoint does not have.
     pub snapshots: &'a [StateSnapshot],
+    /// Whether the run that wrote the snapshots proved that it ended with exactly this state
+    /// ([`StateHandle::close`](crate::StateHandle::close)) and no other run has started since. Only then may a
+    /// backend go on in the instance that wrote them instead of a copy; it never has to. `None`: always a copy.
+    pub in_place: Option<InPlace>,
+}
+
+/// How a backend may go on in the instance that wrote a snapshot ([`Restore::in_place`]).
+#[derive(Debug, Clone, Copy)]
+pub struct InPlace {
+    /// How deep to check the files the instance reads beyond those of the checkpoint: a compaction after the last
+    /// commit makes such files, and the check of the checkpoint does not see them. `None`: not at all, so a copy
+    /// is made where there are any. That is for a start that checks the files of the checkpoint in full only later.
+    pub verify: Option<VerifyDepth>,
+    /// The ancestry limit a copy must keep, where the backend makes one after all; 0 is no limit. The caller checked
+    /// its limit for a start without a copy.
+    pub max_ancestors: u32,
 }
 
 #[cfg(any(test, feature = "test-store"))]
@@ -149,7 +218,23 @@ impl<'a> Restore<'a> {
     #[must_use]
     pub fn for_tests(snapshots: &'a [StateSnapshot]) -> Option<Self> {
         let epoch = snapshots.iter().map(|s| s.epoch).max()?;
-        Some(Self { epoch, snapshots })
+        Some(Self {
+            epoch,
+            snapshots,
+            in_place: None,
+        })
+    }
+
+    /// [`for_tests`](Self::for_tests) after a run that ended cleanly.
+    #[must_use]
+    pub fn in_place_for_tests(snapshots: &'a [StateSnapshot]) -> Option<Self> {
+        Self::for_tests(snapshots).map(|r| Self {
+            in_place: Some(InPlace {
+                verify: Some(VerifyDepth::Structure),
+                max_ancestors: 0,
+            }),
+            ..r
+        })
     }
 }
 
@@ -204,7 +289,25 @@ pub(crate) fn check_sources(
 
 #[cfg(test)]
 mod tests {
+    use std::hash::BuildHasher as _;
+
     use super::*;
+
+    #[test]
+    fn the_size_for_reports_does_not_tell_snapshots_apart() {
+        let namespace = StateNamespace {
+            query: QueryId(1),
+            operator: StateOperatorId(0),
+        };
+        let read_back = StateSnapshot::new(namespace, 0..8, EpochId(3), "slatedb", 1, b"h");
+        let live = read_back.clone().with_stored_bytes(7);
+        assert_eq!(live, read_back);
+        let hasher = std::hash::RandomState::new();
+        assert_eq!(hasher.hash_one(&live), hasher.hash_one(&read_back));
+        let mut later = read_back.clone();
+        later.epoch = EpochId(4);
+        assert_ne!(later, read_back);
+    }
 
     #[test]
     fn restore_sources() {

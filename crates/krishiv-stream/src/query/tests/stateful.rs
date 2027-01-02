@@ -152,9 +152,15 @@ impl Process {
     /// Durable state over an in-memory object store, in a process that may hold `instances`.
     #[cfg(all(feature = "slatedb", feature = "test-store"))]
     fn durable(instances: usize) -> Self {
+        Self::durable_in(&Arc::default(), instances)
+    }
+
+    /// [`durable`](Self::durable) in `files`.
+    #[cfg(all(feature = "slatedb", feature = "test-store"))]
+    fn durable_in(files: &Arc<object_store::memory::InMemory>, instances: usize) -> Self {
         use krishiv_state::slate::{SlateDbBackend, SlateDbOptions, StateStore};
         let backend = SlateDbBackend::new(
-            StateStore::for_tests(Arc::new(object_store::memory::InMemory::new())),
+            StateStore::for_tests(Arc::<object_store::memory::InMemory>::clone(files)),
             object_store::path::Path::from("q"),
             &SlateDbOptions {
                 block_cache_bytes: 1 << 20,
@@ -203,7 +209,21 @@ impl Process {
         calls: &Arc<Calls>,
         tasks: u32,
     ) -> std::result::Result<(), KrishivError> {
+        let settings = BTreeMap::new();
+        self.run_with(query, calls, tasks, settings, &Env::default())
+            .await
+    }
+
+    async fn run_with(
+        &self,
+        query: &Query,
+        calls: &Arc<Calls>,
+        tasks: u32,
+        settings: BTreeMap<String, String>,
+        env: &Env,
+    ) -> std::result::Result<(), KrishivError> {
         let mut run = query.run(calls.sink(), StreamTrigger::AvailableNow);
+        run.settings = settings;
         run.parallelism = tasks;
         run.key_group_ranges = tasks;
         run.start.state_backends = self.state.names();
@@ -222,7 +242,7 @@ impl Process {
             },
             schema,
         );
-        run_query(run, &self.checks(), &Env::default(), |_| {})
+        run_query(run, &self.checks(), env, |_| {})
             .await
             .map(|_| ())
     }
@@ -314,20 +334,10 @@ async fn a_stateful_query_in_more_than_one_task_is_refused() {
 async fn a_short_run_removes_the_state_of_a_dead_attempt() {
     use futures::TryStreamExt as _;
     use krishiv_state::StateOperatorId;
-    use krishiv_state::slate::{SlateDbBackend, SlateDbOptions, StateStore};
     use object_store::ObjectStore as _;
 
     let files = Arc::new(object_store::memory::InMemory::new());
-    let backend = SlateDbBackend::new(
-        StateStore::for_tests(Arc::<object_store::memory::InMemory>::clone(&files)),
-        object_store::path::Path::from("q"),
-        &SlateDbOptions {
-            block_cache_bytes: 1 << 20,
-            max_unflushed_bytes: 1 << 23,
-            ..SlateDbOptions::default()
-        },
-    );
-    let process = Process::with(QueryState::slatedb(backend), 1);
+    let process = Process::durable_in(&files, 1);
     let query = Query::new();
     let calls = Arc::new(Calls::default());
     query.source.add(rows(&[1, 2, 3])).unwrap();
@@ -361,4 +371,72 @@ async fn a_short_run_removes_the_state_of_a_dead_attempt() {
     let after = paths().await;
     let kept: Vec<&String> = left.iter().filter(|p| after.contains(*p)).collect();
     assert!(kept.is_empty(), "{kept:?}");
+}
+
+/// The directories of the state instances in `files`.
+#[cfg(all(feature = "slatedb", feature = "test-store"))]
+async fn instances(files: &object_store::memory::InMemory) -> BTreeSet<String> {
+    use futures::TryStreamExt as _;
+    use object_store::ObjectStore as _;
+    let state = object_store::path::Path::from("q/state");
+    let found: Vec<_> = files.list(Some(&state)).try_collect().await.unwrap();
+    let directory = |path: &object_store::path::Path| {
+        let parts: Vec<_> = path.parts().take(5).collect();
+        object_store::path::Path::from_iter(parts).to_string()
+    };
+    found.iter().map(|f| directory(&f.location)).collect()
+}
+
+/// Each run ends as planned, so the next one goes on in its instance. A new process does so too.
+#[cfg(all(feature = "slatedb", feature = "test-store"))]
+#[tokio::test]
+async fn restarts_after_a_planned_end_stay_in_one_instance() {
+    let files = Arc::default();
+    let query = Query::new();
+    let mut first = None;
+    for (generation, (value, total)) in [(6, 6), (10, 16), (100, 116)].into_iter().enumerate() {
+        query.source.add(rows(&[value])).unwrap();
+        let (calls, env) = (Arc::new(Calls::default()), Env::default());
+        let warn_bytes = ("krishiv.stream.stateSize.warnBytes", "1");
+        let settings = BTreeMap::from([(warn_bytes.0.to_owned(), warn_bytes.1.to_owned())]);
+        Process::durable_in(&files, 1)
+            .run_with(&query, &calls, 1, settings, &env)
+            .await
+            .unwrap();
+        assert_eq!(last_total(&calls), total);
+
+        let end = query.end(u32::try_from(generation).unwrap()).await;
+        assert_eq!(end.closed_at, Some(newest_manifest(&query).await.epoch.0));
+        let now = instances(&files).await;
+        assert_eq!(now.len(), 1, "{now:?}");
+        assert_eq!(first.get_or_insert_with(|| now.clone()), &now);
+
+        let warns = env.warns.lock().unwrap();
+        let sizes = warns.iter().filter(|w| w.contains("stateSize.warnBytes"));
+        assert_eq!(sizes.count(), 1, "{warns:?}");
+    }
+}
+
+/// A failed run says nothing of its state, and the next one copies it.
+#[cfg(all(feature = "slatedb", feature = "test-store"))]
+#[tokio::test]
+async fn a_restart_after_a_failed_run_copies_the_state() {
+    let files = Arc::default();
+    let process = Process::durable_in(&files, 1);
+    let query = Query::new();
+    let calls = Arc::new(Calls::default());
+    query.source.add(rows(&[6])).unwrap();
+    process.run(&query, &calls, 1).await.unwrap();
+    let first = instances(&files).await;
+
+    calls.fail.store(true, Ordering::SeqCst);
+    query.source.add(rows(&[10])).unwrap();
+    process.run(&query, &calls, 1).await.unwrap_err();
+    assert_eq!(query.end(1).await.closed_at, None);
+
+    calls.fail.store(false, Ordering::SeqCst);
+    process.run(&query, &calls, 1).await.unwrap();
+    assert_eq!(last_total(&calls), 16);
+    assert!(instances(&files).await.difference(&first).count() > 0);
+    assert!(query.end(2).await.closed_at.is_some());
 }

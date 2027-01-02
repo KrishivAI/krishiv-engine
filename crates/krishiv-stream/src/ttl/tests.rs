@@ -46,6 +46,7 @@ impl Run {
         let restore = from.map(|(_, s)| Restore {
             epoch: s.epoch,
             snapshots: std::slice::from_ref(s),
+            in_place: None,
         });
         let slots = StateSlots::new([PLACE.slot], []);
         let mut handle = block_on(backend.open(&ns, 1, 0..4, &slots, restore))?;

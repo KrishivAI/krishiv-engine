@@ -862,6 +862,9 @@ async fn a_dropped_state_is_deleted_and_comes_back_empty() {
 #[cfg(all(feature = "slatedb", feature = "test-store"))]
 mod restart;
 
+#[cfg(all(feature = "slatedb", feature = "test-store"))]
+mod reopen;
+
 /// Durable state, over an in-memory object store.
 #[cfg(all(feature = "slatedb", feature = "test-store"))]
 mod durable {

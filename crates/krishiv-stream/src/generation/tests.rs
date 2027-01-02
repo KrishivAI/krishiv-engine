@@ -38,6 +38,7 @@ fn end(state_removed: bool) -> GenerationEnd {
         verify: VerifyOutcome::NotNeeded,
         state_removed,
         last_manifest: None,
+        closed_at: None,
     }
 }
 
@@ -83,6 +84,7 @@ fn the_three_files_round_trip_at_their_paths() {
         },
     ] {
         let e = GenerationEnd {
+            closed_at: (reason == EndReason::Graceful).then_some(7),
             reason,
             verify: VerifyOutcome::Pending,
             state_removed: true,
@@ -97,6 +99,33 @@ fn the_three_files_round_trip_at_their_paths() {
     assert!(matches!(
         GenerationEnd::decode(&bytes),
         Err(CheckpointFileError::Kind { .. })
+    ));
+}
+
+/// Before format 3 no end record said what the instances held: the next start clones.
+#[test]
+fn an_end_without_the_closed_checkpoint_says_nothing_about_it() {
+    let mut body = serde_json::to_value(end(false)).unwrap_or_default();
+    if let Some(fields) = body.as_object_mut() {
+        assert!(fields.remove("closed_at").is_some());
+    }
+    for version in [1, 2] {
+        let bytes = checkpoint_file::encode(END, version, W, &body).unwrap_or_default();
+        assert_eq!(GenerationEnd::decode(&bytes), Ok(end(false)), "{version}");
+    }
+}
+
+/// Only a planned stop can vouch for the instances; anything else is a contradiction in the file.
+#[test]
+fn a_closed_checkpoint_after_a_failure_is_refused() {
+    let failed = GenerationEnd {
+        closed_at: Some(7),
+        ..end(false)
+    };
+    let bytes = failed.encode(W).unwrap_or_default();
+    assert!(matches!(
+        GenerationEnd::decode(&bytes),
+        Err(CheckpointFileError::Body { .. })
     ));
 }
 

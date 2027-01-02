@@ -57,6 +57,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
   `recovery/slate.rs` (feature `slatedb`) the full check's files
 - Features: `slatedb` adds the durable backend; `test-store` is for tests only and turns no backend on
 - `plan_check.rs` operator matching between a checkpoint and a plan
+- `closing.rs` closes the state of a run's operators, for the end record's `closed_at`
 - `state_layout.rs` the slots of an operator's states in its one handle; `open_state`
 - `manifest.rs` the checkpoint manifest
 - `ttl.rs` state TTL: expiry stamps, index, filter and sweep; `ttl/check.rs` the confs and refusals at a start
@@ -74,6 +75,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `coordinator/` the epoch coordinator: `run.rs` the epoch-batched loop, `continuous.rs` the continuous one,
   `loop_core.rs` what both share, `drive.rs` the triggers' driver, `adapt.rs` the epoch size, `source_commit.rs` what
   a source is told, `commit_retry.rs` repeats of a failed sink commit, `sweep.rs` the state sweeper,
+  `state_size.rs` the size of the state and its warning,
   `log_position.rs` where the run's checkpoints stand in the log, `retention.rs` what a run keeps and its release limit
 - `watermark.rs` Spark's `WatermarkTracker`
 - `propagate.rs` each stateful operator's input watermark

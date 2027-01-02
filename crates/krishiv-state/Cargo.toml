@@ -29,6 +29,7 @@ slatedb = [
     "dep:tokio",
     "dep:tracing",
     "dep:uuid",
+    "tokio/time",
 ]
 # Test support is split so that a test of one backend does not link another; neither is ever on in a product build.
 # `StateStore::for_tests`: a backend over any object store (in-memory, fault-injecting). Turns no backend on.

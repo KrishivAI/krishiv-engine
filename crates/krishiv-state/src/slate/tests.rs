@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use bytes::Bytes;
 use futures::stream::BoxStream;
@@ -620,6 +620,8 @@ async fn an_old_writer_compacting_after_a_clone_does_not_change_the_clones_reads
 struct HoldStore {
     inner: InMemory,
     held: tokio::sync::watch::Sender<bool>,
+    /// Reads and lists get no answer while this is set.
+    silent: AtomicBool,
     /// How long each read and each write of a data file takes.
     latency: std::time::Duration,
     reading: AtomicUsize,
@@ -642,6 +644,7 @@ impl HoldStore {
         Self {
             inner: InMemory::new(),
             held: tokio::sync::watch::channel(false).0,
+            silent: AtomicBool::new(false),
             latency,
             reading: AtomicUsize::new(0),
             most: AtomicUsize::new(0),
@@ -702,6 +705,9 @@ impl ObjectStore for HoldStore {
         location: &Path,
         options: object_store::GetOptions,
     ) -> object_store::Result<object_store::GetResult> {
+        if self.silent.load(Ordering::SeqCst) {
+            return futures::future::pending().await;
+        }
         self.paths
             .lock()
             .unwrap_or_else(|e| panic!("{e}"))
@@ -727,6 +733,9 @@ impl ObjectStore for HoldStore {
         &self,
         prefix: Option<&Path>,
     ) -> BoxStream<'static, object_store::Result<object_store::ObjectMeta>> {
+        if self.silent.load(Ordering::SeqCst) {
+            return futures::stream::pending().boxed();
+        }
         self.inner.list(prefix)
     }
 
@@ -1199,6 +1208,20 @@ async fn cold(store: &Arc<HoldStore>) -> Box<dyn StateHandle> {
         .unwrap_or_else(|e| panic!("{e}"))
 }
 
+/// A close asks the store who has the instance. Without an answer the question ends all the same, and proves nothing.
+/// Only the question: SlateDB's own close, which comes first, waits for a store that never answers.
+#[tokio::test(start_paused = true)]
+async fn the_question_for_the_newest_writer_ends_when_the_store_does_not_answer() {
+    let store = Arc::new(HoldStore::new(std::time::Duration::ZERO));
+    store.silent.store(true, Ordering::SeqCst);
+    let admin = over_store(&store).admin(Path::from("q1/state/instance"));
+    let start = tokio::time::Instant::now();
+    let asked = tokio::time::timeout(CLOSE_READ * 6, newest_writer(&admin)).await;
+    assert_eq!(asked.ok(), Some(None));
+    // Not an error that came at once.
+    assert!(start.elapsed() >= CLOSE_READ, "{:?}", start.elapsed());
+}
+
 /// How many rows the 64 groups of a [`cold`] handle hold at `at`.
 async fn count(h: &dyn StateHandle, at: EpochId) -> usize {
     h.scan_range(KeyRef(&key(0, "")), KeyRef(&key(64, "")), at)
@@ -1560,4 +1583,62 @@ fn an_error_names_the_cause_below_the_one_that_slatedb_shows() {
         let cause = err.cause().map(ToString::to_string);
         assert!(cause.is_some_and(|c| c.contains(&text)), "{err:?}");
     }
+}
+
+/// Puts one row in each of two key groups under keys of `epoch`, and commits it.
+async fn put_and_commit(h: &mut Box<dyn StateHandle>, epoch: u64, value: Bytes) -> StateSnapshot {
+    h.put(key(1, &format!("a{epoch}")), value.clone());
+    h.put(key(9, &format!("b{epoch}")), value);
+    h.commit_epoch(EpochId(epoch))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_tells_about_how_much_storage_the_state_takes() {
+    let b = backend();
+    let ns = ns();
+    let mut h = b
+        .open(&ns, 1, 0..16, &slots(), None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    // Bytes that do not compress, so a file is at least as large as its values.
+    let noise = |seed: u32| -> Bytes {
+        let mut x = seed;
+        (0..64 * 1024)
+            .map(|_| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                x.to_be_bytes()[0]
+            })
+            .collect()
+    };
+    let bytes = |s: &StateSnapshot| s.stored_bytes.unwrap_or_else(|| panic!("no size"));
+    let first = put_and_commit(&mut h, 1, noise(1)).await;
+    let one = bytes(&first);
+    assert!((128 * 1024..256 * 1024).contains(&one), "{one}");
+    let second = put_and_commit(&mut h, 2, noise(2)).await;
+    let two = bytes(&second);
+    assert!((256 * 1024..512 * 1024).contains(&two), "{two}");
+    let idle = h
+        .commit_epoch(EpochId(3))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(bytes(&idle), two, "an idle commit repeats the size");
+
+    // A clone lists the files of its source.
+    let mut clone = b
+        .open(
+            &ns,
+            2,
+            0..16,
+            &slots(),
+            Restore::for_tests(std::slice::from_ref(&second)),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let restored = clone
+        .commit_epoch(EpochId(3))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(bytes(&restored) >= two, "{} < {two}", bytes(&restored));
 }

@@ -15,13 +15,13 @@
 use crate::manifest::Manifest;
 
 /// The level this build writes: the number of rows of `LEVELS`.
-pub const CHECKPOINT_LEVEL: u16 = 3;
+pub const CHECKPOINT_LEVEL: u16 = 4;
 
 /// The first level whose builds sync the bytes of every file they write on a local disk.
 pub(crate) const SYNCED_LEVEL: u16 = 3;
 
 /// The first level with the formats of this build: a build of it reads what this one writes.
-pub(crate) const SAME_FORMATS_LEVEL: u16 = 2;
+pub(crate) const SAME_FORMATS_LEVEL: u16 = 4;
 
 /// The format versions of one level.
 #[cfg(test)]
@@ -69,9 +69,16 @@ const LEVEL_2: Level = Level {
 #[cfg(test)]
 const LEVEL_3: Level = LEVEL_2;
 
+/// The checkpoint a run's instances were closed at, in the end record.
+#[cfg(test)]
+const LEVEL_4: Level = Level {
+    generation: 3,
+    ..LEVEL_3
+};
+
 /// The levels, oldest first. A row never changes once a release wrote it.
 #[cfg(test)]
-const LEVELS: &[Level] = &[LEVEL_1, LEVEL_2, LEVEL_3];
+const LEVELS: &[Level] = &[LEVEL_1, LEVEL_2, LEVEL_3, LEVEL_4];
 
 /// The level of a file that does not carry one.
 pub(crate) const fn first_level() -> u16 {
@@ -79,8 +86,9 @@ pub(crate) const fn first_level() -> u16 {
 }
 
 /// The level of the build that wrote `manifest`, for when its run's generation record is lost: since
-/// level 2 every manifest records its release limit. It does not tell level 3 from level 2, so it
-/// never says that the files of such a run were synced.
+/// level 2 every manifest records its release limit. It does not tell the later levels from level 2, so it
+/// never says that the files of such a run were synced, and a start with a token needs the permission for
+/// the step.
 pub(crate) const fn level_of(manifest: &Manifest) -> u16 {
     if manifest.kept_from.is_some() {
         2

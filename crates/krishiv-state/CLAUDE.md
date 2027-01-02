@@ -14,9 +14,13 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
 
 ## Layout
 - `snapshot.rs`: `KeyGroup`, `StateOperatorId`, `StateNamespace`, `StateSnapshot` (S0 §4, §5.2; plain data, no
-  serde: the manifest's JSON form is krishiv-stream's).
+  serde: the manifest's JSON form is krishiv-stream's). `StateSnapshot::stored_bytes` is for reports only and not part of its equality: no manifest
+  stores it, it is not under the checksum, and only SlateDB sets it (the files of its live manifest, each once, by
+  SlateDB's own estimate).
 - `backend.rs`: `StateBackend` (`open(ns, generation, groups, slots: &StateSlots, from: Option<Restore>)`, the only
-  restore path (`Restore` = the checkpoint's epoch and the snapshots it names; `None` for a new query);
+  restore path (`Restore` = the checkpoint's epoch, the snapshots it names and `in_place`: the caller's proof that the
+  run before ended with exactly this state, so the backend may go on in its instance, with the verify depth for files the
+  checkpoint does not name (`None`: a copy where there are any) and the ancestry limit of a copy made after all (`InPlace`); `None` for a new query);
   one handle holds every state of an operator over its key groups, told apart by their slots; `slots`
   names the live ones and the retired ones, whose rows the first commit after the open deletes (a range per key group
   and slot, made as it is deleted, never buffered);
@@ -28,7 +32,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   `StateSnapshot`, `release(through)`: drops its own snapshots of departed epochs, in the background for
   SlateDB, never fails) (S0 §4).
   Idle epochs: a `commit_epoch` with no write since the last one stores nothing and returns the last snapshot this handle
-  stored, under that snapshot's own epoch; the first commit after an open always stores one. A put or delete is a write, a
+  stored, under that snapshot's own epoch; the first commit after an open always stores one (not after a
+  reopen in place, which reports the restored snapshot). A put or delete is a write, a
   `delete_range` that found no key is not. So `release(through)` keeps the newest snapshot at or below `through + 1`: a
   later checkpoint may still name it. The readable epochs are the last four committed, idle or not.
 - `key.rs`: `KeyRef`, `StateSlot` and the key layout `(key_group u16 BE, slot u16 BE, key)`, window-first
@@ -50,10 +55,13 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   a quarter of its limit), the last gives it back and empties the cache, which
   with a pool then keeps nothing until the next claim (databases may still be closing). `stats()` counts hits and misses.
 - `verify.rs`: `VerifyDepth` and `VerifyError`, what `StateBackend::verify` checks before a restore and why it refuses.
-- `StateHandle::close` waits until the handle's background work has stopped; a drop closes without waiting.
+- `StateHandle::close` waits until the handle's background work has stopped and returns the snapshot whose state the
+  closed instance holds exactly (`None` after an uncommitted write, a failure or when a newer writer has the instance, which the close asks the store, for at most ten seconds; SlateDB's own close before that has no limit); a drop closes without waiting.
 - `slate/` (feature `slatedb`, default on; dependents take it off until a binary needs durable state):
-  `SlateDbBackend` over SlateDB 0.18.1, WAL off (ADR 0019 update 2026-12-10). One instance per open handle at a new
-  path `state/<op>/<start>-<end>/g<generation>-<uuid>` under the backend root (a clone into an existing clone's path returns
+  `SlateDbBackend` over SlateDB 0.18.1, WAL off (ADR 0019 update 2026-12-10). One instance per open handle, but for a
+  reopen in place (`reopen.rs`: same key groups, one source, checkpoint still there, no parent outside the root, files of
+  a compaction after the checkpoint whole, or none when the caller checks the checkpoint's files only later;
+  else a clone), at a new path `state/<op>/<start>-<end>/g<generation>-<uuid>` under the backend root (a clone into an existing clone's path returns
   it as it is, so a fixed path would let a replacement task read a dead attempt's flushed writes). Writes buffer in
   the handle; `flush` writes them into the instance; reads use the SlateDB snapshot of the last commit (the newest
   `READ_EPOCHS` = 4 epochs stay readable). An instance holds at most

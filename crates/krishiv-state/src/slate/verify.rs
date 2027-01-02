@@ -39,7 +39,7 @@ use crate::verify::{VerifyDepth, VerifyError};
 const FILE_CONCURRENCY: usize = 8;
 
 /// One file of a snapshot: where it is and what the manifest says about it.
-struct SnapshotFile {
+pub(super) struct SnapshotFile {
     path: Path,
     sst: SsTableHandle,
 }
@@ -160,16 +160,39 @@ impl SlateDbBackend {
             });
         };
         let manifest = self.read_manifest(&root, Some(id)).await?;
-        let paths = PathResolver::new(root, &manifest);
-        let mut seen: HashSet<SsTableId> = HashSet::new();
-        Ok(manifest
-            .all_sst_views()
-            .filter(|view| seen.insert(view.sst.id))
-            .map(|view| SnapshotFile {
-                path: paths.sst_path(&view.sst.id),
-                sst: view.sst.clone(),
-            })
-            .collect())
+        Ok(files_in(root, &manifest))
+    }
+
+    /// The files the instance at `root` reads by `manifest` but not by the checkpoint of `handle`, which the check
+    /// of the snapshot covers.
+    pub(super) async fn later_files(
+        &self,
+        root: Path,
+        manifest: &VersionedManifest,
+        handle: &SlateHandle,
+    ) -> Result<Vec<SnapshotFile>, VerifyError> {
+        let mut later = files_in(root, manifest);
+        let known: HashSet<Path> = self
+            .snapshot_files(handle)
+            .await?
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        later.retain(|f| !known.contains(&f.path));
+        Ok(later)
+    }
+
+    /// Checks each of `files` at `depth`.
+    pub(super) async fn check_files(
+        &self,
+        files: Vec<SnapshotFile>,
+        depth: VerifyDepth,
+    ) -> Result<(), VerifyError> {
+        stream::iter(files)
+            .map(|file| async move { self.check_file(&file, depth).await })
+            .buffer_unordered(FILE_CONCURRENCY)
+            .try_collect()
+            .await
     }
 
     /// The version of `file` by its last bytes; the outer error is of the read.
@@ -293,6 +316,20 @@ impl From<::slatedb::Error> for Bad {
     fn from(e: ::slatedb::Error) -> Self {
         Self(e.to_string())
     }
+}
+
+/// The files the instance at `root` reads by `manifest`, each once.
+fn files_in(root: Path, manifest: &VersionedManifest) -> Vec<SnapshotFile> {
+    let paths = PathResolver::new(root, manifest);
+    let mut seen: HashSet<SsTableId> = HashSet::new();
+    manifest
+        .all_sst_views()
+        .filter(|view| seen.insert(view.sst.id))
+        .map(|view| SnapshotFile {
+            path: paths.sst_path(&view.sst.id),
+            sst: view.sst.clone(),
+        })
+        .collect()
 }
 
 /// A reader of the instance that wrote the file at `path`: it looks under `<root>/compacted/`, and a cloned file lies

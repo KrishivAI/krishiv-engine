@@ -188,24 +188,30 @@ async fn a_start_with_a_token_raises_the_checkpoint_level_only_when_allowed() {
     assert!(start(&log, &c, &Fake::default()).await.is_ok());
 }
 
-/// Level 2 has this build's formats, so nothing is raised for the builds that read it; a lost generation record does
-/// not tell the two apart.
+/// Levels 2 and 3 have older formats than this build, so a step from them needs the permission. A lost generation
+/// record counts as level 2.
 #[tokio::test]
-async fn a_level_with_the_same_formats_needs_no_permission() {
-    for lost in [false, true] {
+async fn a_level_with_older_formats_needs_the_permission() {
+    for (level, lost) in [(2, false), (3, false), (2, true)] {
         let (store, log) = ran_with(vec![manifest(1, 0)]).await;
         if lost {
             let path = Path::from(format!("q/{}", GenerationStart::path(0)));
             store.delete(&path).await.unwrap();
         } else {
             let old = GenerationStart {
-                checkpoint_level: 2,
+                checkpoint_level: level,
                 ..gen_start(1)
             };
             put_raw(&store, &GenerationStart::path(0), old.encode(W).unwrap()).await;
         }
-        let s = start(&log, &with_token(5), &Fake::default()).await.unwrap();
-        assert_eq!(s.formats.level_root, Some(2), "{lost}");
+        let mut c = with_token(5);
+        let r = start(&log, &c, &Fake::default()).await;
+        let raised = format!("file formats from version {level} to {CHECKPOINT_LEVEL}");
+        refused_as(r, &raised);
+        wrote_nothing(&log, &[0, 1], 0).await;
+        c.claim.state_format_upgrade = Some(StateFormatUpgrade::Allow);
+        let s = start(&log, &c, &Fake::default()).await.unwrap();
+        assert_eq!(s.formats.level_root, Some(level), "{lost}");
     }
 }
 

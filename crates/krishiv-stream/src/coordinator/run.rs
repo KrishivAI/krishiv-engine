@@ -56,6 +56,7 @@ use super::log_position::LogPosition;
 use super::loop_core::{Generation, LoopCore, internal, raced};
 use super::retention::{DEFAULT_MIN_EPOCHS_TO_RETAIN, Inherited, Retention};
 use super::source_commit::SourceCommits;
+use super::state_size::StateSize;
 use super::store::CheckpointStore;
 use super::watermark::{TaskAck, WatermarkTracker};
 use super::write::{Write, WriteKind};
@@ -359,6 +360,20 @@ impl<'a> EpochBatchedLoop<'a> {
     pub fn with_profile(mut self, profile: ProfileKind) -> Self {
         self.profile = profile;
         self
+    }
+
+    /// Warns when the state takes `bytes` of storage or more (`krishiv.stream.stateSize.warnBytes`); never without
+    /// it.
+    #[must_use]
+    pub fn with_state_size_warning(mut self, bytes: Option<u64>) -> Self {
+        self.core.state_sizes.set_limit(bytes);
+        self
+    }
+
+    /// The size of the state at the newest checkpoint, once per checkpoint; `None` when no snapshot of it has a
+    /// known size.
+    pub fn take_state_size(&mut self) -> Option<StateSize> {
+        self.core.state_sizes.take()
     }
 
     /// When the query's stateful operators ask for an epoch with no new data (R8). The input watermark of each is

@@ -19,12 +19,14 @@ use krishiv_types::stream::{EpochId, EpochRecord, SinkId, SourceEntry, SourceSpl
 use crate::checkpoint_file::WriterId;
 use crate::checkpoint_log::CheckpointLog;
 use crate::checkpoint_root::CheckpointRoot;
+use crate::closing::ClosingBackend;
 use crate::coordinator::cadence::{self, Cadence};
 use crate::coordinator::cut::NoDataRule;
 use crate::coordinator::drive::{DriveEnd, DriverConf, DriverEnv, SourceFacts, drive};
 use crate::coordinator::log_position::LogPosition;
 use crate::coordinator::retention::{Retention, min_epochs_to_retain};
 use crate::coordinator::run::{EpochBatchedLoop, LoopConfig, Resume};
+use crate::coordinator::state_size::state_size_warn_bytes;
 use crate::coordinator::store::CheckpointStore;
 use crate::coordinator::sweep::{RunSweep, Sweeper};
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
@@ -233,10 +235,17 @@ pub async fn run_query<C: RunState + Sync>(
     // A start refused or failed in here has written its own end record.
     let started = start(&log, &run.start, checks).await?;
     let mut stateful = false;
+    let mut closed_at = None;
     let result = match checks.assign(&started) {
         Ok(mut assignment) => {
             stateful = !assignment.operators.is_empty();
             let claim = assignment.claim.take();
+            let closing = ClosingBackend::stand_before(
+                &mut assignment,
+                &started,
+                &run.executor,
+                run.query.class(),
+            );
             if let Some(warning) = checks.definition_warning(&started) {
                 env.warn(&warning);
             }
@@ -256,6 +265,10 @@ pub async fn run_query<C: RunState + Sync>(
                 position,
             };
             let result = run_generation(&run, &log, generation, profile, env, on_started).await;
+            if let (Ok(_), Some(closing)) = (&result, closing) {
+                let last = newest_manifest(&log).await;
+                closed_at = closing.closed_at(last.as_ref(), &*run.clock).await;
+            }
             checks.give_back(claim);
             result
         }
@@ -267,7 +280,7 @@ pub async fn run_query<C: RunState + Sync>(
             error_class: e.error_class().name().to_owned(),
         },
     };
-    let written = write_end(&log, &started, reason, !stateful).await;
+    let written = write_end(&log, &started, reason, !stateful, closed_at).await;
     match (result, written) {
         (Ok(end), Ok(())) => Ok(end),
         (Ok(_), Err(e)) | (Err(e), Ok(())) => Err(e),
@@ -348,6 +361,9 @@ async fn run_generation(
     // What the epochs run under: the session's settings with the checkpoint's pinned ones on top.
     let mut settings = run.settings.clone();
     settings.extend(conf.iter().map(|(k, v)| (k.clone(), v.clone())));
+
+    // A bad value refuses the start, before the sink or the caller hears of it.
+    let state_size_warning = state_size_warn_bytes(&settings)?;
 
     let start = local_start(restored, &run.sink_id);
     // No task runs yet and no transaction of an older run is kept: this drops the rows that a
@@ -486,6 +502,7 @@ async fn run_generation(
         .with_retention(
             Retention::read(log, min_epochs_to_retain(&settings)?, started.start_slot).await?,
         )
+        .with_state_size_warning(state_size_warning)
         .resume(stored.resume(&io, restored, &started.replay).await?)?;
 
         let result = run_epochs(&mut epochs, &io, run, profile, &settings, env).await;
@@ -816,13 +833,22 @@ async fn check_source(
     Ok(())
 }
 
+/// The newest checkpoint of the log; `None` when there is none or it cannot be read, and then the next start copies
+/// the state.
+pub(crate) async fn newest_manifest(log: &CheckpointLog) -> Option<Manifest> {
+    let view = log.view().await.ok()?;
+    view.candidates().next()?.manifest.ok().cloned()
+}
+
 /// Writes `generations/<g>.end`. A stateless query opened no state, so none is left behind;
-/// `state_removed` is false for one that did, whose state stays for the sweep.
+/// `state_removed` is false for one that did, whose state stays for the sweep. `closed_at` is what
+/// [`ClosingBackend::closed_at`] said, for a run that did not fail.
 pub(crate) async fn write_end(
     log: &CheckpointLog,
     started: &Started,
     reason: EndReason,
     state_removed: bool,
+    closed_at: Option<u64>,
 ) -> Result<(), KrishivError> {
     let restored = started.restored.as_ref().map(|m| m.epoch.0);
     let last_manifest = log
@@ -838,6 +864,7 @@ pub(crate) async fn write_end(
             verify: started.end_verify(false),
             state_removed,
             last_manifest,
+            closed_at,
         },
     )
     .await

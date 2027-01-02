@@ -47,6 +47,7 @@ pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
     &STREAM_MAX_ACTIVE_QUERIES_PER_PRINCIPAL,
     &STREAM_AUTHORIZATION_INTERVAL,
     &STREAM_STATE_TTL,
+    &STREAM_STATE_SIZE_WARN_BYTES,
     &STREAM_STATE_TTL_CLOCK,
 ];
 
@@ -589,6 +590,21 @@ pub static STREAM_STATE_TTL: ConfigEntry = per_query(
      last written. A key that expires is forgotten: a later row with it counts as new, so results \
      can differ from the same query run as a batch. Unset, such state is kept for ever, as in \
      Spark. The clock is `krishiv.stream.stateTtl.clock`. No operator applies it yet.",
+    None,
+);
+
+/// The state size above which a streaming query warns (F15).
+pub static STREAM_STATE_SIZE_WARN_BYTES: ConfigEntry = per_query(
+    "krishiv.stream.stateSize.warnBytes",
+    ConfigGroup::General,
+    ValueType::Size,
+    None,
+    "A streaming query whose state takes this much storage or more logs a warning that names its \
+     largest stateful operator. The size is the one in `system.streams.state_size_bytes`: it is \
+     measured at each checkpoint and counts overwritten and deleted rows until they are \
+     compacted away. The query goes on. It warns again only after the size was below half the \
+     value. Unset, the default, there is no warning. The value must be above zero. It has no \
+     effect in the continuous profile. Fixed for a run when it starts.",
     None,
 );
 
