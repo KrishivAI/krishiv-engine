@@ -131,7 +131,8 @@ impl RestCatalog {
                 found.location.trim_end_matches('/')
             )
         });
-        let loaded = Arc::new(self.keep(namespace, name, found, server, self.vended.drops())?);
+        let loaded =
+            Arc::new(self.keep(namespace, name, found, server, self.vended.drops(), false)?);
         let mut columns = Vec::new();
         let mut column_comments = std::collections::BTreeMap::new();
         for f in loaded

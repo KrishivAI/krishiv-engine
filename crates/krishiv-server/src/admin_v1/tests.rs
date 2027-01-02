@@ -380,6 +380,11 @@ fn error_kinds_map_to_the_statuses_of_the_design_table() {
             tonic::Code::ResourceExhausted,
         ),
         (
+            ErrorKind::TooManyCalls,
+            S::TOO_MANY_REQUESTS,
+            tonic::Code::ResourceExhausted,
+        ),
+        (
             ErrorKind::Unavailable,
             S::SERVICE_UNAVAILABLE,
             tonic::Code::Unavailable,

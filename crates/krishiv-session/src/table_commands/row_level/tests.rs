@@ -26,6 +26,8 @@ use krishiv_types::batch::Batch;
 use super::Assignment;
 use crate::session::Session;
 
+mod clock;
+
 /// Each rewrite's target and whether its request kept a `read_filter` (the partitions read) and a
 /// `conflict_filter`, in order: the end-to-end side of the re-read rule (review 681c2e038 nit 1).
 pub(crate) static READ_FILTERS: Mutex<Vec<(String, bool, bool)>> = Mutex::new(Vec::new());
@@ -1145,7 +1147,7 @@ mod merge {
         ClauseAction, ClauseKind, MergeClause, MergeExpr, MergeStatement,
     };
 
-    fn set(column: &str, value: &str) -> Assignment<MergeExpr> {
+    pub(super) fn set(column: &str, value: &str) -> Assignment<MergeExpr> {
         Assignment {
             parts: vec![column.to_owned()],
             column: column.to_owned(),
@@ -1157,7 +1159,11 @@ mod merge {
     const SOURCE: &str =
         "SELECT CAST(id AS BIGINT) AS id, s FROM VALUES (2, 'u2'), (10, 'n10') AS v(id, s)";
 
-    fn clause(kind: ClauseKind, condition: Option<&str>, action: ClauseAction) -> MergeClause {
+    pub(super) fn clause(
+        kind: ClauseKind,
+        condition: Option<&str>,
+        action: ClauseAction,
+    ) -> MergeClause {
         MergeClause {
             kind,
             condition: condition.map(MergeExpr::from),
@@ -1165,7 +1171,7 @@ mod merge {
         }
     }
 
-    fn statement(source: &str, clauses: Vec<MergeClause>) -> MergeStatement {
+    pub(super) fn statement(source: &str, clauses: Vec<MergeClause>) -> MergeStatement {
         MergeStatement {
             target: "`t`".to_owned(),
             target_alias: "t".to_owned(),
@@ -1177,7 +1183,7 @@ mod merge {
         }
     }
 
-    fn try_merge(
+    pub(super) fn try_merge(
         session: &Session,
         m: MergeStatement,
     ) -> Result<Option<crate::dataframe::DataFrame>, krishiv_common::error::KrishivError> {

@@ -1,14 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
+//! The session's side of the declared catalogs: the view its principal gets of them, the credential
+//! of its latest request, and the listings of catalogs, namespaces and tables.
 
-//! What a [`crate::Session`] does with its declared catalogs: the view of one query, and listing.
-
-use std::sync::{Arc, PoisonError};
-
-use krishiv_common::error::KrishivError;
-use krishiv_plan::analyzer::{Securable, TableIdent};
-
-use super::{DeclaredView, Inbound, declared_namespace, names_catalog, schema_not_found};
-use crate::auth::{InboundCredential, Method};
+use super::*;
 
 impl crate::Session {
     /// [`Self::declared_catalogs`] for a statement on views, which runs outside a query: with what a
@@ -37,6 +31,7 @@ impl crate::Session {
             inbound,
             self.state.conf.profile(),
         )
+        .for_check(self.state.check.clone())
         .with_records(
             self.state
                 .runtime
@@ -225,4 +220,26 @@ impl crate::Session {
         (!crate::system::is_system(&catalog) && catalog != crate::catalog::CATALOG)
             .then_some(catalog)
     }
+}
+
+/// `e` naming `catalog` when it is the refusal of a catalog that lists nothing.
+fn names_catalog(e: KrishivError, catalog: &str) -> KrishivError {
+    if e.error_class().name() == "KRISHIV_UNSUPPORTED_FEATURE" {
+        return krishiv_common::error::KrishivUnsupportedFeature {
+            feature: format!(
+                "listing the namespaces and tables of the declared catalog `{}`",
+                catalog.replace('`', "``")
+            ),
+        }
+        .into();
+    }
+    e
+}
+
+/// The securable of the namespace `namespace` of the catalog `catalog`.
+fn declared_namespace(catalog: &str, namespace: &[String]) -> Securable {
+    let mut parts = Vec::with_capacity(namespace.len() + 1);
+    parts.push(catalog.to_owned());
+    parts.extend_from_slice(namespace);
+    Securable::Namespace(parts)
 }
