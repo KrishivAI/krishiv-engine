@@ -13698,6 +13698,10 @@ pub struct ResourceGroups {
 
 - **AdmissionController**
   - ```rust
+    fn scan_limit_of(self: &Self, request: &QueryRequest) -> Option<u64> { /* ... */ }
+    ```
+
+  - ```rust
     fn admit<'a>(self: &'a Self, request: &'a QueryRequest) -> BoxFuture<'a, Result<Permit, KrishivError>> { /* ... */ }
     ```
 

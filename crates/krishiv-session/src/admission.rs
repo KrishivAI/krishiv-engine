@@ -263,6 +263,13 @@ pub trait AdmissionController: Send + Sync + fmt::Debug {
     fn queued_group(&self, _request: &QueryRequest) -> Option<String> {
         None
     }
+
+    /// The bytes `request` may read from storage, without admitting it: a streaming query takes no
+    /// slot for its life, and holds each of its micro-batches to this limit. `None` (the default)
+    /// sets none.
+    fn scan_limit_of(&self, _request: &QueryRequest) -> Option<u64> {
+        None
+    }
 }
 
 /// The default controller: admits every query immediately, with no budget.

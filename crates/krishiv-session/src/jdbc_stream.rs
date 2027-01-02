@@ -140,6 +140,7 @@ pub(crate) async fn prepare(
         securable: securable.clone(),
         privilege,
         columns: BTreeSet::new(),
+        whole: false,
     });
     Ok((Target::CheckedPostgres(Arc::new(sink)), uses))
 }

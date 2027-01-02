@@ -2,6 +2,7 @@
 //! What the streaming driver asks of its surroundings, for a query of a session: the clock, the
 //! progress reports of the query's handles and the log.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use krishiv_stream::coordinator::run::EpochRows;
@@ -16,11 +17,13 @@ use krishiv_stream::coordinator::drive::{DriverEnv, OperatorNoData, Progress};
 
 use super::registry::Launch;
 use super::rights::Rights;
+use super::scan_budget::BatchScans;
 
 /// The driver's surroundings for one run of a query.
 pub(super) struct Env {
     pub(super) launch: Launch,
     pub(super) rights: Rights,
+    pub(super) scans: Arc<BatchScans>,
     pub(super) reported: Reported,
 }
 
@@ -132,7 +135,11 @@ impl DriverEnv for Env {
     }
 
     fn before_epoch(&self) -> BoxFuture<'_, Result<(), KrishivError>> {
-        Box::pin(self.rights.check())
+        Box::pin(async {
+            self.rights.check().await?;
+            self.scans.begin_batch();
+            Ok(())
+        })
     }
 
     fn warn(&self, message: &str) {

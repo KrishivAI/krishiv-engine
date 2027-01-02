@@ -11,7 +11,7 @@ use krishiv_common::config::STREAM_DELIVERY;
 use krishiv_common::error::{KrishivError, KrishivStreamDeliveryUnsupported, LegacyErrorTemp1299};
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::physical::StreamSourcePlan;
-use krishiv_plan::analyzer::{OutputMode, Privilege, Securable, SecurableUse, authorize};
+use krishiv_plan::analyzer::{OutputMode, Privilege, Securable, SecurableUse, authorize_use};
 use krishiv_plan::{Plan, ReadSource, plan_is_deterministic};
 use krishiv_stream::checkpoint_log::CheckpointLog;
 use krishiv_stream::checkpoint_root::CheckpointRoot;
@@ -38,6 +38,7 @@ use super::env::Reported;
 use super::registry::Launch;
 use super::rights::{Recheck, Rights};
 use super::run::{self, Checkpoint, SinkFactory, Starting};
+use super::scan_budget::BatchScans;
 use super::table_source::{self, TableSource};
 use super::table_target::{self, TableTarget};
 use crate::stream_sinks::StreamSinkFactory;
@@ -138,7 +139,9 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     if exactly_once {
         check_exactly_once(&analysis.analyzed.plan, &request.trigger, asked_by)?;
     }
-    let mut streamed = table_source::open(&session, SourceId(0), &plan, &analysis.env).await?;
+    let scans = BatchScans::of(&session);
+    let mut streamed =
+        table_source::open(&session, SourceId(0), &plan, &analysis.env, &scans).await?;
     let mut facts = None;
     let mut source_facts = guarantee::SourceFacts::default();
     let lowered = lower(&plan, &session.stream_worker(&analysis.env), |scan| {
@@ -220,6 +223,7 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
             plan_identity,
             checkpoint,
             rights,
+            scans,
             reported,
         },
     )
@@ -367,6 +371,7 @@ fn location_uses<'a>(
             securable: Securable::Path(OptionValue::from_user("path", location)),
             privilege,
             columns: BTreeSet::new(),
+            whole: false,
         })
 }
 
@@ -386,7 +391,7 @@ fn recheck(df: &DataFrame, reads: &Arc<OnceLock<Vec<SecurableUse>>>) -> Recheck 
         );
         Box::pin(async move {
             for read in reads.get().into_iter().flatten() {
-                authorize(&*policy, &principal, &read.securable, read.privilege).await?;
+                authorize_use(&*policy, &principal, read).await?;
             }
             Ok(())
         })

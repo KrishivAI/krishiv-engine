@@ -11,6 +11,7 @@ mod manager;
 mod registry;
 mod rights;
 mod run;
+mod scan_budget;
 mod start;
 mod table_source;
 mod table_target;

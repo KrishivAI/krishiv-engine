@@ -180,7 +180,8 @@ use twox_hash::XxHash3_128;
 
 pub use access::{
     allowed, authorize, authorize_quietly, authorize_read, authorize_reported,
-    authorize_secret_refs, insufficient_permissions, namespace_parts, secret_scopes, table_ident,
+    authorize_secret_refs, authorize_use, insufficient_permissions, namespace_parts, secret_scopes,
+    table_ident,
 };
 pub(crate) use bind::names_builtin;
 pub use builtins::BuiltinFunctions;
@@ -985,6 +986,9 @@ pub struct SecurableUse {
     pub privilege: Privilege,
     /// The columns referenced (catalog spelling).
     pub columns: BTreeSet<String>,
+    /// Whether some appearance reads whole rows (`count(*)`, or a read whose columns the analysis
+    /// cannot prove). `false` with no columns when the use is not a table's or view's read.
+    pub whole: bool,
 }
 
 /// Where analysis time went (ADR 0037 §8).
@@ -1465,6 +1469,7 @@ async fn analyze_with(
     let reads = reads::column_reads(&root, &bindings, &hinted);
     for (used, read) in securables.iter_mut().zip(&reads) {
         used.columns.clone_from(&read.columns);
+        used.whole = read.whole;
     }
     access::authorize_columns(
         ctx,

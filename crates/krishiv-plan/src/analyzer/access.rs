@@ -241,6 +241,41 @@ async fn decide_with_policy(
     }
 }
 
+/// Asks `policy` again for a use an analysis recorded, as that analysis asked: the privilege on the
+/// securable, and for a table's or view's `Select` under a policy that
+/// [decides columns](AccessPolicy::column_level) the columns read, and the securable itself when whole
+/// rows are read or no column is known. A refused column is told as its table's.
+///
+/// # Errors
+/// As [`authorize`], for the first right missing.
+pub async fn authorize_use(
+    policy: &dyn AccessPolicy,
+    principal: &Principal,
+    used: &super::SecurableUse,
+) -> Result<(), KrishivError> {
+    let table = match &used.securable {
+        Securable::Table(table) | Securable::View(table)
+            if used.privilege == Privilege::Select && policy.column_level() =>
+        {
+            table
+        }
+        _ => return authorize(policy, principal, &used.securable, used.privilege).await,
+    };
+    if used.whole || used.columns.is_empty() {
+        authorize(policy, principal, &used.securable, Privilege::Select).await?;
+    }
+    for column in &used.columns {
+        let securable = Securable::Column {
+            table: table.clone(),
+            column: column.clone(),
+        };
+        authorize(policy, principal, &securable, Privilege::Select)
+            .await
+            .map_err(|_| insufficient_permissions(principal, &used.securable, Privilege::Select))?;
+    }
+    Ok(())
+}
+
 /// The column pass of a policy that [decides columns](AccessPolicy::column_level): `Select` on
 /// each column of every table and view the final plan reads (`reads`, one per use, see
 /// `reads::column_reads`), and on the table itself when some appearance reads whole rows
@@ -480,6 +515,72 @@ mod tests {
         Privilege::Manage,
         Privilege::Impersonate,
     ];
+
+    /// Decides columns: `SELECT` on `t`'s column `id`, and on `t` itself when `table`.
+    struct Columns {
+        level: bool,
+        table: bool,
+    }
+
+    impl AccessPolicy for Columns {
+        fn version(&self) -> PolicyVersion {
+            PolicyVersion(1)
+        }
+
+        fn column_level(&self) -> bool {
+            self.level
+        }
+
+        fn check<'a>(
+            &'a self,
+            _: &'a Principal,
+            securable: &'a Securable,
+            _: Privilege,
+        ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+            let allowed = match securable {
+                Securable::Column { column, .. } => column == "id",
+                _ => self.table,
+            };
+            let decision = if allowed {
+                AccessDecision::Allow
+            } else {
+                AccessDecision::Deny {
+                    reason: "secret reason".to_owned(),
+                }
+            };
+            Box::pin(std::future::ready(Ok(decision)))
+        }
+    }
+
+    #[test]
+    fn a_recorded_use_is_asked_again_as_the_analysis_asked_it() {
+        let principal = Principal::new("ana", PrincipalKind::User);
+        let asked = |level, table, columns: &[&str], whole| {
+            let used = crate::analyzer::SecurableUse {
+                securable: Securable::Table(TableIdent {
+                    catalog: "spark_catalog".to_owned(),
+                    namespace: vec!["default".to_owned()],
+                    name: "t".to_owned(),
+                }),
+                privilege: Privilege::Select,
+                columns: columns.iter().map(|c| (*c).to_owned()).collect(),
+                whole,
+            };
+            block_on(authorize_use(&Columns { level, table }, &principal, &used))
+        };
+        // The columns decide; the table is asked for whole rows or when no column is known.
+        asked(true, false, &["id"], false).unwrap();
+        asked(true, true, &["id"], true).unwrap();
+        asked(true, true, &[], false).unwrap();
+        for (columns, whole) in [(&["id"][..], true), (&[], false), (&["id", "name"], false)] {
+            let e = asked(true, false, columns, whole).unwrap_err().to_string();
+            assert!(!e.contains("name") && !e.contains("secret"), "{e}");
+        }
+        asked(true, true, &["id", "name"], true).unwrap_err();
+        // A policy of tables is never asked about a column.
+        asked(false, true, &["name"], false).unwrap();
+        asked(false, false, &["id"], false).unwrap_err();
+    }
 
     #[test]
     fn select_implies_browse() {

@@ -6,10 +6,16 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use arrow_array::{ArrayRef, Int32Array, RecordBatch, RecordBatchOptions, StructArray};
+use arrow_buffer::NullBuffer;
+use arrow_schema::{DataType, Field, Fields, Schema as ArrowSchema};
 use futures::StreamExt;
-use iceberg::spec::{NestedField, PrimitiveType, Schema, TableMetadataBuilder, Type};
+use iceberg::spec::{
+    NestedField, PrimitiveType, Schema, SnapshotReference, SnapshotRetention, TableMetadataBuilder,
+    Type,
+};
 use krishiv_common::config::Config;
 use krishiv_exec::{
     ExecConfig, ExecutorConfig, QueryContext, QueryId, QueryRunner, TokioExecutor, WorkloadClass,
@@ -17,11 +23,12 @@ use krishiv_exec::{
 use krishiv_io::IoConfig;
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use krishiv_stream::source::{ReadLimit, SplitEvent, StreamSource};
+use krishiv_types::batch::Batch;
 use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
 
 use super::oracle_tests::expected;
 use super::stream_source::{
-    IcebergOffset, IcebergStreamOptions, IcebergStreamSource, ScanRunner, TableLoader,
+    IcebergOffset, IcebergStreamOptions, IcebergStreamSource, ScanRunner, TableLoader, under,
 };
 use super::table::IcebergTable;
 use super::tests::local_on;
@@ -71,16 +78,26 @@ fn open(name: &str, options: IcebergStreamOptions) -> Fixture {
 type Edit = Arc<dyn Fn(&mut IcebergTable) + Send + Sync>;
 
 fn open_edited(name: &str, options: IcebergStreamOptions, edit: Edit) -> Fixture {
+    open_at(&root(), name, options, edit, Config::new())
+}
+
+/// As [`open_edited`], over the fixture tables below `dir` and with the session's `config`.
+fn open_at(
+    dir: &Path,
+    name: &str,
+    options: IcebergStreamOptions,
+    edit: Edit,
+    config: Config,
+) -> Fixture {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .unwrap();
-    let dir = root();
-    let store = Arc::new(object_store::local::LocalFileSystem::new_with_prefix(&dir).unwrap());
+    let store = Arc::new(object_store::local::LocalFileSystem::new_with_prefix(dir).unwrap());
     let (sched, reg) = {
         let _entered = rt.enter();
-        local_on(&dir, store, IoConfig::default())
+        local_on(dir, store, IoConfig::default())
     };
     let reg = Arc::new(reg);
     let metadata = expected()[name]["metadata"].as_str().unwrap().to_owned();
@@ -101,7 +118,7 @@ fn open_edited(name: &str, options: IcebergStreamOptions, edit: Edit) -> Fixture
             table,
             Arc::clone(&loader),
             options,
-            Config::new(),
+            config,
             runner(),
         ))
         .unwrap();
@@ -171,7 +188,10 @@ fn read_rows(f: &Fixture, from: &SourceOffset, to: &SourceOffset) -> usize {
             let mut reader = f.source.reader(unit).await.unwrap();
             loop {
                 match reader.next().await.unwrap() {
-                    SplitEvent::Data(b) => rows += b.num_rows(),
+                    SplitEvent::Data(b) => {
+                        assert_eq!(b.schema(), f.source.schema());
+                        rows += b.num_rows();
+                    }
                     SplitEvent::End | SplitEvent::SplitEnd => break,
                     SplitEvent::Idle | SplitEvent::Watermark(_) => {}
                 }
@@ -666,4 +686,251 @@ fn only_skipping_overwrites_may_lose_rows() {
     };
     assert!(!lossy(false));
     assert!(lossy(true));
+}
+
+/// A query started again within the catalog's cache time may be given a table older than the offsets
+/// its checkpoint holds.
+#[test]
+fn a_recorded_end_newer_than_the_first_table_is_loaded_again() {
+    let whole = open("basic", IcebergStreamOptions::default());
+    let start = initial(&whole);
+    let end = cut(&whole, &start, &ReadLimit::All);
+    let (first, second) = (snapshot_id(0), snapshot_id(1));
+    let loads = Arc::new(AtomicUsize::new(0));
+    let older: Edit = {
+        let loads = Arc::clone(&loads);
+        Arc::new(move |t| {
+            if loads.fetch_add(1, Ordering::SeqCst) == 0 {
+                let main =
+                    SnapshotReference::new(first, SnapshotRetention::branch(None, None, None));
+                with_metadata(t, |b| {
+                    let b = b.set_ref("main", main).unwrap();
+                    b.remove_snapshots(&[second])
+                });
+            }
+        })
+    };
+    let f = open_edited("basic", IcebergStreamOptions::default(), older);
+    // Two loads so far: the older table the source has, and the fixture's own.
+    assert_eq!(loads.load(Ordering::SeqCst), 2);
+    // No cut runs first, as in a replay.
+    assert_eq!(
+        files(&f, &start, Some(&end)),
+        files(&whole, &start, Some(&end))
+    );
+    assert_eq!(loads.load(Ordering::SeqCst), 3);
+}
+
+/// A session may pass over files that are gone or damaged; a stream would then move its offset past
+/// rows nobody read.
+#[test]
+fn a_missing_or_damaged_file_fails_the_read_whatever_the_session_ignores() {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let to = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &to);
+            } else {
+                std::fs::write(&to, std::fs::read(entry.path()).unwrap()).unwrap();
+            }
+        }
+    }
+    for damaged in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let table = dir.path().join("wh/db/basic");
+        copy(&root().join("wh/db/basic"), &table);
+        let mut config = Config::new();
+        for key in [
+            "spark.sql.files.ignoreMissingFiles",
+            "spark.sql.files.ignoreCorruptFiles",
+        ] {
+            config.set(key, "true").unwrap();
+        }
+        let f = open_at(
+            dir.path(),
+            "basic",
+            IcebergStreamOptions::default(),
+            Arc::new(|_| {}),
+            config,
+        );
+        let start = initial(&f);
+        let end = cut(&f, &start, &ReadLimit::All);
+        let file = std::fs::read_dir(table.join("data")).unwrap().next();
+        let file = file.unwrap().unwrap().path();
+        if damaged {
+            let length = std::fs::metadata(&file).unwrap().len();
+            std::fs::write(&file, vec![0; usize::try_from(length).unwrap()]).unwrap();
+        } else {
+            std::fs::remove_file(&file).unwrap();
+        }
+        let units =
+            f.rt.block_on(f.source.read_units(split(), start, Some(end)));
+        let failed = units.unwrap().into_iter().any(|unit| {
+            f.rt.block_on(async {
+                let Ok(mut reader) = f.source.reader(unit).await else {
+                    return true;
+                };
+                loop {
+                    match reader.next().await {
+                        Err(_) => return true,
+                        Ok(SplitEvent::End | SplitEvent::SplitEnd) => return false,
+                        Ok(_) => {}
+                    }
+                }
+            })
+        });
+        assert!(failed, "damaged: {damaged}");
+    }
+}
+
+#[test]
+fn the_read_limit_names_each_limit_that_is_set() {
+    let of = |max_files, max_rows| {
+        IcebergStreamOptions {
+            max_files,
+            max_rows,
+            ..IcebergStreamOptions::default()
+        }
+        .read_limit()
+    };
+    assert_eq!(of(None, None), None);
+    assert_eq!(of(Some(1), None).unwrap(), "MaxFiles: 1");
+    assert_eq!(of(None, Some(9)).unwrap(), "MaxRows: 9");
+    assert_eq!(of(Some(1), Some(9)).unwrap(), "MaxFiles: 1, MaxRows: 9");
+}
+
+fn cut_to(f: &Fixture, from: &SourceOffset, limit: &ReadLimit, to: &SourceOffset) -> SourceOffset {
+    let (start, until) = (
+        BTreeMap::from([(split(), from.clone())]),
+        BTreeMap::from([(split(), to.clone())]),
+    );
+    let mut end =
+        f.rt.block_on(f.source.latest_offset_until(&start, limit, &until))
+            .unwrap();
+    end.remove(&split()).unwrap()
+}
+
+fn prepared(f: &Fixture, from: &SourceOffset) -> SourceOffset {
+    let start = BTreeMap::from([(split(), from.clone())]);
+    let mut to =
+        f.rt.block_on(f.source.prepare_available_now(&start))
+            .unwrap();
+    to.remove(&split()).unwrap()
+}
+
+/// The cuts of one file each from `from` until they reach `to`, and the files they read.
+fn run_to(f: &Fixture, from: &SourceOffset, to: &SourceOffset) -> Vec<String> {
+    let (mut at, mut seen) = (from.clone(), Vec::new());
+    while at != *to {
+        let next = cut_to(f, &at, &ReadLimit::MaxFiles(1), to);
+        assert_ne!(next, at, "the run never reaches its target");
+        let read = files(f, &at, Some(&next));
+        assert!(read.len() <= 1);
+        seen.extend(read);
+        at = next;
+    }
+    assert_eq!(cut_to(f, &at, &ReadLimit::MaxFiles(1), to), at);
+    seen
+}
+
+#[test]
+fn an_available_now_run_ends_at_its_target_in_limited_cuts() {
+    let skip = IcebergStreamOptions {
+        skip_delete: true,
+        skip_overwrite: true,
+        ..IcebergStreamOptions::default()
+    };
+    // In `pos_deletes` the target lies behind skipped snapshots.
+    for (name, options) in [
+        ("basic", IcebergStreamOptions::default()),
+        ("pos_deletes", skip),
+    ] {
+        let f = open(name, options);
+        assert!(f.source.supports_available_now());
+        let start = initial(&f);
+        let to = prepared(&f, &start);
+        let whole = files(&f, &start, Some(&to));
+        assert!(!whole.is_empty());
+        assert_eq!(run_to(&f, &start, &to), whole, "{name}");
+        assert_eq!(cut_to(&f, &start, &ReadLimit::All, &to), to, "{name}");
+    }
+}
+
+#[test]
+fn an_available_now_run_leaves_what_is_committed_after_its_start() {
+    let first = snapshot_id(0);
+    let landed = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&landed);
+    let only_first: Edit = Arc::new(move |t| {
+        if !flag.load(Ordering::SeqCst) {
+            let keep = SnapshotReference::new(first, SnapshotRetention::branch(None, None, None));
+            with_metadata(t, |b| b.set_ref("main", keep).unwrap());
+        }
+    });
+    let f = open_edited("basic", IcebergStreamOptions::default(), only_first);
+    let start = initial(&f);
+    let to = prepared(&f, &start);
+    let now = files(&f, &start, Some(&to));
+    landed.store(true, Ordering::SeqCst);
+    assert_eq!(run_to(&f, &start, &to), now);
+    assert_eq!(cut_to(&f, &start, &ReadLimit::All, &to), to);
+    // The later snapshot is there for the next run.
+    assert_ne!(cut(&f, &to, &ReadLimit::All), to);
+}
+
+#[test]
+fn a_split_without_a_target_does_not_move() {
+    let f = open("basic", IcebergStreamOptions::default());
+    let start = BTreeMap::from([(split(), initial(&f))]);
+    let none = BTreeMap::new();
+    let end =
+        f.rt.block_on(f.source.latest_offset_until(&start, &ReadLimit::All, &none))
+            .unwrap();
+    assert_eq!(end, start);
+}
+
+#[test]
+fn rows_come_under_the_tables_schema_with_its_required_columns() {
+    let inner = |nullable| Fields::from(vec![Field::new("x", DataType::Int32, nullable)]);
+    let schema = |nullable: bool| {
+        Arc::new(ArrowSchema::new(vec![
+            Field::new("id", DataType::Int32, nullable),
+            Field::new("s", DataType::Struct(inner(nullable)), true),
+        ]))
+    };
+    let batch = |ids: Vec<Option<i32>>, xs: Vec<Option<i32>>| {
+        let xs: ArrayRef = Arc::new(Int32Array::from(xs));
+        // The second struct is null, so its `x` is no value.
+        let nulls = NullBuffer::from(vec![true, false]);
+        let s = StructArray::new(inner(true), vec![xs], Some(nulls));
+        let ids: ArrayRef = Arc::new(Int32Array::from(ids));
+        Batch::new(RecordBatch::try_new(schema(true), vec![ids, Arc::new(s)]).unwrap())
+            .with_split(Some(3))
+    };
+    let want = schema(false);
+    let out = under(
+        &want,
+        batch(vec![Some(1), Some(2)], vec![Some(5), None]),
+        "f",
+    )
+    .unwrap();
+    assert_eq!(out.schema(), want);
+    assert_eq!((out.num_rows(), out.split()), (2, Some(3)));
+    for bad in [
+        batch(vec![Some(1), None], vec![Some(5), None]),
+        batch(vec![Some(1), Some(2)], vec![None, None]),
+    ] {
+        let message = under(&want, bad, "the-file").unwrap_err().to_string();
+        assert!(message.contains("the-file"), "{message}");
+    }
+    // Without columns the count of the rows stays.
+    let counted = RecordBatchOptions::new().with_row_count(Some(4));
+    let bare = Arc::new(ArrowSchema::empty());
+    let none = RecordBatch::try_new_with_options(bare, vec![], &counted).unwrap();
+    let tagged = ArrowSchema::empty()
+        .with_metadata(std::collections::HashMap::from([("k".into(), "v".into())]));
+    let out = under(&Arc::new(tagged), Batch::new(none), "f").unwrap();
+    assert_eq!(out.num_rows(), 4);
 }

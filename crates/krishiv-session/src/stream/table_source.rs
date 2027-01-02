@@ -16,6 +16,7 @@ use krishiv_exec::{
 use krishiv_plan::ReadSource;
 use krishiv_types::stream::SourceId;
 
+use super::scan_budget::BatchScans;
 use crate::Session;
 use crate::runtime::EngineRuntime;
 use crate::session::QueryEnv;
@@ -38,11 +39,12 @@ pub(super) async fn open(
     id: SourceId,
     plan: &PhysicalPlan,
     env: &QueryEnv,
+    scans: &Arc<BatchScans>,
 ) -> Result<Option<TableSource>, KrishivError> {
     let Some((name, options)) = streamed(plan) else {
         return Ok(None);
     };
-    let read = StreamRead::new(id, super::plain(&options)?, runner(session));
+    let read = StreamRead::new(id, super::plain(&options)?, runner(session, scans));
     let built = env
         .catalog
         .open_stream_source(&name, &options, read)
@@ -70,11 +72,13 @@ fn streamed(plan: &PhysicalPlan) -> Option<(Vec<String>, BTreeMap<String, Option
 }
 
 /// Runs each scan as a query of its own, with the configuration the session has now. It holds
-/// neither the session nor the runtime, which a running query must not keep alive.
-fn runner(session: &Session) -> StreamScanRunner {
+/// neither the session nor the runtime, which a running query must not keep alive. What the scans
+/// read counts toward the limit of the micro-batch they run in.
+fn runner(session: &Session, scans: &Arc<BatchScans>) -> StreamScanRunner {
     let runtime: Weak<EngineRuntime> = Arc::downgrade(&session.state.runtime);
     let memory = Arc::clone(&session.state.memory);
     let config = ExecConfig::from_config(&session.state.conf.effective());
+    let scans = Arc::clone(scans);
     Arc::new(move |source| {
         let Some(runtime) = runtime.upgrade() else {
             return Box::pin(async {
@@ -86,6 +90,8 @@ fn runner(session: &Session) -> StreamScanRunner {
         let id = QueryId(runtime.next_index());
         let pool = memory.child(&format!("stream-scan-{}", id.0), None);
         let query = QueryContext::new(id, WorkloadClass::Interactive, config.clone(), pool);
+        // Before the scan is built, which reads through the budget its context has then.
+        scans.watch(&query);
         let runner = QueryRunner::new(Arc::clone(runtime.executor()));
         let rows = runner.execute(Arc::new(Leaf(source)), Arc::clone(&query));
         Box::pin(async move {

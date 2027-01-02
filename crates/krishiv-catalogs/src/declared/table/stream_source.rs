@@ -60,6 +60,7 @@ pub(super) async fn open(
         )));
     }
     let options = IcebergStreamOptions::parse(&read.options)?;
+    let limit = options.read_limit();
     let config = (*inputs.config).clone();
     let reload = Arc::new(Reloaded {
         from: table.stream.clone(),
@@ -100,10 +101,11 @@ pub(super) async fn open(
         })
         .await
         .map_err(|_| unfinished())??;
-    Ok(BuiltStreamSource::new(
-        Arc::new(source),
-        format!("iceberg {}", table.relation),
-    ))
+    let built = BuiltStreamSource::new(Arc::new(source), format!("iceberg {}", table.relation));
+    Ok(match limit {
+        Some(limit) => built.with_read_limit(limit),
+        None => built,
+    })
 }
 
 impl Reloaded {

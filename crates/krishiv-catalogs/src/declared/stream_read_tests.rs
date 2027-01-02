@@ -3,15 +3,10 @@
 //! `write_tests`: every row once, through new snapshots and a restart; the skip options; a schema change; the
 //! credentials of a later `loadTable`; rights that end; and the refusals of a start.
 
-#![expect(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    reason = "test helpers"
-)]
+#![expect(clippy::unwrap_used, clippy::panic, reason = "test helpers")]
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -19,7 +14,7 @@ use std::time::{Duration, Instant};
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
 use futures::executor::block_on;
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_connectors_iceberg::testing::write_table;
 use krishiv_plan::analyzer::{
     AccessDecision, AccessPolicy, BoxFuture, PolicyVersion, Principal, Privilege, RowColumnPolicy,
@@ -27,7 +22,8 @@ use krishiv_plan::analyzer::{
 };
 use krishiv_session::catalog_decl::DeclMode;
 use krishiv_session::stream::StreamingQuery;
-use krishiv_session::{DataFrame, Session};
+
+use krishiv_session::{DataFrame, Session, Trigger};
 
 use super::dml_tests::{operations, run};
 use super::read_tests::{pairs, rows, session_under};
@@ -120,22 +116,37 @@ fn collect_into(
     batches: &Batches,
     seen: impl Fn() + Send + Sync + 'static,
 ) -> StreamingQuery {
+    let taken = move |ids: &[i64]| {
+        if !ids.is_empty() {
+            seen();
+        }
+        Ok(())
+    };
+    collect_with(s, at, options, Trigger::default(), batches, taken)
+}
+
+/// As [`collect_into`], run by `trigger`; `taken` gets each batch's ids and may fail it.
+fn collect_with(
+    s: &Session,
+    at: &Path,
+    options: &[(&str, &str)],
+    trigger: Trigger,
+    batches: &Batches,
+    taken: impl Fn(&[i64]) -> Result<(), KrishivError> + Send + Sync + 'static,
+) -> StreamingQuery {
     let batches = Arc::clone(batches);
     let writer = read(s, TABLE, options)
         .unwrap()
         .write_stream()
+        .trigger(trigger)
         .option("checkpointLocation", at.to_str().unwrap())
         .foreach_batch(move |batch, number| {
             let mut ids = Vec::new();
             for b in block_on(batch.collect())? {
                 ids.extend(b.column(0).as_primitive::<Int64Type>().values().iter());
             }
-            let any = !ids.is_empty();
-            batches.lock().unwrap().insert(number, ids);
-            if any {
-                seen();
-            }
-            Ok(())
+            batches.lock().unwrap().insert(number, ids.clone());
+            taken(&ids)
         });
     block_on(writer.start()).unwrap()
 }
@@ -244,6 +255,8 @@ fn a_schema_change_ends_the_query() {
 fn later_batches_read_with_the_credential_of_a_later_load() {
     let s3 = Arc::new(serve_s3());
     let table = s3_table(&s3);
+    // What follows is the query's own; the writer's requests are not.
+    s3.clear_seen();
     let server = reloading_catalog(
         move |n| {
             let (key, ttl) = if n == 0 {
@@ -340,7 +353,7 @@ fn a_query_ends_when_its_user_may_no_longer_read_the_table() {
     // A session of its own policy commits, so that there is a next epoch.
     let writer = session(&server, None);
     run(&writer, "INSERT INTO lake.db.t VALUES (4, 'd')").unwrap();
-    assert_ended_by(&query, "KRISHIV_INSUFFICIENT_PERMISSIONS");
+    assert_ended_by(&query, "lacks the SELECT privilege on table");
     assert_eq!(out(&s), pairs(&[(1, "a"), (2, "b"), (3, "c")]));
 }
 
@@ -390,4 +403,260 @@ fn a_malformed_option_and_a_missing_table_are_refused() {
     assert_eq!(class, "KRISHIV_INVALID_FORMAT_OPTION_VALUE", "{e}");
     let e = read(&s, "lake.db.missing", &[]).unwrap_err();
     assert_eq!(e.error_class().name(), "TABLE_OR_VIEW_NOT_FOUND", "{e}");
+}
+
+/// Gives `SELECT` on single columns of the table, never on the table itself. Version 1 changes nothing a
+/// query of `t` reads; version 2 takes the column `name` away.
+#[derive(Default)]
+struct ColumnPolicy(AtomicU64);
+
+impl AccessPolicy for ColumnPolicy {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(self.0.load(Ordering::SeqCst))
+    }
+
+    fn column_level(&self) -> bool {
+        true
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let refused = privilege == Privilege::Select
+            && match securable {
+                Securable::Table(t) => t.name == "t",
+                Securable::Column { table, column } => {
+                    table.name == "t" && column == "name" && self.0.load(Ordering::SeqCst) > 1
+                }
+                _ => false,
+            };
+        let decision = if refused {
+            AccessDecision::Deny {
+                reason: "not granted".to_owned(),
+            }
+        } else {
+            AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+#[test]
+fn rights_on_single_columns_are_asked_again_column_by_column() {
+    let lake = tempfile::tempdir().unwrap();
+    let table = write_table(lake.path()).unwrap();
+    let (server, _state) = catalog(&table, &[]);
+    let policy = Arc::new(ColumnPolicy::default());
+    let s = session(&server, Some(Arc::clone(&policy) as Arc<dyn AccessPolicy>));
+    let query = start(&s, &[]).unwrap();
+    read_by(&s, &query, 3);
+    let writer = session(&server, None);
+
+    policy.0.store(1, Ordering::SeqCst);
+    run(&writer, "INSERT INTO lake.db.t VALUES (4, 'd')").unwrap();
+    let all = pairs(&[(1, "a"), (2, "b"), (3, "c"), (4, "d")]);
+    assert_eq!(read_by(&s, &query, 4), all);
+
+    policy.0.store(2, Ordering::SeqCst);
+    run(&writer, "INSERT INTO lake.db.t VALUES (5, 'e')").unwrap();
+    assert_ended_by(&query, "lacks the SELECT privilege on table");
+    assert_eq!(out(&s), all);
+}
+
+/// The data files below `dir`.
+fn data_files(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(data_files(&path));
+        } else if path.extension().is_some_and(|e| e == "parquet") {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// The session may ignore missing and damaged files; a stream that did would move its checkpoint past rows it
+/// never read.
+#[test]
+fn a_missing_file_ends_the_query_and_the_checkpoint_stays() {
+    let (lake, checkpoint) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let table = write_table(lake.path()).unwrap();
+    let (server, _state) = catalog(&table, &[]);
+    let s = session(&server, None);
+    run(&s, "SET spark.sql.files.ignoreMissingFiles=true").unwrap();
+    run(&s, "SET spark.sql.files.ignoreCorruptFiles=true").unwrap();
+    let file = data_files(lake.path()).remove(0);
+    let aside = file.with_extension("aside");
+    std::fs::rename(&file, &aside).unwrap();
+    let batches = Batches::default();
+    let query = collect_into(&s, checkpoint.path(), &[], &batches, || ());
+    let name = file.file_name().unwrap().to_str().unwrap();
+    assert_ended_by(&query, name);
+
+    std::fs::rename(&aside, &file).unwrap();
+    let query = collect_into(&s, checkpoint.path(), &[], &batches, || ());
+    wait(&query, "every row", || ids(&batches).len() >= 3);
+    block_on(query.stop()).unwrap();
+    assert_eq!(ids(&batches), [1, 2, 3]);
+}
+
+/// The session that starts the query again still has the table in its cache as it was before the snapshot of the
+/// batch that is to run again.
+#[test]
+fn a_recorded_batch_runs_again_over_a_table_cached_before_it() {
+    let (lake, checkpoint) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let table = write_table(lake.path()).unwrap();
+    let (server, _state) = catalog(&table, &[]);
+    let batches = Batches::default();
+    let again = session(&server, None);
+    assert_eq!(rows(&again, "SELECT id, name FROM lake.db.t").len(), 3);
+
+    let s = session(&server, None);
+    let trigger = Trigger::default();
+    let query = collect_with(&s, checkpoint.path(), &[], trigger, &batches, |ids| {
+        if ids.contains(&4) {
+            return Err(KrishivUnsupportedFeature {
+                feature: "the fourth row".to_owned(),
+            }
+            .into());
+        }
+        Ok(())
+    });
+    wait(&query, "the first rows", || ids(&batches).len() >= 3);
+    run(&s, "INSERT INTO lake.db.t VALUES (4, 'd')").unwrap();
+    assert_ended_by(&query, "the fourth row");
+
+    batches.lock().unwrap().retain(|_, ids| !ids.contains(&4));
+    let query = collect_into(&again, checkpoint.path(), &[], &batches, || ());
+    wait(&query, "the recorded batch", || ids(&batches).len() >= 4);
+    block_on(query.stop()).unwrap();
+    assert_eq!(ids(&batches), [1, 2, 3, 4]);
+}
+
+#[test]
+fn a_table_whose_scans_the_catalog_plans_is_not_streamed() {
+    const WHY: &str = "whose scans the catalog plans";
+    let lake = tempfile::tempdir().unwrap();
+    let table = write_table(lake.path()).unwrap();
+    let (server, state) = catalog(&table, &[]);
+    state.lock().unwrap().server_planned = true;
+    let e = start(&session(&server, None), &[]).unwrap_err();
+    assert!(e.to_string().contains(WHY), "{e}");
+
+    // The catalog may take the planning over while the query runs.
+    state.lock().unwrap().server_planned = false;
+    let s = session(&server, None);
+    let query = start(&s, &[]).unwrap();
+    read_by(&s, &query, 3);
+    state.lock().unwrap().server_planned = true;
+    assert_ended_by(&query, WHY);
+}
+
+/// The scan limit holds for each micro-batch, not for the life of the query.
+#[test]
+fn the_scan_limit_counts_the_bytes_of_one_batch() {
+    let lake = tempfile::tempdir().unwrap();
+    let table = write_table(lake.path()).unwrap();
+    let (server, _state) = catalog(&table, &[]);
+    let writer = session(&server, None);
+    for id in 4..=12 {
+        run(
+            &writer,
+            &format!("INSERT INTO lake.db.t VALUES ({id}, 'x')"),
+        )
+        .unwrap();
+    }
+    let sizes: Vec<u64> = data_files(lake.path())
+        .iter()
+        .map(|f| f.metadata().unwrap().len())
+        .collect();
+    assert_eq!(sizes.len(), 11);
+    let limit = 3 * sizes.iter().max().unwrap();
+    let limited = || {
+        let s = session(&server, None);
+        run(&s, &format!("SET krishiv.query.maxScanBytes={limit}")).unwrap();
+        s
+    };
+
+    // All files in one batch.
+    let s = limited();
+    let query = start(&s, &[]).unwrap();
+    assert_ended_by(&query, "past its limit of");
+    assert!(out(&s).is_empty());
+
+    // One file a batch: together they read more than the limit, each of them less.
+    let s = limited();
+    let query = start(&s, &[("streaming-max-files-per-micro-batch", "1")]).unwrap();
+    assert_eq!(read_by(&s, &query, 12).len(), 12);
+    block_on(query.stop()).unwrap();
+    assert!(query.exception().is_none());
+}
+
+/// The warnings of the process. A query logs on a thread of its own, so the subscriber is the process's.
+struct Warnings(Mutex<Vec<String>>);
+
+impl tracing::Subscriber for &'static Warnings {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() == tracing::Level::WARN
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Message(String);
+        impl tracing::field::Visit for Message {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0 = format!("{value:?}");
+                }
+            }
+        }
+        let mut message = Message(String::new());
+        event.record(&mut message);
+        self.0.lock().unwrap().push(message.0);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+static WARNINGS: Warnings = Warnings(Mutex::new(Vec::new()));
+
+/// `Trigger.Once` reads everything in one batch and says that it ignores the limit; `Trigger.AvailableNow` keeps it.
+#[test]
+fn once_warns_about_the_read_limit_it_ignores() {
+    tracing::subscriber::set_global_default(&WARNINGS).unwrap();
+    for (trigger, filled, warned) in [(Trigger::Once, 1, true), (Trigger::AvailableNow, 2, false)] {
+        let (lake, checkpoint) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let table = write_table(lake.path()).unwrap();
+        let (server, _state) = catalog(&table, &[]);
+        let batches = Batches::default();
+        let options = [("streaming-max-files-per-micro-batch", "1")];
+        WARNINGS.0.lock().unwrap().clear();
+        let s = session(&server, None);
+        let query = collect_with(&s, checkpoint.path(), &options, trigger, &batches, |_| {
+            Ok(())
+        });
+        assert!(block_on(query.await_termination_timeout(LIMIT)).unwrap());
+        assert_eq!(ids(&batches), [1, 2, 3]);
+        let with_rows = batches
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|b| !b.is_empty())
+            .count();
+        assert_eq!(with_rows, filled);
+        let said = WARNINGS.0.lock().unwrap();
+        let ignored = said.iter().any(|w| {
+            w.starts_with("The read limit MaxFiles: 1 for ")
+                && w.ends_with("is ignored when Trigger.Once is used.")
+        });
+        assert_eq!(ignored, warned, "{said:?}");
+    }
 }

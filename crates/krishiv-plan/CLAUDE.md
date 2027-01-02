@@ -37,7 +37,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/analyzer/lineage.rs` column lineage of an analyzed plan
 - `src/analyzer/views.rs` the view side table: `ViewExpansion`, `locate_views`, `reads_through`
 - `src/analyzer/suggest.rs` the edit-distance ranking of `UNRESOLVED_COLUMN` proposals
-- `src/analyzer/access.rs` `authorize`, `table_ident` / `namespace_parts`
+- `src/analyzer/access.rs` `authorize`, `authorize_use`, `table_ident` / `namespace_parts`
 - `AnalysisContext::definer_texts`: the inlined queries of `SQL SECURITY DEFINER` views authorized for their owner, trusted by node identity only (`analyzer/view_ctes.rs`, `view_ctes.rs`, `src/tests/definer_sources.rs`)
 - `src/analyzer/reads.rs` `column_reads`: the columns each table read reads, walked over the final resolved plan per scan appearance
 - `src/analyzer/table_change.rs` `CatalogCapabilities`, `TableChange` / `NamespaceChange`, and `apply_changes`

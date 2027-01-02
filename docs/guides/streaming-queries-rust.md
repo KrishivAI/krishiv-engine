@@ -63,8 +63,8 @@ A query that Spark also refuses gives Spark's error. One that only Krishiv canno
 
 ## Read an Iceberg table
 
-`read_stream().table(name)` follows a table of a declared `iceberg-rest` catalog. The query first reads the rows the
-table has, then the rows of each snapshot that is added:
+`read_stream().table(name)` follows a table of a declared `iceberg-rest` catalog. The query starts at the
+oldest snapshot the table still keeps and reads all of its files, then the files each later snapshot added:
 
 ```rust
 // Not compiled as a doc test: it needs the `streaming` feature and a catalog.
@@ -79,16 +79,27 @@ let orders = session
 |---|---|
 | `stream-from-timestamp` | read only snapshots from this time on, in milliseconds since 1970 |
 | `streaming-max-files-per-micro-batch` | most data files in one batch |
-| `streaming-max-rows-per-micro-batch` | rows in one batch; files are not split, so a batch can hold more |
+| `streaming-max-rows-per-micro-batch` | rows in one batch; files are not split, so a batch of one large file can hold more |
 | `streaming-skip-delete-snapshots` | `true` passes over snapshots that only delete rows |
 | `streaming-skip-overwrite-snapshots` | `true` passes over snapshots that replace files |
 
 - A snapshot that deletes or overwrites rows ends the query, unless its skip option is set. A skipped overwrite also
-  leaves out the new rows it wrote.
+  leaves out the new rows it wrote. This holds for the snapshots from before the start too: the query goes through the
+  table's kept history, so an old delete or overwrite in it ends the query, or is passed over. To leave the history
+  out, set `stream-from-timestamp`.
 - A change of the table's schema ends the query. Start it again to read with the new schema.
+- With the trigger `available now` the query reads up to the snapshot that is current when it starts, in batches that keep
+  the two limits, and then ends. With `once` it reads everything in one batch and logs a warning that the limits are
+  ignored.
 - A stream reads the table's main branch. Branches, tags, `versionAsOf` and the other options that pick one version are
   refused.
 - A table on which the user has a row filter or a column mask is refused.
+- A table whose scans its catalog plans is refused.
+- A data file that is missing or damaged ends the query, whatever `spark.sql.files.ignoreMissingFiles` and
+  `spark.sql.files.ignoreCorruptFiles` say.
+- The scan limit (`krishiv.query.maxScanBytes`, or the resource group's `perQueryScanLimit` if that is smaller) holds for
+  each micro-batch, not for the whole life of the query. A batch that reads more ends the query. The limit is read when
+  the query starts. A streaming query takes no slot of its resource group.
 - Each batch asks the catalog for the table again, so credentials the catalog hands out are renewed while the query runs.
 
 ## Your own code as the sink
