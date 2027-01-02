@@ -25,10 +25,10 @@ use krishiv_exec::planner::{
     RowLevelTable, RowLevelWrite, TableProvider,
 };
 use krishiv_exec::{
-    FilterPushdown, GlobalState, LocalState, PushedFilter, ScanPushdown, ScanPushdowns, Sink,
-    Source, TaskContext,
+    ClaimReport, FilterPushdown, GlobalState, LocalState, PushedFilter, ScanPushdown,
+    ScanPushdowns, Sink, Source, TaskContext,
 };
-use krishiv_io::{ColumnPath, FilterId};
+use krishiv_io::{ColumnPath, FilterId, ScanTurn};
 use krishiv_memory::{ConsumerHandle, Reservation};
 use krishiv_types::batch::Batch;
 
@@ -221,6 +221,18 @@ impl Source for Capped {
 
     fn runtime_filters(&self) -> Vec<FilterId> {
         self.inner.runtime_filters()
+    }
+
+    fn unmark_spark_dpp(&self, id: FilterId) {
+        self.inner.unmark_spark_dpp(id);
+    }
+
+    fn parked(&self, local: &LocalState, parked: bool) {
+        self.inner.parked(local, parked);
+    }
+
+    fn set_turn(&self, local: &mut LocalState, turn: Arc<ScanTurn>, claims: ClaimReport) {
+        self.inner.set_turn(local, turn, claims);
     }
 
     fn extra_metrics(&self) -> krishiv_exec::ExtraMetrics {
@@ -447,6 +459,33 @@ impl Source for Keyed {
             .map_or(0, |l| self.inner.morsels_claimed(&l.inner))
     }
 
+    fn single_partition(&self, global: &GlobalState) -> bool {
+        self.inner.single_partition(global)
+    }
+
+    fn runtime_filters(&self) -> Vec<FilterId> {
+        self.inner.runtime_filters()
+    }
+
+    fn unmark_spark_dpp(&self, id: FilterId) {
+        self.inner.unmark_spark_dpp(id);
+    }
+
+    fn parked(&self, local: &LocalState, parked: bool) {
+        if let Some(l) = local.downcast_ref::<KeyedLocal>() {
+            self.inner.parked(&l.inner, parked);
+        }
+    }
+
+    fn set_turn(&self, local: &mut LocalState, turn: Arc<ScanTurn>, claims: ClaimReport) {
+        if let Some(l) = local.downcast_mut::<KeyedLocal>() {
+            self.inner.set_turn(&mut l.inner, turn, claims);
+        }
+    }
+
+    // `reports_positions` and `position` keep their defaults: the rows go into the group's sort,
+    // so no result waits for them in the order of the files.
+
     fn extra_metrics(&self) -> krishiv_exec::ExtraMetrics {
         self.inner.extra_metrics()
     }
@@ -457,6 +496,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use arrow_array::{ArrayRef, Int64Array};
+    use krishiv_exec::testing::CallRecorder;
     use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 
     use super::*;
@@ -490,6 +530,23 @@ mod tests {
     fn fits(pool: &Arc<dyn MemoryPool>) -> bool {
         let consumer = ConsumerHandle::register(Arc::clone(pool), "sort", None);
         consumer.reservation().try_grow(KEYS).is_ok()
+    }
+
+    #[test]
+    fn the_sources_of_a_group_pass_every_call_on() {
+        let inner = CallRecorder::new();
+        let capped = Capped {
+            inner: Arc::clone(&inner) as Arc<dyn Source>,
+            tasks: 1,
+        };
+        assert_eq!(inner.through(&capped).unwrap(), CallRecorder::ALL);
+        let inner = CallRecorder::new();
+        let keyed = Keyed {
+            inner: Arc::clone(&inner) as Arc<dyn Source>,
+            columns: vec![Output::Read(0)],
+            schema: inner.schema(),
+        };
+        assert_eq!(inner.through(&keyed).unwrap(), CallRecorder::ALL);
     }
 
     /// The sort above reserves a batch before it asks for the next one: the memory the keys took

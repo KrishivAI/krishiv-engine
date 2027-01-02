@@ -15,6 +15,7 @@ use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use futures::future::BoxFuture;
 use std::collections::VecDeque;
 
+use krishiv_io::{FilterId, ScanTurn};
 use krishiv_memory::{Reservation, SpillSignal};
 use krishiv_types::batch::Batch;
 
@@ -22,7 +23,7 @@ use crate::context::TaskContext;
 use crate::error::{Result, internal};
 use crate::morsel::MorselCursor;
 use crate::operator::{
-    GlobalState, LocalState, Operator, OperatorOutput, Sink, SinkStatus, Source,
+    ClaimReport, GlobalState, LocalState, Operator, OperatorOutput, Sink, SinkStatus, Source,
 };
 use crate::pipeline::{ExecNode, PipelineBuilder};
 use crate::sync::{Mutex, lock};
@@ -185,6 +186,111 @@ impl Source for Batches {
             .ok_or_else(|| internal("wrong global state for Batches".to_owned()))
             .map(|c| c.claim().and_then(|i| self.batches.get(i).cloned()));
         Box::pin(std::future::ready(next))
+    }
+}
+
+/// A source without rows that writes down the calls of [`Source`] a wrapper around it may forget:
+/// the trait has a default for each, so a forgotten one is silent (drivers of an ordered result
+/// then wait for each other without end).
+#[derive(Debug, Default)]
+pub struct CallRecorder {
+    calls: Mutex<Vec<String>>,
+}
+
+impl CallRecorder {
+    /// What [`Self::through`] returns for a wrapper that passes every call on.
+    pub const ALL: [&'static str; 6] = [
+        "single_partition",
+        "runtime_filters",
+        "parked true",
+        "parked false",
+        "set_turn true",
+        "unmark_spark_dpp 7",
+    ];
+
+    /// A recorder without calls.
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn note(&self, call: impl Into<String>) {
+        lock(&self.calls).push(call.into());
+    }
+
+    /// Makes each call once on `outer`, a wrapper of this source, and returns those that arrived.
+    ///
+    /// # Errors
+    /// The ones of `outer`'s states.
+    pub fn through(&self, outer: &dyn Source) -> Result<Vec<String>> {
+        let ctx = standalone_task_context()?;
+        let global = outer.global_state(&ctx)?;
+        let mut local = outer.local_state(&ctx, &global)?;
+        lock(&self.calls).clear();
+        outer.single_partition(&global);
+        outer.runtime_filters();
+        outer.parked(&local, true);
+        outer.parked(&local, false);
+        let turn = Arc::new(ScanTurn::new());
+        turn.set(true);
+        let sink = Count::new();
+        let of_sink = Sink::global_state(sink.as_ref(), &ctx)?;
+        outer.set_turn(&mut local, turn, ClaimReport::new(sink, of_sink, 0));
+        outer.unmark_spark_dpp(FilterId(7));
+        Ok(lock(&self.calls).clone())
+    }
+}
+
+impl Source for CallRecorder {
+    fn schema(&self) -> SchemaRef {
+        schema()
+    }
+
+    fn global_state(&self, _ctx: &TaskContext) -> Result<GlobalState> {
+        Ok(Arc::new(()))
+    }
+
+    fn max_parallelism(&self, _global: &GlobalState) -> usize {
+        1
+    }
+
+    fn single_partition(&self, _global: &GlobalState) -> bool {
+        self.note("single_partition");
+        true
+    }
+
+    fn local_state(&self, _ctx: &TaskContext, _global: &GlobalState) -> Result<LocalState> {
+        Ok(Box::new(()))
+    }
+
+    fn get_data<'a>(
+        &'a self,
+        _local: &'a mut LocalState,
+        _global: &'a GlobalState,
+    ) -> BoxFuture<'a, Result<Option<Batch>>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+
+    fn runtime_filters(&self) -> Vec<FilterId> {
+        self.note("runtime_filters");
+        vec![FilterId(7)]
+    }
+
+    /// Notes the call only with this source's own state.
+    fn parked(&self, local: &LocalState, parked: bool) {
+        if local.is::<()>() {
+            self.note(format!("parked {parked}"));
+        }
+    }
+
+    /// Notes the call only with this source's own state.
+    fn set_turn(&self, local: &mut LocalState, turn: Arc<ScanTurn>, _claims: ClaimReport) {
+        if local.is::<()>() {
+            self.note(format!("set_turn {}", turn.is_on()));
+        }
+    }
+
+    fn unmark_spark_dpp(&self, id: FilterId) {
+        self.note(format!("unmark_spark_dpp {}", id.0));
     }
 }
 
