@@ -14,13 +14,13 @@ use super::{
     AdminApi, AdminError, AdminResult, Call, CancelQueriesByTagRequest, CancelQueryRequest,
     CheckStatementRequest, DrainRequest, GetCapabilitiesRequest, GetConfigRequest,
     GetDiagnosticBundleRequest, GetDrainStatusRequest, GetLoadRequest, GetPipelineRequest,
-    GetPipelineRunRequest, GetReadinessRequest, GetResourceGroupConfigRequest, GetVersionRequest,
-    KillSessionRequest, LiftRevocationRequest, ListPipelineRunsRequest, ListPipelinesRequest,
-    ListQueriesRequest, ListResourceGroupsRequest, ListRevocationsRequest, ListSessionsRequest,
-    ListStreamsRequest, PausePipelineRequest, RefreshPipelineRequest,
-    ReloadResourceGroupConfigRequest, ReplaceResourceGroupConfigRequest, ResumePipelineRequest,
-    ResumeServingRequest, RevokeCredentialsRequest, RunPipelineRequest, SetConfigDefaultsRequest,
-    SetLogLevelRequest, StopPipelineRequest, TransferPipelineRequest,
+    GetPipelineRunRequest, GetQueryRequest, GetReadinessRequest, GetResourceGroupConfigRequest,
+    GetVersionRequest, KillSessionRequest, LiftRevocationRequest, ListPartitionAdviceRequest,
+    ListPipelineRunsRequest, ListPipelinesRequest, ListQueriesRequest, ListResourceGroupsRequest,
+    ListRevocationsRequest, ListSessionsRequest, ListStreamsRequest, PausePipelineRequest,
+    RefreshPipelineRequest, ReloadResourceGroupConfigRequest, ReplaceResourceGroupConfigRequest,
+    ResumePipelineRequest, ResumeServingRequest, RevokeCredentialsRequest, RunPipelineRequest,
+    SetConfigDefaultsRequest, SetLogLevelRequest, StopPipelineRequest, TransferPipelineRequest,
     ValidateResourceGroupConfigRequest,
 };
 
@@ -285,6 +285,14 @@ impl Core {
             "ListStreams" => {
                 let r = ListStreamsRequest::decode(request).map_err(bad)?;
                 Ok(api.list_streams(call, r).await?.encode_to_vec())
+            }
+            "GetQuery" => {
+                let r = GetQueryRequest::decode(request).map_err(bad)?;
+                Ok(api.get_query(call, r).await?.encode_to_vec())
+            }
+            "ListPartitionAdvice" => {
+                let r = ListPartitionAdviceRequest::decode(request).map_err(bad)?;
+                Ok(api.list_partition_advice(call, r).await?.encode_to_vec())
             }
             "CheckStatement" => {
                 let r = CheckStatementRequest::decode(request).map_err(bad)?;

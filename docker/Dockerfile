@@ -20,7 +20,10 @@ FROM gcr.io/distroless/cc-debian12:latest@sha256:e5d81ddde149641e2a9ba55be4545bc
 FROM gcr.io/distroless/cc-debian12:debug@sha256:bc3546a529388660b583cc85ca6559927652d54391dc8059419d7b4bf3921154 AS base-debug
 FROM rust:1.99.1-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS build
 ARG KRISHIV_GIT_SHA=unknown
+# The tag of a release build (publish-docker.yml); empty makes a development build.
+ARG KRISHIV_RELEASE_TAG=
 ENV KRISHIV_GIT_SHA=${KRISHIV_GIT_SHA} \
+    KRISHIV_RELEASE_TAG=${KRISHIV_RELEASE_TAG} \
     CARGO_INCREMENTAL=0 \
     CARGO_TERM_COLOR=never
 # The image's cargo features: the build and its third-party notices read the same list.

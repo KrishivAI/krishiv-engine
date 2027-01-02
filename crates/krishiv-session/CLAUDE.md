@@ -19,7 +19,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/session.rs` `Session` and the query pipeline entry
 - `src/pipelines.rs` declarative pipelines: `Session::pipelines`, `deploy`, `run` (`pipelines/run.rs`, the refresher `pipelines/refresh.rs`) and the lifecycle calls (`pipelines/lifecycle.rs`); `pipelines/writer.rs` `RunWriter`, the token, scope and request id of a run an orchestrator starts; `pipelines/marker.rs` the marker at a pipeline's storage
 - `src/pipeline_graph.rs` the dataflow graph a Pipelines client defines before it runs: `PipelineGraphBuilder`
-- `src/mv.rs` materialized views (design `0.4-M3-lake-mvs.md`): `mv/store.rs` `MvStore`, `MemoryMvStore`; `mv/refresher.rs` `MvRefresher`, the only way a view is refreshed; `mv/choose.rs` skip, incremental or full, and why; `mv/pending.rs` the root of a full refresh, and one a crash left; `mv/maintain.rs` refreshes from the sources' changes, on saved state; `mv/create.rs` `CREATE MATERIALIZED VIEW`; `mv/refresh.rs` full refresh into Delta; `mv/data_time.rs` up to when a view is complete; `mv/refresh/drift.rs` the drift check and repair; `mv/checks.rs` `system.materialized_view_checks`
+- `src/mv.rs` materialized views (design `0.4-M3-lake-mvs.md`): `mv/store.rs` `MvStore`, `MemoryMvStore`; `mv/refresher.rs` `MvRefresher`, the only way a view is refreshed; `mv/choose.rs` skip, incremental or full, and why; `mv/pending.rs` the root of a full refresh, and one a crash left; `mv/maintain.rs` refreshes from the sources' changes, on saved state; `mv/cost.rs` the join order of a view's state, and when a recompute is cheaper; `mv/create.rs` `CREATE MATERIALIZED VIEW`; `mv/refresh.rs` full refresh into Delta; `mv/data_time.rs` up to when a view is complete; `mv/refresh/drift.rs` the drift check and repair; `mv/upkeep.rs` the versions `VACUUM` keeps for views and planning errors as a reason; `mv/checks.rs` `system.materialized_view_checks`
 - `src/delta/pins.rs` `Pins`: the Delta versions a piece of work must read
 - `src/rows_reservation.rs` `RowsReservation`: the memory charge of the rows a refresh holds until its commit
 - `tests/it.rs` the one integration-test binary
@@ -29,7 +29,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/cancel.rs` `CancelReason` and its error, applied through `QueryContext::cancel_with`, and `Deadlines`, the runtime's one timer task
 - Per-query limits a session cannot raise: `admission.rs` `QueryLimits` on the `Permit`
 - `src/admin_groups.rs` the resource group side of the admin API
-- `src/admin_view.rs` `SessionInfo` / `QueryInfo`, the rows of `system.sessions` / `system.queries` as plain data with their owner
+- `src/admin_view.rs` `SessionInfo` / `QueryInfo`, the rows of `system.sessions` / `system.queries` as plain data with their owner; `QueryDetail`, `PartitionAdviceInfo`
+- `src/build_info.rs` `build_info()`: version, commit, and whether the build is a development build
 - `src/action.rs` the cancellation of an action before its query exists
 - `src/history.rs` the runtime-wide `system.queries` rows, the public `QueryId` and `QueryOptions`
 - `src/events.rs` the query event stream: `QueryEvent` with a `UsageRecord` on the end events, `EventSink`, the runtime's `EventBus` and `JsonLinesSink`; `events/audit.rs` `AuditEvent`, the audit events; `events/uses.rs` `StatementUses`, what a statement read and wrote; `events/wrote.rs` the outcome of its writes; `events/openlineage.rs` the OpenLineage sink (`dataset.rs` names, `http.rs` transport); `catalog/identities.rs` which table version each scan reads
