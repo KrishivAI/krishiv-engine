@@ -64,7 +64,9 @@ use iceberg::spec::{
 };
 use krishiv_common::error::KrishivError;
 
+use super::metadata_tables::internal;
 use super::storage::from_iceberg;
+use super::table_keys::FileKeys;
 
 /// `RollingManifestWriter.ROWS_DIVISOR`: the roll check runs every 250 entries.
 pub(crate) const ROWS_DIVISOR: usize = 250;
@@ -130,6 +132,8 @@ pub(crate) struct SpecManifests<'a> {
     /// The data sequence number of a file named here by its location, before
     /// [`Self::data_sequence_number`] (a rewritten delete file's).
     pub(crate) by_location: Option<&'a BTreeMap<String, i64>>,
+    /// Encrypts each manifest (an encrypted table's).
+    pub(crate) keys: Option<FileKeys>,
 }
 
 /// The names of a write's manifests and the paths written so far.
@@ -144,14 +148,17 @@ pub(crate) struct ManifestNames<'a> {
 }
 
 impl SpecManifests<'_> {
-    /// A writer of a manifest at `output`.
+    /// A writer of a plain manifest at `output`.
     fn writer(&self, output: iceberg::io::OutputFile) -> ManifestWriter {
-        let builder = ManifestWriterBuilder::new(
+        self.build(ManifestWriterBuilder::new(
             output,
             Some(self.snapshot_id),
             Arc::clone(self.schema),
             self.spec.clone(),
-        );
+        ))
+    }
+
+    fn build(&self, builder: ManifestWriterBuilder) -> ManifestWriter {
         match (self.version, self.content) {
             (FormatVersion::V1, _) => builder.build_v1(),
             (FormatVersion::V2, ManifestContentType::Data) => builder.build_v2_data(),
@@ -308,9 +315,16 @@ impl SpecManifests<'_> {
     /// The probe's bytes at `path`: the manifest holds no path of its own, so
     /// they are the manifest iceberg-rust would write there.
     async fn write_probe(&self, path: &str, probe: Probe) -> Result<ManifestFile, KrishivError> {
-        let output = self.io.new_output(path).map_err(from_iceberg)?;
-        output.write(probe.bytes).await.map_err(from_iceberg)?;
         let mut file = probe.file;
+        if let Some(keys) = self.keys {
+            let (length, key) = keys.write(self.io, path, probe.bytes).await?;
+            file.manifest_length = i64::try_from(length)
+                .map_err(|_| internal("an encrypted manifest's length".to_owned()))?;
+            file.key_metadata = Some(key.expose().to_vec());
+        } else {
+            let output = self.io.new_output(path).map_err(from_iceberg)?;
+            output.write(probe.bytes).await.map_err(from_iceberg)?;
+        }
         file.manifest_path = path.to_owned();
         Ok(file)
     }
@@ -321,7 +335,19 @@ impl SpecManifests<'_> {
         path: &str,
         files: Vec<DataFile>,
     ) -> Result<ManifestFile, KrishivError> {
-        let mut writer = self.writer(self.io.new_output(path).map_err(from_iceberg)?);
+        let output = self.io.new_output(path).map_err(from_iceberg)?;
+        let mut writer = match self.keys {
+            None => self.writer(output),
+            Some(keys) => self.build(
+                ManifestWriterBuilder::new_from_encrypted(
+                    keys.output(output)?,
+                    Some(self.snapshot_id),
+                    Arc::clone(self.schema),
+                    self.spec.clone(),
+                )
+                .map_err(from_iceberg)?,
+            ),
+        };
         for f in files {
             let number = self.sequence_number(&f);
             writer.add_file(f, number).map_err(from_iceberg)?;

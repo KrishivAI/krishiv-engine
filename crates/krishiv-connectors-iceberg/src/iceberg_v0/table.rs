@@ -3,13 +3,14 @@
 //! schema, `inspect` tables, the snapshot a read sees and its scan plan
 //! (P3-T026; commits are T027).
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
 use arrow_array::RecordBatch;
 use futures::TryStreamExt;
 use iceberg::TableIdent;
-use iceberg::spec::{SnapshotReference, TableMetadata};
+use iceberg::spec::{Snapshot, SnapshotReference, TableMetadata};
 use iceberg::table::Table;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_plan::{Canonical, Pin, TableVersion, WriteBranchRequest};
@@ -18,16 +19,18 @@ use krishiv_types::StructType;
 use super::append::WRITE_METADATA_PATH;
 use super::commit::{CommitClock, CommitTable};
 use super::data_file::OBJECT_STORE_ENABLED;
+use super::encrypted_file::decryption_failed;
 use super::metastore_commit::MetastoreCommit;
 use super::rest_commit::RestCommitTable;
 use super::scan;
 use super::storage::{Registered, StorageRegistration, from_iceberg};
+use super::table_keys::TableKeys;
 use super::types::spark_schema;
 use crate::plan::deletes::DeleteIndex;
 use crate::plan::rest_filter::SnapshotNames;
 use crate::plan::{
-    ManifestFilter, PruneOptions, ReadDialect, ReadRequest, ScanPlan, TableSnapshot, VersionSpec,
-    WriterMetrics, choose_write_branch,
+    KeyMetadata, ManifestFilter, PruneOptions, ReadDialect, ReadRequest, ScanPlan, TableSnapshot,
+    VersionSpec, WriterMetrics, choose_write_branch,
 };
 use crate::pointer_store::PointerStore;
 use crate::rest_commit::RestCommitTransport;
@@ -154,12 +157,14 @@ impl IcebergMetadata {
             })
     }
 
-    /// The snapshot `version` reads and its schema, as [`IcebergTable::snapshot`].
+    /// The snapshot `version` reads and its schema, as [`IcebergTable::snapshot`]. The document
+    /// alone opens no key, so an encrypted snapshot
+    /// comes without its key, and [`TableSnapshot::encrypted`] tells.
     ///
     /// # Errors
     /// As [`IcebergTable::snapshot`].
     pub fn snapshot(&self, version: &VersionSpec) -> Result<TableSnapshot, KrishivError> {
-        scan::table_snapshot(&self.0, version)
+        scan::table_snapshot(&self.0, version, |_| Ok(None))
     }
 
     /// The version a read asks for by its name, clause and options; `None` when the name's
@@ -325,6 +330,11 @@ pub struct IcebergTable {
     /// The clock maintenance procedures read instead of the I/O runtime's: a
     /// test replaying a recorded run sets the run's time.
     pub(super) clock: Option<Arc<dyn CommitClock>>,
+    /// The key metadata of each encrypted snapshot's manifest list, by snapshot
+    /// id. Empty: no table with an encryption key opens yet.
+    pub(super) list_keys: Arc<BTreeMap<i64, KeyMetadata>>,
+    /// The key service of an encrypted table, which its writes need.
+    pub(super) keys: Option<Arc<TableKeys>>,
 }
 
 impl fmt::Debug for IcebergTable {
@@ -456,6 +466,7 @@ impl IcebergTable {
             metadata_location,
             ident,
             config,
+            None,
         )
     }
 
@@ -490,6 +501,7 @@ impl IcebergTable {
             metadata_location,
             ident,
             config,
+            None,
         )
     }
 
@@ -503,20 +515,24 @@ impl IcebergTable {
         metadata_location: &str,
         ident: TableIdent,
         config: &Config,
+        keys: Option<Arc<TableKeys>>,
     ) -> Result<Self, KrishivError> {
         let manifest_cache_bytes = config
             .get(&ICEBERG_MANIFEST_CACHE_BYTES)
             .and_then(ConfigValue::as_size)
             .unwrap_or(DEFAULT_MANIFEST_CACHE_BYTES);
-        let table = Table::builder()
+        let mut builder = Table::builder()
             .metadata(metadata)
             .metadata_location(metadata_location)
             .identifier(ident)
             .file_io(file_io)
             .runtime(storage.runtime()?)
-            .readonly(true)
-            .build()
-            .map_err(from_iceberg)?;
+            .readonly(true);
+        // iceberg-rust opens no encrypted table without its key service.
+        if let Some(keys) = &keys {
+            builder = builder.kms_client(keys.service());
+        }
+        let table = builder.build().map_err(from_iceberg)?;
         let registered = storage.registered()?;
         Ok(Self {
             table,
@@ -525,6 +541,34 @@ impl IcebergTable {
             manifest_cache_bytes,
             committer: None,
             clock: None,
+            list_keys: Arc::default(),
+            keys,
+        })
+    }
+
+    /// The encrypted table over `metadata`, with its key service and the key
+    /// metadata of each snapshot's manifest list.
+    #[cfg(test)]
+    pub(super) fn encrypted(
+        storage: &StorageRegistration,
+        metadata: TableMetadata,
+        metadata_location: &str,
+        keys: Arc<TableKeys>,
+        list_keys: BTreeMap<i64, KeyMetadata>,
+    ) -> Result<Self, KrishivError> {
+        let ident = TableIdent::from_strs(["db", "t"]).map_err(from_iceberg)?;
+        let table = Self::build(
+            storage,
+            storage.file_io(),
+            Arc::new(metadata),
+            metadata_location,
+            ident,
+            &Config::new(),
+            Some(keys),
+        )?;
+        Ok(Self {
+            list_keys: Arc::new(list_keys),
+            ..table
         })
     }
 
@@ -569,6 +613,9 @@ impl IcebergTable {
         if let Some(location) = self.table.metadata_location() {
             builder = builder.metadata_location(location);
         }
+        if let Some(keys) = &self.keys {
+            builder = builder.kms_client(keys.service());
+        }
         Ok(Self {
             table: builder.build().map_err(from_iceberg)?,
             registered: self.registered.clone(),
@@ -576,6 +623,8 @@ impl IcebergTable {
             manifest_cache_bytes: self.manifest_cache_bytes,
             committer: self.committer.clone(),
             clock: self.clock.clone(),
+            list_keys: Arc::clone(&self.list_keys),
+            keys: self.keys.clone(),
         })
     }
 
@@ -684,9 +733,32 @@ impl IcebergTable {
     /// # Errors
     /// An unknown snapshot id, ref or a timestamp before the first snapshot, with
     /// Iceberg's message; `KRISHIV_UNSUPPORTED_FEATURE` for a column type Spark
-    /// refuses.
+    /// refuses; `KRISHIV_ICEBERG_DECRYPTION_FAILED` for an encrypted snapshot whose
+    /// key this table does not have.
     pub fn snapshot(&self, version: &VersionSpec) -> Result<TableSnapshot, KrishivError> {
-        scan::table_snapshot(self.table.metadata(), version)
+        scan::table_snapshot(self.table.metadata(), version, |s| {
+            Ok(self.list_key(s)?.cloned())
+        })
+    }
+
+    /// The key metadata of `snapshot`'s manifest list (`None`: a plain list).
+    ///
+    /// # Errors
+    /// `KRISHIV_ICEBERG_DECRYPTION_FAILED` for an encrypted list whose key this
+    /// table does not have.
+    pub(super) fn list_key(
+        &self,
+        snapshot: &Snapshot,
+    ) -> Result<Option<&KeyMetadata>, KrishivError> {
+        let key = self.list_keys.get(&snapshot.snapshot_id());
+        if key.is_none() && snapshot.encryption_key_id().is_some() {
+            return Err(decryption_failed(
+                "manifest list",
+                snapshot.manifest_list(),
+                "the table was opened without its key",
+            ));
+        }
+        Ok(key)
     }
 
     /// The data files of `snapshot` that may hold rows matching `predicate`

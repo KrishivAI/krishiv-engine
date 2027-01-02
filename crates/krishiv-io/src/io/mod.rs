@@ -31,6 +31,7 @@ mod coalesce;
 mod conditional;
 #[cfg(unix)]
 mod confined;
+mod decrypt;
 mod directories;
 pub mod distinct_samples;
 pub mod fault;
@@ -88,6 +89,7 @@ pub use self::cache::{CacheKey, CacheStats, MetadataCache};
 use self::cached_secrets::CachedSecrets;
 pub use self::cached_secrets::SecretRefresh;
 pub use self::coalesce::{Coalesced, Waste, coalesce, coalesce_with};
+pub use self::decrypt::{FileDecryptor, FileDecryptors};
 pub use self::distinct_samples::{DistinctSample, DistinctSamples, SampleKey};
 pub use self::fault::{FaultStats, FaultStore, GetRecord, ScheduledRequest, TransientError};
 pub use self::held::{Held, HeldIntoIter};
@@ -704,6 +706,7 @@ impl IoScheduler {
             principal: Arc::new(Principal::unset()),
             memory: Arc::default(),
             read_budget: None,
+            decryptors: None,
             kept: None,
         }
     }
@@ -833,6 +836,8 @@ pub struct IoContext {
     /// The read budget (`krishiv.query.maxScanBytes`) of the one query execution this context is a
     /// fork for ([`IoContext::charging`]); `None` on a shared context, which charges nobody.
     read_budget: Option<Arc<ReadBudget>>,
+    /// The encrypted files this context reads as plain ones ([`IoContext::with_decryptors`]).
+    decryptors: Option<Arc<FileDecryptors>>,
     /// Held, never read: what the stores this context reads from need to stay registered
     /// ([`IoContext::keeping`]).
     kept: Option<Arc<dyn std::any::Any + Send + Sync>>,
@@ -1092,6 +1097,9 @@ impl IoContext {
                 &format!("range {bad:?} is outside the {}-byte file", file.size),
             ));
         }
+        if let Some(e) = self.encrypted(file) {
+            return e.get_ranges(self, file, ranges).await;
+        }
         // Empty ranges need no bytes (and must never become a whole-object GET).
         let wanted: Vec<Range<u64>> = ranges.iter().filter(|r| r.start < r.end).cloned().collect();
         let Coalesced {
@@ -1151,9 +1159,13 @@ impl IoContext {
     /// The bytes [`Self::get_ranges`] reads for `ranges` of `file`,
     /// coalescing gaps included: what to reserve while the read is in
     /// flight. Once it returns, the result holds exactly the ranges' bytes
-    /// (the gap bytes are freed).
+    /// (the gap bytes are freed). For an encrypted file, its whole blocks,
+    /// stored and plain.
     #[must_use]
     pub fn request_bytes(&self, file: &FileRef, ranges: &[Range<u64>]) -> u64 {
+        if let Some(e) = self.encrypted(file) {
+            return e.request_bytes(self, ranges);
+        }
         self.plan(file, ranges).span_bytes()
     }
 
@@ -1208,8 +1220,18 @@ impl IoContext {
             .min(MAX_TAIL_BYTES)
             .min(file.size);
         let start = file.size - len;
-        let reservation = self.reserve(len).await?;
         self.count(|c| &c.tail_reads, 1);
+        if self.is_encrypted(file) {
+            let tail = start..file.size;
+            let held = self
+                .get_ranges_held(file, std::slice::from_ref(&tail))
+                .await?;
+            return Ok(held.map(|mut parts| Tail {
+                start,
+                bytes: parts.pop().unwrap_or_default(),
+            }));
+        }
+        let reservation = self.reserve(len).await?;
         let bytes = self.get_one(file, start..file.size).await?;
         Ok(Held::new(Tail { start, bytes }, reservation))
     }
@@ -1304,6 +1326,9 @@ impl IoContext {
         needs: MetadataNeeds,
         options: &FormatOptions,
     ) -> Result<Arc<dyn FileMetadata>> {
+        if let Some(e) = self.encrypted(file) {
+            return e.read_metadata(self, format, file, needs, options).await;
+        }
         let fingerprint = options
             .metadata_fingerprint(&self.principal, self.secrets())
             .await?;
@@ -1375,6 +1400,9 @@ impl IoContext {
         needs: MetadataNeeds,
         options: &FormatOptions,
     ) -> Option<Arc<dyn FileMetadata>> {
+        if let Some(e) = self.encrypted(file) {
+            return e.cached_metadata(file, format.name(), needs, options);
+        }
         let key = CacheKey::new(format.name(), file, options.metadata_fingerprint_now()?);
         self.sched.cache.get(&key, needs).ok()
     }

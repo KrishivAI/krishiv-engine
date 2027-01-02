@@ -47,6 +47,7 @@ fn rewrite(
         max_open_files: DEFAULT_MAX_OPEN_FILES,
         statistics: false,
         max_intervening: DEFAULT_MAX_INTERVENING,
+        keys: None,
         branch: "main".to_owned(),
     };
     let options: BTreeMap<String, String> = options

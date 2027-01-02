@@ -179,6 +179,20 @@ async fn a_table_without_a_snapshot_asks_nothing() {
 }
 
 #[tokio::test]
+async fn an_encrypted_snapshot_is_refused_and_nothing_is_asked() {
+    let catalog = Arc::new(Catalog {
+        plan: completed(&["a"], &[]),
+        ..Catalog::default()
+    });
+    let transport: Arc<dyn RestPlanTransport> = Arc::clone(&catalog) as _;
+    let mut encrypted = snapshot();
+    encrypted.encrypted = true;
+    let plan = ServerPlan::fetch(transport, &encrypted, PlanRequest::default(), &limits()).await;
+    refused(plan, "the snapshot is encrypted");
+    assert!(catalog.seen().is_empty());
+}
+
+#[tokio::test]
 async fn a_submitted_plan_is_polled_and_tasks_give_tasks() {
     let catalog = Arc::new(Catalog {
         plan: json!({ "status": "submitted", "plan-id": "p1" }),

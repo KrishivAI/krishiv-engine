@@ -18,6 +18,18 @@ check compares one engine's record (JSON files in `OUT`, never committed) with t
 3. `write_conformance_tests::krishiv_agrees_with_spark_readback` checks Krishiv's record against Spark's, that Spark's
    snapshot is a child of Krishiv's last, that Krishiv reads Spark's table, and time travel to Krishiv's snapshot.
 
+## `iceberg_encryption_readback.sh` (Krishiv writes, Spark reads; a step of the job `iceberg-write-conformance`)
+
+1. `table_keys_tests::interop::krishiv_writes_encrypted_tables` writes `aes128`, `aes192` and `aes256` (the length of
+   the data keys; two appends and deletion vectors each), `rotated` (a key encryption key of 731 days ago, then the
+   one that replaced it) and `maintained` (files of more than one encrypted block, manifests merged), and the rows
+   it reads of every snapshot (`KRISHIV.json`).
+2. `check_iceberg_encryption_readback.py` (Spark) reads every snapshot with Iceberg's encryption manager and compares
+   the rows, then checks that each file is an encrypted stream of the recorded length with a key of its own. Iceberg
+   1.12.0 opens encrypted tables in its Hive catalog only: `KrishivEncryptedTables.java` is a read-only catalog over
+   the directory, and `IcebergTestKms.java` the key service with fixed test keys. `ICEBERG_JAR` names a runtime jar
+   already downloaded.
+
 ## `iceberg_roundtrip.sh` (Spark first, Spark last)
 
 1. `gen_iceberg_roundtrip.py create`: Spark makes `mor2` (v2, merge-on-read, position deletes), `mor3` (v3, a

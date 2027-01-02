@@ -15,6 +15,12 @@ use super::unsupported;
 /// The first partition field id of the Iceberg table format.
 const FIRST_PARTITION_ID: i32 = 1000;
 
+/// Names the master key of an encrypted table.
+const ENCRYPTION_KEY_ID: &str = "encryption.key-id";
+
+/// The length of its files' keys, in bytes.
+const ENCRYPTION_KEY_LENGTH: &str = "encryption.data-key-length";
+
 /// The next unused field id.
 struct Ids(i32);
 
@@ -105,7 +111,39 @@ fn properties(info: &TableInfo) -> Result<BTreeMap<String, String>, KrishivError
     if let Some(comment) = &info.comment {
         properties.insert("comment".to_owned(), comment.clone());
     }
+    check_encryption(&properties)?;
     Ok(properties)
+}
+
+/// Refuses an encrypted table that could not be written: its properties cannot be changed later.
+/// Iceberg has encryption from format version 3 on, and the catalog's default is its own affair, so
+/// the statement must name the version.
+fn check_encryption(properties: &BTreeMap<String, String>) -> Result<(), KrishivError> {
+    let length = properties.get(ENCRYPTION_KEY_LENGTH);
+    let Some(key) = properties.get(ENCRYPTION_KEY_ID) else {
+        return match length {
+            None => Ok(()),
+            Some(_) => Err(unsupported(format!(
+                "CREATE TABLE with {ENCRYPTION_KEY_LENGTH} and no {ENCRYPTION_KEY_ID}"
+            ))),
+        };
+    };
+    if key.is_empty() {
+        return Err(unsupported(format!(
+            "CREATE TABLE with an empty {ENCRYPTION_KEY_ID}"
+        )));
+    }
+    if let Some(length) = length.filter(|l| !matches!(l.as_str(), "16" | "24" | "32")) {
+        return Err(unsupported(format!(
+            "CREATE TABLE with {ENCRYPTION_KEY_LENGTH} = '{length}' (16, 24 or 32)"
+        )));
+    }
+    if properties.get("format-version").map(String::as_str) != Some("3") {
+        return Err(unsupported(format!(
+            "CREATE TABLE with {ENCRYPTION_KEY_ID} and without 'format-version' = '3'"
+        )));
+    }
+    Ok(())
 }
 
 /// Iceberg's name of a geometry or geography type, `None` for another type.
@@ -226,6 +264,44 @@ mod tests {
             })
             .collect();
         TableInfo::new(ident, columns)
+    }
+
+    #[test]
+    fn an_encrypted_table_needs_version_3_and_a_usable_key_length() {
+        let create = |properties: &[(&str, &str)]| {
+            let mut t = info(vec![("id", DataType::Long, true)]);
+            for (k, v) in properties {
+                t.properties.insert((*k).to_owned(), (*v).to_owned());
+            }
+            request(&t)
+        };
+        let (key, length) = (("encryption.key-id", "k1"), "encryption.data-key-length");
+        let v3 = ("format-version", "3");
+        for good in [
+            vec![key, v3],
+            vec![key, v3, (length, "16")],
+            vec![key, v3, (length, "24")],
+            vec![key, v3, (length, "32")],
+        ] {
+            let body = create(&good).unwrap();
+            assert_eq!(body["properties"]["encryption.key-id"], "k1");
+        }
+        for (bad, text) in [
+            (vec![key], "without 'format-version' = '3'"),
+            (
+                vec![key, ("format-version", "2")],
+                "without 'format-version' = '3'",
+            ),
+            (vec![key, v3, (length, "20")], "= '20' (16, 24 or 32)"),
+            (
+                vec![("encryption.key-id", ""), v3],
+                "an empty encryption.key-id",
+            ),
+            (vec![v3, (length, "16")], "and no encryption.key-id"),
+        ] {
+            let error = create(&bad).unwrap_err().to_string();
+            assert!(error.contains(text), "{error}");
+        }
     }
 
     #[test]

@@ -32,8 +32,9 @@ use crate::iceberg_v0::deletes::{read_dv, read_position_file};
 use crate::iceberg_v0::filter::{Compaction, DeleteKey, Removals};
 use crate::iceberg_v0::lazy::Locate;
 use crate::iceberg_v0::rewrite_batch::{delete_key, same_table};
-use crate::iceberg_v0::scan::{PlanEnv, plan, schema_fields, table_snapshot};
+use crate::iceberg_v0::scan::{PlanEnv, plan, schema_fields};
 use crate::iceberg_v0::sink::{Overwrite, WriteTarget, Written, commit_overwrite, random_uuid};
+use crate::iceberg_v0::table_keys::{FileKeys, current_snapshot};
 use crate::iceberg_v0::validate::{Checks, Validation};
 use crate::plan::DeleteKind;
 use crate::plan::entry::{
@@ -41,7 +42,7 @@ use crate::plan::entry::{
 };
 use crate::plan::metrics::WriterMetrics;
 use crate::plan::prune::{PruneOptions, Pruner};
-use crate::plan::snapshot::{TableSnapshot, VersionSpec};
+use crate::plan::snapshot::TableSnapshot;
 
 /// The table property with the default target size of a delete file.
 pub(super) const TARGET_FILE_SIZE: &str = "write.delete.target-file-size-bytes";
@@ -191,11 +192,11 @@ pub(super) fn locate(target: &WriteTarget) -> Locate {
 
 /// The current snapshot of `target`'s table and its plan, unfiltered: every live data file with the deletes that apply
 /// to it.
-pub(super) async fn plan_current(
+pub(in crate::iceberg_v0) async fn plan_current(
     target: &WriteTarget,
 ) -> Result<(TableSnapshot, ScanPlan), KrishivError> {
     let metadata = &target.base;
-    let snapshot = table_snapshot(metadata, &VersionSpec::Current)?;
+    let snapshot = current_snapshot(target.keys.as_deref(), metadata).await?;
     let fields = schema_fields(metadata.current_schema());
     let metrics = WriterMetrics::from_properties(
         metadata
@@ -492,7 +493,8 @@ impl Runner<'_> {
         // Recorded before the upload starts, so a partial file is deleted too.
         out.written.data.push(location.clone());
         let runtime = io.scheduler().runtime();
-        let size = put(&self.target.file_io, runtime, &location, bytes).await?;
+        let keys = FileKeys::of(base)?;
+        let stored = put(&self.target.file_io, runtime, &location, keys, bytes).await?;
         for ((path, _), blob) in list.iter().zip(blobs) {
             let f = data
                 .get(path)
@@ -500,7 +502,7 @@ impl Runner<'_> {
             let partition = partition_struct(base, f.spec_id, &f.partition)?;
             out.counts.added_bytes = out.counts.added_bytes.saturating_add(blob.length);
             out.counts.added_files = out.counts.added_files.saturating_add(1);
-            let file = dv_file(&location, size, blob, path, f.spec_id, partition)?;
+            let file = dv_file(&location, &stored, blob, path, f.spec_id, partition)?;
             out.entries.push((f.spec_id, file));
             out.dvs_for.insert((*path).to_owned());
         }

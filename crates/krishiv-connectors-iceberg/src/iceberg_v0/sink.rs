@@ -106,6 +106,7 @@ use super::merge_schema::{self, Merged};
 use super::statistics_file::{SketchColumn, TaskSketches, sketch_columns, union_tasks};
 use super::storage::{Registered, delete_or_warn};
 use super::stored::holds_spatial;
+use super::table_keys::{TableKeys, check_writable};
 use super::types::arrow_schema;
 use super::validate::{PartitionSet, Validation};
 use super::write::{DataFileWriter, TaskIds};
@@ -136,6 +137,8 @@ pub(crate) struct WriteTarget {
     pub(crate) statistics: bool,
     /// `krishiv.iceberg.commit.maxIntervening`, as the provider was opened.
     pub(crate) max_intervening: usize,
+    /// An encrypted table's key service.
+    pub(crate) keys: Option<Arc<TableKeys>>,
 }
 
 /// A copy-on-write rewrite's commit (`row_level.rs`): an `OverwriteFiles`
@@ -422,6 +425,7 @@ impl IcebergWriteSink {
         write_id: Option<String>,
         overwrite: Option<Overwrite>,
     ) -> Result<Self, KrishivError> {
+        check_writable(&target.base, target.keys.as_deref())?;
         let table = arrow_schema(target.base.current_schema())?;
         let expected = if overwrite.as_ref().is_some_and(|o| o.lineage) {
             let mut fields: Vec<FieldRef> = table.fields().iter().cloned().collect();
@@ -747,6 +751,7 @@ impl IcebergWriteSink {
                 return Err(e);
             }
         };
+        new.keys.clone_from(&t.keys);
         // The tasks' sketches, unioned (statistics never fail the write).
         if let Some(columns) = &self.sketch_columns {
             new.statistics = union_tasks(columns, sketches, ctx.consumer().reservation());
@@ -1456,6 +1461,7 @@ pub(crate) async fn commit_overwrite(
     };
     // From here the commit loop deletes the files of a known failure and keeps an unknown one's.
     written.armed = false;
+    new.keys.clone_from(&t.keys);
     new.removals = Some(o.removals.clone());
     let cx = CommitContext {
         io: &t.file_io,

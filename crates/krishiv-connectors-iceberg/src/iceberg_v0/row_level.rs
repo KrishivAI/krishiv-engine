@@ -430,6 +430,7 @@ impl RowLevelTable for IcebergRowLevel {
                     message: "an Iceberg table without a write target".to_owned(),
                 }));
             };
+            super::table_keys::refuse_encrypted(&target.base, "computing statistics of")?;
             let stats = super::maintenance::table_stats::IcebergTableStats::new(
                 target,
                 &source,

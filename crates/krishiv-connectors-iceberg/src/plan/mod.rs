@@ -51,8 +51,8 @@ pub use deletes::{DELETE_FILE_PATH_ID, DELETE_FILE_POS_ID, DeleteIndex, TaskDele
 pub use dv::{decode_dv, encode_dv};
 pub use entry::{
     ContentFile, ContentKind, DataFileEntry, DeleteFileEntry, DeleteKind, EntryStatus,
-    FileFormatKind, FileScanTask, LiveEntry, ManifestContent, ManifestFileEntry, ManifestFilter,
-    ParsedEntry, PartitionFieldSummary, PartitionValue, ScanPlan, inherit,
+    FileFormatKind, FileScanTask, KeyMetadata, LiveEntry, ManifestContent, ManifestFileEntry,
+    ManifestFilter, ParsedEntry, PartitionFieldSummary, PartitionValue, ScanPlan, inherit,
 };
 pub use metrics::{METRICS_COLUMN_PREFIX, METRICS_DEFAULT, MetricsMode, WriterMetrics};
 pub use prune::{DEFAULT_TRUNCATE_LENGTH, PruneMode, PruneOptions, Pruner};

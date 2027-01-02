@@ -26,16 +26,16 @@ use super::commit::{CommitClock, REMOVED};
 use super::filter::{Compaction, DeleteKey, Removals};
 use super::maintenance::rewrite_options::RewriteOptions;
 use super::row_level::{IcebergRowLevel, compaction_of, overwrite_of};
-use super::scan::{PlanEnv, plan, schema_fields, table_snapshot};
+use super::scan::{PlanEnv, plan, schema_fields};
 use super::sink::{
     Overwrite, StageSlot, WriteTarget, Written, commit_overwrite, io_clock, random_uuid,
 };
+use super::table_keys::current_snapshot;
 use super::validate::{Isolation, Validation};
 use crate::plan::deletes::TaskDeletes;
 use crate::plan::entry::{DataFileEntry, ManifestFilter};
 use crate::plan::metrics::WriterMetrics;
 use crate::plan::prune::PruneOptions;
-use crate::plan::snapshot::VersionSpec;
 
 /// How often the dangling deletes are derived before a table that keeps moving is a conflict: Iceberg's default
 /// `commit.retry.num-retries` (4) and the first attempt.
@@ -315,7 +315,7 @@ impl IcebergRewriteBatch {
     }
 
     async fn dangling(&self, metadata: &TableMetadata) -> Result<BTreeSet<DeleteKey>> {
-        let snapshot = table_snapshot(metadata, &VersionSpec::Current)?;
+        let snapshot = current_snapshot(self.target.keys.as_deref(), metadata).await?;
         let fields = schema_fields(metadata.current_schema());
         let metrics = WriterMetrics::from_properties(
             metadata

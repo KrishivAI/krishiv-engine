@@ -80,7 +80,7 @@ use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_io::PushdownExpr;
 
 use super::manifest_avro;
-use super::manifest_read::read_manifest;
+use super::manifest_read::{check_entries_encrypted, read_table_manifest};
 use super::merge::{manifest_writer, rebuild, with_first_row_id};
 use super::scan::{content_file, partition_specs, schema_fields};
 use super::storage::from_iceberg;
@@ -350,7 +350,6 @@ impl From<KrishivError> for FilterError {
 }
 
 /// The base's manifests with the removals applied, and what was removed.
-#[derive(Debug)]
 pub(crate) struct Filtered {
     /// The base's manifests in their order, each hit one replaced by its
     /// rewrite.
@@ -359,6 +358,17 @@ pub(crate) struct Filtered {
     pub(crate) replaced: usize,
     /// The summary of the removed files.
     pub(crate) removed: Removed,
+}
+
+/// By hand: the files carry their keys.
+impl std::fmt::Debug for Filtered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Filtered")
+            .field("manifests", &self.manifests.len())
+            .field("replaced", &self.replaced)
+            .field("removed", &self.removed)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Java's `SnapshotSummary.UpdateMetrics`, both sides.
@@ -744,8 +754,9 @@ async fn rewrite(
     if !m.has_added_files() && !m.has_existing_files() {
         return Ok(None);
     }
-    let bytes = read_manifest(
+    let bytes = read_table_manifest(
         cx.io,
+        cx.metadata,
         m,
         "removing files from encrypted Iceberg manifests",
         cx.max_metadata_bytes,
@@ -754,6 +765,7 @@ async fn rewrite(
     let (entries, _) = manifest_avro::parse_avro(&bytes)
         .map_err(from_iceberg)?
         .into_parts();
+    check_entries_encrypted(cx.metadata, entries.iter().map(|e| e.data_file()))?;
     let lineage =
         cx.metadata.format_version() == FormatVersion::V3 && m.content == ManifestContentType::Data;
     // `plan::entry::inherit`'s rules: sequence numbers inherited by `ADDED`

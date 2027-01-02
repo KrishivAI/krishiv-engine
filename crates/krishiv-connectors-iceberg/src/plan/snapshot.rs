@@ -23,6 +23,7 @@ use krishiv_common::error::{KrishivError, KrishivTimeTravelNotFound};
 use krishiv_io::ColumnPath;
 use krishiv_types::StructType;
 
+use super::entry::KeyMetadata;
 use super::types::{PartitionSpecs, SchemaField};
 
 /// The version a read asks for, once the catalog has interpreted what the query wrote (`version.rs`).
@@ -252,6 +253,14 @@ pub struct TableSnapshot {
     pub timestamp_ms: Option<i64>,
     /// The snapshot's manifest list.
     pub manifest_list: Option<String>,
+    /// The snapshot names a key for its manifest list: it is encrypted, whether
+    /// or not [`Self::manifest_list_key`] could be opened.
+    pub encrypted: bool,
+    /// The key metadata of that manifest list, unwrapped with the table's keys
+    /// (`None`: the list is not encrypted, or the snapshot comes from the
+    /// metadata document alone, which opens no key). With it, every manifest
+    /// and file of the snapshot has to be encrypted too.
+    pub manifest_list_key: Option<KeyMetadata>,
     /// The schema read with (see the module docs).
     pub schema_id: i32,
     /// That schema as Spark shows it.

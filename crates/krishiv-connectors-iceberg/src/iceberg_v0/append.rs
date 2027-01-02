@@ -47,7 +47,8 @@ use iceberg::io::FileIO;
 use iceberg::spec::{
     DataContentType, DataFile, DataFileFormat, FormatVersion, ManifestContentType, ManifestFile,
     ManifestListWriter, Operation, Schema, Snapshot, SnapshotReference, SnapshotRetention,
-    SnapshotSummaryCollector, StatisticsFile, Summary, TableMetadata, UNASSIGNED_SEQUENCE_NUMBER,
+    SnapshotSummaryCollector, StatisticsFile, Summary, TableMetadata, TableProperties,
+    UNASSIGNED_SEQUENCE_NUMBER,
 };
 use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::{
@@ -62,9 +63,10 @@ use super::filter::{
 };
 use super::merge::{Arranged, MergeConfig, MergeContext, arrange};
 use super::rolling::{ManifestNames, SpecManifests};
-use super::scan::{read_manifest_files, snapshot_refs};
+use super::scan::{read_snapshot_manifests, snapshot_refs};
 use super::statistics_file::{AttemptSnapshot, WriteSketches, attempt_statistics, skipped};
-use super::storage::from_iceberg;
+use super::storage::{delete_or_warn, from_iceberg};
+use super::table_keys::{FileKeys, TableKeys, check_files, list_key};
 
 /// `write.metadata.path` (Java's `TableProperties.WRITE_METADATA_LOCATION`).
 pub(crate) const WRITE_METADATA_PATH: &str = "write.metadata.path";
@@ -153,10 +155,15 @@ pub(crate) fn metadata_dir(metadata: &TableMetadata) -> String {
     dir.trim_end_matches('/').to_owned()
 }
 
-/// `write.summary.partition-limit` (default 0: no partition summaries).
+/// `write.summary.partition-limit` (default 0: no partition summaries). Always
+/// 0 for an encrypted table: the summary is in `metadata.json`, which is not
+/// encrypted, and would hold partition values.
 fn partition_summary_limit(metadata: &TableMetadata) -> u64 {
-    metadata
-        .properties()
+    let properties = metadata.properties();
+    if properties.contains_key(TableProperties::PROPERTY_ENCRYPTION_KEY_ID) {
+        return 0;
+    }
+    properties
         .get(PARTITION_SUMMARY_LIMIT)
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(0)
@@ -164,7 +171,6 @@ fn partition_summary_limit(metadata: &TableMetadata) -> u64 {
 
 /// What one write adds, once for all its attempts. Not `Clone`: it owns the
 /// attempt counter, so no two attempts share a manifest-list path.
-#[derive(Debug)]
 pub(crate) struct NewManifests {
     /// The snapshot id chosen for the write (§6.2: one per write).
     pub(crate) snapshot_id: i64,
@@ -228,11 +234,26 @@ pub(crate) struct NewManifests {
     /// change landing at any point before the request is applied is reverted too. Empty:
     /// properties are kept.
     pub(crate) properties: Vec<(String, String)>,
+    /// The keys of an encrypted table's manifest lists, set by the caller from the
+    /// table it opened. `None` for an encrypted table: no attempt is prepared.
+    pub(crate) keys: Option<Arc<TableKeys>>,
     /// The push-ingest marks this append moves ([`Self::set_ingest_marks`]); the commit loop
     /// compares it with every attempt's base.
     pub(crate) ingest_marks: IngestMarks,
     /// Attempts prepared so far (Java's `SnapshotProducer.attempt`).
     attempts: u32,
+}
+
+/// By hand: the files carry their keys.
+impl std::fmt::Debug for NewManifests {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewManifests")
+            .field("snapshot_id", &self.snapshot_id)
+            .field("commit_uuid", &self.commit_uuid)
+            .field("manifests", &self.manifests.len())
+            .field("attempts", &self.attempts)
+            .finish_non_exhaustive()
+    }
 }
 
 impl NewManifests {
@@ -263,6 +284,7 @@ impl NewManifests {
             schema: None,
             schema_last_column_id: None,
             properties: Vec::new(),
+            keys: None,
             ingest_marks: IngestMarks::default(),
             attempts: 0,
         }
@@ -393,6 +415,16 @@ pub(crate) async fn write_manifests_at(
     commit_uuid: &str,
     written: &mut Vec<String>,
 ) -> Result<NewManifests, KrishivError> {
+    let keys = FileKeys::of(metadata)?;
+    // Before the first manifest: a plain file in an encrypted table, or a file whose key
+    // a plain manifest would show.
+    check_files(keys, files.iter().map(|(_, f)| f))?;
+    if keys.is_some() && metadata.properties().contains_key(PARTITION_SUMMARY_LIMIT) {
+        tracing::warn!(
+            target: "krishiv::iceberg::write",
+            "{PARTITION_SUMMARY_LIMIT} is ignored: the table is encrypted and its summaries are not"
+        );
+    }
     let schema = Arc::clone(metadata.current_schema());
     let dir = metadata_dir(metadata);
     // A row delta's delete files (PR-36c) go into delete manifests after
@@ -485,6 +517,7 @@ pub(crate) async fn write_manifests_at(
                 by_location: removals
                     .filter(|_| content == ManifestContentType::Deletes)
                     .map(|r| &r.delete_sequence_numbers),
+                keys,
             };
             manifests.extend(writer.write(&mut names, files).await?);
         }
@@ -521,6 +554,7 @@ pub(crate) async fn write_manifests_at(
         schema: None,
         schema_last_column_id: None,
         properties: Vec::new(),
+        keys: None,
         ingest_marks: IngestMarks::default(),
         attempts: 0,
     })
@@ -574,7 +608,8 @@ pub(crate) struct Attempt {
     pub(crate) snapshot: Snapshot,
     /// `assert-table-uuid`, `assert-ref-snapshot-id`.
     pub(crate) requirements: Vec<TableRequirement>,
-    /// `add-snapshot`, `set-snapshot-ref`, then `set-statistics` when the
+    /// `add-encryption-key` for an encrypted table's new keys, `add-snapshot`,
+    /// `set-snapshot-ref`, then `set-statistics` when the
     /// attempt has a statistics file (PR-54b).
     pub(crate) updates: Vec<TableUpdate>,
 }
@@ -662,9 +697,41 @@ pub(crate) async fn prepare(
         .then(|| parent.map(|p| &p.summary().additional_properties))
         .flatten();
     let version = metadata.format_version();
+    // The write's own manifests were written for the table it opened: a base that became
+    // encrypted, or stopped being so, cannot take them.
+    let file_keys = FileKeys::of(metadata)?;
+    if let Some(m) = new
+        .manifests
+        .iter()
+        .find(|m| m.key_metadata.is_some() != file_keys.is_some())
+    {
+        return Err(internal(format!(
+            "the encryption of the table changed after manifest {} was written",
+            m.manifest_path
+        ))
+        .into());
+    }
+    let list_keys = match (file_keys, &new.keys) {
+        (None, _) => None,
+        (Some(file), Some(table)) => Some((file, Arc::clone(table))),
+        (Some(_), None) => {
+            return Err(internal(
+                "a write to an encrypted Iceberg table opened without its keys".to_owned(),
+            )
+            .into());
+        }
+    };
     let base_manifests = match parent {
         Some(p) => {
-            read_manifest_files(io, p.manifest_list(), version as u8, max_metadata_bytes).await?
+            let key = list_key(new.keys.as_deref(), metadata, p).await?;
+            read_snapshot_manifests(
+                io,
+                p.manifest_list(),
+                key.as_ref(),
+                version as u8,
+                max_metadata_bytes,
+            )
+            .await?
         }
         None => Vec::new(),
     };
@@ -753,12 +820,16 @@ pub(crate) async fn prepare(
         "{}/snap-{snapshot_id}-{attempt}-{}.avro",
         dir, new.commit_uuid
     );
-    let file = io
-        .new_output(&path)
-        .map_err(from_iceberg)?
-        .writer()
-        .await
-        .map_err(from_iceberg)?;
+    let output = io.new_output(&path).map_err(from_iceberg)?;
+    // Each attempt's list has a key of its own, also on the same base.
+    let (file, list_keys) = match list_keys {
+        None => (output.writer().await, None),
+        Some((file, table)) => {
+            let output = file.output(output)?;
+            (output.writer().await, Some((output, table)))
+        }
+    };
+    let file = file.map_err(from_iceberg)?;
     let mut list = match version {
         FormatVersion::V1 => ManifestListWriter::v1(file, snapshot_id, parent_id),
         FormatVersion::V2 => ManifestListWriter::v2(file, snapshot_id, parent_id, sequence_number),
@@ -785,7 +856,25 @@ pub(crate) async fn prepare(
     list.add_manifests(arranged.manifests.into_iter())
         .map_err(from_iceberg)?;
     let next_row_id = list.next_row_id();
-    list.close().await.map_err(from_iceberg)?;
+    let written = list.close().await.map_err(from_iceberg)?;
+    let wrapped = match &list_keys {
+        None => None,
+        Some((output, table)) => {
+            let key = output.key_metadata_with_saved_file_metadata(&written);
+            match table.wrap(metadata, &key).await {
+                Ok(wrapped) => Some(wrapped),
+                Err(e) => {
+                    // No request named the list yet, and no caller learns its path.
+                    delete_or_warn(io, &path).await;
+                    return Err(e.into());
+                }
+            }
+        }
+    };
+    if wrapped.is_some() && new.statistics.take().is_some() {
+        // Puffin sketches hold column values, and Java writes none for such a table either.
+        skipped("the table is encrypted");
+    }
 
     let mut props = match &filtered {
         None => new.added.clone(),
@@ -855,6 +944,7 @@ pub(crate) async fn prepare(
         props.insert((*key).to_owned(), value.clone());
     }
 
+    let (key_id, key_updates) = wrapped.map_or((None, Vec::new()), |w| (Some(w.id), w.updates));
     let builder = Snapshot::builder()
         .with_snapshot_id(snapshot_id)
         .with_parent_snapshot_id(parent_id)
@@ -862,6 +952,7 @@ pub(crate) async fn prepare(
         .with_timestamp_ms(timestamp_ms)
         .with_manifest_list(path)
         .with_schema_id(schema_id)
+        .with_encryption_key_id(key_id)
         .with_summary(Summary {
             operation: operation(new),
             additional_properties: props,
@@ -876,6 +967,8 @@ pub(crate) async fn prepare(
         .as_ref()
         .map_or_else(main_retention, |r| r.retention.clone());
     let mut updates = schema_updates;
+    // Before the snapshot that names the list key's entry.
+    updates.extend(key_updates);
     updates.extend([
         TableUpdate::AddSnapshot {
             snapshot: snapshot.clone(),

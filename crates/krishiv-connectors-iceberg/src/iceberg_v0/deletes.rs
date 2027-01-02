@@ -39,6 +39,7 @@ use krishiv_io::{
 use krishiv_memory::{ConsumerHandle, Reservation};
 use roaring::RoaringTreemap;
 
+use super::encrypted_file::EncryptedFile;
 use super::read_format;
 use crate::plan::deletes::invalid;
 use crate::plan::{ContentFile, DataFileEntry, DeleteFileEntry, TaskDeletes, decode_dv};
@@ -93,7 +94,9 @@ impl FileSelections for DeleteSelections {
 /// # Errors
 /// The store's error for a delete file that is missing or unreadable;
 /// `KRISHIV_ICEBERG_INVALID_DELETES` for a corrupt DV or a negative or null
-/// position; `UNABLE_TO_ACQUIRE_MEMORY` when the positions do not fit.
+/// position; `KRISHIV_UNSUPPORTED_FEATURE` for an encrypted Parquet or ORC
+/// file; `KRISHIV_ICEBERG_DECRYPTION_FAILED` for an encrypted file that is not
+/// genuine; `UNABLE_TO_ACQUIRE_MEMORY` when the positions do not fit.
 pub(super) async fn load(
     io: &IoContext,
     locate: &(dyn Fn(&str) -> Result<FileRef, KrishivError> + Send + Sync),
@@ -241,8 +244,8 @@ pub(super) async fn read_position_file(
 ) -> Result<(HashMap<String, Vec<u64>>, Reservation), KrishivError> {
     let f = &d.entry.file;
     let format = read_format::format_of(f, "position delete files")?;
-    let mut file = locate(&f.path)?;
-    file.size = f.size;
+    let (file, io) = read_format::sized_alone(f, locate(&f.path)?, io)?;
+    let io = &io;
     let schema = Arc::new(Schema::new(vec![
         Field::new("file_path", DataType::Utf8, true),
         Field::new("pos", DataType::Int64, true),
@@ -349,20 +352,45 @@ pub(super) async fn read_dv(
     }
     let mut file = locate(&f.path)?;
     file.size = f.size;
-    // The blob while it is decoded; the positions once they are.
+    // The offset of an encrypted file's vector is one of the plain bytes, and
+    // a block is only proven whole: the file is read and decrypted at once.
+    let encrypted = f
+        .key_metadata
+        .as_ref()
+        .map(|k| EncryptedFile::new("deletion vector", &f.path, k.expose()))
+        .transpose()?;
+    let range = start..start.saturating_add(size);
+    let (read, held) = match &encrypted {
+        // The encrypted bytes and the plain ones.
+        Some(e) => (0..e.length, e.length.saturating_mul(2)),
+        None => (range.clone(), size),
+    };
+    // The bytes while they are decoded; the positions once they are.
     let mut charge = mem.reservation();
     charge
-        .grow(usize::try_from(size).unwrap_or(usize::MAX))
+        .grow(usize::try_from(held).unwrap_or(usize::MAX))
         .await?;
-    let bytes = io
-        .get_ranges(
-            &file,
-            std::slice::from_ref(&(start..start.saturating_add(size))),
-        )
-        .await?;
+    let bytes = io.get_ranges(&file, std::slice::from_ref(&read)).await?;
     let blob = match bytes.as_slice() {
         [one] => one.clone(),
         many => bytes::Bytes::from(many.concat()),
+    };
+    let blob = match &encrypted {
+        Some(e) => {
+            let plain = e.decrypt(blob).await?;
+            usize::try_from(range.start)
+                .ok()
+                .zip(usize::try_from(range.end).ok())
+                .and_then(|(from, to)| plain.get(from..to))
+                .map(|b| plain.slice_ref(b))
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "Deletion vector {} has the invalid range {offset} + {len}",
+                        f.path
+                    ))
+                })?
+        }
+        None => blob,
     };
     let positions = decode_dv(&blob, len, f.record_count, &f.path)?;
     drop((blob, bytes));

@@ -62,7 +62,7 @@ pub(super) fn run_group_with(
     clippy::unwrap_in_result,
     reason = "a test helper: a setup failure panics, the write's own error is returned"
 )]
-fn run_group_into(
+pub(super) fn run_group_into(
     dml: &Dml<'_>,
     group: &RewriteGroup,
     starting: Option<&str>,

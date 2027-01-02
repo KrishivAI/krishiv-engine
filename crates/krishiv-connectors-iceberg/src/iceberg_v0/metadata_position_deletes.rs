@@ -219,8 +219,8 @@ async fn open_positions(
     f: &ContentFile,
 ) -> Result<ScanStream, KrishivError> {
     let format = read_format::format_of(f, "position delete files")?;
-    let mut file = locate(&f.path)?;
-    file.size = f.size;
+    let (file, io) = read_format::sized_alone(f, locate(&f.path)?, io)?;
+    let io = &io;
     let options = read_format::read_options();
     let stored = format
         .infer_schema(io, std::slice::from_ref(&file), &options)

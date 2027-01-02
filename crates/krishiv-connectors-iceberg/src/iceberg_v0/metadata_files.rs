@@ -11,20 +11,20 @@ use arrow_array::RecordBatch;
 use futures::{StreamExt as _, TryStreamExt as _};
 use iceberg::spec::{
     DataContentType, DataFile, ListType, ManifestContentType, ManifestFile, ManifestStatus,
-    MapType, NestedField, NestedFieldRef, PrimitiveType, Schema, StructType, TableMetadata,
-    Transform, Type,
+    MapType, NestedField, NestedFieldRef, PrimitiveType, Schema, Snapshot, StructType,
+    TableMetadata, Transform, Type,
 };
 use krishiv_common::error::KrishivError;
 use krishiv_io::ScalarValue;
 use krishiv_memory::MemoryPool;
 
 use super::manifest_avro::parse_avro;
-use super::manifest_read::read_manifest;
+use super::manifest_read::read_listed_manifest;
 use super::metadata_tables::{
     MetadataTableKind, Value, internal, optional, partition_summaries, partition_types,
     record_batch, required, schema, unsupported,
 };
-use super::scan::{MANIFEST_CONCURRENCY, content_file, iceberg_type};
+use super::scan::{MANIFEST_CONCURRENCY, check_files_match, content_file, iceberg_type};
 use super::storage::from_iceberg;
 use super::table::IcebergTable;
 use crate::plan::bounds::decode;
@@ -63,7 +63,6 @@ pub(super) struct Layout {
 }
 
 /// A manifest entry with its inherited fields.
-#[derive(Debug)]
 pub(super) struct Entry {
     status: ManifestStatus,
     snapshot_id: Option<i64>,
@@ -71,6 +70,18 @@ pub(super) struct Entry {
     file_sequence_number: Option<i64>,
     data: DataFile,
     pub(super) file: ContentFile,
+}
+
+/// By hand: the files carry their keys.
+impl std::fmt::Debug for Entry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Entry")
+            .field("status", &self.status)
+            .field("snapshot_id", &self.snapshot_id)
+            .field("sequence_number", &self.sequence_number)
+            .field("file", &self.file)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Entry {
@@ -394,7 +405,9 @@ impl Layout {
             counts(&file.nan_counts)?,
             bounds(&file.lower_bounds),
             bounds(&file.upper_bounds),
-            Value::opt(entry.data.key_metadata(), binary),
+            // Java shows the file's key here. An encrypted table's keys stay out
+            // of query results.
+            Value::NULL,
             Value::opt(file.split_offsets.as_ref(), |offsets| {
                 Value::List(offsets.iter().copied().map(Value::long).collect())
             }),
@@ -643,6 +656,13 @@ fn all_manifests_schema() -> Result<Schema, KrishivError> {
     ])
 }
 
+/// A manifest, and whether the list naming it is encrypted: only then is its
+/// key used.
+struct ListedManifest {
+    file: ManifestFile,
+    list_encrypted: bool,
+}
+
 impl IcebergTable {
     /// The rows of a metadata table that is read from manifests, of `snapshot` (the current one when `None`) or, for the
     /// `all_*` tables, of every snapshot in the metadata.
@@ -665,16 +685,16 @@ impl IcebergTable {
             self.reachable_manifests().await?
         } else {
             match self.metadata_snapshot(snapshot) {
-                Some(snapshot) => self.manifest_files(snapshot).await?,
+                Some(snapshot) => self.listed_manifests(snapshot).await?,
                 None => Vec::new(),
             }
         };
         match kind {
             K::DataFiles | K::AllDataFiles => {
-                manifests.retain(|m| m.content == ManifestContentType::Data);
+                manifests.retain(|m| m.file.content == ManifestContentType::Data);
             }
             K::DeleteFiles | K::AllDeleteFiles | K::PositionDeletes => {
-                manifests.retain(|m| m.content == ManifestContentType::Deletes);
+                manifests.retain(|m| m.file.content == ManifestContentType::Deletes);
             }
             K::Files | K::AllFiles | K::Entries | K::AllEntries | K::Partitions => {}
             other => {
@@ -705,17 +725,32 @@ impl IcebergTable {
     }
 
     /// The manifests of every snapshot in the metadata, each once.
-    async fn reachable_manifests(&self) -> Result<Vec<ManifestFile>, KrishivError> {
+    async fn reachable_manifests(&self) -> Result<Vec<ListedManifest>, KrishivError> {
         let mut seen = HashSet::new();
         let mut manifests = Vec::new();
         for snapshot in self.table.metadata().snapshots() {
-            for manifest in self.manifest_files(snapshot).await? {
-                if seen.insert(manifest.manifest_path.clone()) {
+            for manifest in self.listed_manifests(snapshot).await? {
+                // A manifest that a plain and an encrypted list name is read as
+                // both, and fails as one of them.
+                if seen.insert((manifest.file.manifest_path.clone(), manifest.list_encrypted)) {
                     manifests.push(manifest);
                 }
             }
         }
         Ok(manifests)
+    }
+
+    async fn listed_manifests(
+        &self,
+        snapshot: &Snapshot,
+    ) -> Result<Vec<ListedManifest>, KrishivError> {
+        let list_encrypted = self.list_key(snapshot)?.is_some();
+        let files = self.manifest_files(snapshot).await?;
+        let listed = files.into_iter().map(|file| ListedManifest {
+            file,
+            list_encrypted,
+        });
+        Ok(listed.collect())
     }
 
     async fn all_manifests(&self) -> Result<RecordBatch, KrishivError> {
@@ -751,14 +786,15 @@ impl IcebergTable {
                 row.extend(deletes);
                 row.push(Value::List(partition_summaries(metadata, &manifest)?));
                 row.push(Value::long(snapshot.snapshot_id()));
-                row.push(Value::opt(manifest.key_metadata.as_ref(), binary));
+                // The manifest's key in Java, as in `file_row`.
+                row.push(Value::NULL);
                 rows.push(row);
             }
         }
         record_batch(&all_manifests_schema()?, rows)
     }
 
-    async fn all_entries(&self, manifests: &[ManifestFile]) -> Result<Vec<Entry>, KrishivError> {
+    async fn all_entries(&self, manifests: &[ListedManifest]) -> Result<Vec<Entry>, KrishivError> {
         let reads: Vec<_> = manifests
             .iter()
             .map(|manifest| self.manifest_entries(manifest))
@@ -770,11 +806,13 @@ impl IcebergTable {
         Ok(entries.into_iter().flatten().collect())
     }
 
-    async fn manifest_entries(&self, manifest: &ManifestFile) -> Result<Vec<Entry>, KrishivError> {
-        let bytes = read_manifest(
+    async fn manifest_entries(&self, listed: &ListedManifest) -> Result<Vec<Entry>, KrishivError> {
+        let manifest = &listed.file;
+        let key = manifest.key_metadata.as_deref();
+        let bytes = read_listed_manifest(
             self.table.file_io(),
             manifest,
-            "encrypted Iceberg manifests",
+            key.filter(|_| listed.list_encrypted),
             self.max_metadata_bytes(),
         )
         .await?;
@@ -785,7 +823,7 @@ impl IcebergTable {
             .map(i64::try_from)
             .transpose()
             .map_err(|_| internal("a manifest's first row id is out of range".to_owned()))?;
-        parsed
+        let entries: Vec<Entry> = parsed
             .iter()
             .map(|entry| {
                 let status = entry.status();
@@ -815,7 +853,9 @@ impl IcebergTable {
                     file,
                 })
             })
-            .collect()
+            .collect::<Result<_, KrishivError>>()?;
+        check_files_match(key.is_some(), entries.iter().map(|e| &e.file))?;
+        Ok(entries)
     }
 }
 

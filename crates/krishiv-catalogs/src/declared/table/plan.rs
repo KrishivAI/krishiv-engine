@@ -18,7 +18,7 @@ use krishiv_common::config::{CATALOG_MAX_METADATA_BYTES, Config, ConfigValue};
 use krishiv_common::error::{KrishivCatalogFailure, KrishivError};
 use krishiv_common::secret::SecretString;
 use krishiv_connectors_iceberg::ServerReads;
-use krishiv_connectors_iceberg::plan::VersionSpec;
+use krishiv_connectors_iceberg::plan::{TableSnapshot, VersionSpec};
 use krishiv_connectors_iceberg::rest_plan::{
     PlanLimits, PlanRequest, RestPlanTransport, ServerPlan,
 };
@@ -81,6 +81,15 @@ impl std::fmt::Debug for Planner {
 }
 
 impl Planner {
+    /// Refuses an encrypted `snapshot` before the table is opened for its schemas: that needs the key of the
+    /// manifest list, which the metadata alone does not open. [`ServerPlan::fetch`] refuses it too.
+    pub(super) fn check_plain(&self, snapshot: &TableSnapshot) -> Result<(), KrishivError> {
+        if snapshot.encrypted {
+            return Err(self.refuse("the snapshot is encrypted".to_owned()));
+        }
+        Ok(())
+    }
+
     /// The catalog's answer to `request` for `loaded` at `spec`.
     pub(super) async fn plan(
         &self,

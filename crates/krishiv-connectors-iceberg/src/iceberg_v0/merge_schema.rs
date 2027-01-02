@@ -115,6 +115,7 @@ pub(super) fn merge(
         max_open_files: target.max_open_files,
         statistics: target.statistics,
         max_intervening: target.max_intervening,
+        keys: target.keys.clone(),
     };
     Ok(Some((
         widened,

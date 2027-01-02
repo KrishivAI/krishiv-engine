@@ -178,6 +178,7 @@ fn content(kind: ContentKind, path: &str, x: i32) -> ContentFile {
         referenced_data_file: None,
         content_offset: None,
         content_size_in_bytes: None,
+        key_metadata: None,
     }
 }
 
@@ -241,7 +242,7 @@ fn manifest(snapshot_id: i64, content: ManifestContent) -> ManifestFileEntry {
         deleted_files: None,
         first_row_id: None,
         partitions: None,
-        encrypted: false,
+        key_metadata: None,
     }
 }
 
@@ -1016,7 +1017,7 @@ impl Fixture {
         let m = self.table(head);
         self.env
             .rt
-            .block_on(validate(&io, &m, Some(head), s0, v, MAX))
+            .block_on(validate(&io, &m, None, Some(head), s0, v, MAX))
             .unwrap()
     }
 }

@@ -20,6 +20,7 @@ use super::cow_tests::{append, create};
 use super::maintenance::rewrite_manifests::{
     ManifestsRewritten, RewriteManifestsArgs, cluster, entry_bytes, rewrite_manifests, roll_entries,
 };
+use super::manifest_read::MetadataReader;
 use super::merge::{CopiedEntry, read_copies};
 use super::overwrite_tests::create_with;
 use super::provider_tests::{Env, env, env_on, ixn_schema};
@@ -71,9 +72,8 @@ fn run(
 ) -> Result<ManifestsRewritten, KrishivError> {
     env.rt.block_on(rewrite_manifests(
         table,
-        &env.reg.file_io(),
+        MetadataReader::plain(&env.reg.file_io(), MAX),
         &clock(),
-        MAX,
         args,
         memory,
     ))
@@ -826,7 +826,13 @@ fn a_dropped_call_deletes_the_manifests_it_wrote() {
     // Armed after the appends: their manifests are named `<uuid>-m<n>.avro` too.
     held.armed.store(true, Ordering::SeqCst);
     env.rt.block_on(async {
-        let mut call = Box::pin(rewrite_manifests(&*catalog, &io, &clock, MAX, &args, None));
+        let mut call = Box::pin(rewrite_manifests(
+            &*catalog,
+            MetadataReader::plain(&io, MAX),
+            &clock,
+            &args,
+            None,
+        ));
         let reached = tokio::time::timeout(std::time::Duration::from_secs(60), async {
             tokio::select! {
                 r = &mut call => panic!("the rewrite finished before it was dropped: {r:?}"),

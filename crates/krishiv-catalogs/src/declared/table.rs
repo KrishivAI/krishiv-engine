@@ -1353,6 +1353,9 @@ impl RestTable {
     ) -> Result<Arc<dyn TableProvider>, KrishivError> {
         let metadata = &self.loaded.metadata;
         let snapshot = metadata.snapshot(&self.spec)?;
+        if let Some(planner) = &self.planner {
+            planner.check_plain(&snapshot)?;
+        }
         let request = metadata.plan_request(&snapshot);
         // For the schemas only: no file is read through it.
         let registration = StorageRegistration::new(inputs.io.clone(), Arc::clone(&inputs.paths));

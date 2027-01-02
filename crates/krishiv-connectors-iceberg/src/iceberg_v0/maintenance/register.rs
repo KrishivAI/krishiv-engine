@@ -9,6 +9,10 @@
 //! prefixes. There the metadata file is read first and every path it reaches is placed: the first
 //! refused path refuses the call before the catalog is asked. In embedded mode the caller's own
 //! file access is the limit, and the metadata file is not read by the engine before the request.
+//!
+//! So only a confined session refuses the metadata of an encrypted table. Elsewhere the catalog
+//! registers it, which copies nothing and shows nothing: its files stay encrypted, and the table
+//! opens like every other encrypted table, with its keys or not at all.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -20,8 +24,10 @@ use krishiv_common::error::{KrishivError, KrishivIcebergProcedureArgument};
 use krishiv_memory::MemoryPool;
 use krishiv_plan::procedure::{ProcedureContext, ProcedureValue};
 
+use super::super::manifest_read::MetadataReader;
 use super::super::scan::read_capped;
 use super::super::storage::StorageRegistration;
+use super::super::table_keys::refuse_encrypted;
 use super::expire::{Charge, ManifestCache, gunzipped, reachable};
 use super::{Maintenance, batch};
 
@@ -148,6 +154,7 @@ async fn check_paths(
         .map_err(|e| refused(format!("the metadata file {file} {e}")))?;
     let meta: TableMetadata = serde_json::from_slice(json.as_deref().unwrap_or(&bytes))
         .map_err(|e| refused(format!("the metadata file {file} does not parse: {e}")))?;
+    refuse_encrypted(&meta, "register_table of")?;
 
     paths.locate(meta.location())?;
     for log in meta.metadata_log() {
@@ -163,10 +170,9 @@ async fn check_paths(
     let mut reached = HashMap::new();
     for snapshot in meta.snapshots() {
         reachable(
-            &io,
+            MetadataReader::plain(&io, max_bytes),
             &meta,
             snapshot.snapshot_id(),
-            max_bytes,
             &mut manifests,
             &mut reached,
             &mut charge,

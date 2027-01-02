@@ -66,8 +66,9 @@ use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeatu
 
 use super::filter::widen_partition;
 use super::manifest_avro;
-use super::manifest_read::read_manifest;
+use super::manifest_read::{check_entries_encrypted, read_table_manifest};
 use super::storage::from_iceberg;
+use super::table_keys::FileKeys;
 
 /// Java's `TableProperties.MANIFEST_TARGET_SIZE_BYTES`.
 pub(crate) const MANIFEST_TARGET_SIZE_BYTES: &str = "commit.manifest.target-size-bytes";
@@ -180,12 +181,21 @@ pub(crate) struct MergeContext<'a> {
 
 /// An attempt's manifests in list order, and how many base manifests were
 /// merged (`manifests-replaced`).
-#[derive(Debug)]
 pub(crate) struct Arranged {
     /// The manifests of the list.
     pub(crate) manifests: Vec<ManifestFile>,
     /// Base manifests merged into a new manifest.
     pub(crate) replaced: usize,
+}
+
+/// By hand: the files carry their keys.
+impl std::fmt::Debug for Arranged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Arranged")
+            .field("manifests", &self.manifests.len())
+            .field("replaced", &self.replaced)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The list of an append's attempt (module docs): `fresh` (this write's new
@@ -306,10 +316,10 @@ async fn write_merged(
 
 /// A writer of a manifest of `content` at `path` for the partition spec
 /// `spec_id` of `metadata`, under the snapshot id `snapshot_id`, in the
-/// table's format version.
+/// table's format version; encrypted with a key of its own when the table is.
 ///
 /// # Errors
-/// An internal error for a spec the table lacks or a delete manifest of a
+/// As [`FileKeys::of`]; an internal error for a spec the table lacks or a delete manifest of a
 /// format version 1 table; iceberg-rust's output errors.
 pub(crate) fn manifest_writer(
     io: &FileIO,
@@ -325,12 +335,18 @@ pub(crate) fn manifest_writer(
         ))
     })?;
     let output = io.new_output(path).map_err(from_iceberg)?;
-    let builder = ManifestWriterBuilder::new(
-        output,
-        Some(snapshot_id),
-        Arc::clone(metadata.current_schema()),
-        spec.as_ref().clone(),
-    );
+    let schema = Arc::clone(metadata.current_schema());
+    let spec = spec.as_ref().clone();
+    let builder = match FileKeys::of(metadata)? {
+        None => ManifestWriterBuilder::new(output, Some(snapshot_id), schema, spec),
+        Some(keys) => ManifestWriterBuilder::new_from_encrypted(
+            keys.output(output)?,
+            Some(snapshot_id),
+            schema,
+            spec,
+        )
+        .map_err(from_iceberg)?,
+    };
     Ok(match (metadata.format_version(), content) {
         (FormatVersion::V1, ManifestContentType::Data) => builder.build_v1(),
         (FormatVersion::V2, ManifestContentType::Data) => builder.build_v2_data(),
@@ -382,7 +398,7 @@ async fn copy_entries(
 /// One entry of a manifest as a copy writes it: the file with its partition tuple widened to
 /// the current type and, for a live data file of a v3 table, its resolved `first_row_id`; the
 /// snapshot id and sequence numbers after inheritance.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct CopiedEntry {
     /// The entry's status in its manifest.
     pub(crate) status: ManifestStatus,
@@ -396,6 +412,18 @@ pub(crate) struct CopiedEntry {
     pub(crate) file_sequence_number: Option<i64>,
     /// The data sequence number the entry itself carries.
     pub(crate) own_sequence_number: Option<i64>,
+}
+
+/// By hand: the files carry their keys.
+impl std::fmt::Debug for CopiedEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CopiedEntry")
+            .field("status", &self.status)
+            .field("path", &self.file.file_path())
+            .field("snapshot_id", &self.snapshot_id)
+            .field("data_sequence_number", &self.data_sequence_number)
+            .finish_non_exhaustive()
+    }
 }
 
 impl CopiedEntry {
@@ -432,8 +460,8 @@ impl CopiedEntry {
 /// ([`CopiedEntry`]), in manifest order, `DELETED` ones included.
 ///
 /// # Errors
-/// `KRISHIV_UNSUPPORTED_FEATURE` for an encrypted manifest; `KRISHIV_CATALOG_LIMIT_EXCEEDED`
-/// for one over the parse limit; an internal error for a row id overflow; iceberg-rust's read
+/// As [`read_table_manifest`] and [`check_entries_encrypted`]; `KRISHIV_CATALOG_LIMIT_EXCEEDED`
+/// for a manifest over the parse limit; an internal error for a row id overflow; iceberg-rust's read
 /// and parse failures.
 pub(crate) async fn read_copies(
     io: &FileIO,
@@ -442,8 +470,9 @@ pub(crate) async fn read_copies(
     version: FormatVersion,
     max_metadata_bytes: u64,
 ) -> Result<Vec<CopiedEntry>, KrishivError> {
-    let bytes = read_manifest(
+    let bytes = read_table_manifest(
         io,
+        metadata,
         m,
         "merging encrypted Iceberg manifests",
         max_metadata_bytes,
@@ -452,6 +481,7 @@ pub(crate) async fn read_copies(
     let (entries, _) = manifest_avro::parse_avro(&bytes)
         .map_err(from_iceberg)?
         .into_parts();
+    check_entries_encrypted(metadata, entries.iter().map(|e| e.data_file()))?;
     let lineage = version == FormatVersion::V3 && m.content == ManifestContentType::Data;
     // `plan::entry::inherit`'s row-id rule: assigned in order to the live
     // entries without one, from the manifest's `first_row_id`; without one, each entry

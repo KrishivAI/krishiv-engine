@@ -49,9 +49,9 @@ use krishiv_common::error::{InternalError, KrishivError, KrishivIcebergProcedure
 
 use super::super::append::{NewManifests, WriteIds, metadata_dir};
 use super::super::commit::{CommitClock, CommitContext, CommitTable, commit_append};
+use super::super::manifest_read::MetadataReader;
 use super::super::merge::{CopiedEntry, MergeConfig, manifest_writer, read_copies};
 use super::super::rolling::{ROWS_DIVISOR, divide};
-use super::super::scan::read_manifest_files;
 use super::super::sink::{Written, random_uuid, snapshot_id};
 use super::super::storage::from_iceberg;
 use super::expire::Charge;
@@ -396,12 +396,16 @@ pub(crate) fn roll_entries(target_bytes: i64, bytes_per_entry: f64) -> usize {
 /// failures.
 pub(crate) async fn rewrite_manifests(
     table: &dyn CommitTable,
-    io: &FileIO,
+    files: MetadataReader<'_>,
     clock: &dyn CommitClock,
-    max_metadata_bytes: u64,
     args: &RewriteManifestsArgs,
     memory: Option<&Arc<dyn krishiv_memory::MemoryPool>>,
 ) -> Result<ManifestsRewritten, KrishivError> {
+    let MetadataReader {
+        io,
+        max_bytes: max_metadata_bytes,
+        ..
+    } = files;
     let meta = table.load(true).await?;
     let (spec, positions) = check(&meta, args)?;
     let Some(current) = meta.current_snapshot() else {
@@ -411,13 +415,7 @@ pub(crate) async fn rewrite_manifests(
     let target_bytes = MergeConfig::from_properties(meta.properties())?
         .target_size_bytes
         .max(1);
-    let manifests = read_manifest_files(
-        io,
-        current.manifest_list(),
-        version as u8,
-        max_metadata_bytes,
-    )
-    .await?;
+    let manifests = files.manifests(&meta, current).await?;
     let snapshot_id = snapshot_id(&meta);
     let commit_uuid = random_uuid();
     let mut writing = Writing {
@@ -458,6 +456,7 @@ pub(crate) async fn rewrite_manifests(
     };
     let write_id = random_uuid();
     let mut new = NewManifests::rewrite(snapshot_id, commit_uuid, added, replaced);
+    new.keys = files.keys.cloned();
     commit_append(
         table,
         CommitContext {

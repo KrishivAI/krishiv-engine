@@ -273,6 +273,7 @@ impl World {
                 spec_id: 0,
                 split_offsets: None,
                 sort_order_id: None,
+                key_metadata: None,
             })
             .unwrap()
         };

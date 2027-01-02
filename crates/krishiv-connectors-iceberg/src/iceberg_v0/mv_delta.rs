@@ -160,6 +160,7 @@ impl IcebergMvTable {
             max_open_files: w.max_open_files,
             statistics: false,
             max_intervening: super::validate::DEFAULT_MAX_INTERVENING,
+            keys: w.table.keys.clone(),
         });
         let provider = IcebergTableProvider::open(
             &table,

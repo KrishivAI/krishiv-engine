@@ -24,9 +24,11 @@ use krishiv_plan::procedure::{
     Procedure, ProcedureContext, ProcedureParameter, ProcedureSource, ProcedureType, ProcedureValue,
 };
 
+use super::manifest_read::MetadataReader;
 use super::sink::{WriteTarget, io_clock};
 use super::storage::StorageRegistration;
 use super::table::{IcebergMetadata, IcebergTable};
+use super::table_keys::{check_writable, refuse_encrypted};
 use super::validate::DEFAULT_MAX_INTERVENING;
 use super::write::DEFAULT_MAX_OPEN_FILES;
 
@@ -592,6 +594,29 @@ pub(in crate::iceberg_v0) fn table_argument<'a>(
 }
 
 impl Maintenance {
+    /// Opens `table` for this procedure. An encrypted table is refused here, before anything is
+    /// written, unless the procedure writes no file and reads only the table's metadata, or writes
+    /// and reads encrypted files: those need the table's key service.
+    async fn open(&self, table: &str) -> Result<IcebergTable, KrishivError> {
+        let t = self.tables.open(table).await?;
+        let metadata = t.table.metadata();
+        match self.name {
+            "ancestors_of"
+            | "fast_forward"
+            | "set_current_snapshot"
+            | "rollback_to_snapshot"
+            | "rollback_to_timestamp"
+            | ALTER_REFS
+            | ALTER_TABLE => {}
+            "expire_snapshots"
+            | "remove_orphan_files"
+            | "rewrite_data_files"
+            | "rewrite_manifests" => check_writable(metadata, t.keys.as_deref())?,
+            _ => refuse_encrypted(metadata, &format!("{} on", self.name))?,
+        }
+        Ok(t)
+    }
+
     /// `add_files`: the number of files added and, when the commit's summary has it, of partitions
     /// changed.
     async fn add_files(
@@ -616,7 +641,7 @@ impl Maintenance {
                 })
             })?,
         };
-        let t = self.tables.open(table).await?;
+        let t = self.open(table).await?;
         let (committer, io, clock) = t.maintenance_parts(io_clock)?;
         let added = add_files::run(
             &add_files::Target {
@@ -657,7 +682,7 @@ impl Maintenance {
         table: &str,
         args: &[ProcedureValue],
     ) -> Result<RecordBatch, KrishivError> {
-        let t = self.tables.open(table).await?;
+        let t = self.open(table).await?;
         let (committer, _, _) = t.maintenance_parts(io_clock)?;
         let meta = committer.load(true).await?;
         let rows = refs::ancestors_of(&meta, args.get(1).and_then(long))?;
@@ -693,7 +718,7 @@ impl Maintenance {
             ("publish_changes", _) => return Err(unset("wap_id")),
             _ => return Err(unset("snapshot_id")),
         };
-        let t = self.tables.open(table).await?;
+        let t = self.open(table).await?;
         let (committer, io, clock) = t.maintenance_parts(io_clock)?;
         let cx = super::commit::CommitContext {
             io: &io,
@@ -762,7 +787,7 @@ impl Maintenance {
                 },
             },
         };
-        let t = self.tables.open(table).await?;
+        let t = self.open(table).await?;
         let (committer, io, clock) = t.maintenance_parts(io_clock)?;
         let cx = super::commit::CommitContext {
             io: &io,
@@ -806,7 +831,7 @@ impl Maintenance {
         };
         let changes = krishiv_plan::analyzer::table_changes_from_json(text)
             .map_err(|message| KrishivIcebergProcedureArgument { message })?;
-        let t = self.tables.open(table).await?;
+        let t = self.open(table).await?;
         let (committer, io, clock) = t.maintenance_parts(io_clock)?;
         let cx = super::commit::CommitContext {
             io: &io,
@@ -882,7 +907,7 @@ impl Maintenance {
                 },
             }
         };
-        let t = self.tables.open(table).await?;
+        let t = self.open(table).await?;
         let (committer, io, clock) = t.maintenance_parts(io_clock)?;
         let cx = super::commit::CommitContext {
             io: &io,
@@ -900,7 +925,7 @@ impl Maintenance {
     /// read-only catalog, vended credentials, a table the catalog does not know) exactly as
     /// `expire_snapshots` does, before any file is planned. No rows.
     async fn open_for_rewrite(&self, table: &str) -> Result<RecordBatch, KrishivError> {
-        let t = self.tables.open(table).await?;
+        let t = self.open(table).await?;
         t.maintenance_parts(io_clock)?;
         Ok(RecordBatch::new_empty(Arc::new(Schema::empty())))
     }
@@ -923,13 +948,17 @@ impl Maintenance {
                 _ => None,
             },
         };
-        let t = self.tables.open(table).await?;
+        let t = self.open(table).await?;
         let (committer, io, clock) = t.maintenance_parts(io_clock)?;
+        let files = MetadataReader {
+            io: &io,
+            keys: t.keys.as_ref(),
+            max_bytes: t.max_metadata_bytes(),
+        };
         let done = rewrite_manifests::rewrite_manifests(
             committer.as_ref(),
-            &io,
+            files,
             clock.as_ref(),
-            t.max_metadata_bytes(),
             &opts,
             memory,
         )
@@ -956,7 +985,7 @@ impl Maintenance {
             }
             .into());
         }
-        let t = self.tables.open(table).await?;
+        let t = self.open(table).await?;
         let (committer, file_io, clock) = t.maintenance_parts(io_clock)?;
         let target = WriteTarget {
             committer,
@@ -967,6 +996,7 @@ impl Maintenance {
             max_open_files: DEFAULT_MAX_OPEN_FILES,
             statistics: false,
             max_intervening: DEFAULT_MAX_INTERVENING,
+            keys: t.keys.clone(),
             branch: super::append::MAIN_BRANCH.to_owned(),
         };
         let done = rewrite_deletes::rewrite_position_delete_files(
@@ -991,7 +1021,7 @@ impl Maintenance {
             Some(ProcedureValue::StringMap(m)) => m.iter().cloned().collect(),
             _ => std::collections::BTreeMap::new(),
         };
-        let t = self.tables.open(table).await?;
+        let t = self.open(table).await?;
         let (committer, file_io, clock) = t.maintenance_parts(io_clock)?;
         let target = WriteTarget {
             committer,
@@ -1003,6 +1033,7 @@ impl Maintenance {
             max_open_files: DEFAULT_MAX_OPEN_FILES,
             statistics: false,
             max_intervening: DEFAULT_MAX_INTERVENING,
+            keys: t.keys.clone(),
         };
         let done = convert_deletes::convert_equality_deletes(
             &target,
@@ -1062,7 +1093,7 @@ impl Maintenance {
             stream_results: matches!(arg(10), ProcedureValue::Boolean(true)),
             siblings: None,
         };
-        let t = self.tables.open(table).await?;
+        let t = self.open(table).await?;
         let (committer, io, clock) = t.maintenance_parts(io_clock)?;
         let mut opts = opts;
         opts.siblings = self.tables.sibling_locations(table).await?;
@@ -1070,12 +1101,16 @@ impl Maintenance {
             let t = &t;
             async move { t.list_under(&location).await }
         };
+        let files = MetadataReader {
+            io: &io,
+            keys: t.keys.as_ref(),
+            max_bytes: t.max_metadata_bytes(),
+        };
         let done = orphans::remove(
             committer.as_ref(),
-            &io,
+            files,
             clock.as_ref(),
             &list,
-            t.max_metadata_bytes(),
             memory,
             &opts,
         )
@@ -1121,17 +1156,14 @@ impl Maintenance {
             max_concurrent_deletes: long(arg(3)).and_then(|n| usize::try_from(n).ok()),
             automatic: false,
         };
-        let t = self.tables.open(table).await?;
+        let t = self.open(table).await?;
         let (committer, io, clock) = t.maintenance_parts(io_clock)?;
-        let done = expire::expire(
-            committer.as_ref(),
-            &io,
-            clock.as_ref(),
-            t.max_metadata_bytes(),
-            &opts,
-            memory,
-        )
-        .await?;
+        let files = MetadataReader {
+            io: &io,
+            keys: t.keys.as_ref(),
+            max_bytes: t.max_metadata_bytes(),
+        };
+        let done = expire::expire(committer.as_ref(), files, clock.as_ref(), &opts, memory).await?;
         let d = done.deleted;
         let names = [
             "deleted_data_files_count",

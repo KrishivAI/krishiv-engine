@@ -333,6 +333,31 @@ fn a_planned_file_at_a_refused_location_fails_the_read() {
     }
 }
 
+/// The loaded metadata opens no key: that it names one is enough.
+#[test]
+fn an_encrypted_snapshot_is_refused_before_a_request_for_a_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut table, _) = table(dir.path());
+    let metadata = &mut table.metadata;
+    metadata["format-version"] = json!(3);
+    metadata["next-row-id"] = json!(3);
+    metadata["encryption-keys"] = json!([
+        {"key-id": "list", "encrypted-by-id": "kek", "encrypted-key-metadata": "AAAA"},
+    ]);
+    for snapshot in metadata["snapshots"].as_array_mut().unwrap() {
+        snapshot["key-id"] = json!("list");
+    }
+    let server = catalog(&table, |r| {
+        panic!("no request below the table: {} {}", r.method, r.target)
+    });
+    let s = session(&server, None);
+    let e =
+        block_on(async { s.sql("SELECT id FROM lake.db.t").await?.collect().await }).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivCatalogFailure, "{e}");
+    assert!(e.to_string().contains("the snapshot is encrypted"), "{e}");
+    assert!(calls(&server).is_empty(), "{:?}", calls(&server));
+}
+
 /// The `token` of the `loadTable` config authorizes the planning requests; refused once, it is not sent again.
 #[test]
 fn a_tables_own_token_authorizes_its_planning() {

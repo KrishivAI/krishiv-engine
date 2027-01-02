@@ -16,6 +16,7 @@ use super::commit::{CommitOutcome, CommitTable};
 use super::commit_tests::TestClock;
 use super::cow_tests::{Dml, append, create};
 use super::maintenance::expire::{Defaults, ExpireArgs, expire, plan};
+use super::manifest_read::MetadataReader;
 use super::provider_tests::{Env, env};
 use super::sink_tests::{Catalog, expected, range, read_back};
 use iceberg::spec::{
@@ -97,9 +98,8 @@ fn retain_last_below_one_and_a_disabled_gc_are_refused() {
         .rt
         .block_on(expire(
             &*catalog,
-            &env.reg.file_io(),
+            MetadataReader::plain(&env.reg.file_io(), 1 << 30),
             &clock(),
-            1 << 30,
             &args(Some(0)),
             None,
         ))
@@ -116,9 +116,8 @@ fn retain_last_below_one_and_a_disabled_gc_are_refused() {
             .rt
             .block_on(expire(
                 &*gc_off,
-                &env.reg.file_io(),
+                MetadataReader::plain(&env.reg.file_io(), 1 << 30),
                 &clock(),
-                1 << 30,
                 &args(Some(1)),
                 None,
             ))
@@ -240,9 +239,8 @@ fn a_replaced_table_stops_the_expire() {
             .rt
             .block_on(expire(
                 &table,
-                &env.reg.file_io(),
+                MetadataReader::plain(&env.reg.file_io(), 1 << 30),
                 &clock(),
-                1 << 30,
                 &args(Some(1)),
                 None,
             ))
@@ -267,9 +265,8 @@ fn expire_commits_and_deletes_only_what_no_kept_snapshot_reaches() {
         .rt
         .block_on(expire(
             &*catalog,
-            &env.reg.file_io(),
+            MetadataReader::plain(&env.reg.file_io(), 1 << 30),
             &clock(),
-            1 << 30,
             &args(Some(1)),
             None,
         ))
@@ -290,9 +287,8 @@ fn expire_commits_and_deletes_only_what_no_kept_snapshot_reaches() {
         .rt
         .block_on(expire(
             &*catalog,
-            &env.reg.file_io(),
+            MetadataReader::plain(&env.reg.file_io(), 1 << 30),
             &clock(),
-            1 << 30,
             &args(Some(1)),
             None,
         ))
@@ -311,9 +307,8 @@ fn retain_last_two_keeps_two_snapshots() {
         .rt
         .block_on(expire(
             &*catalog,
-            &env.reg.file_io(),
+            MetadataReader::plain(&env.reg.file_io(), 1 << 30),
             &clock(),
-            1 << 30,
             &args(Some(2)),
             None,
         ))
@@ -566,9 +561,8 @@ fn a_spec_a_kept_manifest_names_is_kept() {
     env.rt
         .block_on(expire(
             &*catalog,
-            &env.reg.file_io(),
+            MetadataReader::plain(&env.reg.file_io(), 1 << 30),
             &clock(),
-            1 << 30,
             &cleaning(Some(1), FAR),
             None,
         ))
@@ -587,9 +581,8 @@ fn an_unreached_spec_is_removed() {
     env.rt
         .block_on(expire(
             &*catalog,
-            &env.reg.file_io(),
+            MetadataReader::plain(&env.reg.file_io(), 1 << 30),
             &clock(),
-            1 << 30,
             &cleaning(None, 0),
             None,
         ))
@@ -665,9 +658,8 @@ fn run_expire(env: &Env, table: &Refusing, a: &ExpireArgs) -> KrishivError {
     env.rt
         .block_on(expire(
             table,
-            &env.reg.file_io(),
+            MetadataReader::plain(&env.reg.file_io(), 1 << 30),
             &clock(),
-            1 << 30,
             a,
             None,
         ))
@@ -811,9 +803,8 @@ fn a_snapshot_list_that_differs_from_its_metadata_file_is_refused() {
         .rt
         .block_on(expire(
             &table,
-            &env.reg.file_io(),
+            MetadataReader::plain(&env.reg.file_io(), 1 << 30),
             &clock(),
-            1 << 30,
             &args(Some(1)),
             None,
         ))
@@ -837,9 +828,8 @@ fn a_snapshot_list_that_differs_from_its_metadata_file_is_refused() {
         .rt
         .block_on(expire(
             &*catalog,
-            &env.reg.file_io(),
+            MetadataReader::plain(&env.reg.file_io(), 1 << 30),
             &clock(),
-            1 << 30,
             &args(Some(1)),
             None,
         ))
@@ -890,9 +880,8 @@ fn an_unknown_answer_that_landed_cleans_up_against_the_reload() {
         .rt
         .block_on(expire(
             &table,
-            &env.reg.file_io(),
+            MetadataReader::plain(&env.reg.file_io(), 1 << 30),
             &clock(),
-            1 << 30,
             &args(Some(1)),
             None,
         ))
@@ -968,9 +957,8 @@ fn a_conflict_replans_on_the_reload() {
         .rt
         .block_on(expire(
             &table,
-            &env.reg.file_io(),
+            MetadataReader::plain(&env.reg.file_io(), 1 << 30),
             &clock(),
-            1 << 30,
             &args(Some(1)),
             None,
         ))
@@ -1005,9 +993,8 @@ fn a_shared_puffin_file_stays_while_a_kept_snapshot_names_it() {
         .rt
         .block_on(expire(
             &*catalog,
-            &env.reg.file_io(),
+            MetadataReader::plain(&env.reg.file_io(), 1 << 30),
             &clock(),
-            1 << 30,
             &args(Some(1)),
             None,
         ))
@@ -1076,9 +1063,8 @@ fn gc_turned_off_during_the_retries_stops_the_expire() {
         .rt
         .block_on(expire(
             &table,
-            &env.reg.file_io(),
+            MetadataReader::plain(&env.reg.file_io(), 1 << 30),
             &clock(),
-            1 << 30,
             &args(Some(1)),
             None,
         ))
@@ -1134,9 +1120,8 @@ fn the_checked_metadata_file_decides_over_the_answer() {
         .rt
         .block_on(expire(
             &table,
-            &env.reg.file_io(),
+            MetadataReader::plain(&env.reg.file_io(), 1 << 30),
             &clock(),
-            1 << 30,
             &args(Some(1)),
             None,
         ))
@@ -1233,9 +1218,8 @@ fn the_cleanup_reads_the_start_and_the_committed_base() {
             .rt
             .block_on(expire(
                 &table,
-                &env.reg.file_io(),
+                MetadataReader::plain(&env.reg.file_io(), 1 << 30),
                 &clock(),
-                1 << 30,
                 &args(Some(1)),
                 None,
             ))
@@ -1293,9 +1277,8 @@ fn an_answer_whose_uuid_is_not_its_files_is_refused() {
         .rt
         .block_on(expire(
             &table,
-            &env.reg.file_io(),
+            MetadataReader::plain(&env.reg.file_io(), 1 << 30),
             &clock(),
-            1 << 30,
             &args(Some(1)),
             None,
         ))
@@ -1355,7 +1338,7 @@ pub(super) fn walk_local(location: &str) -> Vec<(String, i64, String)> {
         .collect()
 }
 
-fn orphan_args(dry_run: bool) -> super::maintenance::orphans::OrphanArgs {
+pub(super) fn orphan_args(dry_run: bool) -> super::maintenance::orphans::OrphanArgs {
     super::maintenance::orphans::OrphanArgs {
         older_than_ms: Some(FAR - 2 * 86_400_000),
         location: None,
@@ -1386,10 +1369,9 @@ fn remove_orphan_files_deletes_only_what_no_snapshot_names() {
         env.rt
             .block_on(remove(
                 &*catalog,
-                &env.reg.file_io(),
+                MetadataReader::plain(&env.reg.file_io(), 1 << 30),
                 &clock(),
                 &list,
-                1 << 30,
                 None,
                 &orphan_args(dry),
             ))
@@ -1418,10 +1400,9 @@ fn remove_orphan_files_refuses_a_short_interval_and_a_foreign_location() {
         env.rt
             .block_on(remove(
                 &*catalog,
-                &env.reg.file_io(),
+                MetadataReader::plain(&env.reg.file_io(), 1 << 30),
                 &clock(),
                 &list,
-                1 << 30,
                 None,
                 a,
             ))
@@ -1442,10 +1423,9 @@ fn remove_orphan_files_refuses_a_short_interval_and_a_foreign_location() {
         .rt
         .block_on(remove(
             &*catalog,
-            &env.reg.file_io(),
+            MetadataReader::plain(&env.reg.file_io(), 1 << 30),
             &near,
             &list,
-            1 << 30,
             None,
             &super::maintenance::orphans::OrphanArgs {
                 older_than_ms: Some(900),
@@ -1468,9 +1448,8 @@ fn the_cleanup_path_sets_are_charged_and_a_refusing_pool_deletes_nothing() {
         .rt
         .block_on(expire(
             &*catalog,
-            &env.reg.file_io(),
+            MetadataReader::plain(&env.reg.file_io(), 1 << 30),
             &clock(),
-            1 << 30,
             &args(Some(1)),
             Some(&pool),
         ))
@@ -1495,9 +1474,8 @@ fn the_cleanup_path_sets_are_charged_and_a_refusing_pool_deletes_nothing() {
         .rt
         .block_on(expire(
             &*catalog,
-            &env.reg.file_io(),
+            MetadataReader::plain(&env.reg.file_io(), 1 << 30),
             &clock(),
-            1 << 30,
             &args(Some(1)),
             Some(&small),
         ))
@@ -1533,10 +1511,9 @@ fn the_orphan_path_sets_are_charged_for_the_whole_call() {
     let run = |pool: &std::sync::Arc<dyn MemoryPool>| {
         env.rt.block_on(remove(
             &*catalog,
-            &env.reg.file_io(),
+            MetadataReader::plain(&env.reg.file_io(), 1 << 30),
             &clock(),
             &list,
-            1 << 30,
             Some(pool),
             &orphan_args(false),
         ))
@@ -1627,10 +1604,9 @@ fn a_real_listing_keeps_escaped_names() {
             env.rt
                 .block_on(remove(
                     &*catalog,
-                    &env.reg.file_io(),
+                    MetadataReader::plain(&env.reg.file_io(), 1 << 30),
                     &clock(),
                     &list,
-                    1 << 30,
                     None,
                     &orphan_args(dry),
                 ))

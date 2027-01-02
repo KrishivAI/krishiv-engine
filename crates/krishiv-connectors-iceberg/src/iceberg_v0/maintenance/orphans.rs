@@ -15,6 +15,7 @@ use krishiv_common::error::{
 };
 
 use super::super::commit::{CommitClock, CommitTable};
+use super::super::manifest_read::MetadataReader;
 use super::expire::{ManifestCache, checked_load_located, reachable};
 use super::paths::{Equivalences, FileIdentity, Relation};
 
@@ -298,25 +299,15 @@ pub(crate) fn classify(
 /// Every path the table's metadata names, with its source: all snapshots' manifest lists,
 /// manifests and files, statistics files, the metadata files and `version-hint.text`.
 async fn valid_set(
-    io: &iceberg::io::FileIO,
+    files: MetadataReader<'_>,
     meta: &TableMetadata,
     metadata_location: &str,
-    max_bytes: u64,
     charge: &mut super::expire::Charge,
 ) -> Result<Vec<(String, Arc<str>)>, KrishivError> {
     let mut cache = ManifestCache::new();
     let mut out: HashMap<String, super::expire::Kind> = HashMap::new();
     for s in meta.snapshots() {
-        reachable(
-            io,
-            meta,
-            s.snapshot_id(),
-            max_bytes,
-            &mut cache,
-            &mut out,
-            charge,
-        )
-        .await?;
+        reachable(files, meta, s.snapshot_id(), &mut cache, &mut out, charge).await?;
     }
     // One shared source per kind, not a copy per path.
     let snapshots: Arc<str> = Arc::from(format!("{metadata_location} (snapshots)"));
@@ -360,10 +351,9 @@ pub(crate) struct Removed {
 /// As the pieces above; a delete that fails is logged, not an error.
 pub(crate) async fn remove<F, Fut>(
     table: &dyn CommitTable,
-    io: &iceberg::io::FileIO,
+    files: MetadataReader<'_>,
     clock: &dyn CommitClock,
     list: &F,
-    max_bytes: u64,
     memory: Option<&std::sync::Arc<dyn krishiv_memory::MemoryPool>>,
     args: &OrphanArgs,
 ) -> Result<Removed, KrishivError>
@@ -373,6 +363,7 @@ where
     Fut: std::future::Future<Output = Result<Vec<(String, i64, String)>, KrishivError>>,
 {
     use futures::StreamExt as _;
+    let MetadataReader { io, max_bytes, .. } = files;
     let name = table.name();
     let (meta, metadata_location) = checked_load_located(table, io, max_bytes).await?;
     check_gc(&meta)?;
@@ -387,7 +378,7 @@ where
     }
     // One charge for every path set the call holds, released when it returns (spec §6.5).
     let mut charge = super::expire::Charge::new(memory, "iceberg-remove-orphan-files");
-    let valid = valid_set(io, &meta, &metadata_location, max_bytes, &mut charge).await?;
+    let valid = valid_set(files, &meta, &metadata_location, &mut charge).await?;
     let listing = list(location).await?;
     // The listing (uri and key), then `classify`'s identity map (a key and a path per valid
     // string) and its orphans (at most every listed uri).

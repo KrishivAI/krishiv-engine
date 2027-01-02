@@ -484,6 +484,14 @@ Please check to see whether or not your commit was successful before retrying th
 At this time no files will be deleted including possibly unused manifest lists.
 ~~~
 
+## KRISHIV_ICEBERG_DECRYPTION_FAILED
+
+SQLSTATE `KD001`.
+
+~~~text
+The encrypted Iceberg <kind> <path> could not be decrypted: <reason>.
+~~~
+
 ## KRISHIV_ICEBERG_EXPIRE_FAILED
 
 SQLSTATE `40001`.

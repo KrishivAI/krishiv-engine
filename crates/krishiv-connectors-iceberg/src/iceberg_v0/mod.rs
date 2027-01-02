@@ -24,6 +24,8 @@ pub(crate) mod deletes;
     )
 )]
 pub(crate) mod dynamic;
+mod encrypted_file;
+mod encrypted_write;
 pub(crate) mod eq_deletes;
 pub(crate) mod filter;
 mod geo_bounds;
@@ -65,6 +67,7 @@ pub(crate) mod stream_source;
 #[cfg(unix)]
 mod stream_source_tests;
 pub(crate) mod table;
+mod table_keys;
 #[cfg(feature = "testing")]
 pub(crate) mod testing;
 pub(crate) mod types;
@@ -113,6 +116,10 @@ mod delete_tests;
 mod delete_where_tests;
 #[cfg(test)]
 mod dst_tests;
+#[cfg(test)]
+mod encrypted_plan_tests;
+#[cfg(test)]
+mod encrypted_scan_tests;
 #[cfg(test)]
 mod evolution_tests;
 #[cfg(test)]

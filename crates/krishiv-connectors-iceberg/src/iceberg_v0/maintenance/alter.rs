@@ -14,7 +14,7 @@ mod terms;
 
 use std::collections::HashMap;
 
-use iceberg::spec::{FormatVersion, TableMetadata};
+use iceberg::spec::{FormatVersion, TableMetadata, TableProperties};
 use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::{
     KrishivCatalogTableUnsupported, KrishivError, KrishivIcebergAlterCommitFailed,
@@ -228,6 +228,18 @@ pub(crate) fn resolve(
 
     let before = meta.properties();
     let after = properties.values;
+    for key in [
+        TableProperties::PROPERTY_ENCRYPTION_KEY_ID,
+        TableProperties::PROPERTY_ENCRYPTION_DATA_KEY_LENGTH,
+    ] {
+        // The files already written would keep their old state.
+        if before.get(key) != after.get(key) {
+            return Err(unsupported(
+                table,
+                format!("{key} can be set only when the table is created"),
+            ));
+        }
+    }
     let mut removals: Vec<String> = before
         .keys()
         .filter(|k| !after.contains_key(*k))

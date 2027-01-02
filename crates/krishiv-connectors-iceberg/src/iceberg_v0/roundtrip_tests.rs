@@ -38,6 +38,7 @@ use serde_json::{Value, json};
 use super::append_tests::MAX;
 use super::cow_tests::Dml;
 use super::maintenance::rewrite_manifests::{RewriteManifestsArgs, rewrite_manifests};
+use super::manifest_read::MetadataReader;
 use super::mor_sink_tests::{matched, merge_row};
 use super::provider_tests::{Env, env_in, provider_session};
 use super::rewrite_group_tests::{options, run_group};
@@ -297,9 +298,8 @@ fn append_variants(env: &Env, spark: &Value, record: &mut serde_json::Map<String
             .rt
             .block_on(rewrite_manifests(
                 &*catalog,
-                &env.reg.file_io(),
+                MetadataReader::plain(&env.reg.file_io(), MAX),
                 &clock(),
-                MAX,
                 &RewriteManifestsArgs::default(),
                 None,
             ))

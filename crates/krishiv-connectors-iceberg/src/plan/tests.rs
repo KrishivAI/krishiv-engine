@@ -56,6 +56,7 @@ pub(crate) fn file(rows: u64) -> ContentFile {
         referenced_data_file: None,
         content_offset: None,
         content_size_in_bytes: None,
+        key_metadata: None,
     }
 }
 
@@ -692,7 +693,7 @@ fn manifest_summaries() {
         deleted_files: Some(0),
         first_row_id: None,
         partitions: Some(vec![summary]),
-        encrypted: false,
+        key_metadata: None,
     };
     let ranged = manifest(PartitionFieldSummary {
         contains_null: false,
@@ -759,7 +760,7 @@ pub(super) fn manifest_entry(seq: i64, first_row_id: Option<u64>) -> ManifestFil
         deleted_files: None,
         first_row_id,
         partitions: None,
-        encrypted: false,
+        key_metadata: None,
     }
 }
 

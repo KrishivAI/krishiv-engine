@@ -241,7 +241,8 @@ impl ServerPlan {
     }
 
     /// The catalog's plan of `request` for `snapshot`. A table without a
-    /// snapshot has no rows, and nothing is asked.
+    /// snapshot has no rows, and nothing is asked. Nor is it for an encrypted
+    /// snapshot, which is refused.
     ///
     /// # Errors
     /// The transport's; [`RestPlanTransport::refuse`] for a plan the catalog
@@ -253,6 +254,9 @@ impl ServerPlan {
         request: PlanRequest,
         limits: &PlanLimits,
     ) -> Result<Self, KrishivError> {
+        if snapshot.encrypted {
+            return Err(transport.refuse("the snapshot is encrypted".to_owned()));
+        }
         let mut builder = PlanBuilder::new(snapshot, &request.recorded, request.filter.clone());
         let Some(snapshot_id) = snapshot.snapshot_id else {
             let (plan, index) = builder.finish();

@@ -1158,6 +1158,7 @@ fn foreign_overwrite(env: &Env, catalog: &Arc<Catalog>) {
         spec_id: 0,
         split_offsets: None,
         sort_order_id: None,
+        key_metadata: None,
     };
     let f = data_file(&written, m.current_schema()).unwrap();
     let request = env.rt.block_on(async {

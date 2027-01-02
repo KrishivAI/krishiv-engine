@@ -107,10 +107,13 @@ use krishiv_exec::mv_table::{SINK_WRITER, SinkLineage, SinkMark, StoredWriter};
 use krishiv_io::PushdownExpr;
 
 use super::filter::{PartitionKey, partition_key};
-use super::manifest_read::read_manifest;
+use super::manifest_read::read_listed_manifest;
 use super::scan::{
-    parse_manifest, partition_specs, read_manifest_list, schema_fields, snapshot_refs,
+    check_files_match, list_entries, parse_manifest, partition_specs, read_snapshot_manifests,
+    schema_fields, snapshot_refs,
 };
+use super::table_keys::{TableKeys, list_key};
+use crate::plan::KeyMetadata;
 use crate::plan::entry::{
     ContentFile, ContentKind, DataFileEntry, DeleteFileEntry, DeleteKind, EntryStatus, LiveEntry,
     ManifestContent, ManifestFileEntry, inherit_changes,
@@ -1031,12 +1034,13 @@ fn removed(history: &History, v: &Validation) -> Option<Fired> {
 ///
 /// # Errors
 /// The read's I/O error; `KRISHIV_CATALOG_LIMIT_EXCEEDED` for a list or
-/// manifest over `max_bytes`; `KRISHIV_UNSUPPORTED_FEATURE` for an encrypted
-/// manifest; an internal error for one that does not parse; never a partial
+/// manifest over `max_bytes`; as [`list_key`] for a list `keys` do not open;
+/// `KRISHIV_UNSUPPORTED_FEATURE` for an encrypted manifest in a plain list; an internal error for one that does not parse; never a partial
 /// history.
 pub(crate) async fn read_history(
     io: &FileIO,
     m: &TableMetadata,
+    keys: Option<&TableKeys>,
     walked: &[i64],
     s0: Option<i64>,
     v: &Validation,
@@ -1065,8 +1069,11 @@ pub(crate) async fn read_history(
         } else {
             m.format_version() as u8
         };
-        let list = read_manifest_list(io, s.manifest_list(), fallback, max_bytes).await?;
-        for manifest in list {
+        let key = list_key(keys, m, s).await?;
+        let list =
+            read_snapshot_manifests(io, s.manifest_list(), key.as_ref(), fallback, max_bytes)
+                .await?;
+        for manifest in list_entries(list) {
             if manifest.added_snapshot_id != *id || !wanted(manifest.content) {
                 continue;
             }
@@ -1074,7 +1081,7 @@ pub(crate) async fn read_history(
             // manifest (review finding 1).
             let existing =
                 manifest.content == ManifestContent::Deletes && v.reads_live_deletes(&op);
-            let entries = read_changes(io, &manifest, existing, max_bytes).await?;
+            let entries = read_changes(io, &manifest, key.is_some(), existing, max_bytes).await?;
             changes.push(Change {
                 snapshot_id: *id,
                 operation: op.clone(),
@@ -1096,15 +1103,20 @@ pub(crate) async fn read_history(
 }
 
 /// A manifest's `ADDED` and `DELETED` entries, inherited; its `EXISTING`
-/// entries too when `existing`.
+/// entries too when `existing`. An encrypted manifest is opened only when its
+/// list was encrypted (`list_encrypted`), and the files it names must be
+/// encrypted exactly then.
 pub(super) async fn read_changes(
     io: &FileIO,
     manifest: &ManifestFileEntry,
+    list_encrypted: bool,
     existing: bool,
     max_bytes: u64,
 ) -> Result<Vec<LiveEntry>, KrishivError> {
-    let bytes = read_manifest(io, manifest, "encrypted Iceberg manifests", max_bytes).await?;
+    let key = manifest.key_metadata.as_ref().filter(|_| list_encrypted);
+    let bytes = read_listed_manifest(io, manifest, key.map(KeyMetadata::expose), max_bytes).await?;
     let mut entries = inherit_changes(manifest, parse_manifest(&bytes, manifest.spec_id)?)?;
+    check_files_match(list_encrypted, entries.iter().map(|e| &data_entry(e).file))?;
     entries.retain(|e| existing || data_entry(e).status != EntryStatus::Existing);
     Ok(entries)
 }
@@ -1118,6 +1130,7 @@ pub(super) async fn read_changes(
 pub(crate) async fn validate(
     io: &FileIO,
     m: &TableMetadata,
+    keys: Option<&TableKeys>,
     head: Option<i64>,
     s0: Option<i64>,
     v: &Validation,
@@ -1158,7 +1171,7 @@ pub(crate) async fn validate(
             )));
         }
     }
-    let history = read_history(io, m, &walked, s0, v, max_bytes).await?;
+    let history = read_history(io, m, keys, &walked, s0, v, max_bytes).await?;
     Ok(check(&history, v, &Judge::of(m)).map(|f| with_hint(f, v)))
 }
 

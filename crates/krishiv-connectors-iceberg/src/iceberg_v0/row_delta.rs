@@ -91,6 +91,7 @@ use super::provider::IcebergTableProvider;
 use super::row_level::isolation;
 use super::sink::{WriteTarget, Written, io_clock, random_uuid, snapshot_id};
 use super::storage::delete_or_warn;
+use super::table_keys::{FileKeys, check_writable};
 use super::validate::{Checks, Isolation, Validation};
 use super::write::{DataFileWriter, TaskIds};
 use super::write_format::WriteFormat;
@@ -265,6 +266,7 @@ impl MergeOnReadWrite {
                     .to_owned(),
             )
         })?);
+        check_writable(&target.base, target.keys.as_deref())?;
         let version = target.base.format_version();
         if version == FormatVersion::V1 {
             return Err(unsupported(format!(
@@ -434,6 +436,7 @@ impl MergeOnReadWrite {
         )
         .await?;
         new.row_delta = true;
+        new.keys.clone_from(&t.keys);
         let row_change = self.op != RowLevelOperation::Delete;
         new.removals = Some(Removals {
             delete_files: rewritten,
@@ -538,15 +541,16 @@ impl MergeOnReadWrite {
             .collect();
         let (bytes, blobs) = dv_puffin(&list, &self.created_by)?;
         written.data.push(location.clone());
-        let size = put(
+        let stored = put(
             &t.file_io,
             t.registered.io.scheduler().runtime(),
             &location,
+            FileKeys::of(&t.base)?,
             bytes,
         )
         .await?;
         for ((path, (spec_id, partition, positions)), blob) in merged.into_iter().zip(blobs) {
-            let file = dv_file(&location, size, blob, &path, spec_id, partition)?;
+            let file = dv_file(&location, &stored, blob, &path, spec_id, partition)?;
             kept.push(WrittenDelete {
                 file,
                 spec_id,
@@ -582,7 +586,7 @@ fn delete_key(d: &DeleteFileEntry) -> DeleteKey {
 }
 
 /// One delete file entry a task wrote.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct WrittenDelete {
     /// Its manifest entry.
     pub(crate) file: DataFile,
@@ -592,6 +596,17 @@ pub(crate) struct WrittenDelete {
     pub(crate) data: String,
     /// A DV's positions (for merging two tasks' DVs of one file).
     pub(crate) positions: Option<RoaringTreemap>,
+}
+
+/// By hand: the files carry their keys.
+impl std::fmt::Debug for WrittenDelete {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WrittenDelete")
+            .field("path", &self.file.file_path())
+            .field("spec_id", &self.spec_id)
+            .field("data", &self.data)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What one task wrote.
@@ -856,10 +871,11 @@ impl MorTask {
             self.charge.grow(file_bytes).await?;
             out.files.push(location.clone());
             guard.data.push(location.clone());
-            let size = put(
+            let stored = put(
                 &t.file_io,
                 t.registered.io.scheduler().runtime(),
                 &location,
+                FileKeys::of(base)?,
                 bytes,
             )
             .await?;
@@ -869,7 +885,7 @@ impl MorTask {
                 let f = &d.entry.file;
                 let partition = partition_struct(base, f.spec_id, &f.partition)?;
                 out.deletes.push(WrittenDelete {
-                    file: dv_file(&location, size, blob, &f.path, f.spec_id, partition)?,
+                    file: dv_file(&location, &stored, blob, &f.path, f.spec_id, partition)?,
                     spec_id: f.spec_id,
                     data: f.path.clone(),
                     positions: Some(d.positions.clone()),

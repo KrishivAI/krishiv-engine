@@ -54,6 +54,7 @@ fn file(partition: Vec<Option<PrimitiveLiteral>>) -> WrittenDataFile {
         spec_id: 0,
         split_offsets: Some(vec![4, 900]),
         sort_order_id: Some(0),
+        key_metadata: None,
     }
 }
 

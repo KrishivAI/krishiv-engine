@@ -406,6 +406,8 @@ impl PlanBuilder {
             referenced_data_file: wire.referenced_data_file,
             content_offset: wire.content_offset,
             content_size_in_bytes: wire.content_size_in_bytes,
+            // An encrypted file is refused above.
+            key_metadata: None,
             path: full_path,
         })
     }
