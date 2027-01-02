@@ -40,14 +40,15 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use futures::future::{BoxFuture, try_join_all};
 use futures::stream::{self, StreamExt, TryStreamExt};
+use krishiv_io::BeneathStore;
 use krishiv_state::key::{encode_window_key, slot_end, slot_start};
 use krishiv_state::{
     KeyGroup, KeyRef, Restore, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle,
     StateNamespace, StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore, VerifyDepth,
 };
 use krishiv_types::stream::{EpochId, QueryId};
-use object_store::local::LocalFileSystem;
 use object_store::path::Path;
+use object_store::prefix::PrefixStore;
 use support::store::{Latency, SoakStore};
 use support::{Hist, mix};
 
@@ -229,9 +230,12 @@ impl Args {
     }
 
     fn backend(&self, model: f64) -> Res<Arc<dyn StateBackend>> {
-        let local = LocalFileSystem::new_with_prefix(self.out.join("data"))
-            .map_err(text)?
-            .with_fsync(true);
+        // Not `LocalFileSystem`: it refuses conditional overwrites, and SlateDB then stops deleting old manifests.
+        let data = fs::canonicalize(self.out.join("data")).map_err(text)?;
+        let durable = BeneathStore::anchor(&data).map_err(text)?.durable();
+        // It takes paths from `/`.
+        let at = Path::from_absolute_path(&data).map_err(text)?;
+        let local = PrefixStore::new(durable, at);
         let store = SoakStore::new(Arc::new(local), Latency::new(model));
         let store = StateStore::for_tests(Arc::new(store));
         let root = Path::from("recovery");
