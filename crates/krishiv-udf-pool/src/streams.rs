@@ -137,6 +137,7 @@ impl SourceInstance {
                     &host.registered,
                     &host.artifacts,
                     &call,
+                    None,
                     |worker| {
                         worker.source_step(
                             &host.registered,
