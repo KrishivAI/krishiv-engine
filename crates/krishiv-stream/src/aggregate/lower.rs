@@ -64,6 +64,29 @@ pub fn aggregate_spec(
     layout: OperatorLayout,
     restore: Option<RestoreFrom>,
 ) -> Result<StreamAggregateSpec> {
+    let (aggregate, key_types) = aggregate_parts(plan, input, eval)?;
+    Ok(StreamAggregateSpec {
+        operator: StateOperatorId(plan.operator_id.0),
+        aggregate,
+        key_types,
+        output,
+        input: StreamAggregateInput::Rows,
+        backend,
+        layout,
+        restore,
+    })
+}
+
+/// What the plan alone says of [`aggregate_spec`]: the aggregate and the types of its grouping keys, known before
+/// a run opens any state.
+///
+/// # Errors
+/// Those of [`aggregate_spec`].
+pub fn aggregate_parts(
+    plan: &StreamAggregatePlan,
+    input: SchemaRef,
+    eval: StreamAggregateEval,
+) -> Result<(AggregateSpec, Vec<DataType>)> {
     let aggregate = &plan.aggregate;
     if aggregate.distinct.contains(&true) {
         return Err(internal("a stream aggregate has no DISTINCT functions"));
@@ -72,9 +95,8 @@ pub fn aggregate_spec(
         return Err(internal("a stream aggregate returns final values"));
     }
     let key_types = key_types(plan, &input)?;
-    Ok(StreamAggregateSpec {
-        operator: StateOperatorId(plan.operator_id.0),
-        aggregate: AggregateSpec {
+    Ok((
+        AggregateSpec {
             input,
             group_by: aggregate.group_by.clone(),
             aggregates: aggregate.aggregates.clone(),
@@ -87,12 +109,7 @@ pub fn aggregate_spec(
             udafs: eval.udafs,
         },
         key_types,
-        output,
-        input: StreamAggregateInput::Rows,
-        backend,
-        layout,
-        restore,
-    })
+    ))
 }
 
 #[cfg(test)]

@@ -25,8 +25,8 @@ use tokio::sync::{Semaphore, watch};
 use tokio::time::Instant;
 
 use super::session_open::{
-    AccessCheckAnswer, AccessCheckRequest, AllowedCache, AnsweredPrincipal, CheckCall, CheckKind,
-    DenyReason, Grant, SessionOpenCheck,
+    AccessCheckAnswer, AccessCheckRequest, AllowedAnswer, AllowedCache, AnsweredPrincipal,
+    CheckCall, CheckKind, DenyReason, Grant, SessionOpenCheck,
 };
 
 /// The most renewals and repeated open checks that run at once; the next one waits for a place.
@@ -309,7 +309,8 @@ impl Task {
     }
 }
 
-/// The answer to a repeated open check: `Ok` when the person is still allowed.
+/// The answer to a repeated open check: `Ok` when the person is still allowed. An allowed answer that would not admit
+/// the session counts as none: it must not put off the end of a session nobody confirmed for a day.
 fn probed(
     answer: AccessCheckAnswer,
     request: &AccessCheckRequest,
@@ -317,27 +318,25 @@ fn probed(
 ) -> Result<Option<Arc<SessionGrant>>, GrantError> {
     match answer {
         AccessCheckAnswer::Allowed {
-            principal: Some(answered),
-            ..
-        } if !is_person(&answered, principal) => Err(GrantError::Away),
-        AccessCheckAnswer::Allowed {
             principal: answered,
             actor,
             delegated_by,
             acting_app,
             grant,
-        } => Ok(grant.and_then(|grant| {
-            let answered = answered.as_ref();
-            fitting(
+        } => {
+            let answer = AllowedAnswer {
+                principal: answered,
+                actor,
+                delegated_by,
+                acting_app,
                 grant,
-                answered,
-                actor.as_deref(),
-                delegated_by.as_deref(),
-                acting_app.as_deref(),
-                request,
-                principal,
-            )
-        })),
+            };
+            if !answer.admits(request, principal) {
+                record(&request.session_id, principal, "answer_does_not_fit");
+                return Err(GrantError::Away);
+            }
+            Ok(answer.grant_for(request, principal))
+        }
         AccessCheckAnswer::Denied(DenyReason::UnknownGrant) => {
             Err(GrantError::Denied(GrantDenial::Unknown))
         }

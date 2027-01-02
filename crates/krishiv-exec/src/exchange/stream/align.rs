@@ -33,9 +33,16 @@
 //! A protocol violation (epochs that differ across inputs or do not rise, barrier kinds that
 //! differ across inputs, a watermark that falls, a frame after `End` or while blocked) is
 //! `INTERNAL_ERROR`.
+//!
+//! The one thing it reads besides its frames is a clock, and only when its owner gave it one
+//! ([`set_clock`](EpochAligner::set_clock)): it times each alignment for the owner's metrics
+//! ([`AlignmentSpan`]). No frame it queues depends on it.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::Instant;
 
+use krishiv_memory::Clock;
 use krishiv_types::stream::EpochId;
 
 use super::{BarrierFrame, InputState, StreamFrame, WatermarkFrame};
@@ -85,6 +92,22 @@ pub struct EpochAligner {
     /// A watermark change waits for the next `EpochStart` (see the module docs).
     held_wm: bool,
     finished: bool,
+    /// Times the alignments, when the owner wants them timed.
+    clock: Option<Arc<dyn Clock>>,
+    /// When the first barrier of the pending alignment was accepted.
+    aligning_since: Option<Instant>,
+    /// The last finished alignment, until the owner takes it.
+    aligned_span: Option<AlignmentSpan>,
+}
+
+/// How long one barrier took to align: from the first input's `Barrier(e)` to the frame that
+/// completed it (the last input's barrier, or its `End`). With one input it is empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AlignmentSpan {
+    /// When the first barrier was accepted.
+    pub start: Instant,
+    /// When the merged barrier was queued.
+    pub end: Instant,
 }
 
 impl EpochAligner {
@@ -116,7 +139,21 @@ impl EpochAligner {
             out_open: false,
             held_wm: false,
             finished: false,
+            clock: None,
+            aligning_since: None,
+            aligned_span: None,
         })
+    }
+
+    /// Times the alignments that begin from now on by `clock`. Without one, none is timed.
+    pub fn set_clock(&mut self, clock: Arc<dyn Clock>) {
+        self.clock = Some(clock);
+    }
+
+    /// The span of the last aligned barrier, taken: `None` until the next one aligns, and always
+    /// without a [clock](Self::set_clock). One that is not taken gives way to the next.
+    pub fn take_alignment(&mut self) -> Option<AlignmentSpan> {
+        self.aligned_span.take()
     }
 
     /// The number of inputs.
@@ -302,6 +339,7 @@ impl EpochAligner {
             )));
         }
         self.pending = Some(b);
+        self.aligning_since = self.clock.as_ref().map(|clock| clock.now());
         Ok(())
     }
 
@@ -314,6 +352,13 @@ impl EpochAligner {
             self.last_barrier = Some(b.epoch);
             self.release_pending = true;
             self.out_open = false;
+            self.aligned_span = match (self.aligning_since.take(), &self.clock) {
+                (Some(start), Some(clock)) => Some(AlignmentSpan {
+                    start,
+                    end: clock.now(),
+                }),
+                _ => None,
+            };
             self.out.push_back((input, StreamFrame::Barrier(b)));
         }
     }
