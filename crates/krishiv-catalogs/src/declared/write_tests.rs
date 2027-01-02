@@ -203,6 +203,8 @@ pub(super) fn catalog_and(table: &WrittenTable, beside: Beside) -> (Server, Arc<
         script: VecDeque::new(),
         overtaking: None,
         rival: None,
+        server_planned: false,
+        offers_plan: true,
     };
     serve_lake_and(lake, beside)
 }
