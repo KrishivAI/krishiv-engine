@@ -64,6 +64,12 @@ fn read(s: &Session, dir: &Path) -> DataFrame {
     s.read().parquet([dir.to_str().unwrap()])
 }
 
+/// The files of `dir` as [`read`] gives them, and with `mergeSchema`.
+fn plain_and_merged(s: &Session, dir: &Path) -> [DataFrame; 2] {
+    let merged = s.read().option("mergeSchema", "true");
+    [read(s, dir), merged.parquet([dir.to_str().unwrap()])]
+}
+
 /// The condition and message `df` is refused with.
 fn refusal(df: &DataFrame) -> (String, String) {
     match block_on(df.loader_frame()) {
@@ -705,8 +711,12 @@ fn files_with_vectors_of_different_lengths_read_as_arrays() {
     let dir = tmp.path().join("t");
     write_vectors(&dir, "a.parquet", 0, 3);
     write_vectors(&dir, "b.parquet", 4, 2);
-    let df = read(&session(), &dir);
-    assert!(matches!(loaded_type(&df), DataType::List(_)));
+    for df in plain_and_merged(&session(), &dir) {
+        assert!(matches!(loaded_type(&df), DataType::List(_)));
+        let query = vectors_by_id(&block_on(df.collect()).unwrap());
+        assert_eq!(query.len(), 8);
+        assert_eq!(vectors_by_id(&rows(&df)), query);
+    }
 }
 
 /// Writers name the child of a vector differently (`item`, `element`) and may say it holds no
@@ -718,14 +728,15 @@ fn files_that_name_the_numbers_of_a_vector_differently_agree() {
         let dir = tmp.path().join("t");
         write_vectors_of(&dir, "a.parquet", 0, 3, first);
         write_vectors_of(&dir, "b.parquet", 4, 3, second);
-        let df = read(&session(), &dir);
-        let DataType::FixedSizeList(child, 3) = loaded_type(&df) else {
-            panic!("not vectors of 3: {:?}", loaded_type(&df));
-        };
-        assert!(child.is_nullable(), "one file allows nulls");
-        let query = vectors_by_id(&block_on(df.collect()).unwrap());
-        assert_eq!(query.len(), 8);
-        assert_eq!(vectors_by_id(&rows(&df)), query);
+        for df in plain_and_merged(&session(), &dir) {
+            let DataType::FixedSizeList(child, 3) = loaded_type(&df) else {
+                panic!("not vectors of 3: {:?}", loaded_type(&df));
+            };
+            assert!(child.is_nullable(), "one file allows nulls");
+            let query = vectors_by_id(&block_on(df.collect()).unwrap());
+            assert_eq!(query.len(), 8);
+            assert_eq!(vectors_by_id(&rows(&df)), query);
+        }
     }
 }
 
@@ -733,18 +744,21 @@ fn files_that_name_the_numbers_of_a_vector_differently_agree() {
 /// sees it. A file without rows never counts: no plan has units of it.
 #[test]
 fn a_file_added_after_the_plan_does_not_change_its_vectors() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().join("t");
-    let s = session();
-    write_vectors(&dir, "b.parquet", 0, 3);
-    write_vectors(&dir, "c.parquet", 4, 3);
-    let frame = block_on(read(&s, &dir).loader_frame()).unwrap();
-    let units = block_on(frame.units(false, 1)).unwrap();
+    for merged in [0, 1] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("t");
+        let s = session();
+        let opened = || plain_and_merged(&s, &dir)[merged].clone();
+        write_vectors(&dir, "b.parquet", 0, 3);
+        write_vectors(&dir, "c.parquet", 4, 3);
+        let frame = block_on(opened().loader_frame()).unwrap();
+        let units = block_on(frame.units(false, 1)).unwrap();
 
-    write_vectors(&dir, "a.parquet", 8, 2);
-    assert!(matches!(loaded_type(&read(&s, &dir)), DataType::List(_)));
-    let frame = block_on(read(&s, &dir).planned_loader_frame(&units)).unwrap();
-    assert_eq!(frame.files().len(), 3);
-    let (_, v) = frame.schema().column_with_name("v").unwrap();
-    assert!(matches!(v.data_type(), DataType::FixedSizeList(_, 3)));
+        write_vectors(&dir, "a.parquet", 8, 2);
+        assert!(matches!(loaded_type(&opened()), DataType::List(_)));
+        let frame = block_on(opened().planned_loader_frame(&units)).unwrap();
+        assert_eq!(frame.files().len(), 3);
+        let (_, v) = frame.schema().column_with_name("v").unwrap();
+        assert!(matches!(v.data_type(), DataType::FixedSizeList(_, 3)));
+    }
 }

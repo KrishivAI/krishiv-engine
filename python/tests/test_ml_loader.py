@@ -206,8 +206,9 @@ def test_vectors_become_rows_of_a_matrix_and_strings_stay_arrow(spark, table):
     assert batch["name"].to_pylist() == [f"n{i}" for i in ids]
 
 
-def test_a_file_with_other_vectors_added_later_does_not_stop_the_run(spark, table):
-    df = spark.read.parquet(str(table)).select("id", "v")
+@pytest.mark.parametrize("merge", ["false", "true"])
+def test_a_file_with_other_vectors_added_later_does_not_stop_the_run(spark, table, merge):
+    df = spark.read.option("mergeSchema", merge).parquet(str(table)).select("id", "v")
     tensors = loader_plan(df, global_batch_size=64, lanes=4, window_units=2)
     arrays = loader_plan(df, global_batch_size=64, lanes=4, window_units=2, keep_arrow=["v"])
     running = _open(tensors)
