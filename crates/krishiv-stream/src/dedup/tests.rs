@@ -797,6 +797,7 @@ async fn an_evicted_key_stays_late_in_the_next_continuous_epoch_and_after_a_rest
         source_positions: &[],
         ended_splits: &[],
         source_gaps: &[],
+        source_requests: &[],
         watermarks: &[],
         split_watermarks: &[],
     };
