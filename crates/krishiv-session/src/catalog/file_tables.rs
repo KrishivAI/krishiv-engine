@@ -5,6 +5,8 @@
 //! follow ([`super::ndv_sampling`]).
 
 use std::collections::BTreeMap;
+#[cfg(feature = "delta")]
+use std::collections::BTreeSet;
 use std::sync::{Arc, PoisonError};
 
 use arrow_schema::{Schema, SchemaRef};
@@ -451,6 +453,51 @@ impl QueryCatalog {
         Ok(Some(versions))
     }
 
+    /// The top-level columns `plan` reads of each Delta table it reads at its latest version, by the root that
+    /// [`Self::delta_versions`] gives.
+    ///
+    /// # Errors
+    /// As opening the tables.
+    #[cfg(feature = "delta")]
+    #[cfg_attr(
+        not(any(test, feature = "streaming-state")),
+        expect(dead_code, reason = "only a refresh that keeps state calls it")
+    )]
+    pub(crate) async fn delta_columns_read(
+        &self,
+        plan: &krishiv_plan::Plan,
+    ) -> Result<BTreeMap<String, ColumnsRead>, KrishivError> {
+        let read = krishiv_plan::scan_columns_read(plan);
+        let mut scans = Vec::new();
+        collect_scans(plan.root(), &mut scans);
+        let mut tables = BTreeMap::new();
+        for scan in scans {
+            if is_pinned(scan) {
+                continue;
+            }
+            let Some((key, source, _, ids, _)) = self.file_scan(scan) else {
+                continue;
+            };
+            if !crate::delta::is_delta(&source) {
+                continue;
+            }
+            let (root, _) = self
+                .delta
+                .root_version(&source, self.delta_name(&key))
+                .await?;
+            // A table read twice is read for the columns of both.
+            let table = tables.entry(root).or_insert_with(|| ColumnsRead {
+                source,
+                columns: read.is_some().then(BTreeSet::new),
+            });
+            if let (Some(columns), Some(read)) = (&mut table.columns, &read) {
+                let named = ids.into_iter().filter(|(id, _)| read.contains(id));
+                columns.extend(named.map(|(_, name)| name));
+            }
+        }
+        Ok(tables)
+    }
+
     /// Every Delta table `plan` reads at its latest version: its root, and when that version was
     /// committed, `None` when that cannot be read.
     ///
@@ -553,6 +600,20 @@ impl QueryCatalog {
             .collect();
         Some((key, source, table, ids, partitions))
     }
+}
+
+/// What a query reads of one Delta table.
+#[cfg(feature = "delta")]
+pub(crate) struct ColumnsRead {
+    /// The table as the query opens it. The root by which it is recorded leaves out options and secrets, so it
+    /// does not open the table.
+    #[cfg_attr(
+        not(feature = "streaming-state"),
+        expect(dead_code, reason = "only a refresh that keeps state reads it")
+    )]
+    pub(crate) source: ReadSource,
+    /// The top-level columns read; `None` stands for every column.
+    pub(crate) columns: Option<BTreeSet<String>>,
 }
 
 /// Whether `scan` reads a version named by time travel.

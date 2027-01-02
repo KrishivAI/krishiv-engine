@@ -220,7 +220,9 @@ pub use expr::{
     SortOrder, Star, SubqueryKind, TableArgSpec, TypedLiteralKind, WindowExpr, WindowFrame,
     WindowSpec, WindowSpecRef,
 };
-pub use fingerprint::{FINGERPRINT_VERSION, PlanFingerprint, key_fingerprint, plan_fingerprint};
+pub use fingerprint::{
+    FINGERPRINT_VERSION, PlanFingerprint, key_fingerprint, plan_fingerprint, scan_columns_read,
+};
 pub use function::{
     Builtin, FunctionId, FunctionKind, PythonEvalType, PythonUdfKind, PythonUdfRef, QuantifiedLike,
 };

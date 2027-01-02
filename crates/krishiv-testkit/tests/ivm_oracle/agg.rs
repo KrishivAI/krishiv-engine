@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The invertible aggregate state (`krishiv_exec::ivm::agg_state`) against batch `GROUP BY`: COUNT, SUM,
-//! `try_sum`, AVG over DECIMAL, and the overflow edges at the bounds of BIGINT and DECIMAL(38). AVG over INT
-//! (a DOUBLE result) is not covered: the comparison here is exact.
+//! `try_sum`, AVG over INT, DECIMAL and DOUBLE (values whose sums are exact in any order), and the overflow edges at the bounds of BIGINT and DECIMAL(38). AVG over
+//! BIGINT is not covered: past 2^53 the batch answer depends on the order of the rows.
 
 use std::collections::BTreeMap;
 
@@ -10,9 +10,10 @@ use arrow_schema::DataType;
 use krishiv_common::error::ErrorClass;
 use krishiv_exec::aggregate::{AggregateExpr, AggregateFunction as F};
 use krishiv_exec::ivm::agg_state::{GroupState, IvmAggSpec};
+use krishiv_kernels::text::java_double_string;
 
 use crate::changes::{Bag, Changes, apply, fixed_seeds, seeds};
-use crate::reference::{Batch, Col, Ty, decimal};
+use crate::reference::{Batch, Col, Ty, decimal, double};
 
 /// One shape: the value column's type, its value domain and the aggregate calls.
 struct Shape {
@@ -47,6 +48,7 @@ pub(crate) fn render(spec: &IvmAggSpec, v: Option<i128>) -> String {
     match (v, spec.result_type()) {
         (None, _) => "NULL".into(),
         (Some(v), DataType::Decimal128(_, s) | DataType::Decimal64(_, s)) => decimal(v, *s),
+        (Some(v), DataType::Float64) => java_double_string(double(v)),
         (Some(v), _) => v.to_string(),
     }
 }
@@ -99,7 +101,7 @@ fn run(shape: &Shape, seed: u64, batch: &mut Batch) -> (usize, usize) {
             let values: Vec<_> = specs.iter().map(|_| row[1]).collect();
             groups
                 .entry(row[0])
-                .or_insert_with(|| GroupState::new(specs.len()))
+                .or_insert_with(|| GroupState::new(&specs))
                 .apply(&values, w)
                 .unwrap_or_else(|e| panic!("seed {seed} epoch {epoch}: apply {e:?}"));
         }
@@ -196,7 +198,7 @@ fn ivm_oracle_agg_int_decimal() {
                 Some(i128::from(i32::MAX)),
                 Some(i128::from(i32::MIN)),
             ],
-            calls: vec![F::Count, F::Sum, F::TrySum],
+            calls: vec![F::Count, F::Sum, F::TrySum, F::Avg, F::TryAvg],
             epochs: 12,
         },
         Shape {
@@ -215,6 +217,30 @@ fn ivm_oracle_agg_int_decimal() {
             epochs: 12,
         },
     ];
+    let mut batch = Batch::new();
+    for seed in seeds() {
+        for shape in &shapes {
+            run(shape, seed, &mut batch);
+        }
+    }
+}
+
+#[test]
+fn ivm_oracle_agg_double() {
+    let of = |x: f64| Some(i128::from(x.to_bits()));
+    // Every partial sum is a multiple of 1/4 below 2^51, so the batch sum is exact in any order.
+    let finite = [0.0, -0.0, 0.5, -0.25, 1.75, -1000.0, 1_099_511_627_776.25];
+    let special = [0.5, -0.0, f64::INFINITY, f64::NEG_INFINITY, f64::NAN];
+    let shape = |values: &[f64]| Shape {
+        value: Ty::Double,
+        domain: [None]
+            .into_iter()
+            .chain(values.iter().map(|&x| of(x)))
+            .collect(),
+        calls: vec![F::Count, F::Sum, F::TrySum, F::Avg, F::TryAvg],
+        epochs: 12,
+    };
+    let shapes = [shape(&finite), shape(&special)];
     let mut batch = Batch::new();
     for seed in seeds() {
         for shape in &shapes {

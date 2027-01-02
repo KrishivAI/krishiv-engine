@@ -35,7 +35,7 @@ use crate::mv::data_time::{Before, now_us};
 use crate::mv::refresher::{MvRefresher, RefreshMode, RefreshRequest};
 use crate::mv::store::{
     ENTRY_FORMAT_VERSION, MvDefinition, MvEntry, MvFormat, MvName, MvOwner, MvState, MvStorage,
-    RefreshTrigger, SourceMark, StoredMv,
+    PlanError, RefreshCost, RefreshTrigger, SourceMark, StoredMv,
 };
 use crate::result_cache::survey;
 use crate::rows_reservation::RowsReservation;
@@ -108,6 +108,7 @@ pub(super) fn unsupported(feature: impl Into<String>) -> KrishivError {
 /// parameters of an operator-only class redacted. The full error goes to the log.
 pub(super) fn recorded_error(name: &MvName, what: &str, e: &KrishivError) -> (String, String) {
     let client = e.for_client();
+    let text = PlanError::of_client(&client);
     tracing::warn!(
         target: "krishiv::mv",
         view = %quoted(name),
@@ -115,10 +116,7 @@ pub(super) fn recorded_error(name: &MvName, what: &str, e: &KrishivError) -> (St
         error = %e,
         "the {what} of a materialized view failed"
     );
-    (
-        client.error().error_class().name().to_owned(),
-        client.error().message().to_string(),
-    )
+    (text.class, text.message)
 }
 
 impl Session {
@@ -261,13 +259,17 @@ impl Session {
 
     /// Refreshes the view when there is something to do: recomputes it and overwrites its table, creating the
     /// table the first time. `reasons` gets those of a full refresh once they are known, so a refresh that
-    /// fails after that is recorded with them.
+    /// fails after that is recorded with them, and `cost` what the cost rule found when it was asked.
     pub(super) async fn refresh_once(
         &self,
         stored: StoredMv,
         mode: RefreshMode,
         reasons: &mut RefreshReasons,
+        plan_error: &mut Option<PlanError>,
+        cost: &mut Option<RefreshCost>,
     ) -> Result<Refreshed, KrishivError> {
+        #[cfg(not(feature = "streaming-state"))]
+        let _ = cost;
         let StoredMv {
             mut entry,
             mut revision,
@@ -299,7 +301,9 @@ impl Session {
         #[cfg(feature = "streaming-state")]
         let mut delta = None;
         let choice = choose(&found, || {
-            let plan = self.plan_reasons(&analysis, &entry.definition.primary_key)?;
+            let plan = self
+                .plan_reasons(&analysis, &entry.definition.primary_key)
+                .inspect_err(|e| *plan_error = Some(PlanError::of(e)))?;
             #[cfg(feature = "streaming-state")]
             {
                 delta = plan.delta;
@@ -325,12 +329,22 @@ impl Session {
         #[cfg(feature = "streaming-state")]
         if mode_of(&entry.definition) != IncrementalMode::Never
             && let (Some(delta), Some(versions)) = (&delta, &inputs.source_versions)
-            && let Some(maintained) = self.maintained(&analysis, delta, versions).await?
+            && let Some(prepared) = {
+                let asked = crate::mv::cost::Asked {
+                    analysis: &analysis,
+                    delta,
+                    versions,
+                    entry: &entry,
+                    mode,
+                };
+                Box::pin(self.prepared(&asked, reasons, plan_error, cost)).await?
+            }
         {
             let schema = df.schema().await?;
             let view = crate::mv::maintain::View {
                 analysis: &analysis,
-                maintained: &maintained,
+                maintained: &prepared.maintained,
+                source_rows: &prepared.source_rows,
                 location: &location,
                 schema: nullable_schema(&schema),
                 plan_fp: &inputs.plan_fp,
@@ -557,14 +571,25 @@ impl Drop for ViewWritten<'_> {
     }
 }
 
-/// `path` with the links of its existing part resolved: a view's directory is made by its first
-/// refresh, so it may not exist yet.
+/// The directory that reads and writes of `path` really use, as [`MvStorage`] records it: `.` and `..` folded in the
+/// text, then the links of its existing part resolved. A view's directory is made by its first refresh, so it may not
+/// exist yet. The file system alone would say that `missing/../wh` is not there, although `wh` is.
 pub(super) fn resolved(path: &Path) -> std::path::PathBuf {
+    let folded = crate::access::lexical_dir(path).ok();
+    let folded = folded.and_then(|at| {
+        let local = at.display.strip_prefix("file:")?;
+        Some(krishiv_exec::files::native_path(local))
+    });
+    links_resolved(folded.as_deref().unwrap_or(path))
+}
+
+/// `path` with the links of its existing part resolved.
+fn links_resolved(path: &Path) -> std::path::PathBuf {
     if let Ok(real) = std::fs::canonicalize(path) {
         return real;
     }
     match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => resolved(parent).join(name),
+        (Some(parent), Some(name)) => links_resolved(parent).join(name),
         _ => path.to_owned(),
     }
 }
