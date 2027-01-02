@@ -326,7 +326,7 @@ async fn run_generation(
             switch::open_epoch_of_another_loop(&stored, restored.map(|m| m.epoch), profile.kind())
     {
         return Err(unsupported(&format!(
-            "a change between continuous and micro-batch execution while epoch {} of the last run, which failed, is still to be replayed: a query with a watermark and state would take other rows for late. Start the query with its previous trigger, stop it, and then change the trigger",
+            "a change between continuous and micro-batch execution while epoch {} of the last run, which has no checkpoint, is still to be replayed: a query with a watermark and state would take other rows for late. Start the query with its previous trigger, stop it after its next progress report, and then change the trigger. With `krishiv.mode=continuous`, set `krishiv.checkpointInterval` no longer than `krishiv.stream.epochInterval` for that run, so that every epoch has a checkpoint",
             epoch.0
         )));
     }

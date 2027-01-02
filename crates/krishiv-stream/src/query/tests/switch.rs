@@ -12,6 +12,7 @@ use super::watermark::{SECOND_US, timed};
 use super::*;
 use crate::local::tests::until;
 use crate::lower::tests::watermark;
+use crate::record::cut_path;
 
 /// The record of the failed batch says where it ended; the continuous loop ends it there too.
 #[tokio::test]
@@ -57,7 +58,7 @@ async fn a_bounded_run_replays_a_continuous_epoch_to_its_cut_and_commits_it() {
         query.source.add(rows(&[1])).unwrap();
         let run = match mode {
             "real time" => real_time(&query, keep(&seen)),
-            _ => continuous(&query, keep(&seen), "60s"),
+            _ => continuous(&query, keep(&seen), "200ms"),
         };
         let open = die_after_a_cut(&query, run, &seen).await;
 
@@ -209,7 +210,8 @@ fn late_run(query: &Query, process: &Process, leg: Leg, sink: Arc<dyn StreamSink
     let mut run = match leg {
         Leg::Spark(trigger) => query.run(sink, trigger),
         Leg::RealTime => real_time(query, sink),
-        Leg::Continuous => continuous(query, sink, "60s"),
+        // Shorter than an epoch: every epoch has a checkpoint, so a stop leaves none open.
+        Leg::Continuous => continuous(query, sink, "1ms"),
     };
     let source: Arc<dyn StreamSource> = Arc::<MemorySource>::clone(&query.source);
     run.lowered = lowered(watermark(0, leaf(), 10_000), source, vec![0]).unwrap();
@@ -235,7 +237,7 @@ async fn stop_after(query: &Query, process: &Process, leg: Leg, rows: u64) {
 }
 
 /// The two loops take other rows for late in the same epoch, so an epoch that one of them left open
-/// is run again by that one. After a stop nothing is open, and the trigger can change.
+/// is run again by that one. After a stop at a checkpoint nothing is open, and the trigger can change.
 #[tokio::test]
 async fn an_open_epoch_with_a_watermark_and_state_keeps_its_kind_of_trigger() {
     for leg in [Leg::RealTime, Leg::Continuous] {
@@ -271,4 +273,47 @@ async fn an_open_epoch_with_a_watermark_and_state_keeps_its_kind_of_trigger() {
         let next = query.views().await[before];
         assert_eq!(next, WatermarkView::both(290 * SECOND_US), "{leg:?}");
     }
+}
+
+/// A stop makes no checkpoint, so `krishiv.mode=continuous` can leave epochs open. The error says how
+/// to close them.
+#[tokio::test]
+async fn a_stop_between_two_checkpoints_keeps_the_kind_of_trigger_until_one_is_made() {
+    let query = timed();
+    let process = Process::new();
+    query.add_seconds(&[100, 200, 50]);
+    let mut run = late_run(&query, &process, Leg::Continuous, keep(&Seen::default()));
+    let key = "krishiv.checkpointInterval";
+    run.settings.insert(key.to_owned(), "60s".to_owned());
+    let canceller = Mutex::new(None);
+    let (checks, env) = (process.checks(), Env::default());
+    let started = |cancel| *canceller.lock().unwrap() = Some(cancel);
+    let (ended, ()) = tokio::join!(run_query(run, &checks, &env, started), async {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while query
+            .root
+            .read(&cut_path(EpochId(0)))
+            .await
+            .unwrap()
+            .is_none()
+        {
+            assert!(std::time::Instant::now() < deadline, "never: the first cut");
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        canceller.lock().unwrap().as_ref().expect("started").stop();
+    });
+    assert_eq!(ended.unwrap(), DriveEnd::Stopped);
+    assert_eq!(query.end(0).await.last_manifest, None);
+
+    let batch = Leg::Spark(StreamTrigger::AvailableNow);
+    let calls = Arc::new(Calls::default());
+    let run = late_run(&query, &process, batch, calls.sink());
+    let refused = run_query(run, &process.checks(), &Env::default(), |_| {}).await;
+    let error = refused.unwrap_err().to_string();
+    assert!(error.contains(key), "{error}");
+
+    stop_after(&query, &process, Leg::Continuous, 3).await;
+    let run = late_run(&query, &process, batch, calls.sink());
+    let end = run_query(run, &process.checks(), &Env::default(), |_| {}).await;
+    assert_eq!(end.unwrap(), DriveEnd::Terminated);
 }

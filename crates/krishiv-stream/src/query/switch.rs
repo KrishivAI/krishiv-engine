@@ -10,7 +10,8 @@
 //! One thing cannot be carried over: a continuous epoch drops late rows by a watermark that moves
 //! while it reads, a batched one by the record's. An open epoch of the other loop would give other
 //! rows than the sink may already hold, so a query with a watermark and state is refused there
-//! ([`open_epoch_of_another_loop`]).
+//! ([`open_epoch_of_another_loop`]). A failed run leaves such an epoch, and so does a stop under
+//! `krishiv.mode=continuous`, which makes no last checkpoint, unless every epoch has one.
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -214,17 +214,21 @@ async fn a_real_time_run_reports_every_epoch_and_a_restart_goes_on() {
     assert_eq!(values, [1, 2, 3, 4], "no row is lost or given twice");
 }
 
-/// Ends `run` after it gave `seen` a row, then leaves what a run leaves that died between the cut
+/// Ends `run` after a checkpoint with its one row, then leaves what a run leaves that died between the cut
 /// and the manifest of its open epoch: the cut holds the row 2, and the row 3 came after it.
 /// Returns the open epoch and clears `seen`.
 pub(super) async fn die_after_a_cut(query: &Query, run: QueryRun, seen: &Seen) -> EpochId {
     let env = Reports::default();
-    let done = || !seen.lock().unwrap().is_empty();
+    // Rows reach `seen` before their epoch has a checkpoint; its progress comes after it.
+    let done = || env.rows_read() == 1;
     run_until(run, &env, "the first row", done, LocalCancel::stop)
         .await
         .unwrap();
-    let durable = last_manifest(query, 0).await;
-    let open = durable.next().unwrap();
+    // `krishiv.mode` can have run epochs without a checkpoint since: the open one has no cut.
+    let mut open = last_manifest(query, 0).await.next().unwrap();
+    while query.root.read(&cut_path(open)).await.unwrap().is_some() {
+        open = open.next().unwrap();
+    }
 
     let log = CheckpointLog::new(query.root.clone(), WriterId::random());
     let record = log.record(open).await.unwrap().unwrap().unwrap();
@@ -354,9 +358,10 @@ async fn the_progress_of_a_checkpoint_counts_the_epochs_before_it() {
 async fn a_restart_goes_on_from_the_watermark_of_each_split() {
     let query = timed();
     let value = 90 * SECOND_US;
-    let mut epochs = 0;
-    for seconds in [&[100, 40][..], &[50]] {
+    for (seconds, start) in [(&[100, 40][..], 0), (&[50], value)] {
         query.add_seconds(seconds);
+        // The last record of the first run is of an epoch that did not end: it is not run again.
+        let before = query.views().await.len();
         let env = Reports::default();
         let run = with_plan(&query, watermark(0, leaf(), 10_000));
         let done = || env.rows_read() == seconds.len() as u64;
@@ -370,11 +375,8 @@ async fn a_restart_goes_on_from_the_watermark_of_each_split() {
             .collect();
         assert_eq!(splits, [value], "{seconds:?}");
 
-        let views = query.views().await;
         // The rows of the first run are read under the start value, those of the second are not.
-        let first = views[epochs].for_eviction_us;
-        assert_eq!(first, if epochs == 0 { 0 } else { value });
-        epochs = usize::try_from(manifest.epoch.0).unwrap() + 1;
+        assert_eq!(query.views().await[before].for_eviction_us, start);
     }
 }
 
