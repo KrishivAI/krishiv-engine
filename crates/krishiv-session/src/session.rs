@@ -1132,14 +1132,6 @@ impl Session {
         krishiv_io::CacheScope::Principal(self.state.principal.id())
     }
 
-    /// The I/O context of this session's principal (E15, E12).
-    fn scoped_io(&self) -> krishiv_io::IoContext {
-        self.state
-            .io
-            .context()
-            .with_principal(Arc::clone(&self.state.principal))
-    }
-
     /// The analysis inputs of one query.
     pub(crate) fn query_env(&self) -> QueryEnv {
         // Before any analysis loads a table: a fill is refused if an
@@ -1304,10 +1296,13 @@ impl Session {
             ),
             sql: Some(Arc::new(BindingFrontend(Frontend { options: parser }))),
             files: Some(crate::delta::SessionFiles::new(files, delta, &catalog)),
-            connectors: Some(Arc::new(krishiv_exec::connector::ConnectorSchemas::new(
-                Arc::clone(&self.state.connectors),
-                krishiv_common::experimental::is_enabled(&config, "connectorSdk"),
-            ))),
+            connectors: Some(Arc::new(
+                krishiv_exec::connector::ConnectorSchemas::new(
+                    Arc::clone(&self.state.connectors),
+                    krishiv_common::experimental::is_enabled(&config, "connectorSdk"),
+                )
+                .with_io(io.clone()),
+            )),
             variables: Arc::clone(&variables),
             wap_branch: crate::table_commands::wap_branch(&config),
             // `DataFrame::analyzed_for_metadata` / `schema_for_metadata` switch one analysis to

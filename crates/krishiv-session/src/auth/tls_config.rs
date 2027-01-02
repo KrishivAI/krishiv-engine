@@ -96,9 +96,13 @@ impl TlsConfig {
     }
 }
 
-/// A plain path or `file:/path`.
+/// The path a certificate or key setting names, a plain path or `file:/path`, as the listener opens it.
+pub(crate) fn path_text(raw: &str) -> &str {
+    raw.strip_prefix("file:").unwrap_or(raw).trim()
+}
+
 fn path(key: &str, raw: &str) -> Result<PathBuf, KrishivError> {
-    let p = raw.strip_prefix("file:").unwrap_or(raw).trim();
+    let p = path_text(raw);
     if p.is_empty() {
         return Err(invalid(key, raw, "a file path is required"));
     }
