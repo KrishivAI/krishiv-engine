@@ -22,6 +22,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   read together. A side without a lower bound is never evicted. `Operator::spill` moves the epoch's writes to disk; the
   keys of the slice under way are loaded again. A right row of a left semi join that the epoch evicts is not stored and
   meets the left rows of earlier epochs only (`first_seq`). The report on wide and hot keys is dropped at a commit.
+  `symmetric/restored.rs`: at a run's first barrier, drops the rows of earlier runs that the restored cutoff had passed
+  and this run's has not, so that new rows follow the new interval alone.
   `symmetric/tests/goldens.rs` replays the runs of `tests/spark-golden/streaming/join/spark-4.2.0.json` batch by
   batch (rows, late, stored, removed), in both layouts.
   `symmetric/tests/outer.rs`: outer and semi joins over barriers, restores, more tasks and a full pool.

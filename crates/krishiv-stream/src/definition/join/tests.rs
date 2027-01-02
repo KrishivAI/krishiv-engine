@@ -160,21 +160,25 @@ fn a_key_that_is_not_there_is_an_error() {
     Definition::join(&rows, &rows, &plan()).unwrap_err();
 }
 
-/// The state holds whole rows: a stored column that is computed in another way is another state.
+/// The state holds whole rows: a stored column that is computed in another way is another state, also one that is
+/// neither a key nor the event time.
 #[test]
 fn another_column_of_a_side_changes_the_detail() {
-    let first = hashes(|_| ());
-    let (left, right) = (source(&["a", "b"], false), source(&["a", "c"], false));
+    let (left, right) = (
+        source(&["a", "b", "d"], false),
+        source(&["a", "c", "e"], false),
+    );
+    let first = Definition::join(&left, &right, &plan()).unwrap().0;
     for side in 0..2 {
         for edit in ["another", "more"] {
             let mut sides = [left.clone(), right.clone()];
             match edit {
-                "another" => sides[side].columns[1] ^= 1,
+                "another" => sides[side].columns[2] ^= 1,
                 _ => sides[side].columns.push(1),
             }
             let hashes = Definition::join(&sides[0], &sides[1], &plan()).unwrap().0;
-            assert_eq!(hashes.lineage, first.0, "{side} {edit}");
-            assert_ne!(hashes.detail, first.1, "{side} {edit}");
+            assert_eq!(hashes.lineage, first.lineage, "{side} {edit}");
+            assert_ne!(hashes.detail, first.detail, "{side} {edit}");
         }
     }
 }

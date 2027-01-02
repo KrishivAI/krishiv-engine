@@ -67,7 +67,7 @@ use crate::loops::UnionLoopSource;
 use crate::operator::{Operator, Sink, Source};
 use crate::operators::{
     FileWrite, FileWriteSink, FilterPushdown, LateFetch, Predicate, RuntimeFilters, Sample,
-    ScanPushdown, ScanPushdowns, Sort, SortKey,
+    ScanPushdown, ScanPushdowns, Sort,
 };
 use crate::pipeline::{ExecNode, PipelineBuilder};
 use crate::planner::TableProviderResolver;
@@ -86,6 +86,7 @@ mod order;
 mod python_eval;
 mod python_relation;
 mod reads;
+mod sort_buckets;
 mod stream_ops;
 mod table_write;
 mod transfer;
@@ -123,6 +124,7 @@ pub(crate) use expand::expand_op;
 pub(crate) use join::{hash_join, sort_merge_join};
 pub(crate) use observe::collect_metrics_op;
 use order::{limit_reads_in_order, range_ordered_evals, reads_range_in_order};
+use sort_buckets::{bucketed, hash_buckets};
 
 /// Creates the spill scope of one instantiation: the query's own spill
 /// directory on this worker, removed when the scope's last holder (the
@@ -1927,41 +1929,6 @@ fn operator(input: Built, op: Arc<dyn Operator>) -> Built {
         node: Arc::new(OperatorNode {
             input: input.node,
             op,
-        }),
-    }
-}
-
-/// The hash keys of the exchange below a sort by those keys first (the
-/// sort below a window with partitioning): the sort's buckets, which the
-/// exchange lowers into on one worker (design P2-T055 4a).
-fn hash_buckets<'p>(input: &'p PhysNode, keys: &[SortKey]) -> Option<&'p [usize]> {
-    // A reduce task's sort reads a hash exchange's partition: the buckets
-    // split it again by the sort's own table hash (P2-T176 unit 1).
-    let partitioning = match input {
-        PhysNode::Exchange(e) => &e.partitioning,
-        PhysNode::ExchangeSource { partitioning, .. } => partitioning,
-        _ => return None,
-    };
-    let Partitioning::Hash { keys: hash, .. } = partitioning else {
-        return None;
-    };
-    let mut lead: Vec<usize> = keys.get(..hash.len())?.iter().map(|k| k.column).collect();
-    let mut want = hash.clone();
-    lead.sort_unstable();
-    want.sort_unstable();
-    (!hash.is_empty() && lead == want).then_some(hash.as_slice())
-}
-
-/// A bucketed sort's breaker: its buckets are read by several drivers, so
-/// the order holds within each bucket only.
-fn bucketed(input: Built, sort: Arc<Sort>) -> Built {
-    Built {
-        schema: Source::schema(&*sort),
-        node: Arc::new(BreakerNode {
-            input: input.node,
-            sink: Arc::clone(&sort) as Arc<dyn Sink>,
-            source: sort,
-            ordered: false,
         }),
     }
 }

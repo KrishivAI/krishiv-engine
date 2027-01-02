@@ -20,7 +20,7 @@ use super::{
 };
 use crate::definition::Definition;
 use crate::join::bounds::JoinSide;
-use crate::join::lower::{JoinState, join_spec, state_expiry};
+use crate::join::lower::{JoinState, check_time_key, join_spec, state_expiry};
 use crate::join::symmetric::{META, SymmetricJoin, expiry_state, output_schema, rows_state};
 use crate::local::LocalInput;
 use crate::operator::StreamStateOp;
@@ -127,6 +127,8 @@ fn join_stage(
     left: &LoweredQuery,
     right: &LoweredQuery,
 ) -> Result<(StatefulStage, Definition), KrishivError> {
+    // Before the query has touched anything.
+    check_time_key(node, left.schema(), right.schema())?;
     let (hashes, definition) = Definition::join(left.defined()?, right.defined()?, node)?;
     let (left, right) = (Arc::clone(left.schema()), Arc::clone(right.schema()));
     let types: Vec<DataType> = node.keys.iter().map(|k| k.data_type.clone()).collect();

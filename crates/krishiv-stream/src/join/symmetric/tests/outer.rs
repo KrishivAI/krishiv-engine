@@ -411,3 +411,70 @@ async fn a_restart_with_a_wider_interval_does_not_bring_evicted_rows_back() {
         assert_eq!(returned(&mut again), [], "{how:?}");
     }
 }
+
+/// The left rows `lower..=upper` seconds away from a right row match it.
+fn within(lower: i64, upper: i64) -> JoinStateBounds {
+    let range = |lower, upper| SideBound::Interval {
+        lower: TimeEnd::inclusive(lower * S),
+        upper: TimeEnd::inclusive(upper * S),
+    };
+    JoinStateBounds {
+        left: range(lower, upper),
+        right: range(-upper, -lower),
+    }
+}
+
+/// The old run's bound is for the old run's rows: what a run with a wider interval stores below it follows its own.
+#[tokio::test]
+async fn rows_after_a_restart_follow_the_new_interval_and_the_old_ones_stay_gone() {
+    for how in [StreamJoinType::Inner, StreamJoinType::LeftOuter] {
+        // At a watermark of 10 a left row before 18 or 20 is gone: a part of the bucket from 15 to 20, or all of it.
+        for (lower, first) in [
+            (8, BarrierKind::EpochOnly),
+            (8, BarrierKind::Checkpoint),
+            (10, BarrierKind::EpochOnly),
+            (10, BarrierKind::Checkpoint),
+        ] {
+            let case = format!("{how:?}, {lower}, {first:?}");
+            let outer = how == StreamJoinType::LeftOuter;
+            let alone = |id| if outer { vec![(id, NONE)] } else { Vec::new() };
+            let backend = Arc::new(MemoryBackend::new());
+            let spec = |bounds| {
+                let mut spec = join(how, &backend, 5);
+                spec.bounds = bounds;
+                spec
+            };
+            let mut run = Run::new(spec(within(lower, 20))).await;
+            run.begin(NO_WATERMARK).await;
+            run.push(Left, &batch(&[row(1, 17, 10), row(1, 20, 11)]))
+                .await;
+            run.begin(10).await;
+            let mut again = restored(&mut run, spec(within(-10, 0))).await;
+            assert_eq!(returned(&mut run), alone(10), "{case}");
+
+            // On time, and below the old bound: in a bucket it passed, and in the one it fell into.
+            again.begin(10).await;
+            let rows = [row(1, 14, 12), row(1, 16, 13), row(2, 14, 14)];
+            again.push(Left, &batch(&rows)).await;
+            again.barrier(first).await;
+            again.begin(10).await;
+            let matched = again.push(Right, &batch(&[row(1, 20, 20)])).await;
+            assert_eq!(matched, [(11, 20), (12, 20), (13, 20)], "{case}");
+
+            for id in [21, 22] {
+                again = restored(&mut again, spec(within(-10, 0))).await;
+                assert_eq!(again.committed(Left).await, 4, "{case}");
+                again.begin(10).await;
+                let matched = again.push(Right, &batch(&[row(1, 20, id)])).await;
+                assert_eq!(matched, [(11, id), (12, id), (13, id)], "{case}");
+                assert_eq!(returned(&mut again), [], "{case}");
+            }
+
+            // The rows leave by the new interval, and only the one without a match is returned.
+            again.begin(40).await;
+            again.checkpoint().await;
+            assert_eq!(returned(&mut again), alone(14), "{case}");
+            assert_eq!(again.committed(Left).await, 0, "{case}");
+        }
+    }
+}

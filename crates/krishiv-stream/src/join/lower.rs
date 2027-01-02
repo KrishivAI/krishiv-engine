@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use arrow_schema::SchemaRef;
+use arrow_schema::{DataType as ArrowType, SchemaRef};
 use krishiv_exec::Result;
 use krishiv_exec::physical::{
     StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinPredicates,
@@ -20,9 +20,6 @@ use super::symmetric::{
     JoinKeyPart, JoinSideSpec, NullTime, SideTime, SymmetricJoin, SymmetricJoinSpec, internal,
 };
 use crate::state_layout::{OperatorLayout, RestoreFrom};
-
-/// The field of a window that is its event time: Spark's window is `struct<start, end>`.
-const WINDOW_END: usize = 1;
 
 /// The state a join's task opens.
 #[derive(Debug, Clone)]
@@ -40,8 +37,7 @@ pub struct JoinState {
 /// The names of the states of the operator that runs `plan`.
 ///
 /// # Errors
-/// A key type that has no key encoding, and an internal error for a plan that is bounded by a key that is not both
-/// sides' event time.
+/// A key type that has no key encoding, and an internal error for a key whose position does not fit 32 bits.
 pub fn join_state_names(plan: &StreamSymmetricJoinPlan) -> Result<Vec<String>> {
     let keys: Vec<DataType> = plan.keys.iter().map(|key| key.data_type.clone()).collect();
     SymmetricJoin::state_names(&keys, state_expiry(plan)?)
@@ -75,6 +71,7 @@ pub fn join_spec(
     if let Some(fault) = plan.fault() {
         return Err(internal(fault));
     }
+    check_time_key(plan, &left, &right)?;
     let bounds = state_bounds(plan)?;
     Ok(SymmetricJoinSpec {
         join_type: plan.join_type,
@@ -105,11 +102,10 @@ pub fn join_spec(
 /// Which rows of each side a row of the other one reads, and with that how long the state of `plan` is kept.
 ///
 /// # Errors
-/// An internal error for a plan that is bounded by a key that is not both sides' event time.
+/// An internal error for a key whose position does not fit 32 bits.
 pub(crate) fn state_bounds(plan: &StreamSymmetricJoinPlan) -> Result<JoinStateBounds> {
     Ok(match plan.bound {
         StreamJoinBound::Key(ordinal) => {
-            check_time_key(plan, ordinal)?;
             let ordinal = u32::try_from(ordinal)
                 .map_err(|_| internal("a stream join's key position does not fit 32 bits"))?;
             let bound = SideBound::KeyWatermark { ordinal };
@@ -126,20 +122,40 @@ pub(crate) fn state_bounds(plan: &StreamSymmetricJoinPlan) -> Result<JoinStateBo
 }
 
 /// State bounded by a key is laid out and evicted by each side's event time, which is right only when the key is that
-/// time: a window's start alone is not, as windows of two lengths can share it.
-fn check_time_key(plan: &StreamSymmetricJoinPlan, ordinal: usize) -> Result<()> {
+/// time: a window's start alone is not, as windows of two lengths can share it. A window's event time is its field
+/// `end`, at whatever position, as the operator reads it.
+///
+/// # Errors
+/// An internal error for a plan that is bounded by a key that is not both sides' event time.
+pub(crate) fn check_time_key(
+    plan: &StreamSymmetricJoinPlan,
+    left: &SchemaRef,
+    right: &SchemaRef,
+) -> Result<()> {
+    let StreamJoinBound::Key(ordinal) = plan.bound else {
+        return Ok(());
+    };
     let key = plan.keys.get(ordinal);
-    let is_time = |side: &StreamJoinSide, column: StreamJoinColumn| {
+    let is_time = |side: &StreamJoinSide, schema: &SchemaRef, column: StreamJoinColumn| {
         side.time.is_some_and(|time| {
-            time.column == column.column && column.field == time.window.then_some(WINDOW_END)
+            let end = || match schema.fields().get(time.column)?.data_type() {
+                ArrowType::Struct(fields) => fields.iter().position(|f| f.name() == "end"),
+                _ => None,
+            };
+            time.column == column.column
+                && if time.window {
+                    column.field.is_some() && column.field == end()
+                } else {
+                    column.field.is_none()
+                }
         })
     };
     let timestamp = |t: &DataType| matches!(t, DataType::Timestamp | DataType::TimestampNtz);
     match key {
         Some(key)
             if timestamp(&key.data_type)
-                && is_time(&plan.left, key.left)
-                && is_time(&plan.right, key.right) =>
+                && is_time(&plan.left, left, key.left)
+                && is_time(&plan.right, right, key.right) =>
         {
             Ok(())
         }

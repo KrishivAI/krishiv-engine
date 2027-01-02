@@ -215,7 +215,8 @@ impl MatchedRows {
 pub struct JoinMeta {
     /// The buckets of the side's keys, fixed when the query first started.
     pub buckets: Buckets,
-    /// The state watermark up to which rows were evicted.
+    /// The state watermark up to which rows were evicted: the state's rows at or below it are gone, though the bucket
+    /// it falls into can still hold them. A later run that keeps rows longer deletes those and stores its lower one.
     pub evicted_us: i64,
     /// How the side's matched rows are kept.
     pub matched: MatchedRows,

@@ -275,22 +275,55 @@ fn a_comparison_of_windows_is_no_range() {
     assert_eq!(joins[0].residual.as_ref().unwrap().conjuncts.len(), 2);
 }
 
-/// Two structs with a NULL start and one end are equal, so their starts are a NULL-safe key; a NULL end is no event time.
-#[test]
-fn the_start_of_an_event_time_struct_is_a_null_safe_key() {
-    let side = |k: &str, w: &str| {
+/// A join on `lk = rk AND lw = rw`, whose windows are structs with a NULL start and the event time as `end`, in the
+/// order of their fields that `start_first` says for the left and the right one.
+fn on_structs(start_first: [bool; 2]) -> Result<PhysNode, String> {
+    let side = |k: &str, w: &str, start_first: bool| {
+        let (start, end) = (
+            "'start', CAST(NULL AS TIMESTAMP)",
+            "'end', timestamp_seconds(b)",
+        );
+        let (a, b) = if start_first {
+            (start, end)
+        } else {
+            (end, start)
+        };
         format!(
             "(SELECT {k}, ts AS {w} FROM \
-               (SELECT a AS {k}, named_struct('start', CAST(NULL AS TIMESTAMP), 'end', timestamp_seconds(b)) AS ts \
-                 FROM t) AS s)"
+               (SELECT a AS {k}, named_struct({a}, {b}) AS ts FROM t) AS s)"
         )
     };
-    let (left, right) = (side("lk", "lw"), side("rk", "rw"));
-    let sql = format!("SELECT * FROM {left} JOIN {right} ON lk = rk AND lw = rw");
-    let (_, joins) = found(&planned_sql(&sql).unwrap());
-    let null_safe: Vec<_> = joins[0].keys.iter().map(|k| k.null_safe).collect();
-    assert_eq!(null_safe, [false, true, false]);
-    assert_eq!(joins[0].bound, StreamJoinBound::Key(2));
+    let (left, right) = (
+        side("lk", "lw", start_first[0]),
+        side("rk", "rw", start_first[1]),
+    );
+    planned_sql(&format!(
+        "SELECT * FROM {left} JOIN {right} ON lk = rk AND lw = rw"
+    ))
+}
+
+/// Two structs with a NULL start and one end are equal, so their starts are a NULL-safe key; a NULL end is no event
+/// time. The end is the field of that name, wherever it is.
+#[test]
+fn the_start_of_an_event_time_struct_is_a_null_safe_key() {
+    for (start_first, null_safe, end) in [
+        (true, [false, true, false], 2),
+        (false, [false, false, true], 1),
+    ] {
+        let (_, joins) = found(&on_structs([start_first; 2]).unwrap());
+        let found: Vec<_> = joins[0].keys.iter().map(|k| k.null_safe).collect();
+        assert_eq!(found, null_safe);
+        assert_eq!(joins[0].bound, StreamJoinBound::Key(end));
+    }
+}
+
+/// The fields are equal by position, so one side's end would be the other one's start.
+#[test]
+fn event_time_structs_with_their_ends_at_different_positions_are_refused() {
+    for start_first in [[true, false], [false, true]] {
+        let error = on_structs(start_first).unwrap_err();
+        assert!(error.contains("at different positions"), "{error}");
+    }
 }
 
 /// A row without an event time matches nothing in a range; only an outer join still returns it.
