@@ -318,10 +318,13 @@ impl Needed {
         right.principal.definer_for.is_none()
             && self.named.as_ref().is_none_or(|named| {
                 named.iter().any(|used| match (used, &right.securable) {
+                    // A view's name is asked as a table's too, before it is known to be a view.
                     (
                         Securable::Table(read) | Securable::View(read),
-                        Securable::Column { table, .. },
-                    ) => read == table,
+                        Securable::Table(asked)
+                        | Securable::View(asked)
+                        | Securable::Column { table: asked, .. },
+                    ) => read == asked,
                     (read, asked) => read == asked,
                 }) || matches!(right.securable, Securable::Function(_))
             })
