@@ -2,6 +2,7 @@
 //! Writing rows: INSERT, INSERT OVERWRITE, saveAsTable, the v2 writer and their authorization.
 
 mod checks;
+mod partitions;
 use super::column_mapping::{Assigned, write_lineage};
 use super::declared_writes::DeclaredMode;
 use super::view_insert::Target;
@@ -91,7 +92,20 @@ impl Session {
                 {
                     return Err(delta_write_refused(name.quoted(), operation));
                 }
-                #[cfg(not(feature = "delta"))]
+                // INSERT writes a Lance table through its writer (`insert_lance`), DELETE and UPDATE
+                // through its row-level table; the metadata `ALTER`s never reach here
+                // (`lance_alterable`). SQL MERGE is not supported yet.
+                #[cfg(feature = "lance")]
+                if access == Access::Write
+                    && is_lance_table(&table)
+                    && !matches!(
+                        operation,
+                        "INSERT" | "INSERT OVERWRITE" | "DELETE" | "UPDATE TABLE"
+                    )
+                {
+                    return Err(lance_write_refused(name.quoted(), operation));
+                }
+                #[cfg(not(any(feature = "delta", feature = "lance")))]
                 let _ = access;
                 return Ok(table);
             }
@@ -357,6 +371,8 @@ impl Session {
             (None, None) => self.insert_target(&c.name, &name, &env).await?,
         };
         // A Delta table's defaults are the log's now, not the entry's copy (and a table by path has none).
+        #[cfg(feature = "lance")]
+        self.authorize_lance_write(&table).await?;
         let table = self.with_logged_defaults(table, &env).await?;
         if replace && declared.is_none() {
             if c.replace_where.is_some() {
@@ -556,6 +572,8 @@ impl Session {
             ..
         } = *target;
         let env = self.query_env();
+        #[cfg(feature = "lance")]
+        self.authorize_lance_write(table).await?;
         #[cfg(feature = "delta")]
         let entry = table;
         // The defaults are the table's now, on every write path (`writeTo` and `insertInto`
@@ -569,6 +587,10 @@ impl Session {
         let delta = is_delta_table(table);
         #[cfg(not(feature = "delta"))]
         let delta = false;
+        #[cfg(feature = "lance")]
+        let lance = is_lance_table(table);
+        #[cfg(not(feature = "lance"))]
+        let lance = false;
         let reads_target = crate::catalog::reads_stored_table(
             analysis.analyzed.plan.root(),
             &name.namespace,
@@ -687,7 +709,19 @@ impl Session {
             env.analysis.conf.case_sensitive,
             legacy_store,
             self.state.profile,
-        )?;
+        );
+        #[cfg(feature = "lance")]
+        let assignment = assignment.map_err(|e| {
+            let shown = spark_name.clone().unwrap_or_else(|| name.quoted());
+            super::lance::hidden_column_listed(
+                e,
+                table,
+                shown,
+                listed,
+                env.analysis.conf.case_sensitive,
+            )
+        });
+        let assignment = assignment?;
         // After the arity check, as Spark's `PreprocessTableInsertion` runs before `DataSourceAnalysis`.
         // How an overwrite of a partitioned file table replaces, decided once from the statement's
         // configuration and the merged options; the write takes that decision.
@@ -702,6 +736,7 @@ impl Session {
         // overwrites one too when the overwrite is dynamic (`DataSourceAnalysis` checks
         // `verifyNotReadPath` only without `dynamicPartitionOverwrite`): it replaces only the
         // partitions written, at commit, after the read (`DirectoryWrite::begin` deletes nothing then).
+        // A Lance table is read at one version and its older files stay, so it may be overwritten too.
         let dynamic = overwrite && table.is_partitioned() && replacing.is_none();
         if let Some(view) = target.view {
             let root = view.single_root()?;
@@ -712,6 +747,7 @@ impl Session {
         }
         if overwrite
             && !delta
+            && !lance
             && !dynamic
             && target.declared.is_none()
             && target.view.is_none()
@@ -878,6 +914,33 @@ impl Session {
             self.record_lineage(row.id(), lineage);
             return Ok(());
         }
+        #[cfg(feature = "lance")]
+        if lance {
+            let mut options: BTreeMap<String, OptionValue> = target
+                .sql_options
+                .iter()
+                .map(|(k, v)| (k.clone(), OptionValue::from_user(k, v)))
+                .collect();
+            if let Some(writer) = target.options {
+                options.extend(writer.iter().map(|(k, v)| (k.clone(), v.clone())));
+            }
+            // A key given as a secret is refused, never dropped.
+            crate::session::writes::write_idempotency_key(&self.state.runtime.config, &options)?;
+            // Checked here, so a multi-table insert refuses a named version before any clause writes.
+            super::lance_writes::refuse_read_only(&options)?;
+            if dry {
+                return Ok(());
+            }
+            let written = self
+                .insert_lance(table, &df, overwrite, &options, &name.quoted())
+                .await;
+            // The rows may be committed even when the write failed late.
+            self.state.catalog.store.bump();
+            self.forget_column_stats(name);
+            self.forget_cached(name);
+            return written
+                .map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment));
+        }
         let _ = reads_target;
         let key = target
             .options
@@ -981,6 +1044,18 @@ impl Session {
         refuse_partitioned_writer_clustering(spec)?;
         self.warehouse_dir()?;
         let provider = self.provider_of(spec.provider.clone())?;
+        // Before an overwrite drops the old table.
+        #[cfg(feature = "lance")]
+        if crate::lance::handles(&provider)
+            || self
+                .state
+                .catalog
+                .store
+                .table(&name.namespace, &name.name)
+                .is_some_and(|old| is_lance_table(&old))
+        {
+            return Err(lance_write_refused(name.quoted(), "saveAsTable"));
+        }
         refuse_writer_clustering(&spec.cluster_by, &provider)?;
         check_new_name(&name.namespace)?;
         check_new_name(&name.name)?;
@@ -1145,6 +1220,10 @@ impl Session {
                     return Err(krishiv_common::error::LegacyErrorTemp1158 {}.into());
                 }
                 let table = self.table_for_write(&name, "INSERT", &env)?;
+                #[cfg(feature = "lance")]
+                if is_lance_table(&table) {
+                    return Err(lance_write_refused(name.quoted(), "saveAsTable"));
+                }
                 // Spark refuses an append whose format, schema, partitioning or bucketing differs from
                 // the table's (`PreprocessTableCreation`), in this order: 1159, 1160, 1161, 1162, 1163,
                 // 1164.
@@ -1753,6 +1832,10 @@ impl Session {
         let warehouse = self.warehouse_dir()?;
         let provider_written = self.written_provider(spec.provider.clone());
         let provider = self.provider_of(spec.provider)?;
+        #[cfg(feature = "lance")]
+        if crate::lance::handles(&provider) {
+            return Err(lance_write_refused(name.quoted(), "writeTo"));
+        }
         check_new_name(&name.namespace)?;
         check_new_name(&name.name)?;
         refuse_writer_clustering(&spec.cluster_by, &provider)?;
@@ -1892,50 +1975,5 @@ impl Session {
             table_writer(table, df, mode, key)?.check_save(&location),
         ))
         .await
-    }
-}
-
-impl Session {
-    /// After a static overwrite: forgets the partitions matching `statics` (all of them when it is
-    /// empty) that the write put no file in (`InsertIntoHadoopFsRelationCommand`, Spark 4.2.0). A
-    /// partition outside the table's directory is kept: its files were not replaced. Only partitions
-    /// `before` (the table as the statement read it) holds are forgotten: one a concurrent append
-    /// registered meanwhile is not this overwrite's to drop.
-    pub(crate) fn forget_replaced_partitions(
-        &self,
-        name: &TableName,
-        statics: &[(String, String)],
-        written: &[String],
-        before: &CatalogTable,
-    ) {
-        let store = &self.state.catalog.store;
-        loop {
-            let Some(table) = store.table(&name.namespace, &name.name) else {
-                return;
-            };
-            let case_sensitive = self.query_env().analysis.conf.case_sensitive;
-            let written: Vec<_> = written
-                .iter()
-                .filter_map(|d| {
-                    crate::partitions::spec_of_dir(
-                        d,
-                        &table.layout.partition_columns,
-                        case_sensitive,
-                    )
-                })
-                .collect();
-            let mut changed = (*table).clone();
-            changed.layout.partitions.retain(|p| {
-                !p.location.starts_with(&table.location)
-                    || !before.layout.partitions.iter().any(|b| b.spec == p.spec)
-                    || !statics.iter().all(|kv| p.spec.contains(kv))
-                    || written
-                        .iter()
-                        .any(|w| w.iter().all(|kv| p.spec.contains(kv)))
-            });
-            if changed == *table || store.replace_table(&table, changed) {
-                return;
-            }
-        }
     }
 }

@@ -392,6 +392,39 @@ fn an_analyzed_plan_with_versions_is_a_fixed_point() {
     assert_eq!(again.pins, first.pins);
 }
 
+/// `side` with the clause `VERSION AS OF 5` left on its scan.
+fn with_clause(side: &LogicalPlan) -> LogicalPlan {
+    let mut node = side.node.clone();
+    match &mut node {
+        PlanNode::Scan(scan) => {
+            scan.source = scan.source.clone().with_time_travel(version("5").unwrap());
+        }
+        PlanNode::Shift { input, .. } => *input = Arc::new(with_clause(input)),
+        other => panic!("a scan: {other:?}"),
+    }
+    LogicalPlan::new(node)
+}
+
+/// A clause left on a resolved scan is checked against its table, also when a current scan of
+/// that table was checked first.
+#[test]
+fn a_clause_on_a_resolved_scan_is_checked_beside_a_current_scan() {
+    let ctx = context(memory(), ResolutionConf::default());
+    let current = read(None).join(read(None), JoinKind::Cross, JoinCondition::None);
+    let analyzed = run(current, &ctx).unwrap();
+    let PlanNode::Join { left, right, .. } = &analyzed.plan.root().node else {
+        panic!("a join");
+    };
+    let (left, right) = (LogicalPlan::clone(left), LogicalPlan::clone(right));
+    for (l, r) in [
+        (with_clause(&left), right.clone()),
+        (left.clone(), with_clause(&right)),
+    ] {
+        let e = run(l.join(r, JoinKind::Cross, JoinCondition::None), &ctx).unwrap_err();
+        assert!(e.to_string().contains("does not match its table"), "{e}");
+    }
+}
+
 #[test]
 fn a_catalog_without_time_travel_names_the_table() {
     let ctx = context(memory(), ResolutionConf::default());

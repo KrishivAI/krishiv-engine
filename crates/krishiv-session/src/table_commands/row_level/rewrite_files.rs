@@ -334,7 +334,7 @@ impl Session {
         order: &RewriteOrder,
         options: &BTreeMap<String, String>,
     ) -> Result<(), KrishivError> {
-        let mut with_row_id = hidden_columns::with_row_id(columns, &**table);
+        let mut with_row_id = hidden_columns::with_row_id(columns, &**table)?;
         let lineage = table.capabilities().row_lineage;
         let keys: Vec<&RewriteKey> = if order.keys.is_empty() {
             Vec::new()

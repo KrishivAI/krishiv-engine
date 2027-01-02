@@ -383,6 +383,9 @@ impl<'s> Parser<'s> {
                 self.paren_list(Self::column_path)?,
             ));
         }
+        if self.at_index_action() {
+            return self.index_action();
+        }
         if self.kw_at(0, "CREATE") || self.kw_at(0, "REPLACE") {
             return self.alter_create_ref(start);
         }

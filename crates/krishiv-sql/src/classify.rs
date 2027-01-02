@@ -157,7 +157,8 @@ fn class_of(
         | Statement::Show(_)
         | Statement::Describe(_)
         | Statement::ListResource(_)
-        | Statement::ShowDropped(_) => StatementClass::Read,
+        | Statement::ShowDropped(_)
+        | Statement::ShowIndexes(_) => StatementClass::Read,
         // `VACUUM` deletes files; `DESCRIBE HISTORY` / `DETAIL` read the log.
         Statement::DeltaCommand(c) => match c {
             DeltaCommand::Vacuum(_) => StatementClass::Write,
@@ -477,6 +478,7 @@ pub fn statement_queries(statement: &Statement) -> Option<Vec<&Query>> {
         | Statement::ListResource(_)
         | Statement::Undrop(_)
         | Statement::ShowDropped(_)
+        | Statement::ShowIndexes(_)
         | Statement::DeltaCommand(_)
         | Statement::AccessControl(_)
         | Statement::AlterPipeline(_) => Vec::new(),
@@ -715,6 +717,8 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
             (DroppedKind::Schema, Some(scope)) => t(O::NamedCatalog(scope), Browse),
             _ => t(O::CurrentCatalog, Browse),
         }],
+        // The listing counts the table's rows: statistics.
+        Statement::ShowIndexes(s) => vec![t(O::Table(&s.table), Select)],
         Statement::CreateNamespace(c) => {
             let mut out = vec![t(O::ParentOfNamespace(&c.name), Create)];
             out.extend(location(&c.location));
@@ -757,6 +761,17 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
             out
         }
         Statement::DropPermanentView(d) => vec![t(O::View(&d.name), Drop)],
+        // An index is data beside the table's: its definition stays as it is.
+        Statement::AlterTable(a)
+            if matches!(
+                a.action,
+                AlterTableAction::CreateIndex(_)
+                    | AlterTableAction::DropIndex { .. }
+                    | AlterTableAction::OptimizeIndex { .. }
+            ) =>
+        {
+            vec![t(O::Table(&a.table), Modify)]
+        }
         Statement::AlterTable(a) => {
             let mut out = alter(O::Table(&a.table), O::ParentOf(&a.table));
             match &a.action {
@@ -791,7 +806,10 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
                 | AlterTableAction::WriteOrder(_)
                 | AlterTableAction::IdentifierFields(_)
                 | AlterTableAction::AddConstraint(_)
-                | AlterTableAction::DropConstraint { .. } => {}
+                | AlterTableAction::DropConstraint { .. }
+                | AlterTableAction::CreateIndex(_)
+                | AlterTableAction::DropIndex { .. }
+                | AlterTableAction::OptimizeIndex { .. } => {}
             }
             out
         }

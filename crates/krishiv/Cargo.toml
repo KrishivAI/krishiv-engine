@@ -50,6 +50,8 @@ delta = ["krishiv-session/delta", "krishiv-flight-sql?/delta"]
 extensions-wasm = ["krishiv-session/extensions-wasm"]
 # `LANGUAGE JAVASCRIPT` and `TYPESCRIPT` functions; implies `extensions-wasm`; not in `full` for the same reason.
 extensions-js = ["krishiv-session/extensions-js"]
+# Lance tables (experimental, never on by default).
+lance = ["krishiv-session/lance"]
 # Structured Streaming's builders (`Session::read_stream`, `DataFrame::write_stream`; DS-2, ADR 0070).
 streaming = ["krishiv-session/streaming", "krishiv-connect-server?/streaming"]
 # The Kafka source for `readStream` (preview): `krishiv::kafka::KafkaSourceFactory`, registered on the engine runtime.

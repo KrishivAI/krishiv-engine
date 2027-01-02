@@ -15,6 +15,7 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 | Iceberg tables through declared `sql` catalogs (a SQLite file shared with PyIceberg) | yes | yes | yes | yes | no | no | no | no |
 | Unity Catalog | yes | yes | yes | yes | no | no | yes | no |
 | Hive metastore catalogs | no | no | no | no | no | no | no | no |
+| Lance Namespace catalogs | no | no | no | no | no | no | no | no |
 | Kafka source for `readStream` (preview) | no | no | no | no | no | no | yes | no |
 | Amazon Kinesis sources and sinks | no | no | no | no | no | no | no | no |
 | File notifications for cloudFiles (Amazon SQS, Azure Queue Storage) | no | no | no | no | no | no | no | no |
@@ -76,6 +77,10 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 ### Hive metastore catalogs
 
 - Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact enables `krishiv-catalogs/hive` yet.
+
+### Lance Namespace catalogs
+
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact enables `krishiv-catalogs/lance-namespace` until Krishiv reads Lance tables; `cargo install krishiv-cli --features catalog-lance` lists and registers them.
 
 ### Kafka source for `readStream` (preview)
 

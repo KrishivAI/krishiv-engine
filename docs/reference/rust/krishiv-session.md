@@ -1385,9 +1385,11 @@ same for the server at startup and for an embedded session builder. Validation n
 connects: a catalog that is down does not stop the server.
 
 ```text
-krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | memory
+krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | lance | memory
 krishiv.catalog.<name>.uri             = https://catalog.example.com/api/catalog
                                          (sql: sqlite:///path/to/catalog.db or jdbc:sqlite:/path/to/catalog.db)
+                                         (lance: a Lance Namespace server, https://ns.example.com, or the root of a
+                                         directory of Lance tables, s3://bucket/lance or /data/lance)
 krishiv.catalog.<name>.warehouse       = analytics
 krishiv.catalog.<name>.auth            = none | token | client-credentials | delegated (default none)
 krishiv.catalog.<name>.token           = env:NAME | file:/path               (auth=token)
@@ -1402,7 +1404,7 @@ krishiv.catalog.<name>.tenants         = acme, globex                         (a
 krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
 krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
-krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue: writes; sql: views; default false: read-only)
+krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue, lance: writes; sql: views; default false: read-only)
 krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
 krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
                                                                                  principal's name only: for a catalog that binds each session's user itself;
@@ -1413,6 +1415,7 @@ krishiv.catalog.<name>.option.metricViewsUrl = https://...                     (
 krishiv.catalog.<name>.option.region / .endpoint / .catalogId                  (glue)
 krishiv.catalog.<name>.option.accessKeyId / .secretAccessKey / .sessionToken  (glue, and iceberg-rest with option.signingName for SigV4; the secrets env:NAME | file:/path)
 krishiv.catalog.<name>.option.glue.skip-archive = true | false             (glue with option.write; UpdateTable SkipArchive, default true)
+krishiv.catalog.<name>.option.apiKey = true | false                             (lance, a server with auth=token; send the token as x-api-key; default false)
 krishiv.catalog.<name>.option.requestTimeout = 30s                             (hive)
 krishiv.catalog.<name>.option.lock-enabled = true                              (hive, with write)
 krishiv.catalog.<name>.option.engine.hive.enabled = false                      (hive, with write)
@@ -1573,6 +1576,7 @@ pub enum CatalogType {
     Unity,
     Glue,
     Sqlite,
+    Lance,
     Memory,
 }
 ```
@@ -1599,6 +1603,10 @@ AWS Glue.
 
 Iceberg's JDBC ("SQL") catalog on a SQLite file, the one PyIceberg's `SqlCatalog` opens
 (`type = sql`, or `sqlite`).
+
+###### `Lance`
+
+A Lance Namespace: a server (an `http(s)` uri), or a directory of Lance tables (a storage uri or local path).
 
 ###### `Memory`
 
@@ -2575,6 +2583,18 @@ startup and never stores them as configuration; a session in server mode cannot 
 pub fn is_declaration_key(key: &str) -> bool { /* ... */ }
 ```
 
+#### Function `is_http`
+
+**Attributes:**
+
+- `MustUse { reason: None }`
+
+Whether `uri` is an `http://` or `https://` one, in any letter case.
+
+```rust
+pub fn is_http(uri: &str) -> bool { /* ... */ }
+```
+
 ### Constants and Statics
 
 #### Constant `CATALOG_PREFIX`
@@ -3183,6 +3203,7 @@ can read the table, the [`DeclaredTable`] its scans open.
 pub struct LoadedDeclared {
     pub meta: krishiv_plan::analyzer::TableMeta,
     pub table: Option<std::sync::Arc<dyn DeclaredTable>>,
+    pub lance: Option<String>,
 }
 ```
 
@@ -3192,6 +3213,7 @@ pub struct LoadedDeclared {
 |------|------|---------------|
 | `meta` | `krishiv_plan::analyzer::TableMeta` | The table's metadata. |
 | `table` | `Option<std::sync::Arc<dyn DeclaredTable>>` | What a scan opens; `None` for a catalog that resolves names only. |
+| `lance` | `Option<String>` | The location of a Lance table: the session reads its columns and rows from there, since the<br>catalog has no Lance reader. `table` is `None` then. |
 
 ##### Implementations
 
@@ -3201,6 +3223,12 @@ pub struct LoadedDeclared {
   pub fn new(meta: TableMeta, table: Option<Arc<dyn DeclaredTable>>) -> Self { /* ... */ }
   ```
   `meta`, read through `table`.
+
+- ```rust
+  pub fn lance(meta: TableMeta, location: String) -> Self { /* ... */ }
+  ```
+  The Lance table at `location`, which the session reads. The location already passed the
+  catalog's own location rules; `meta`'s columns are replaced by the dataset's.
 
 ###### Trait Implementations
 
@@ -3299,6 +3327,7 @@ pub struct CatalogDeps {
     pub max_exchanges_per_minute: usize,
     pub max_distinct_exchanges_per_minute: usize,
     pub local_roots: Vec<std::path::PathBuf>,
+    pub stores: Option<std::sync::Arc<crate::catalog_stores::CatalogStores>>,
 }
 ```
 
@@ -3314,6 +3343,7 @@ pub struct CatalogDeps {
 | `max_exchanges_per_minute` | `usize` | `krishiv.catalog.delegation.maxExchangesPerMinute`. |
 | `max_distinct_exchanges_per_minute` | `usize` | `krishiv.catalog.delegation.maxDistinctExchangesPerMinute`. |
 | `local_roots` | `Vec<std::path::PathBuf>` | In server mode, `krishiv.io.local.allowedRoots`, canonical: the local directories under<br>which a declared catalog with `storage = allowed-prefixes` may name `file://` locations.<br>Empty in embedded mode, when unset, or when a root is invalid (the runtime refuses that<br>at startup): a remote catalog's `file://` location is then refused. |
+| `stores` | `Option<std::sync::Arc<crate::catalog_stores::CatalogStores>>` | The storage a catalog that is a directory opens its root in; `None` without a runtime. |
 
 ##### Implementations
 
@@ -3330,13 +3360,17 @@ pub struct CatalogDeps {
   The same with `roots` as the server's canonical local roots ([`Self::local_roots`]).
 
 - ```rust
+  pub fn with_stores(self: Self, stores: Arc<crate::catalog_stores::CatalogStores>) -> Self { /* ... */ }
+  ```
+  The same with `stores` for the catalogs that are directories ([`Self::stores`]).
+
+- ```rust
   pub fn with_proxy(self: Self, proxy: Option<String>) -> Self { /* ... */ }
   ```
   The same with the admin's egress proxy.
 
 ###### Trait Implementations
 
-- **Allocation**
 - **Any**
   - ```rust
     fn type_id(self: &Self) -> TypeId { /* ... */ }
@@ -3868,6 +3902,205 @@ pub use server_identity::ServerIdentity;
 pub use sql_views::CallerSqlViews;
 ```
 
+## Module `catalog_stores`
+
+Storage a declared catalog reads directly: the root of a catalog that is a directory, not a server.
+
+In server mode a root must lie under `krishiv.io.local.allowedRoots` or
+`krishiv.io.objectStore.allowedPrefixes`, the same rule a path in a query follows.
+
+```rust
+pub mod catalog_stores { /* ... */ }
+```
+
+### Types
+
+#### Struct `CatalogStores`
+
+The stores a runtime's declared catalogs may open: the runtime's settings, HTTP clients and path rules.
+
+```rust
+pub struct CatalogStores {
+    // Some fields omitted
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| *private fields* | ... | *Some fields have been omitted* |
+
+##### Implementations
+
+###### Methods
+
+- ```rust
+  pub fn new(mode: DeclMode, config: &Config, io: &Arc<IoScheduler>) -> Result<Self, KrishivError> { /* ... */ }
+  ```
+  The stores of a runtime with `config`, whose cloud stores share `io`'s HTTP clients.
+
+- ```rust
+  pub fn open(self: &Self, key: &str, uri: &str) -> Result<CatalogRoot, KrishivError> { /* ... */ }
+  ```
+  Opens `uri`, the value of the setting `key`: an absolute local path, a `file:` URI or an object-store URL.
+  Does not connect.
+
+###### Trait Implementations
+
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut fmt::Formatter<'_>) -> fmt::Result { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Sync**
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Struct `CatalogRoot`
+
+A catalog's root, opened. Nothing has been read yet.
+
+```rust
+pub struct CatalogRoot {
+    pub store: std::sync::Arc<dyn ObjectStore>,
+    pub path: object_store::path::Path,
+    pub display: String,
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| `store` | `std::sync::Arc<dyn ObjectStore>` | The store. |
+| `path` | `object_store::path::Path` | The root within it. |
+| `display` | `String` | The root as a URL, safe to print. |
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> CatalogRoot { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
 ## Module `egress`
 
 The server's egress policy from its startup configuration:

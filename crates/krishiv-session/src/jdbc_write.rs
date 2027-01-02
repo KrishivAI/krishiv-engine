@@ -450,6 +450,7 @@ impl Session {
             .catalog
             .put_hidden_provider(columns.to_vec(), table);
         let scan = Scan {
+            approx_nearest: None,
             variant_requests: Vec::new(),
             source: ReadSource::Table {
                 time_travel: None,

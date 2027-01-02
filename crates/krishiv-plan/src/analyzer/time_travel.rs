@@ -8,8 +8,9 @@
 //! off), and only when its type is one Spark's ANSI cast takes to a timestamp
 //! (`Cast.canAnsiCast(_, TimestampType)`, v4.3.0): boolean and binary are not.
 //!
-//! [`evaluate`] runs before the tables load, since the catalog needs the version. A clause that does not
-//! fold here is refused once its table is known (`UNSUPPORTED_FEATURE.TIME_TRAVEL`), and
+//! [`evaluate`] runs before the tables load, since the catalog needs the version. A Lance table of the
+//! session catalog reads the clause itself. A clause that does not fold here is refused once its table
+//! is known (`UNSUPPORTED_FEATURE.TIME_TRAVEL`), and
 //! stays [`TimeTravel::Timestamp`]. That is either a clause Spark refuses
 //! (`INVALID_TIME_TRAVEL_TIMESTAMP_EXPR.*`: not constant, NULL, not a timestamp, a type the ANSI
 //! cast refuses, an expression that does not resolve or that fails, an ANSI overflow say; an order
@@ -99,6 +100,19 @@ fn without_timestamp_casts(mut e: &Arc<Expr>) -> &Arc<Expr> {
         e = expr;
     }
     e
+}
+
+/// `travel` as [`Resolver::time_travel`] evaluates it, for a read that is bound before the plan is
+/// resolved: a read by path infers its columns from the version it reads.
+pub(super) fn evaluated(ctx: &AnalysisContext, b: &Bindings, travel: &TimeTravel) -> TimeTravel {
+    if !matches!(travel, TimeTravel::Timestamp(_)) {
+        return travel.clone();
+    }
+    let mut flipped = ctx.clone();
+    flipped.conf.ansi = !ctx.conf.ansi;
+    let mut resolver = Resolver::new(ctx, &flipped, b);
+    let env = resolver.env(Vec::new(), 0, Vec::new());
+    resolver.time_travel(travel, &env)
 }
 
 /// Evaluates the `TIMESTAMP AS OF` clauses of the reads about to be bound and keeps the results in

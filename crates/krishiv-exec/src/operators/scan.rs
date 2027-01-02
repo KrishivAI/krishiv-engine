@@ -70,6 +70,28 @@ pub struct PushedFilter {
 }
 
 impl PushedFilter {
+    /// What the scan may drop rows by, over the pushed `filters` (a
+    /// conjunction, in written order): every filter's typed form while none
+    /// has a conjunct that may raise; at the first that has one, its prefix,
+    /// and no later filter.
+    #[must_use]
+    pub fn row_level(filters: &[Self]) -> RowLevel {
+        let mut parts = Vec::new();
+        for f in filters {
+            match &f.rows {
+                RowLevel::Prefix(p) => {
+                    parts.extend(p.iter().cloned());
+                    return RowLevel::Prefix(match parts.len() {
+                        0 | 1 => parts.pop(),
+                        _ => Some(PushdownExpr::And(parts)),
+                    });
+                }
+                _ => parts.extend(f.expr.iter().cloned()),
+            }
+        }
+        RowLevel::Full
+    }
+
     /// A filter with only a row evaluator (no pruning).
     #[must_use]
     pub fn opaque(predicate: Arc<dyn Predicate>) -> Self {
@@ -147,6 +169,11 @@ pub struct ScanPushdowns {
     /// is returned as the struct of its fields. Only for a scan that
     /// [`supports_variant_requests`](ScanPushdown::supports_variant_requests).
     pub variant_requests: Vec<krishiv_io::VariantRequest>,
+    /// The query's top-k by vector distance (ADR 0047): the scan returns
+    /// the candidate rows it promised in
+    /// [`vector_top_k`](ScanPushdown::vector_top_k) for this request, with
+    /// these filters applied first.
+    pub vector_top_k: Option<super::VectorTopK>,
     /// Predicates on fields of `variant_requests`, which may only skip row groups.
     pub variant_predicates: Vec<krishiv_io::PushdownExpr>,
 }
@@ -201,6 +228,20 @@ pub trait ScanPushdown: Send + Sync {
     /// default is false: the scan would return the variant itself.
     fn supports_variant_requests(&self) -> bool {
         false
+    }
+    /// How far the scan can serve `request` over the rows that pass
+    /// `filters` (each one the scan honours exactly). A scan that applies
+    /// a filter after its index search must answer for the filtered rows.
+    /// The answer must be the same on every worker, and the same when
+    /// [`ScanPushdowns::vector_top_k`] is built. The default is
+    /// [`Unsupported`](super::VectorTopKSupport::Unsupported).
+    fn vector_top_k(
+        &self,
+        request: &super::VectorTopK,
+        filters: &[PushedFilter],
+    ) -> super::VectorTopKSupport {
+        let _ = (request, filters);
+        super::VectorTopKSupport::Unsupported
     }
     /// The source reading `pushdowns`.
     ///

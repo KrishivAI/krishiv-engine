@@ -19,6 +19,7 @@ krishiv-state
 krishiv-stream
 krishiv-connectors-iceberg
 krishiv-connectors-delta
+krishiv-connectors-lance
 krishiv-metadata
 krishiv-connectors-jdbc
 krishiv-ext-guest

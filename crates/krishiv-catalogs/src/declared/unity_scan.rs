@@ -181,6 +181,9 @@ impl UnityScan {
             UnityFormat::Delta => self.delta(inputs).await,
             UnityFormat::Parquet => self.parquet(inputs).await,
             UnityFormat::Csv => Err(self.refused("reading a CSV table of Unity Catalog")),
+            UnityFormat::Lance => {
+                Err(self.refused("reading a Lance table of Unity Catalog outside a query"))
+            }
         }
     }
 
@@ -201,6 +204,7 @@ impl UnityScan {
             UnityFormat::Delta => None,
             UnityFormat::Parquet => Some(self.refused("writing a Parquet table of Unity Catalog")),
             UnityFormat::Csv => Some(self.refused("writing a CSV table of Unity Catalog")),
+            UnityFormat::Lance => Some(self.refused("writing a Lance table of Unity Catalog")),
         }
     }
 }
@@ -394,12 +398,14 @@ mod tests {
                 output: Vec::new(),
                 version: None,
                 variant_requests: Vec::new(),
+                approx_nearest: None,
             },
             projection: Vec::new(),
             filter: None,
             runtime_filters: Vec::new(),
             row_stage: krishiv_exec::RowStageSettings::default(),
             row_id: false,
+            vector_top_k: None,
             decided: None,
         };
         let table = ReadOnly(Arc::new(Changing(Arc::clone(&schema))));

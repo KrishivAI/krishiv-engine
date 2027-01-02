@@ -13,6 +13,7 @@ use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, Va
 pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
     &DELTA_LOG_THREADS,
     &DELTA_SNAPSHOT_CACHE_MAX_BYTES,
+    &LANCE_METADATA_CACHE_MAX_BYTES,
     &DELTA_MAX_COMMIT_ATTEMPTS,
     &DELTA_OWN_COMMIT,
     &WRITE_COMMIT_RETRY_TIMEOUT,
@@ -61,6 +62,21 @@ pub static DELTA_SNAPSHOT_CACHE_MAX_BYTES: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::Startup,
     group: ConfigGroup::General,
     version_added: "0.2.0",
+    spark_alias: None,
+};
+
+/// Most bytes the runtime's cache of Lance file metadata holds.
+pub static LANCE_METADATA_CACHE_MAX_BYTES: ConfigEntry = ConfigEntry {
+    key: "krishiv.lance.metadataCache.maxBytes",
+    value_type: ValueType::Size,
+    default: Some(ConfigValue::Size(64 * MIB)),
+    doc: "Experimental. Most bytes the runtime's cache of Lance file metadata holds: the \
+          manifests, file footers and deletion files of Lance tables, kept across queries so \
+          the next one reads less. Read when the runtime starts.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
     spark_alias: None,
 };
 

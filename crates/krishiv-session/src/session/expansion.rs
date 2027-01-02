@@ -32,6 +32,8 @@ impl Session {
         env: &QueryEnv,
         source: &CatalogViewSource<'_>,
     ) -> Result<Expansion, KrishivError> {
+        #[cfg(feature = "lance")]
+        let search_catalogs = self.declared_catalogs().names();
         let next_source = || self.next_source_id();
         let file_format = |name: &str| {
             env.analysis
@@ -75,6 +77,8 @@ impl Session {
                 declared: Some(env.catalog.declared_views()),
                 file_format: Some(&file_format),
                 catalog_views: Some(source),
+                #[cfg(feature = "lance")]
+                search_catalogs: &search_catalogs,
             }),
         )
     }

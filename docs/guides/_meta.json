@@ -44,6 +44,7 @@
   "robot-datasets": "Robot datasets (LeRobot)",
   "python-table-functions": "Python table functions",
   "incremental-views": "Incremental materialized views",
+  "lance": "Reading and writing Lance tables",
   "streaming-queries-rust": "Streaming queries from Rust (preview)",
   "streaming-queries-python": "Streaming queries from Python (preview)",
   "pipelines": "Declarative pipelines",

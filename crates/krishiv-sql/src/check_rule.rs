@@ -180,6 +180,7 @@ pub fn check_rule(statement: &Statement) -> CheckRule<'_> {
         | Statement::Optimize(_)
         | Statement::Reorg(_)
         | Statement::DeltaCommand(_)
+        | Statement::ShowIndexes(_)
         | Statement::Call(_) => Incomplete(R::Other),
     }
 }
@@ -226,7 +227,10 @@ fn alter_table(action: &AlterTableAction) -> CheckRule<'_> {
         | AlterTableAction::WriteOrder(_)
         | AlterTableAction::IdentifierFields(_)
         | AlterTableAction::AddConstraint(_)
-        | AlterTableAction::DropConstraint { .. } => CheckRule::Incomplete(R::Other),
+        | AlterTableAction::DropConstraint { .. }
+        | AlterTableAction::CreateIndex(_)
+        | AlterTableAction::DropIndex { .. }
+        | AlterTableAction::OptimizeIndex { .. } => CheckRule::Incomplete(R::Other),
         AlterTableAction::SetPartitionLocation { .. }
         | AlterTableAction::AddPartition { .. }
         | AlterTableAction::DropPartition { .. }

@@ -25,8 +25,8 @@ use keep::KeepAlive;
 use rebuild::rebuild;
 pub(crate) use source::GENERATED_METADATA_KEY;
 pub use source::{
-    ReadSource, Scan, StreamScan, TableVersion, TableVersionSpec, TimeTravel, TimeTravelOption,
-    VersionClause, without_generated_marker,
+    ApproxNearest, ReadSource, Scan, StreamScan, TableVersion, TableVersionSpec, TimeTravel,
+    TimeTravelOption, VersionClause, without_generated_marker,
 };
 
 /// The IR version a [`Plan`] is written in. It changes when a node changes

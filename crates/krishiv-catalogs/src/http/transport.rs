@@ -135,7 +135,7 @@ const REPLY_GRACE: Duration = Duration::from_millis(500);
 
 impl Transport {
     /// Starts the client thread, named `thread`; requests go out on `connector`'s catalog client.
-    #[cfg(feature = "unity")]
+    #[cfg(any(feature = "unity", feature = "lance-namespace"))]
     pub(crate) fn start(
         thread: &str,
         connector: &PolicyConnector,

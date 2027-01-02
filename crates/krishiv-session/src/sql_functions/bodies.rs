@@ -282,6 +282,8 @@ impl QueryFunctions {
                     // A body does not read a declared catalog's views.
                     catalog_views: None,
                     file_format: None,
+                    #[cfg(feature = "lance")]
+                    search_catalogs: &[],
                     namespace: stored_in
                         .clone()
                         .unwrap_or_else(|| self.catalog.current_namespace()),

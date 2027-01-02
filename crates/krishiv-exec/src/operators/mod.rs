@@ -51,6 +51,7 @@ mod spilled_scan;
 pub(crate) mod table_write;
 mod tail;
 pub(crate) mod union;
+mod vector_topk;
 
 pub(crate) use bad_rows::{BadRows, dead_letters, is_row_failure};
 pub use expand::{Expand, NullOf};
@@ -94,6 +95,7 @@ pub use sorted_bounds::{BoundsRefusal, SortedBounds, SortedBoundsTarget};
 pub use spilled_scan::SpilledScan;
 pub(crate) use tail::Tail;
 pub use union::UnionAlign;
+pub use vector_topk::{ApproxOptions, RankOrder, VectorMetric, VectorTopK, VectorTopKSupport};
 
 use crate::error::{Result, internal};
 use crate::operator::{GlobalState, LocalState};

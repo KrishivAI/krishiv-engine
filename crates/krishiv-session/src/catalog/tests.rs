@@ -856,6 +856,7 @@ fn split_scan_plan(source: ReadSource) -> PhysicalPlan {
 
     let scan = Scan {
         variant_requests: Vec::new(),
+        approx_nearest: None,
         source,
         output: vec![BoundColumn {
             id: AttrId(1),
@@ -868,6 +869,7 @@ fn split_scan_plan(source: ReadSource) -> PhysicalPlan {
     PhysicalPlan::new(
         PhysNode::Scan(ScanNode {
             decided: None,
+            vector_top_k: None,
             id: ScanId(1),
             scan,
             projection: vec![ColumnPath::new("id")],

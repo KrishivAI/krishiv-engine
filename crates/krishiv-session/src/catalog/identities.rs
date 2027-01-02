@@ -80,7 +80,12 @@ impl QueryCatalog {
         {
             return provider.identity();
         }
-        let ReadSource::Table { options, .. } = &scan.source else {
+        let ReadSource::Table {
+            options,
+            time_travel,
+            ..
+        } = &scan.source
+        else {
             return None;
         };
         let (key, table) = self.entry_of(name)?;
@@ -92,7 +97,14 @@ impl QueryCatalog {
                 source,
                 ..
             } => {
-                let (_, effective) = reference_key(key, *known, *permanent, source, options);
+                let (_, effective) = reference_key(
+                    key,
+                    *known,
+                    *permanent,
+                    source,
+                    options,
+                    time_travel.as_ref(),
+                );
                 self.path_identity(&effective)
                     .or_else(|| files_location(&effective))
             }

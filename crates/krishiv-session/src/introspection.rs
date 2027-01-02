@@ -739,6 +739,8 @@ impl Session {
                     .into());
                 }
                 let table = self.stored_relation(&name).await?;
+                #[cfg(feature = "lance")]
+                let table = self.with_manifest_columns(table, &env).await?;
                 if table
                     .view
                     .as_ref()
@@ -1189,6 +1191,8 @@ impl Session {
             self.authorize_view(&name.namespace, &name.name, privilege, &env)
                 .await?;
         }
+        #[cfg(feature = "lance")]
+        let table = self.with_manifest_columns(table, &env).await?;
         Ok(table
             .columns
             .iter()
@@ -1320,6 +1324,8 @@ impl Session {
                         ));
                     }
                     let t = self.stored_relation(&name).await?;
+                    #[cfg(feature = "lance")]
+                    let t = self.with_manifest_columns(t, &env).await?;
                     let json = describe_json(&t, described.as_ref(), self.created_by())?;
                     return self
                         .ordered_frame(cols::DESCRIBE_JSON, &[], vec![vec![s(json)]])

@@ -8,8 +8,11 @@ impl crate::Session {
     /// [`Self::declared_catalogs`] for a statement on views, which runs outside a query: with what a
     /// catalog reads and writes a view's metadata file with.
     pub(crate) fn declared_view_catalogs(&self) -> DeclaredView {
+        let inputs = self.procedure_inputs();
+        let stores = self.scoped_stores(&inputs.config);
+        let lance = self.lance_reads(&inputs.io, &inputs.paths, stores, &inputs.config);
         self.declared_catalogs()
-            .for_query(self.procedure_inputs(), self.write_open)
+            .for_query(inputs, lance, self.write_open)
     }
 
     /// The declared catalogs as this session's principal sees them.

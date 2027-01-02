@@ -9,6 +9,7 @@ pub(crate) fn file_metadata(provider: &str) -> FileMetadata {
     match provider.to_ascii_lowercase().as_str() {
         "parquet" => FileMetadata::WithRowIndex,
         "orc" | "csv" | "json" | "text" | "avro" | "xml" | "binaryfile" => FileMetadata::Basic,
+        "lance" => FileMetadata::Lance,
         _ => FileMetadata::None,
     }
 }

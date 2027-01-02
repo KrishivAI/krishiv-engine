@@ -23,6 +23,7 @@ mod ddl;
 pub(crate) mod delta;
 mod expr;
 mod function;
+mod index;
 mod interval;
 pub(crate) mod jvm_udf;
 mod metric_view;

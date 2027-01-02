@@ -56,6 +56,8 @@ pub(super) enum MetastoreFormat {
     Parquet,
     /// CSV files at the location.
     Csv,
+    /// A Lance dataset at the location, read by the session.
+    Lance,
 }
 
 /// One table as the metastore describes it, read and checked by the client.
@@ -338,6 +340,12 @@ impl<M: Metastore> CallerCatalog for MetastoreDeclared<M> {
                 return Ok(None);
             };
             pin_without_time_travel(id, &read)?;
+            if table.format == MetastoreFormat::Lance {
+                return Ok(Some(LoadedDeclared::lance(
+                    table.meta.clone(),
+                    table.location.clone(),
+                )));
+            }
             let wap = match read {
                 TableRead::WriteBranch(request) => {
                     Some(Redirect::Write(dialect(caller.profile), request))
@@ -658,7 +666,7 @@ impl<M: Metastore> MetastoreDeclared<M> {
                     .retain(|k, _| meta.columns.iter().any(|c| c.name == *k));
                 Preloaded::Provider(provider)
             }
-            MetastoreFormat::Parquet | MetastoreFormat::Csv => {
+            MetastoreFormat::Parquet | MetastoreFormat::Csv | MetastoreFormat::Lance => {
                 return Ok((meta, None, registrations));
             }
         };
@@ -750,6 +758,10 @@ impl<M: Metastore> DeclaredTable for MetastoreScan<M> {
                 MetastoreFormat::Csv => Err(refused(
                     &self.relation,
                     &format!("reading a CSV table of {}", M::SOURCE),
+                )),
+                MetastoreFormat::Lance => Err(refused(
+                    &self.relation,
+                    &format!("reading a Lance table of {} outside a query", M::SOURCE),
                 )),
             }
         })

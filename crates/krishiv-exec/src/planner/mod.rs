@@ -66,6 +66,7 @@ mod table;
 mod table_base;
 mod table_stats;
 mod transfer;
+mod vector_topk;
 mod window;
 mod write;
 

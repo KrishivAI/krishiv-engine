@@ -63,9 +63,135 @@ df = spark.sql(
 )
 ```
 
-This is an exact search: every row is compared, and 0.3 has no approximate-nearest-neighbour index. For a table of a few
+This is an exact search. The built-in table formats have no vector index, so every row is compared. For a table of a few
 million vectors an exact scan is often fast enough, and it returns the true nearest rows. Narrow the scan with a
 `WHERE` on another column (a language, a tenant, a date) when you can; the filter runs before the distance.
+
+### `VECTOR_SEARCH`
+
+A build with the `lance` feature also has the table function of lance-spark, so a query written for it runs unchanged.
+No released package turns the feature on yet.
+
+<!-- no-run: needs a build with the `lance` feature and the reader's own table -->
+```sql
+SELECT id, title, _distance
+FROM VECTOR_SEARCH('docs', array(0.12, -0.40, 0.33), 'embedding', num_results => 10)
+ORDER BY _distance;
+```
+
+It returns the columns of the table and `_distance`, a `FLOAT`. The search is exact here too, on a table of any format.
+
+| Argument | Meaning |
+|---|---|
+| `table` | The table's name, as a string. Required. |
+| `query_vector` | `array(...)` of number literals. Required. |
+| `vector_column` | The column to compare, `vector` by default. Rows where it is `NULL` are skipped. |
+| `num_results` | How many rows, 10 by default. |
+| `distance_type` | `'l2'` (default; the squared Euclidean distance), `'cosine'` (1 - cosine similarity) or `'dot'` (1 - inner product). |
+| `filter` | A condition, as a string, on the rows found. |
+| `bypass_vector_index` | Accepted. Either value gives the exact search. |
+
+The first three can be given by position, the rest by name only.
+
+- `filter`, and a `WHERE` around the call, run after the nearest rows are picked, as in lance-spark, so fewer than
+  `num_results` rows can come back. To filter first, use the `ORDER BY ... LIMIT` form above.
+- lance-spark ignores an argument it does not know (`metric => 'cosine'` gives the `l2` rows). Krishiv refuses it with
+  `UNRECOGNIZED_PARAMETER_NAME`. It also refuses the options of an index search: `nprobes`, `refine_factor`, `ef`,
+  `prefilter` and `fast_search`.
+
+### `SEARCH` and `HYBRID_SEARCH`
+
+The same build has lance-spark's full-text search. It finds the rows that hold a word of the query, best first, and adds
+`_score`, a `FLOAT`:
+
+<!-- no-run: needs a build with the `lance` feature and the reader's own table -->
+```sql
+SELECT id, title, _score
+FROM SEARCH(table => 'docs', query => 'lazy dog', search_columns => array('title', 'body'), num_results => 10)
+ORDER BY _score DESC;
+```
+
+`HYBRID_SEARCH` runs a vector search and a text search and merges the two lists by rank:
+
+<!-- no-run: needs a build with the `lance` feature and the reader's own table -->
+```sql
+SELECT id, title, _relevance_score
+FROM HYBRID_SEARCH(
+  table => 'docs', query_vector => array(0.12, -0.40, 0.33), vector_column => 'embedding',
+  query => 'lazy dog', search_columns => array('body'), num_results => 10)
+ORDER BY _relevance_score DESC;
+```
+
+Arguments are given by name only.
+
+| Argument | Meaning |
+|---|---|
+| `table` | The table's name, as a string. Required. |
+| `query` | The words to find, as a string that is not empty. Required. A row needs only one of them. |
+| `search_columns` | `array('title', 'body')`: the string columns to search. Required. A row's score is that of its best column. |
+| `num_results` | How many rows, 10 by default. |
+| `query_vector`, `vector_column` | `HYBRID_SEARCH` only, as in `VECTOR_SEARCH`. The distance is the squared Euclidean one. |
+| `rrf_k` | `HYBRID_SEARCH` only: a number above 0, 60 by default. A larger value makes the first ranks count for less. |
+
+- The score is BM25 (`k1` 1.2, `b` 0.75), as lance-spark computes it for a table without an index. A word is a run of
+  letters and digits. Case matters, and quotes, `+` and `-` are not operators.
+- `HYBRID_SEARCH` takes the `num_results` best rows of each search and adds `1 / (rank + rrf_k)` over the lists that hold
+  a row, the first rank being 0. It returns `_distance`, `_score` and `_relevance_score`; `_distance` or `_score` is
+  `NULL` when that search did not find the row.
+- Both read the whole table more than once: no full-text index is used. A `WHERE` around the call runs after the rows are
+  picked.
+- An argument lance-spark does not know is refused here too, with `UNRECOGNIZED_PARAMETER_NAME`.
+
+### Full-text predicates
+
+In a session with a declared catalog, here `lance`, three predicates of lance-spark keep the rows of a `WHERE` that match
+a text:
+
+<!-- no-run: needs a build with the `lance` feature and the reader's own table -->
+```sql
+SELECT id, title, _score
+FROM docs
+WHERE lance.lance_match(body, 'lazy dog') AND id > 100
+ORDER BY _score DESC;
+```
+
+| Predicate | Keeps a row when |
+|---|---|
+| `lance_match(column, query [, options])` | the column holds one of the words, or all of them with `'operator=AND'` |
+| `lance_match_phrase(column, query [, slop])` | the column holds the words in order, with at most `slop` other words between them (0 by default) |
+| `lance_multi_match(query [, options], column, column, ...)` | one of the columns matches; with `'operator=AND'` a single column must hold all the words |
+
+- The predicate is one condition of the `WHERE` of a query over one table, joined to the others by `AND`, once per
+  `WHERE`. Under `OR` or `NOT`, in a join or in the select list it is refused.
+- `_score` is the BM25 score over the whole table. A query that names it can select, filter and sort by it; `*` does not
+  show it, and `docs._score` does not find it. The score of a phrase is the sum over its words.
+- `options` is a string of `key=value` pairs separated by commas. `operator` is `AND` or `OR` (the default), and
+  `lance_match` also has `boost`, a factor of the score.
+- Words are compared exactly. `fuzziness` above 0, `prefix_length` and `max_expansions` are refused. lance-spark turns
+  fuzzy matching on when it is given options without `fuzziness`; Krishiv does not.
+
+### Tables with a vector index
+
+A table whose source has a vector index can answer such a query with a few candidate rows. Krishiv still computes the
+distances and the order itself. `EXPLAIN` then shows `vector top-k` on the scan line. The query vector must be a constant.
+With an `OFFSET`, also select every column you order by; otherwise the index is not used and all rows are sorted.
+
+- **By default** the source may only return candidates that contain every one of the nearest rows, so the result is the
+  same as without the index.
+- **With the hint `APPROX_NEAREST`** the source may also use an approximate index, which can miss some of the nearest
+  rows. Name the table, and optionally the share of the true nearest rows you want, above 0 and at most 1. The source
+  decides how to use that number; it is not a guarantee.
+
+<!-- no-run: placeholder query: needs a table with a vector index -->
+```sql
+SELECT /*+ APPROX_NEAREST(docs, 0.95) */ id
+FROM docs
+ORDER BY vector_l2_distance(embedding, array(0.12F, -0.40F, 0.33F /* ... */)) NULLS LAST
+LIMIT 10;
+```
+
+Krishiv warns when the result is approximate, and also when the hint has no effect because no index can serve the
+query. Spark does not know this hint and runs the exact search.
 
 ## Average and sum vectors
 

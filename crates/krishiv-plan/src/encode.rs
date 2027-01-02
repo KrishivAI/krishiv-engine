@@ -79,6 +79,7 @@ use crate::{
     ResolvedExpr, ResolvedFunction, SortDirection, SqlArgs, Star, SubqueryKind, YearMonthField,
 };
 
+mod approx_nearest;
 mod function;
 mod plan_ids;
 mod source;
@@ -89,7 +90,7 @@ mod variant;
 pub(crate) use tags::{expr_tag, plan_tag};
 
 /// The version of the canonical encoding layout.
-pub const ENCODING_VERSION: u16 = 17;
+pub const ENCODING_VERSION: u16 = 18;
 
 /// A 128-bit structural key of a plan or subtree: XXH3-128 over the
 /// canonical encoding (see the module docs). Equal plans, ignoring origins,
@@ -607,12 +608,13 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 output,
                 version,
                 variant_requests,
+                approx_nearest,
             }) => {
                 self.source(source);
                 self.len(output.len());
                 output.iter().for_each(|c| self.bound(c));
                 self.pin(version.as_ref());
-                self.variant_requests(variant_requests);
+                self.scan_requests(variant_requests, *approx_nearest);
             }
             PlanNode::Project { exprs, .. } => {
                 self.exprs(exprs);

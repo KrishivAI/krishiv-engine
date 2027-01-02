@@ -2,7 +2,8 @@
 resolver = "3"
 members = ["crates/*", "xtask"]
 # WebAssembly guests: built for wasm32, with their own lock file.
-exclude = ["crates/krishiv-ext-js/guest"]
+# third_party: trimmed copies patched in below; not held to the workspace's gates.
+exclude = ["crates/krishiv-ext-js/guest", "third_party"]
 
 [workspace.package]
 version = "0.3.0"
@@ -101,7 +102,7 @@ parquet = { version = "60", default-features = false }
 # moves to the workspace's Arrow major.
 arrow-array-58 = { package = "arrow-array", version = "58.4", default-features = false }
 arrow-schema-58 = { package = "arrow-schema", version = "58.4", default-features = false }
-# Arrow 59, the major Vortex 0.93 (and Lance 15) is on, under renamed names. Used only
+# Arrow 59, the major Vortex 0.93 and Lance 15 are on, under renamed names. Used only
 # through krishiv-arrow-bridge's `arrow-59` feature (ADR 0029 update 2026-12-22).
 arrow-array-59 = { package = "arrow-array", version = "59.3", default-features = false }
 arrow-schema-59 = { package = "arrow-schema", version = "59.3", default-features = false }
@@ -282,6 +283,16 @@ slatedb-common = { version = "=0.18.1", default-features = false }
 # minors (P3-T021 design note section 7); a bump reviews the items listed in the
 # connector's crate docs.
 delta_kernel = { version = "=0.30.1", default-features = false }
+# Lance's storage crates, used only by krishiv-connectors-lance (ADR 0028 update 2026-12-22).
+# Never `lance` or `lance-index`: they need DataFusion. `lance-io` keeps `aws`, `gcp` and `azure`
+# off: every request goes through our own stores.
+lance-core = { version = "=15.0.0", default-features = false }
+lance-file = { version = "=15.0.0", default-features = false }
+lance-io = { version = "=15.0.0", default-features = false }
+lance-jsonb = { version = "=15.0.0", default-features = false }
+lance-select = { version = "=15.0.0", default-features = false }
+lance-table = { version = "=15.0.0", default-features = false }
+lance-table-runtime = { version = "=15.0.0", default-features = false }
 iceberg = { version = "0.11.0", default-features = false }
 # `iceberg`'s `Storage`/`StorageFactory` are `#[typetag::serde]` traits: Krishiv's
 # implementation in krishiv-connectors-iceberg registers through the same crate
@@ -428,6 +439,13 @@ codegen-units = 1
 # Every `[patch]` source has a row here: what it replaces crates.io with, the upstream change
 # that removes it, and the date by which it is removed or decided again
 # (`cargo xtask source-guard`; `cargo xtask release-check` fails after that date).
+# The copy goes when a Lance release stops turning on reqwest's `rustls-tls-native-roots`; no
+# upstream change is filed yet, so `upstream` names the repository that generates the client.
+[[workspace.metadata.patches]]
+path = "third_party/lance-namespace-reqwest-client"
+upstream = "https://github.com/lance-format/lance-namespace"
+until = "2027-03-31"
+
 [[workspace.metadata.patches]]
 git = "https://github.com/KrishivAI/arrow-rs"
 rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f"
@@ -450,6 +468,8 @@ until = "2027-03-31"
 # so there is one copy of each. Upstream: apache/arrow-rs#12664 makes an equivalent change (open).
 # Remove the whole table at the first parquet release that carries it.
 [patch.crates-io]
+# Without its HTTP client, which brings `ring` (third_party/lance-namespace-reqwest-client/README.md).
+lance-namespace-reqwest-client = { path = "third_party/lance-namespace-reqwest-client" }
 arrow-arith = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }
 arrow-array = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }
 arrow-buffer = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }

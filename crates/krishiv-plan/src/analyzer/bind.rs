@@ -1328,12 +1328,12 @@ async fn load(
         };
         // A read names a version of its table; a resolved scan holds the one it was resolved to.
         let scan = options.is_none();
+        // A clause no catalog resolved: only a resolved Lance scan keeps one (checked once loaded).
+        let kept_clause = scan && Canonical::of_scan(travel).is_none();
         let (selected, canonical) = if let Some(options) = options {
             (b.tables.selected(travel, options), Canonical::Current)
         } else {
-            let Some(canonical) = Canonical::of_scan(travel) else {
-                return Err(unsupported("a scan that does not match its table", origin));
-            };
+            let canonical = Canonical::of_scan(travel).unwrap_or_default();
             (Selected::Current, canonical)
         };
         let read = match (&selected, version) {
@@ -1346,6 +1346,8 @@ async fn load(
         };
         if !scan && b.tables.get(name, &selected).is_some()
             || scan
+                // A kept clause is checked against its table: no checked scan stands for it.
+                && !kept_clause
                 && validated.get(name).is_some_and(|v| {
                     v.iter().any(|(s, ver, c, cols)| {
                         *s == stream && *ver == version && *c == canonical && *cols == columns
@@ -1560,6 +1562,9 @@ async fn load(
             b.tables.insert(name, selected, bound);
             continue;
         };
+        if kept_clause && meta.file_metadata != crate::analyzer::FileMetadata::Lance {
+            return Err(unsupported("a scan that does not match its table", origin));
+        }
         let securable = match meta.kind {
             TableKind::Table => Securable::Table(securable_ident(&meta.ident)),
             TableKind::View => Securable::View(securable_ident(&meta.ident)),
@@ -1818,9 +1823,16 @@ async fn bind_files(
     // are typed.
     // A table format that declares its schema keeps it (`keeps_nullability`).
     let keeps = files.keeps_nullability(format);
+    let time_travel = time_travel
+        .as_ref()
+        .map(|travel| super::time_travel::evaluated(ctx, b, travel));
     let columns = match schema {
         Some(schema) => files.with_schema(format, &qualified, options, schema).await,
-        None => files.infer(format, &qualified, options).await,
+        None => {
+            files
+                .infer_at(format, &qualified, options, time_travel.as_ref())
+                .await
+        }
     }
     .map_err(fail)?
     .into_iter()
@@ -1839,7 +1851,7 @@ async fn bind_files(
     b.files.push(BoundFiles {
         source: source.clone(),
         read: ReadSource::Files {
-            time_travel: time_travel.clone(),
+            time_travel,
             format: format.to_lowercase(),
             paths: qualified,
             options: options.clone(),

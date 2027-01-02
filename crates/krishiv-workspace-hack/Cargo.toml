@@ -60,7 +60,6 @@ futures-io = { version = "0.3" }
 futures-sink = { version = "0.3" }
 futures-task = { version = "0.3", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", features = ["channel", "io", "sink"] }
-getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 getrandom-6f8ce4dd05d13bba = { package = "getrandom", version = "0.2", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 half = { version = "2", features = ["num-traits"] }
@@ -101,8 +100,7 @@ prost-reflect = { version = "0.16", default-features = false, features = ["serde
 prost-types = { version = "0.14" }
 pulley-interpreter = { version = "48", default-features = false, features = ["disas", "interp", "std"] }
 quick-xml = { version = "0.41", features = ["overlapped-lists", "serialize"] }
-rand-274715c4dabd11b0 = { package = "rand", version = "0.9" }
-rand-93f6ce9d446188ac = { package = "rand", version = "0.10" }
+rand = { version = "0.10" }
 rand_core = { version = "0.6", default-features = false, features = ["std"] }
 regex = { version = "1" }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-onepass", "dfa-search", "hybrid", "meta", "nfa", "perf-inline", "perf-literal", "std", "unicode"] }
