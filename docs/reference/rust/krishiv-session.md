@@ -1317,6 +1317,12 @@ pub use revocations::RevokedKind;
 pub use roles::RolePolicy;
 ```
 
+#### Re-export `ScopedRolePolicy`
+
+```rust
+pub use roles::ScopedRolePolicy;
+```
+
 #### Re-export `ScopeCheck`
 
 ```rust
@@ -7916,6 +7922,7 @@ What the last refresh that wrote the table recorded.
 ```rust
 pub struct MvState {
     pub source_versions: std::collections::BTreeMap<String, String>,
+    pub source_tables: std::collections::BTreeMap<String, String>,
     pub table_version: Option<i64>,
     pub refreshed_def: Option<String>,
     pub epoch: u64,
@@ -7930,6 +7937,7 @@ pub struct MvState {
 | Name | Type | Documentation |
 |------|------|---------------|
 | `source_versions` | `std::collections::BTreeMap<String, String>` | The version each source was read at, by source name. |
+| `source_tables` | `std::collections::BTreeMap<String, String>` | Every Delta table that refresh read, in `source_versions`' shape. Kept also when the<br>versions are not (a clock function, a source that is not Delta): it is the view's lineage. |
 | `table_version` | `Option<i64>` | The view table's version that refresh committed; `None` before the first one. |
 | `refreshed_def` | `Option<String>` | The fingerprint of the definition that refresh ran (design M4 §3.1). |
 | `epoch` | `u64` | The number of the last sink commit: the next one is larger. |
@@ -16600,6 +16608,12 @@ pub use sessions::Transport;
 pub use streams::DeliveryGuarantee;
 ```
 
+### Re-export `StateSample`
+
+```rust
+pub use streams::StateSample;
+```
+
 ### Re-export `StreamInfo`
 
 ```rust
@@ -17176,6 +17190,12 @@ pub use python_udfs::python_source_call;
 pub use python_udfs::run_python_source_call;
 ```
 
+### Re-export `wait_for_source_call`
+
+```rust
+pub use python_udfs::wait_for_source_call;
+```
+
 ### Re-export `EngineRuntime`
 
 ```rust
@@ -17192,6 +17212,36 @@ pub use runtime::EngineRuntimeBuilder;
 
 ```rust
 pub use runtime::RunningStatements;
+```
+
+### Re-export `SecretProvider`
+
+```rust
+pub use secrets::SecretProvider;
+```
+
+### Re-export `SecretProviderFactory`
+
+```rust
+pub use secrets::SecretProviderFactory;
+```
+
+### Re-export `SecretReadError`
+
+```rust
+pub use secrets::SecretReadError;
+```
+
+### Re-export `check_server_secrets`
+
+```rust
+pub use secrets::check_server_secrets;
+```
+
+### Re-export `is_secret_declaration_key`
+
+```rust
+pub use secrets::is_secret_declaration_key;
 ```
 
 ### Re-export `RecordBatchStream`

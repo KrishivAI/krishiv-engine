@@ -18,7 +18,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 
 - `src/lib.rs` the public items
 - `src/iceberg_v0/`: `storage.rs` iceberg's `Storage`/`StorageFactory` over `krishiv-io`'s `IoContext`, the process registry of registration names
-- `types.rs` Iceberg → Spark types
+- `types.rs` Iceberg → Spark types; types the released `iceberg` lacks are named by text only
 - `defaults.rs` v3 column defaults: `initial-default` for files without the column, `write-default` for new rows
 - `uuid.rs` a `uuid` or `fixed` column's stored bytes from Spark's string or binary, with Java's error texts
 - `table.rs` `IcebergTable`
@@ -53,6 +53,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - push-ingest marks: the table property `krishiv.ingest.<stream>` (`append.rs`, `commit.rs`, `IcebergTable::ingest_mark`)
 - `validate.rs` commit validation as Java's `MergingSnapshotProducer`
 - `write_format.rs` `WriteFormat`: Parquet, Avro or ORC for data and position delete files, from the table's properties
+- `stored.rs` a Parquet or ORC data file's columns: the table's without the `unknown` ones
 - `write.rs` `DataFileWriter`, one task's data files for an append
 - `iceberg_v0/dynamic/` the dynamic streaming sink, many tables from one query: routing, evolution, records, commits, task writer
 - `lineage.rs` v3 row lineage: `_row_id` and `_last_updated_sequence_number` as the spec's "Row Lineage" rules

@@ -17,7 +17,7 @@ use krishiv_common::error::{
 use krishiv_common::secret::OptionValue;
 use krishiv_connector_sdk::{OpenRequest, OptionValue as SdkValue, Secret};
 use krishiv_exec::connector::{
-    ConnectorTable, SDK_KEY, krishiv_error, open_arguments, sdk_options,
+    ConnectorTable, SDK_KEY, krishiv_error, open_arguments, resolve_references, sdk_options,
 };
 use krishiv_exec::physical::TableWriteRequest;
 use krishiv_exec::planner::{WriteMode, WriteRequest};
@@ -76,8 +76,9 @@ impl Session {
             _ => return Err(unsupported("the ignore save mode of a connector's table")),
         };
         let connector = self.state.connectors.get(format)?;
-        let mut opts = sdk_options(format, options)?;
-        let (request_options, paths) = open_arguments(format, options, paths)?;
+        let resolved = resolve_references(options, &analysis.env.io).await?;
+        let mut opts = sdk_options(format, &resolved)?;
+        let (request_options, paths) = open_arguments(format, &resolved, paths)?;
         // A `save(path)` URL may carry credentials, which no option holds: the errors scrub it too.
         for (i, path) in paths.iter().enumerate() {
             if path.contains("://") && path.contains(['@', '?']) {
@@ -91,7 +92,9 @@ impl Session {
             .open(&OpenRequest::analyze(request_options, paths, None))
             .await
             .map_err(|e| krishiv_error(format, &opts, &e))?;
-        let provider = Arc::new(ConnectorTable::new(format, opts, table));
+        let provider = Arc::new(
+            ConnectorTable::new(format, opts, table).with_secrets(options, &analysis.env.io),
+        );
         let quoted = format!("`{format}`");
         provider.check(&mode, &quoted)?;
 
