@@ -246,7 +246,7 @@ pub struct CommitReply {
 pub struct CommitFailure {
     /// Whether the request may have reached the catalog (`false`: provably never sent).
     pub sent: bool,
-    /// Why, for the log and messages (Krishiv's text; never a token or a server's message).
+    /// Why, for the user: Krishiv's own words. The details are in the log (`krishiv::catalog`).
     pub reason: String,
 }
 
@@ -961,6 +961,18 @@ impl RestClient {
             sent: false,
             reason,
         };
+        // What the user is told is Krishiv's own text; what was seen is for the log.
+        let failed = |sent: bool, told: String, e: &RestError| {
+            tracing::warn!(
+                target: "krishiv::catalog",
+                catalog = self.name.as_str(),
+                table = what.as_str(),
+                sent,
+                detail = e.detail().as_str(),
+                "an Iceberg REST commit request got no usable answer"
+            );
+            CommitFailure { sent, reason: told }
+        };
         if body.len() > self.config.limits.max_response_bytes {
             return Err(unsent(format!(
                 "a commit request of {} bytes is over the {}-byte limit",
@@ -979,18 +991,24 @@ impl RestClient {
                 let path: Vec<&str> = path.iter().map(String::as_str).collect();
                 self.url(&server, &path)
             })
-            .map_err(|e| unsent(e.detail()))?;
+            .map_err(|e| {
+                let told = "the address of the request could not be built".to_owned();
+                failed(false, told, &e)
+            })?;
         let mut headers = self.delegation_headers();
         headers.extend(
             self.act_as(caller)
-                .map_err(|e| unsent(format!("no end user: {}", e.detail())))?,
+                .map_err(|e| failed(false, e.reason(), &e))?,
         );
         let mut retried = false;
         loop {
             let bearer = self
                 .tokens
                 .token(caller, &self.http, deadline)
-                .map_err(|e| unsent(format!("no token: {}", RestError::from(e).detail())))?;
+                .map_err(|e| {
+                    let e = RestError::from(e);
+                    failed(false, format!("no token: {}", e.reason()), &e)
+                })?;
             let mut request = Request::get(url.clone());
             request.post = true;
             request.json = Some(body.to_vec());
@@ -999,19 +1017,8 @@ impl RestClient {
             let response = match self.http.call_tracked(request, deadline) {
                 Ok(r) => r,
                 Err(f) => {
-                    let detail = RestError::from(f.error).detail();
-                    tracing::warn!(
-                        target: "krishiv::catalog",
-                        catalog = self.name.as_str(),
-                        table = what.as_str(),
-                        sent = f.sent,
-                        detail = detail.as_str(),
-                        "an Iceberg REST commit request got no answer"
-                    );
-                    return Err(CommitFailure {
-                        sent: f.sent,
-                        reason: detail,
-                    });
+                    let e = RestError::from(f.error);
+                    return Err(failed(f.sent, e.reason(), &e));
                 }
             };
             if response.status == 401
@@ -1030,9 +1037,9 @@ impl RestClient {
                 // A 200 that does not validate is unknown, not committed: the connector probes it.
                 let loaded = types::parse_limited(&response.body, self.config.limits.max_depth)
                     .and_then(LoadedTable::from_json)
-                    .map_err(|e| CommitFailure {
-                        sent: true,
-                        reason: format!("a 200 answer that does not validate ({})", e.detail()),
+                    .map_err(|e| {
+                        let told = format!("a 200 answer that does not validate: {}", e.reason());
+                        failed(true, told, &e)
                     })?;
                 self.check_locations(&what, &loaded)
                     .map_err(|e| CommitFailure {

@@ -159,7 +159,8 @@ pub use metrics::{
 };
 pub use morsel::{Lane, MorselCursor};
 pub use operator::{
-    FlushOutput, GlobalState, LocalState, Operator, OperatorOutput, Sink, SinkStatus, Source,
+    ClaimReport, FlushOutput, GlobalState, LocalState, Operator, OperatorOutput, Sink, SinkStatus,
+    Source,
 };
 pub use operators::{
     BoundScan, BoundScanId, BoundsRefusal, DEFAULT_MAX_MERGE_FAN_IN, DecidedScan, ExecutionReads,

@@ -414,6 +414,7 @@ impl<S: IntentStore + Send> Table for SinkTable<'_, S> {
             write_id: &write_id,
             query_id: Some(self.sink.query_id),
             idempotency_key: None,
+            staged: None,
             extra: &extra,
         };
         let at_ms = clock.now_ms().max(metadata.last_updated_ms());

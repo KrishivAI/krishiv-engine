@@ -238,7 +238,8 @@ impl Session {
     /// Runs `op` on the table `quoted` if its provider offers a row-level table for it; `None`
     /// leaves the statement to the caller's refusal. `alias` is the statement's alias, else the
     /// table's own last name part; `condition` and the assignments are SQL text of the statement.
-    /// Its queries (find, rewrite) share one query start.
+    /// Its queries (find, rewrite, the subqueries of its condition) share one query start and one
+    /// configuration, the statement's first when the caller fixed it ([`Session::at_one_start`]).
     pub(crate) async fn run_row_level(
         &self,
         op: RowLevelOperation,
@@ -254,7 +255,7 @@ impl Session {
         Ok(done.map(|frame| self.hand_back(frame)))
     }
 
-    /// [`Self::run_row_level`] on a session whose query start is fixed.
+    /// [`Self::run_row_level`] on a session whose query start and configuration are fixed.
     async fn run_row_level_queries(
         &self,
         op: RowLevelOperation,
@@ -264,7 +265,7 @@ impl Session {
         assignments: &[Assignment],
     ) -> Result<Option<DataFrame>, KrishivError> {
         // The target is opened as a write target, so its files are written with a write key.
-        let plain = self.for_rewrite();
+        let plain = self.for_row_level(quoted);
         // A table that cannot be planned keeps the statement's old refusal (a v1 table's error
         // class does not change): only a table offering a row-level table runs it.
         let Ok(probe) = plain
@@ -321,6 +322,14 @@ impl Session {
                 char_varchar: declared.clone(),
             })
             .collect();
+        // Before the checks of a target: `DEFAULT` and a name set twice are no error for these.
+        let assignments = hidden_columns::without_lineage(
+            assignments,
+            &columns,
+            caps.row_lineage,
+            probe.env.analysis.conf.case_sensitive,
+        );
+        let assignments = assignments.as_slice();
         let mut seen: Vec<String> = Vec::new();
         let mut duplicates: Vec<String> = Vec::new();
         for a in assignments {
@@ -412,7 +421,7 @@ impl Session {
             && table.supports_delete_where()
             && !subquery
             && let Some(done) = self
-                .delete_where(&table, quoted, alias, condition, &key_options)
+                .delete_where(&plain, &table, quoted, alias, condition, &key_options)
                 .await?
         {
             return Ok(Some(done));
@@ -723,9 +732,11 @@ impl Session {
     /// when the condition (none: every row) translates exactly and the table takes it whole at
     /// its pinned snapshot ([`RowLevelTable::can_delete_where`]), one query with no input rows
     /// ends in the table's [`delete_where`](RowLevelTable::delete_where) sink, which commits an
-    /// Iceberg `delete` with no validation. `None` leaves the statement to the rewrite.
+    /// Iceberg `delete` with no validation. `None` leaves the statement to the rewrite. `plain` is
+    /// the statement's handle for its target ([`Session::for_row_level`]).
     async fn delete_where(
         &self,
+        plain: &Session,
         table: &Arc<dyn RowLevelTable>,
         quoted: &str,
         alias: &str,
@@ -738,8 +749,9 @@ impl Session {
         }
         // No row is read: the query only binds the condition and loads the target.
         sql.push_str(" LIMIT 0");
-        // The commit goes through this load: open the table as a write target.
-        let analysis = self.for_rewrite().analyze_variable_query(&sql).await?;
+        // The commit goes through this load: `plain` opens the table as a write target, on the
+        // branch the statement started with.
+        let analysis = plain.analyze_variable_query(&sql).await?;
         let root = analysis.analyzed.plan.root();
         let Some(target) = logical_scan(root) else {
             return Ok(None);

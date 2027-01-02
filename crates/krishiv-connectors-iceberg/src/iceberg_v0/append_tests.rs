@@ -138,6 +138,7 @@ pub(super) fn ids(write_id: &str) -> WriteIds<'_> {
         write_id,
         query_id: Some("q-1"),
         idempotency_key: None,
+        staged: None,
         extra: &[],
     }
 }
@@ -391,6 +392,7 @@ fn extra_entries_are_written_to_the_summary_after_the_ids() {
             write_id: "w-3",
             query_id: Some("q-1"),
             idempotency_key: None,
+            staged: None,
             extra: &extra,
         };
         prepare_attempt(&io, &m0, &mut new, ids, now(&m0), MAX)
@@ -425,6 +427,7 @@ fn a_new_branch_starts_from_the_current_snapshot_and_tags_are_refused() {
             write_id: "w-2",
             query_id: None,
             idempotency_key: None,
+            staged: None,
             extra: &[],
         };
         prepare_attempt(&io, &m1, &mut new, ids, now(&m1), MAX)
@@ -499,6 +502,7 @@ fn a_new_branch_starts_from_the_current_snapshot_and_tags_are_refused() {
             write_id: "w-3",
             query_id: None,
             idempotency_key: None,
+            staged: None,
             extra: &[],
         };
         prepare_attempt(&io, &tagged, &mut new, ids, now(&tagged), MAX)

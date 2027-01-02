@@ -32,6 +32,18 @@ pub(crate) const MAX_RECORDS_PER_FILE_CONF: &str = "spark.sql.files.maxRecordsPe
 /// `krishiv.io.prefetchBytes` are read from each query's configuration snapshot).
 const SESSION_BUILD_TIME: &[&str] = &["krishiv.session.memoryLimit"];
 
+/// The configuration a statement started with.
+#[derive(Debug, Clone)]
+pub(crate) struct StatementSettings {
+    /// The keys that are set, with no default of the session's Spark profile: what `${..}`
+    /// substitution reads.
+    pub(crate) set: Arc<Config>,
+    /// What a query reads ([`ConfStore::query_snapshot`]).
+    pub(crate) query: Arc<Config>,
+    /// The version both are of.
+    pub(crate) version: u64,
+}
+
 /// The configuration of a session, shared by its clones. Queries read an
 /// immutable snapshot ([`Self::snapshot`]).
 #[derive(Debug)]
@@ -363,7 +375,23 @@ impl ConfStore {
     /// never see it unset. The stored configuration keeps it unset, so `SET`
     /// does not list it (as in Spark).
     pub(crate) fn query_snapshot(&self) -> (Arc<Config>, u64) {
-        let (config, version) = self.versioned_snapshot();
+        let settings = self.statement_settings();
+        (settings.query, settings.version)
+    }
+
+    /// The configuration as it is now, as a statement keeps it from its start to its end.
+    pub(crate) fn statement_settings(&self) -> StatementSettings {
+        let (set, version) = self.versioned_snapshot();
+        let query = self.as_queried(Arc::clone(&set));
+        StatementSettings {
+            set,
+            query,
+            version,
+        }
+    }
+
+    /// `config` with the values a query reads for the keys it leaves unset.
+    fn as_queried(&self, config: Arc<Config>) -> Arc<Config> {
         let zone_unset = config.get(&SESSION_TIME_ZONE).is_none();
         let profile_keys: Vec<(&ConfigEntry, ConfigValue)> = PROFILE_KEYS
             .into_iter()
@@ -371,14 +399,14 @@ impl ConfStore {
             .filter_map(|entry| Some((entry, profile_default(entry, self.profile)?)))
             .collect();
         if !zone_unset && profile_keys.is_empty() {
-            return (config, version);
+            return config;
         }
         let mut effective = Config::clone(&config);
         // The profile's defaults are what every reader of the query's configuration sees, not only
         // `value` (review R2-2 of PR-26c-4).
         for (entry, value) in &profile_keys {
             if effective.set(entry.key, &value.to_string()).is_err() {
-                return (config, version);
+                return config;
             }
         }
         if zone_unset
@@ -387,9 +415,9 @@ impl ConfStore {
                 .is_err()
         {
             // Not reached: `local_zone` only returns zones the entry accepts.
-            return (config, version);
+            return config;
         }
-        (Arc::new(effective), version)
+        Arc::new(effective)
     }
 
     pub(crate) fn snapshot(&self) -> Arc<Config> {

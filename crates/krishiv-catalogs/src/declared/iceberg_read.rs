@@ -9,7 +9,7 @@
 
 use krishiv_common::error::{KrishivCatalogTableUnsupported, KrishivError};
 use krishiv_connectors_iceberg::plan::{
-    ReadDialect, ReadRequest, RefOptions, Selector, VersionSpec,
+    ReadDialect, ReadRequest, RefOptions, Selector, VersionSpec, WriteDestination,
 };
 use krishiv_connectors_iceberg::{IcebergMetadata, IcebergRead, WriteBranch, pinned_version};
 use krishiv_plan::analyzer::{
@@ -83,27 +83,35 @@ pub(super) fn metadata_table_refused(
 }
 
 /// Whether a write can start from the state `meta` was loaded in through `read`: the table as it is now or the head
-/// of a branch, asked for without a time-travel clause or a pin. A read the session's branch setting left on the
-/// table itself counts too: a row-level statement reads its target so, and is refused before this where the
-/// setting sends its write elsewhere.
-pub(super) fn is_writable(meta: &TableMeta, read: &TableRead) -> bool {
+/// of a branch, asked for without a time-travel clause or a pin. `named`: the name has a selector, so the branch is the
+/// statement's own and not the one of the session's setting. A read the setting left on the table itself counts too, as
+/// the plain read it is; a row-level statement reads its target with [`TableRead::WriteBranch`].
+pub(super) fn is_writable(meta: &TableMeta, read: &TableRead, named: bool) -> bool {
     match read {
-        TableRead::Current | TableRead::WriteBranch(_) => {
-            matches!(meta.canonical, Canonical::Current | Canonical::Branch(_))
+        TableRead::SessionBranch(_) if !named => matches!(meta.canonical, Canonical::Current),
+        TableRead::Current | TableRead::WriteBranch(_) | TableRead::SessionBranch(_) => {
+            matches!(
+                meta.canonical,
+                Canonical::Current | Canonical::Branch(_) | Canonical::Staged(_)
+            )
         }
-        TableRead::SessionBranch(_) => matches!(meta.canonical, Canonical::Current),
         _ => false,
     }
 }
 
 /// The branch a write to the table loaded as `meta` through `read` commits to: `None` for the table itself and for a
-/// state no write can start from. A branch named by an option or a setting may be new; one in the name exists.
-pub(super) fn write_branch(meta: &TableMeta, read: &TableRead) -> Option<WriteBranch> {
+/// state no write can start from. A branch named by an option or a setting may be new; one in the name (`named`, as for
+/// [`is_writable`]) exists.
+pub(super) fn write_branch(meta: &TableMeta, read: &TableRead, named: bool) -> Option<WriteBranch> {
     match (&meta.canonical, read) {
         (Canonical::Branch(name), TableRead::WriteBranch(_)) => {
             Some(WriteBranch::OrNew(name.clone()))
         }
+        (Canonical::Staged(id), TableRead::WriteBranch(_)) => Some(WriteBranch::Staged(id.clone())),
         (Canonical::Branch(name), TableRead::Current) => Some(WriteBranch::Existing(name.clone())),
+        (Canonical::Branch(name), TableRead::SessionBranch(_)) if named => {
+            Some(WriteBranch::Existing(name.clone()))
+        }
         _ => None,
     }
 }
@@ -133,8 +141,11 @@ fn write_read(
         _ => return Ok(named_read),
     };
     match metadata.write_branch(dialect, branch, request)? {
-        Some(target) if Some(target.as_str()) != branch => metadata.resolve_write_branch(&target),
-        _ => Ok(named_read),
+        WriteDestination::Branch(target) if Some(target.as_str()) != branch => {
+            metadata.resolve_write_branch(&target)
+        }
+        WriteDestination::Staged(id) => metadata.resolve_staged_write(&id),
+        WriteDestination::Table | WriteDestination::Branch(_) => Ok(named_read),
     }
 }
 
@@ -270,27 +281,36 @@ mod tests {
             wap_branch: None,
             wap_id: None,
         });
+        let session = TableRead::SessionBranch("audit".into());
         let clause = TableRead::Spec(TableVersionSpec::Version("b".to_owned()));
         let b = || Canonical::Branch("b".to_owned());
-        let named = Some(WriteBranch::Existing("b".to_owned()));
+        let existing = Some(WriteBranch::Existing("b".to_owned()));
         let new = Some(WriteBranch::OrNew("b".to_owned()));
-        for (canonical, read, writable, branch) in [
-            (Canonical::Current, &current, true, None),
-            (Canonical::Current, &asked, true, None),
-            (b(), &current, true, named),
-            (b(), &asked, true, new),
-            (b(), &clause, false, None),
-            (Canonical::Snapshot(7), &current, false, None),
-            (Canonical::Snapshot(7), &asked, false, None),
+        for (canonical, read, named, writable, branch) in [
+            (Canonical::Current, &current, false, true, None),
+            (Canonical::Current, &asked, false, true, None),
+            (Canonical::Current, &session, false, true, None),
+            (b(), &current, true, true, existing.clone()),
+            (b(), &asked, false, true, new),
+            // The branch of the session's setting is read; one in the name is written too.
+            (b(), &session, false, false, None),
+            (b(), &session, true, true, existing),
+            (b(), &clause, false, false, None),
+            (Canonical::Snapshot(7), &current, true, false, None),
+            (Canonical::Snapshot(7), &asked, true, false, None),
+            (Canonical::Snapshot(7), &session, true, false, None),
+            (
+                Canonical::Staged("w1".to_owned()),
+                &asked,
+                false,
+                true,
+                Some(WriteBranch::Staged("w1".to_owned())),
+            ),
         ] {
             let m = meta(canonical);
-            assert_eq!(
-                is_writable(&m, read),
-                writable,
-                "{:?} {read:?}",
-                m.canonical
-            );
-            assert_eq!(write_branch(&m, read), branch, "{:?} {read:?}", m.canonical);
+            let case = format!("{:?} {read:?} {named}", m.canonical);
+            assert_eq!(is_writable(&m, read, named), writable, "{case}");
+            assert_eq!(write_branch(&m, read, named), branch, "{case}");
         }
     }
 }

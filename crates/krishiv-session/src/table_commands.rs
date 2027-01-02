@@ -260,7 +260,7 @@ impl Session {
     }
 
     pub(crate) fn warehouse_dir(&self) -> Result<PathBuf, KrishivError> {
-        let configured = crate::conf::get(&self.state.conf.snapshot(), "spark.sql.warehouse.dir");
+        let configured = crate::conf::get(&self.set_settings(), "spark.sql.warehouse.dir");
         self.state
             .catalog
             .warehouse
@@ -271,7 +271,7 @@ impl Session {
     /// The path [`Self::warehouse_dir`] gives, without making the runtime's own directory (the
     /// analyze API's lookup, review D3: an analysis changes nothing on disk).
     pub(crate) fn warehouse_path(&self) -> PathBuf {
-        let configured = crate::conf::get(&self.state.conf.snapshot(), "spark.sql.warehouse.dir");
+        let configured = crate::conf::get(&self.set_settings(), "spark.sql.warehouse.dir");
         self.state.catalog.warehouse.path(configured.as_deref())
     }
 
@@ -1862,7 +1862,7 @@ pub(crate) use bucket::bucket_spec;
 mod declared_ddl;
 mod declared_views;
 mod declared_writes;
-pub(crate) use declared_writes::wap_branch;
+pub(crate) use declared_writes::{row_level_read, wap_branch};
 #[cfg(feature = "unstable-ir")]
 mod insert_parameters;
 mod view_insert;

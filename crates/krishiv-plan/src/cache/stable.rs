@@ -199,6 +199,10 @@ impl Encoder {
                 self.tag("snapshot");
                 self.inum(*id);
             }
+            Canonical::Staged(id) => {
+                self.tag("staged");
+                self.text(id);
+            }
         }
     }
 

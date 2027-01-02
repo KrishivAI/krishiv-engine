@@ -32,14 +32,14 @@ use krishiv_common::error::{
     LegacyErrorTemp1267, LegacyErrorTemp2036, PartitionsAlreadyExist, PartitionsNotFound,
 };
 use krishiv_common::names::check_column_name_duplication;
-use krishiv_plan::Literal;
 use krishiv_plan::analyzer::Privilege;
+use krishiv_plan::{Literal, LogicalPlan, PlanNode};
 use krishiv_sql::StatementClass;
 use krishiv_sql::ast::{AlterTableAction, BucketSpec, Expr, PartitionSpec, PartitionWithLocation};
 use krishiv_types::DataType;
 
 use crate::dataframe::DataFrame;
-use crate::functions::col;
+use crate::functions::{col, lit};
 use crate::session::Session;
 use crate::store::{
     BucketMeta, CatalogPartition, CatalogStore, CatalogTable, PartitionStats, StoreColumn,
@@ -704,7 +704,8 @@ impl Session {
     /// INT is `7`. The inner cast is ANSI unless `spark.sql.storeAssignmentPolicy` is `LEGACY`
     /// (`castPartitionSpec`), whatever `spark.sql.ansi.enabled` says: `'abc'` is `CAST_INVALID_INPUT`, and a value a
     /// LEGACY cast makes NULL is the default partition. String and CHAR/VARCHAR columns and
-    /// `__HIVE_DEFAULT_PARTITION__` keep their text.
+    /// `__HIVE_DEFAULT_PARTITION__` keep their text; that text written as a value of a declared
+    /// catalog's table ([`declared`]) is cast as any other.
     async fn typed_partition_spec(
         &self,
         table: &CatalogTable,
@@ -735,12 +736,16 @@ impl Session {
             )?;
             env.config = Arc::new(config);
             env.analysis.conf.ansi = ansi;
-            let sql = format!(
-                "SELECT CAST(CAST('{}' AS {}) AS STRING)",
-                value.replace('\\', "\\\\").replace('\'', "\\'"),
-                column.data_type.simple_string()
-            );
-            let analysis = self.analyze_variable_query_in(&sql, env).await?;
+            // Built as a plan, never as SQL text: how a literal is read depends on the session's
+            // parser settings.
+            let cast = lit(static_value(value).unwrap_or(value).to_owned())
+                .cast(column.data_type.clone())
+                .cast(DataType::String);
+            let row = LogicalPlan::new(PlanNode::OneRowRelation);
+            let analysis = DataFrame::new(self.clone(), Arc::new(row))
+                .select([cast])
+                .analyzed_in(env)
+                .await?;
             let batches = self.run_analyzed_variable_query(&analysis).await?;
             let batch = batches
                 .iter()

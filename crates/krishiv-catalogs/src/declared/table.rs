@@ -260,6 +260,7 @@ impl RestCatalog {
         selector: Option<Selector>,
         read: &TableRead,
     ) -> Result<Option<LoadedDeclared>, KrishivError> {
+        let named = selector.is_some();
         let Some((mut meta, spec)) = describe(
             &self.name,
             namespace,
@@ -285,18 +286,16 @@ impl RestCatalog {
             },
         ));
         // Only the current version and the head of a branch write: their commits are based on this answer's metadata.
-        let branch = write_branch(&meta, read);
-        let committer =
-            (self.writes && !loaded.server_plan && is_writable(&meta, read)).then(|| {
-                RestCommitter {
-                    client: Arc::clone(&self.client),
-                    caller: rest_caller(caller),
-                    namespace: namespace.to_vec(),
-                    table: name.to_owned(),
-                    relation: relation.clone(),
-                    cache: Arc::clone(&self.cache),
-                    epoch: Arc::clone(&self.epoch),
-                }
+        let branch = write_branch(&meta, read, named);
+        let committer = (self.writes && !loaded.server_plan && is_writable(&meta, read, named))
+            .then(|| RestCommitter {
+                client: Arc::clone(&self.client),
+                caller: rest_caller(caller),
+                namespace: namespace.to_vec(),
+                table: name.to_owned(),
+                relation: relation.clone(),
+                cache: Arc::clone(&self.cache),
+                epoch: Arc::clone(&self.epoch),
             });
         let planner = loaded.server_plan.then(|| plan::Planner {
             client: Arc::clone(&self.client),

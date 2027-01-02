@@ -17,9 +17,11 @@
 //! | any other 2xx (201, 202, 204, ...): the request was accepted | `Unknown`: it may have landed |
 //! | 401, 403 (the transport has refreshed the token once), 404, 422, any other status | `Failed` |
 //!
-//! A `Failed` answer is `KRISHIV_ICEBERG_COMMIT_FAILED` naming the status (never the server's
-//! message); the loop decides that a failure answered to a resend is still unknown. The server's
-//! message is read only to tell stale and duplicate answers apart, then logged, cut short. A
+//! A `Failed` answer is `KRISHIV_ICEBERG_COMMIT_FAILED` naming the status, and the error's `type`
+//! when it is one of the specification's (`SPEC_ERROR_TYPES`), never the server's message; the loop
+//! decides that a failure answered to a resend is still unknown. The server's message is read only
+//! to tell stale and duplicate answers apart, then logged, cut short, as is why an
+//! answer does not parse (the parser quotes the answer): the error says only which part. A
 //! `krishiv_error_class` is kept as sent; it need not be in the engine's registry.
 //!
 //! `Retry-After` is kept in the reason only: the loop's probe waits follow
@@ -39,6 +41,29 @@ use crate::rest_commit::{RestCommitTransport, TransportFailure, TransportReply};
 
 /// The `type` of a commit that lost a race: retried even when it carries a class.
 const COMMIT_FAILED: &str = "CommitFailedException";
+
+/// The error `type`s of the Iceberg REST specification, the ones an error names; any other is the
+/// server's own text. The same list as `krishiv-catalogs`' `iceberg_rest/error.rs`, a crate above.
+const SPEC_ERROR_TYPES: [&str; 18] = [
+    "BadRequestException",
+    "NotAuthorizedException",
+    "ForbiddenException",
+    "NoSuchNamespaceException",
+    "NoSuchTableException",
+    "NoSuchViewException",
+    "NoSuchIcebergTableException",
+    "AlreadyExistsException",
+    "NamespaceNotEmptyException",
+    "CommitFailedException",
+    "CommitStateUnknownException",
+    "ValidationException",
+    "UnsupportedOperationException",
+    "ServiceFailureException",
+    "ServiceUnavailableException",
+    "InternalServerError",
+    "RESTException",
+    "AuthorizationExpiredException",
+];
 
 /// The common prefix of Java's "Snapshot already exists for id: N" and iceberg-rust's
 /// "Snapshot already exists for: 'N'" (design note §7.2).
@@ -92,24 +117,41 @@ pub(crate) fn request_body(
     })
 }
 
-/// The table metadata of a `LoadTableResult` body.
-pub(crate) fn load_result_metadata(body: &[u8]) -> Result<TableMetadata, String> {
-    load_result(body).map(|(m, _)| m)
+/// An answer that is not a `LoadTableResult`.
+struct BadAnswer {
+    /// What is wrong with it, for the error.
+    text: &'static str,
+    /// The parser's message, which may quote the answer: for the log only.
+    detail: String,
+}
+
+impl BadAnswer {
+    fn log(&self, table: &str) {
+        tracing::warn!(
+            target: "krishiv::catalog",
+            table,
+            detail = shortened(&self.detail).as_str(),
+            "an Iceberg REST catalog answered with {}",
+            self.text
+        );
+    }
 }
 
 /// A `LoadTableResult`'s metadata and its `metadata-location` (absent: `None`).
-fn load_result(body: &[u8]) -> Result<(TableMetadata, Option<String>), String> {
-    let value: Value = serde_json::from_slice(body).map_err(|e| format!("not JSON: {e}"))?;
+fn load_result(body: &[u8]) -> Result<(TableMetadata, Option<String>), BadAnswer> {
+    let bad = |text, detail| BadAnswer { text, detail };
+    let value: Value =
+        serde_json::from_slice(body).map_err(|e| bad("a body that is not JSON", e.to_string()))?;
     let metadata = value
         .get("metadata")
         .cloned()
-        .ok_or_else(|| "no `metadata` member".to_owned())?;
+        .ok_or_else(|| bad("no `metadata` member", String::new()))?;
     let location = value
         .get("metadata-location")
         .and_then(Value::as_str)
         .map(str::to_owned);
     let metadata = serde_json::from_value(metadata)
-        .map_err(|e| format!("metadata that does not parse: {e}"))?;
+        .map_err(|e| bad("metadata that does not parse", e.to_string()))?;
     Ok((metadata, location))
 }
 
@@ -190,9 +232,12 @@ pub(crate) fn outcome(
     };
     let status = reply.status;
     if status == 200 {
-        return match load_result_metadata(&reply.body) {
-            Ok(m) => CommitOutcome::Committed(Box::new(m)),
-            Err(e) => CommitOutcome::Unknown(format!("a 200 answer whose {e}")),
+        return match load_result(&reply.body) {
+            Ok((m, _)) => CommitOutcome::Committed(Box::new(m)),
+            Err(e) => {
+                e.log(table);
+                CommitOutcome::Unknown(format!("a 200 answer with {}", e.text))
+            }
         };
     }
     // A 2xx other than a parsable 200 (a 202 or 204 from a proxy or an odd catalog) says the
@@ -208,12 +253,13 @@ pub(crate) fn outcome(
         class,
     } = error_model(&reply.body);
     let message = message.unwrap_or_default();
-    if !message.is_empty() || class.is_some() {
+    let listed = kind.as_deref().filter(|k| SPEC_ERROR_TYPES.contains(k));
+    if !message.is_empty() || class.is_some() || listed != kind.as_deref() {
         tracing::warn!(
             target: "krishiv::catalog",
             table,
             status,
-            kind = kind.as_deref().unwrap_or(""),
+            kind = shortened(kind.as_deref().unwrap_or("")).as_str(),
             class = class.as_deref().unwrap_or(""),
             message = shortened(&message).as_str(),
             "an Iceberg REST catalog refused a commit request"
@@ -226,7 +272,7 @@ pub(crate) fn outcome(
         }
         class => class,
     };
-    let kind_text = kind.map(|k| format!(" ({k})")).unwrap_or_default();
+    let kind_text = listed.map(|k| format!(" ({k})")).unwrap_or_default();
     match status {
         400 | 409 if message.contains(DUPLICATE) => CommitOutcome::Unknown(format!(
             "HTTP {status}: the snapshot id is already in the table (probably committed)"
@@ -280,10 +326,12 @@ impl CommitTable for RestCommitTable {
     ) -> Result<(TableMetadata, Option<String>), KrishivError> {
         let body = self.transport.load(all_snapshots).await?;
         load_result(&body).map_err(|e| {
+            let table = self.transport.name();
+            e.log(&table);
             InternalError {
                 message: format!(
-                    "the Iceberg REST catalog's table {} answered with {e}",
-                    self.transport.name()
+                    "the Iceberg REST catalog's table {table} answered with {}",
+                    e.text
                 ),
             }
             .into()

@@ -218,6 +218,49 @@ fn a_200_that_does_not_validate_is_a_sent_failure() {
     assert!(f.sent, "{f:?}");
 }
 
+/// The reason of a failed commit goes into the user's error: no word of the server's answer is in
+/// it, whether the token endpoint refused, the 200 did not validate, or nothing answered.
+#[test]
+fn a_failed_commits_reason_holds_no_text_of_the_server() {
+    const WORDS: &str = "internal-host-17";
+    // The first token is issued and the commit refuses it; the next one is not issued.
+    let issued = AtomicUsize::new(0);
+    let token = serve(move |r| match path(r) {
+        "/v1/oauth/tokens" if issued.fetch_add(1, Ordering::SeqCst) == 0 => Reply::Json(
+            200,
+            r#"{"access_token": "tok", "token_type": "bearer"}"#.into(),
+        ),
+        "/v1/oauth/tokens" => Reply::Json(
+            400,
+            format!(r#"{{"error": "{WORDS}", "error_description": "{WORDS}"}}"#),
+        ),
+        "/v1/config" => Reply::Json(200, CONFIG.into()),
+        _ => Reply::Json(401, "{}".into()),
+    });
+    let refused = RestAuth::ClientCredentials {
+        client_id: Some("id".into()),
+        client_secret: SecretString::new("s"),
+        token_endpoint: None,
+        scope: None,
+        extra: Vec::new(),
+    };
+    let invalid = serve(|r| match path(r) {
+        "/v1/config" => Reply::Json(200, CONFIG.into()),
+        _ => Reply::Json(200, format!("{{{WORDS}")),
+    });
+    for (server, auth, sent) in [(&token, refused, false), (&invalid, RestAuth::None, true)] {
+        let f = commit(&client(server, auth, false)).unwrap_err();
+        assert_eq!(f.sent, sent, "{f:?}");
+        assert!(!f.reason.contains(WORDS), "{f:?}");
+        let part = if sent {
+            "does not validate"
+        } else {
+            "no token"
+        };
+        assert!(f.reason.contains(part), "{f:?}");
+    }
+}
+
 /// `snapshots=all|refs` reaches the query; no parameter by default.
 #[test]
 fn load_sends_the_snapshots_parameter() {

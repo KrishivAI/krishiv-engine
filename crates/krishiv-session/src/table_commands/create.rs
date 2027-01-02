@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Creating, dropping, truncating and analyzing tables, and row-level changes.
 
+use super::assign::names_match;
 use super::column_mapping::{self, Assigned, write_lineage};
 use krishiv_plan::analyzer::SparkProfile;
 
@@ -1244,22 +1245,29 @@ impl Session {
         changes: &RowChanges<'_>,
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
-        let env = self.query_env();
-        let target = self
+        // One clock and one configuration from the check of the target to the commit.
+        let fixed = self.at_one_start();
+        let env = fixed.query_env();
+        let target = fixed
             .row_level_target_checked(table, operation, &env, changes, original)
             .await?;
-        self.exec_row_level_change_on(table, target, alias, operation, changes, original)
-            .await
+        let done = fixed
+            .exec_row_level_change_on(table, target, alias, operation, &env, changes, original)
+            .await?;
+        Ok(self.hand_back(done))
     }
 
     /// [`Self::exec_row_level_change`] on a target `row_level_target_checked` already resolved
-    /// and checked (`MERGE INTO` falls back here after its own check).
+    /// and checked under `env` (`MERGE INTO` falls back here after its own check), on a session
+    /// whose query start and configuration are fixed ([`Session::at_one_start`]).
+    #[expect(clippy::too_many_arguments, reason = "the statement's parts")]
     pub(crate) async fn exec_row_level_change_on(
         &self,
         table: &DdlName,
         (name, quoted): (TableName, String),
         alias: Option<&krishiv_sql::ast::Ident>,
         operation: &str,
+        env: &QueryEnv,
         changes: &RowChanges<'_>,
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
@@ -1268,11 +1276,14 @@ impl Session {
         // Each assigned column is analyzed as a reference, so an unknown one is the analyzer's own
         // error (with its suggestions), not a message of ours.
         let plain = self.with_locals(Vec::new());
+        let case_sensitive = env.analysis.conf.case_sensitive;
         // An alias hides the table's name, in a `SET` target as in any reference.
         let mut from = quoted.clone();
         if let Some(alias) = alias {
             from.push_str(&format!(" AS `{}`", alias.value.replace('`', "``")));
         }
+        // The row lineage columns the statement assigns, whose assignments are dropped.
+        let mut dropped: Vec<String> = Vec::new();
         for target in changes.targets {
             let written = target
                 .parts
@@ -1281,7 +1292,36 @@ impl Session {
                 .collect::<Vec<_>>()
                 .join(".");
             let sql = format!("SELECT {written} FROM {from}");
-            plain.analyze_variable_query(&sql).await?;
+            if let Err(e) = plain.analyze_variable_query(&sql).await {
+                // A query does not offer the row lineage columns, which an `UPDATE` may name; the
+                // row-level run drops the assignment.
+                let op = krishiv_exec::planner::RowLevelOperation::Update;
+                let parts: Vec<&str> = target.parts.iter().map(|p| p.value.as_str()).collect();
+                let declared = self.declared_write_parts(table, env)?;
+                let column = match (alias, &declared) {
+                    (None, Some(written)) => {
+                        super::declared_writes::unqualified(&parts, written, case_sensitive)
+                    }
+                    (alias, _) => {
+                        let table = alias.map_or(name.name.as_str(), |a| a.value.as_str());
+                        match parts.as_slice() {
+                            [first, rest @ ..] if names_match(first, table, case_sensitive) => rest,
+                            all => all,
+                        }
+                    }
+                };
+                let lineage = operation == "UPDATE TABLE"
+                    && e.error_class().name().starts_with("UNRESOLVED_COLUMN")
+                    && matches!(column, [column] if super::row_level::hidden_columns::is_lineage(
+                        self.row_lineage(op, &quoted).await,
+                        column,
+                        case_sensitive,
+                    ));
+                if !lineage {
+                    return Err(e);
+                }
+                dropped.push(column.join("."));
+            }
         }
         let slice = |e: &krishiv_sql::ast::Expr| {
             original
@@ -1324,10 +1364,9 @@ impl Session {
             _ => None,
         };
         if let Some(op) = op {
-            let env = self.query_env();
-            let declared = self.declared_write_parts(table, &env)?;
+            let declared = self.declared_write_parts(table, env)?;
             let target_columns = self
-                .target_columns(&name, &quoted, declared.clone(), &env)
+                .target_columns(&name, &quoted, declared.clone(), env)
                 .await?;
             // A declared target is known by its name as written: `t.branch_b` is `branch_b`.
             let written = declared.filter(|_| alias.is_none());
@@ -1347,8 +1386,10 @@ impl Session {
                     let mut parts: Vec<&str> =
                         target.parts.iter().map(|p| p.value.as_str()).collect();
                     if let Some(written) = &written {
-                        parts = super::declared_writes::unqualified(&parts, written).to_vec();
-                    } else if parts.len() > 1 && parts[0].eq_ignore_ascii_case(&alias) {
+                        parts =
+                            super::declared_writes::unqualified(&parts, written, case_sensitive)
+                                .to_vec();
+                    } else if parts.len() > 1 && names_match(parts[0], &alias, case_sensitive) {
                         parts.remove(0);
                     }
                     super::row_level::Assignment {
@@ -1398,7 +1439,7 @@ impl Session {
                 self.forget_column_stats(&name);
                 self.forget_cached(&name);
                 let mut lineage = write_lineage(&analysis.env, &analysis.analyzed, || {
-                    column_mapping::updated(
+                    let mut written = column_mapping::updated(
                         target_columns.as_deref().unwrap_or_default(),
                         assignments.iter().zip(
                             changes
@@ -1407,7 +1448,9 @@ impl Session {
                                 .map(|v| crate::command::is_bare_default(v)),
                         ),
                         &analysis.analyzed.output,
-                    )
+                    );
+                    written.retain(|(column, _)| !dropped.contains(column));
+                    written
                 });
                 if let Some(written) = lineage.as_mut() {
                     let columns = target_columns.as_deref().unwrap_or_default();

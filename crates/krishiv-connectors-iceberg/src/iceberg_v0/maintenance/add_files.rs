@@ -900,6 +900,7 @@ async fn append(
             write_id: &write_id,
             query_id: None,
             idempotency_key: None,
+            staged: None,
             extra: &[],
         },
         &validation,

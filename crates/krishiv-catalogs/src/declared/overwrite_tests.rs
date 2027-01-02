@@ -6,12 +6,16 @@
 //! compares the rows left, the last commit's operation, the number of commits and the error class.
 
 use futures::executor::block_on;
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connectors_iceberg::testing::{WrittenTable, write_table};
+use krishiv_plan::analyzer::{
+    AccessDecision, AccessPolicy, BoxFuture, PolicyVersion, Principal, Privilege, Securable,
+};
 use krishiv_session::Session;
+use krishiv_session::events::{AuditEventKind, EngineEvent, EventSink};
 use serde_json::{Value, json};
 
-use super::dml_tests::{operations, run, writable};
+use super::dml_tests::{operations, run, writable, writable_under};
 use super::read_tests::rows;
 use super::write_tests::catalog;
 
@@ -293,5 +297,240 @@ fn a_backslash_in_a_static_partition_value_names_that_partition_only() {
             let expected = expected.map(|(id, row)| (id, row.to_owned()));
             assert_eq!(left, expected, "escapedStringLiterals={escaped} {target}");
         }
+    }
+}
+
+/// A static value of a typed column is one value, whatever characters it holds and however the
+/// session reads literals: text that is no number fails the cast and no row is replaced.
+#[test]
+fn a_quote_or_backslash_in_a_typed_static_value_fails_the_cast() {
+    for escaped in ["false", "true"] {
+        let dir = tempfile::tempdir().unwrap();
+        let table = empty_table(dir.path(), "two");
+        let (server, _lake) = catalog(&table, &[]);
+        let s = writable(&server);
+        s.conf()
+            .set("spark.sql.parser.escapedStringLiterals", escaped)
+            .unwrap();
+        run(&s, "INSERT INTO lake.db.t VALUES (1L,'a',1),(2L,'a',2)").unwrap();
+        for value in [
+            r#""1' AS INT) + CAST('1""#,
+            r#""1'""#,
+            r"'1\\'",
+            r#""\' AS INT) -- ""#,
+        ] {
+            let sql =
+                format!("INSERT OVERWRITE lake.db.t PARTITION (p = 'a', q = {value}) SELECT 9L");
+            let e = run(&s, &sql).unwrap_err();
+            assert_eq!(
+                e.error_class(),
+                ErrorClass::CastInvalidInput,
+                "escapedStringLiterals={escaped} {value}: {e}"
+            );
+        }
+        assert_eq!(
+            rows(
+                &s,
+                "SELECT id, concat(p, '/', q) FROM lake.db.t ORDER BY id"
+            ),
+            [(1, "a/1".to_owned()), (2, "a/2".to_owned())]
+        );
+    }
+}
+
+/// `__HIVE_DEFAULT_PARTITION__` written for a partition column that is not a string is cast as any
+/// other text, so it never names the NULL partition by itself; `LEGACY` makes it NULL.
+#[test]
+fn the_default_partition_name_is_cast_for_a_column_that_is_not_a_string() {
+    const WRITES: [&str; 2] = [
+        "INSERT OVERWRITE lake.db.t PARTITION (p = 'a', q = '__HIVE_DEFAULT_PARTITION__') SELECT 9L",
+        "INSERT INTO lake.db.t PARTITION (p = 'a', q = '__HIVE_DEFAULT_PARTITION__') SELECT 9L",
+    ];
+    let row = |id, text: &str| (id, text.to_owned());
+    for (sql, legacy_rows) in WRITES.into_iter().zip([
+        vec![row(2, "1"), row(9, "NULL")],
+        vec![row(1, "NULL"), row(2, "1"), row(9, "NULL")],
+    ]) {
+        for legacy in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let table = empty_table(dir.path(), "two");
+            let (server, _lake) = catalog(&table, &[]);
+            let s = writable(&server);
+            run(
+                &s,
+                "INSERT INTO lake.db.t VALUES (1L, 'a', NULL), (2L, 'a', 1)",
+            )
+            .unwrap();
+            if legacy {
+                run(&s, "SET spark.sql.storeAssignmentPolicy=LEGACY").unwrap();
+            }
+            let written = run(&s, sql);
+            let left = rows(
+                &s,
+                "SELECT id, coalesce(CAST(q AS STRING), 'NULL') FROM lake.db.t ORDER BY id",
+            );
+            if legacy {
+                written.unwrap();
+                assert_eq!(left, legacy_rows, "{sql}");
+            } else {
+                let e = written.expect_err(sql);
+                assert_eq!(e.error_class().name(), "CAST_INVALID_INPUT", "{sql}: {e}");
+                assert_eq!(left, [row(1, "NULL"), row(2, "1")], "{sql}");
+                assert_eq!(operations(&server), ["append"], "{sql}");
+            }
+        }
+    }
+}
+
+/// Decides columns: of the table `t` only the column `self.0` may be read, and everything may be
+/// written.
+struct ReadsOneColumn(&'static str);
+
+impl AccessPolicy for ReadsOneColumn {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn column_level(&self) -> bool {
+        true
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let readable = match securable {
+            Securable::Table(t) => t.name != "t",
+            Securable::Column { table, column } => table.name != "t" || column == self.0,
+            _ => true,
+        };
+        let decision = if readable || privilege != Privilege::Select {
+            AccessDecision::Allow
+        } else {
+            AccessDecision::Deny {
+                reason: "not granted".to_owned(),
+            }
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// Under a policy that decides columns, a static `PARTITION` overwrite reads no column of its
+/// target, and a written condition needs the right to read the columns it names, and only those.
+#[test]
+fn an_overwrite_asks_only_for_the_columns_its_condition_reads() {
+    let replace = |condition: &str| {
+        format!("INSERT INTO lake.db.t REPLACE WHERE {condition} SELECT 9L, 'a', 1")
+    };
+    for (sql, allowed) in [
+        (
+            "INSERT OVERWRITE lake.db.t PARTITION (p = 'a') SELECT 9L, 1".to_owned(),
+            true,
+        ),
+        (
+            "INSERT OVERWRITE lake.db.t SELECT 9L, 'a', 1".to_owned(),
+            true,
+        ),
+        (replace("true"), true),
+        (replace("p = 'a'"), true),
+        (replace("q = 1"), false),
+        (replace("Q = 1"), false),
+        (replace("p = 'a' AND (q = 1 OR q IS NULL)"), false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let table = empty_table(dir.path(), "two");
+        let (server, _lake) = catalog(&table, &[]);
+        run(&writable(&server), SEED).unwrap();
+        let s = writable_under(&server, Some(std::sync::Arc::new(ReadsOneColumn("p"))));
+        let written = run(&s, &sql);
+        if allowed {
+            written.unwrap_or_else(|e| panic!("{sql}: {e}"));
+            assert_eq!(operations(&server).len(), 2, "{sql}");
+        } else {
+            let e = written.expect_err(&sql);
+            let class = e.error_class().name();
+            assert_eq!(class, "KRISHIV_INSUFFICIENT_PERMISSIONS", "{sql}: {e}");
+            assert_eq!(operations(&server), ["append"], "{sql}");
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let table = empty_table(dir.path(), "two");
+    let (server, _lake) = catalog(&table, &[]);
+    run(&writable(&server), SEED).unwrap();
+    let s = writable_under(&server, Some(std::sync::Arc::new(ReadsOneColumn("p"))));
+    let overwrite = |condition: &'static str| {
+        block_on(async {
+            let df = s.sql("SELECT 9L AS id, 'a' AS p, 1 AS q").await?;
+            df.write_to_table("lake.db.t").overwrite(condition).await
+        })
+    };
+    let e = overwrite("q = 1").unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+    assert_eq!(operations(&server), ["append"]);
+    overwrite("p = 'a'").unwrap();
+    assert_eq!(operations(&server).len(), 2);
+}
+
+#[derive(Default)]
+struct Denials(std::sync::Mutex<Vec<AuditEventKind>>);
+
+impl EventSink for Denials {
+    fn name(&self) -> &str {
+        "denials"
+    }
+
+    fn deliver(&self, batch: &[std::sync::Arc<EngineEvent>]) {
+        for e in batch {
+            if let EngineEvent::Audit(a) = &**e
+                && matches!(a.kind, AuditEventKind::AccessDenied { .. })
+            {
+                self.0.lock().unwrap().push(a.kind.clone());
+            }
+        }
+    }
+}
+
+/// A condition refused for a column it reads is audited once, as any refusal.
+#[test]
+fn a_refused_overwrite_condition_is_audited_once() {
+    for api in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let table = empty_table(dir.path(), "two");
+        let (server, _lake) = catalog(&table, &[]);
+        run(&writable(&server), SEED).unwrap();
+        let s = writable_under(&server, Some(std::sync::Arc::new(ReadsOneColumn("p"))));
+        let sink = std::sync::Arc::new(Denials::default());
+        let events = s.runtime().events();
+        events.register(std::sync::Arc::clone(&sink) as std::sync::Arc<dyn EventSink>);
+        let written = if api {
+            block_on(async {
+                let df = s.sql("SELECT 9L AS id, 'a' AS p, 1 AS q").await?;
+                df.write_to_table("lake.db.t").overwrite("q = 1").await
+            })
+        } else {
+            run(
+                &s,
+                "INSERT INTO lake.db.t REPLACE WHERE q = 1 SELECT 9L, 'a', 1",
+            )
+        };
+        let e = written.unwrap_err();
+        assert_eq!(e.error_class().name(), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+        events.shutdown(std::time::Duration::from_secs(5));
+        let seen = sink.0.lock().unwrap().clone();
+        let [
+            AuditEventKind::AccessDenied {
+                securable,
+                privilege,
+                ..
+            },
+        ] = seen.as_slice()
+        else {
+            panic!("api {api}: {seen:?}");
+        };
+        assert!(securable.contains('q'), "{securable}");
+        assert_eq!(privilege, "SELECT");
     }
 }

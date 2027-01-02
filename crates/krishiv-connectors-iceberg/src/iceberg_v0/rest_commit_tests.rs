@@ -195,8 +195,8 @@ fn client_errors_are_failures_without_the_servers_message() {
         (401, "NotAuthorizedException"),
         (403, "ForbiddenException"),
         (404, "NoSuchTableException"),
-        (422, "UnprocessableEntityException"),
-        (418, "Teapot"),
+        (422, "ValidationException"),
+        (418, "RESTException"),
     ] {
         let o = map(model(status, kind, "secret=hunter2"));
         let CommitOutcome::Failed(e) = o else {
@@ -209,6 +209,52 @@ fn client_errors_are_failures_without_the_servers_message() {
             "{text}"
         );
         assert!(!text.contains("hunter2"), "{text}");
+    }
+}
+
+/// An error `type` the specification does not list is the server's own text: logged, in no error.
+#[test]
+fn an_unlisted_error_type_is_logged_and_not_shown() {
+    for status in [400, 404, 418, 500, 503] {
+        let events = Arc::new(Mutex::new(0));
+        let o = tracing::subscriber::with_default(Counting(Arc::clone(&events)), || {
+            map(model(status, "hunter2", ""))
+        });
+        let text = format!("{o:?}");
+        assert!(text.contains(&status.to_string()), "{text}");
+        assert!(!text.contains("hunter2"), "{text}");
+        assert_eq!(*events.lock().unwrap(), 1, "{status}");
+    }
+}
+
+/// The parser's message quotes the answer: it is logged, and in no error.
+#[test]
+fn an_answer_that_does_not_parse_is_not_quoted() {
+    use super::commit::CommitTable;
+    let c = case();
+    let mut metadata = serde_json::to_value(&c.base).unwrap();
+    metadata["table-uuid"] = "hunter2".into();
+    let bad = serde_json::json!({"metadata": metadata}).to_string();
+    let parsed = serde_json::from_value::<TableMetadata>(metadata).unwrap_err();
+    for (body, says) in [
+        (bad.as_str(), "metadata that does not parse"),
+        ("hunter2", "a body that is not JSON"),
+        (r#"{"hunter2": 1}"#, "no `metadata` member"),
+    ] {
+        let events = Arc::new(Mutex::new(0));
+        let (o, e) = tracing::subscriber::with_default(Counting(Arc::clone(&events)), || {
+            let load = loader(body.as_bytes());
+            (
+                map(reply(200, body)),
+                futures::executor::block_on(load.load(false)).unwrap_err(),
+            )
+        });
+        assert!(matches!(o, CommitOutcome::Unknown(_)), "{o:?}");
+        for text in [format!("{o:?}"), e.to_string(), format!("{e:?}")] {
+            assert!(text.contains(says), "{text}");
+            assert!(!text.contains("hunter2"), "{text} ({parsed})");
+        }
+        assert_eq!(*events.lock().unwrap(), 2, "{says}");
     }
 }
 

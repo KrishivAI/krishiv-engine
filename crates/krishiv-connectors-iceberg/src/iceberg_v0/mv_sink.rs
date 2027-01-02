@@ -574,6 +574,7 @@ impl IcebergMvTable {
             write_id: &write_id,
             query_id: Some(&query_id),
             idempotency_key: None,
+            staged: None,
             extra: &extra,
         };
         let cx = CommitContext {

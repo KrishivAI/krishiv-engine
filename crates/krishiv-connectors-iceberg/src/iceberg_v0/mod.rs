@@ -108,6 +108,8 @@ mod cow_tests;
 #[cfg(test)]
 mod data_file_tests;
 #[cfg(test)]
+mod delete_source_tests;
+#[cfg(test)]
 mod delete_tests;
 #[cfg(test)]
 mod delete_where_tests;
@@ -195,6 +197,8 @@ mod scan_tests;
 mod sink_tests;
 #[cfg(test)]
 mod snapshot_golden_tests;
+#[cfg(test)]
+mod staged_write_tests;
 #[cfg(test)]
 mod statistics_tests;
 #[cfg(test)]

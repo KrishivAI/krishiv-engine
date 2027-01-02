@@ -359,6 +359,9 @@ pub(crate) async fn commit_validated(
         unresolved: Vec::new(),
         searching: false,
         ever_unknown: false,
+        attempt_version: base.format_version(),
+        attempt_sequence: base.last_sequence_number(),
+        attempt_snapshots: staged_base(&ids, base),
         last_answer: String::new(),
     };
     match run.drive(base.clone(), new).await {
@@ -527,6 +530,12 @@ struct Loop<'a> {
     /// still land if another writer rolls the branch back to that base, so a
     /// write that then fails keeps its files (review-1 pass 2, P1).
     ever_unknown: bool,
+    /// The format version and the last sequence number of the metadata the current attempt was
+    /// built on ([`Self::check_staged`]).
+    attempt_version: FormatVersion,
+    attempt_sequence: i64,
+    /// The snapshots of that metadata, for a staged write only.
+    attempt_snapshots: HashSet<i64>,
     /// The last answer that was not a commit, for messages.
     last_answer: String,
 }
@@ -618,6 +627,9 @@ impl Loop<'_> {
             }
             self.lists.push(attempt.snapshot.manifest_list().to_owned());
             let base = attempt_base(&attempt);
+            self.attempt_version = current.format_version();
+            self.attempt_sequence = current.last_sequence_number();
+            self.attempt_snapshots = staged_base(&self.ids, &current);
             let mut unknown = false;
             let mut first = true;
             loop {
@@ -772,8 +784,13 @@ impl Loop<'_> {
         }
     }
 
-    /// §7.2.1 steps 1-3 for an attempt based on `base`.
+    /// §7.2.1 steps 1-3 for an attempt based on `base`. Without one load that was checked, nothing
+    /// says a staged write is absent, and the catalog may take a second copy of it (version 1, or
+    /// a snapshot without a parent): it ends as unknown instead of being sent again. A write to a
+    /// branch may be: its head requirement refuses the second copy. A cherry-pick is the exception:
+    /// the picked snapshot may have expired, which its head requirement does not see.
     async fn probe(&mut self, base: Option<i64>) -> Result<Probe, End> {
+        let mut checked = false;
         for n in 0..=self.budget.status_checks {
             if n > 0 {
                 self.wait(self.budget.status, n).await?;
@@ -790,11 +807,30 @@ impl Loop<'_> {
             }
             // An expired snapshot may be this write's: never "not applied".
             self.check_history(&m, base)?;
+            checked = true;
             self.resolve(&m);
             self.check_writer(&m)?;
             if matches!(self.head(&m), Some(head) if head != base) {
                 return Ok(Probe::Moved(m));
             }
+            // The same request may be sent again without a rebase's checks.
+            if let Some(pick) = &self.validation.cherry_pick {
+                pick.check_held(&m).map_err(End::Error)?;
+            }
+        }
+        let unsafe_unread = if self.ids.staged.is_some() {
+            Some("no branch would refuse a second copy of a staged write")
+        } else if self.validation.cherry_pick.is_some() {
+            Some("the picked snapshot may have expired, and its files been deleted")
+        } else {
+            None
+        };
+        if let (false, Some(why)) = (checked, unsafe_unread) {
+            return Err(End::HistoryGap(format!(
+                "the table could not be read after the request was sent, and {why}; the last \
+                 answer was: {}",
+                self.last_answer
+            )));
         }
         Ok(Probe::StillUnknown)
     }
@@ -942,11 +978,13 @@ impl Loop<'_> {
     /// After a request based on `base` whose snapshot is not in `m`: "not applied" follows only
     /// from a whole history. An expiry since may have removed the snapshot, so a gap ends the
     /// write as unknown, an append too, and before any conflict check (a conflict would tell the
-    /// client to run the write again). A replaced table is left to [`Self::check_rebase`].
+    /// client to run the write again). A replaced table is left to [`Self::check_rebase`]. A
+    /// staged write has no history to look at: [`Self::check_staged`].
     fn check_history(&self, m: &TableMetadata, base: Option<i64>) -> Result<(), End> {
         if m.uuid().to_string() != self.s0_uuid {
             return Ok(());
         }
+        self.check_staged(m, base)?;
         let Some(head) = self.head(m) else {
             return Ok(());
         };
@@ -962,6 +1000,53 @@ impl Loop<'_> {
             text(base),
             text(head)
         )))
+    }
+
+    /// [`Self::check_history`] for a staged write (`WriteIds::staged`): no ref reaches its
+    /// snapshot, so an expiry that removed it leaves no gap to see. Nor is a 409 proof: it may
+    /// answer the second copy of a request whose first was applied.
+    ///
+    /// The sequence numbers are. From format version 2 on a snapshot with a parent is only added
+    /// under a number above the table's last one, and an expiry never lowers that one. So this write
+    /// was not applied when each number given out since the attempt's base is held by a snapshot that
+    /// is still there, has a parent and is not this write's ([`numbers_held`]). Anything else ends
+    /// the write as unknown: a number without a snapshot, version 1, which has no numbers, and a
+    /// snapshot of this write without a parent, which may be added under a number already used.
+    ///
+    /// Another writer's snapshot without a parent is added under any number and makes it the
+    /// table's last one, so later snapshots may be given this write's number again. One that was
+    /// added since the attempt's base therefore ends the write as unknown too.
+    ///
+    /// Known limit: when such a snapshot was itself expired before the look, the metadata no longer
+    /// shows it, and numbers that were given out again look whole. If this write's snapshot had been
+    /// applied and expired as well, the next attempt then names files that expiry deleted.
+    fn check_staged(&self, m: &TableMetadata, base: Option<i64>) -> Result<(), End> {
+        if self.ids.staged.is_none() {
+            return Ok(());
+        }
+        let numbered =
+            self.attempt_version != FormatVersion::V1 && m.format_version() != FormatVersion::V1;
+        let others = m
+            .snapshots()
+            .filter(|s| s.snapshot_id() != self.snapshot_id && s.parent_snapshot_id().is_some())
+            .map(|s| s.sequence_number());
+        let reset = m.snapshots().any(|s| {
+            s.snapshot_id() != self.snapshot_id
+                && s.parent_snapshot_id().is_none()
+                && !self.attempt_snapshots.contains(&s.snapshot_id())
+        });
+        if numbered
+            && base.is_some()
+            && !reset
+            && numbers_held(self.attempt_sequence, m.last_sequence_number(), others)
+        {
+            return Ok(());
+        }
+        Err(End::HistoryGap(
+            "the history of the table's staged snapshots is not complete: no branch holds them, and \
+             this write's may have been added and expired after the request was sent"
+                .to_owned(),
+        ))
     }
 
     /// §7.3 step 4a.0 for an append: a rebase across a v2 → v3 upgrade only.
@@ -1264,6 +1349,22 @@ fn write_head(m: &TableMetadata, branch: &str, makes_branch: bool) -> Option<i64
         Some(None) if makes_branch => m.current_snapshot_id(),
         head => head.flatten(),
     }
+}
+
+/// The snapshots of `m`, which a staged write's attempt is built on; none for another write.
+fn staged_base(ids: &WriteIds<'_>, m: &TableMetadata) -> HashSet<i64> {
+    if ids.staged.is_none() {
+        return HashSet::new();
+    }
+    m.snapshots().map(|s| s.snapshot_id()).collect()
+}
+
+/// Whether `held` has every sequence number after `from` up to `last`.
+fn numbers_held(from: i64, last: i64, held: impl Iterator<Item = i64>) -> bool {
+    let held: HashSet<i64> = held.filter(|n| *n > from && *n <= last).collect();
+    last.checked_sub(from)
+        .and_then(|given| usize::try_from(given).ok())
+        .is_some_and(|given| given == held.len())
 }
 
 /// The base an attempt asserts for its branch (`assert-ref-snapshot-id`).

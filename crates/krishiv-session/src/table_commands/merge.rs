@@ -350,7 +350,9 @@ fn first_of(branches: Vec<(Column, Column)>, otherwise: Column) -> Column {
 
 impl Session {
     /// Runs `m` if its target's provider offers a row-level table for `MERGE`; `None` leaves the
-    /// statement to the caller's refusal. Its queries (find, rewrite) share one query start.
+    /// statement to the caller's refusal. Its queries (source, find, rewrite) share one query start
+    /// and one configuration, the statement's first when the caller fixed it
+    /// ([`Session::at_one_start`]).
     pub(crate) async fn run_merge(
         &self,
         m: &MergeStatement,
@@ -359,7 +361,7 @@ impl Session {
         Ok(done.map(|frame| self.hand_back(frame)))
     }
 
-    /// [`Self::run_merge`] on a session whose query start is fixed.
+    /// [`Self::run_merge`] on a session whose query start and configuration are fixed.
     #[expect(
         clippy::too_many_lines,
         reason = "the statement's steps in order: analysis, source, find, check, rewrite"
@@ -369,7 +371,7 @@ impl Session {
         m: &MergeStatement,
     ) -> Result<Option<DataFrame>, KrishivError> {
         // The target is opened as a write target, so its files are written with a write key.
-        let plain = self.for_rewrite();
+        let plain = self.for_row_level(&m.target);
         let Ok(probe) = plain
             .analyze_variable_query(&format!("SELECT * FROM {}", m.target))
             .await
@@ -448,10 +450,16 @@ impl Session {
         // (only the target probe above runs without them).
         let source = match &m.source {
             MergeSourceFrame::Query(query) => self.nested_frame(query).await?,
-            // A frame plans on its own session: it reads the statement's clock too.
+            // A frame plans on its own session: it reads the statement's clock too, and the
+            // statement's configuration unless it is of another session, whose own is fixed now.
             MergeSourceFrame::Frame(frame) => {
                 let mut source = frame.as_ref().clone();
                 source.session.query_start = self.query_start;
+                source.session.settings = if Arc::ptr_eq(&source.session.state, &self.state) {
+                    self.settings.clone()
+                } else {
+                    Some(source.session.statement_settings())
+                };
                 source
             }
         };
@@ -1172,7 +1180,9 @@ impl Session {
         m: &krishiv_sql::ast::Merge,
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
-        self.exec_merge_with(m, original, None).await
+        let fixed = self.at_one_start();
+        let done = fixed.exec_merge_with(m, original, None).await?;
+        Ok(self.hand_back(done))
     }
 
     /// `DataFrame.mergeInto`: `target` (SQL text of its name) resolved and authorized exactly as
@@ -1186,18 +1196,22 @@ impl Session {
         // the frame's, so the target takes the one path every `MERGE INTO` takes.
         let text =
             format!("MERGE INTO {target} USING (SELECT 1) AS s ON true WHEN MATCHED THEN DELETE");
-        let env = self.query_env();
+        // One configuration from the check of the target to the commit.
+        let fixed = self.at_one_start();
+        let env = fixed.query_env();
         let statement = krishiv_sql::parse_statement(&text, &env.parser).map_err(|e| e.error)?;
         let class = krishiv_sql::classify(&statement);
-        self.authorize_statement(&statement, class, &env).await?;
+        fixed.authorize_statement(&statement, class, &env).await?;
         let krishiv_sql::ast::Statement::Merge(m) = &statement else {
             return Err(internal(
                 "mergeInto did not build a MERGE statement".to_owned(),
             ));
         };
-        self.exec_merge_with(m, &text, Some(parts)).await
+        let done = fixed.exec_merge_with(m, &text, Some(parts)).await?;
+        Ok(self.hand_back(done))
     }
 
+    /// The statement on a session whose query start and configuration are fixed.
     async fn exec_merge_with(
         &self,
         m: &krishiv_sql::ast::Merge,
@@ -1320,7 +1334,7 @@ impl Session {
         let explicit_alias = m.target_alias.is_some();
         let target_key = |parts: &[&str]| -> (String, Vec<String>) {
             if let Some(written) = &written {
-                let rest = super::declared_writes::unqualified(parts, written);
+                let rest = super::declared_writes::unqualified(parts, written, false);
                 return (
                     rest.join("."),
                     rest.iter().map(|p| (*p).to_owned()).collect(),
@@ -1520,6 +1534,7 @@ impl Session {
             target,
             None,
             "MERGE INTO TABLE",
+            &env,
             &changes,
             original,
         )

@@ -74,11 +74,14 @@ fn a_merge_reads_its_source_finds_and_rewrites_with_one_query_start() {
     }
 }
 
-/// The frame a statement returns is the caller's: a later query on it reads its own clock.
+/// The frame a statement returns is the caller's: a later query on it reads its own clock and the
+/// session's configuration as it is then.
 #[test]
-fn the_returned_frame_keeps_the_callers_clock() {
+fn the_returned_frame_keeps_the_callers_clock_and_settings() {
     let (session, name) = session(&Files::new());
     let op = RowLevelOperation::Delete;
     let done = try_run(&session, &name, op, "t", Some("id = 1"), Vec::new());
-    assert_eq!(done.unwrap().unwrap().session.query_start, None);
+    let frame = done.unwrap().unwrap();
+    assert_eq!(frame.session.query_start, None);
+    assert!(frame.session.settings.is_none());
 }

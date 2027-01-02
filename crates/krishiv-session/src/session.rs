@@ -117,6 +117,9 @@ pub struct Session {
     /// The statement's fixed query start ([`crate::QueryOptions::query_start`]); `None`: each
     /// plan reads the clock.
     pub(crate) query_start: Option<i64>,
+    /// The configuration the statement started with, which every query of it reads
+    /// ([`Session::at_one_start`]); `None`: each query reads the session's as it is then.
+    pub(crate) settings: Option<crate::conf::StatementSettings>,
     /// The statement is work accepted before a drain ([`crate::QueryOptions::admitted_before_drain`]).
     pub(crate) drain_exempt: bool,
     /// The statement's system reads are not listed ([`crate::QueryOptions::unlisted_system_read`]).
@@ -127,6 +130,9 @@ pub struct Session {
     /// The queries this handle runs open declared tables as write targets: only the handle a
     /// table rewrite reads through (`CALL ... rewrite_data_files`).
     pub(crate) write_open: bool,
+    /// The table a row-level statement changes, with the branch settings it started under: only the
+    /// handle that reads it as the target ([`Session::for_row_level`]).
+    pub(crate) row_level_target: Option<Arc<krishiv_plan::RowLevelTarget>>,
     /// The statement's request tags ([`crate::QueryOptions::tags`]).
     pub(crate) request_tags: Arc<[Arc<str>]>,
     /// The trace of the request that started the statement ([`crate::QueryOptions::inbound_trace`]):
@@ -860,10 +866,7 @@ impl Session {
         // Spark parses the name as SQL (`parseMultipartIdentifier`): dots
         // separate parts outside backquotes, and a syntax error is the
         // first action's error.
-        match krishiv_sql::parse_multipart_identifier(
-            name,
-            &parser_options(&self.state.conf.effective(), self.state.profile),
-        ) {
+        match krishiv_sql::parse_multipart_identifier(name, &self.parser_options()) {
             Ok(id) => {
                 let parts = id.parts.into_iter().map(|p| p.value);
                 DataFrame::over_temp_views(self.clone(), read(parts.collect()))
@@ -1141,7 +1144,7 @@ impl Session {
         // Before any analysis loads a table: a fill is refused if an
         // invalidation ran after this point (it may hold the replaced rows).
         let cache_generation = self.state.cache.generation();
-        let (config, conf_version) = self.state.conf.query_snapshot();
+        let (config, conf_version) = self.query_settings();
         // Cloud stores are built from this snapshot, lazily per query:
         // plans carry only path strings, and the worker resolves the store
         // at listing from the read's option values (P2-T084).
@@ -1309,6 +1312,7 @@ impl Session {
             )),
             variables: Arc::clone(&variables),
             wap_branch: crate::table_commands::wap_branch(&config),
+            row_level_target: self.row_level_target.clone(),
             // `DataFrame::analyzed_for_metadata` / `schema_for_metadata` switch one analysis to
             // `Metadata`; every other analysis may run the plan.
             mode: krishiv_plan::analyzer::AnalysisMode::Execute,

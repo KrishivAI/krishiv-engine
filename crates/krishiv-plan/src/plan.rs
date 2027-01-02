@@ -21,7 +21,7 @@ pub use asof::{AsOfDirection, AsOfMatch};
 pub use generator::{GeneratorKind, generator_arg};
 pub use identity::{TableFormatIdentity, TableIdentity, TableStorage};
 mod pin;
-pub use pin::{Canonical, Pin, TableRead, WriteBranchRequest};
+pub use pin::{Canonical, Pin, RowLevelTarget, TableRead, WriteBranchRequest};
 
 use keep::KeepAlive;
 use rebuild::rebuild;

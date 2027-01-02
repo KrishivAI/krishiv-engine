@@ -278,6 +278,16 @@ impl Session {
         &self,
         sql: &str,
     ) -> Result<(Vec<RecordBatch>, krishiv_exec::QueryMetrics), KrishivError> {
+        self.run_with(sql, &MemoryConfig::default(), &ExecutorConfig::default())
+    }
+
+    /// [`Self::run_metrics`] with the process memory of `memory` on an executor of its own.
+    pub(super) fn run_with(
+        &self,
+        sql: &str,
+        memory: &MemoryConfig,
+        executor: &ExecutorConfig,
+    ) -> Result<(Vec<RecordBatch>, krishiv_exec::QueryMetrics), KrishivError> {
         let plan =
             krishiv_sql::parse_and_lower(sql, &krishiv_sql::ParserOptions::default(), SourceId(0))
                 .map_err(KrishivError::from)?;
@@ -287,14 +297,14 @@ impl Session {
             .with_metadata_answers(self.answers);
         let physical = DefaultPlanner.plan(&plan, &cx)?;
         let worker = WorkerContext::new(Arc::clone(&self.tables) as _);
-        let root = TreePool::new(&MemoryConfig::default());
+        let root = TreePool::new(memory);
         let query = QueryContext::new(
             QueryId(1),
             WorkloadClass::Interactive,
             ExecConfig::default(),
             root.child("q", None),
         );
-        let runner = QueryRunner::new(TokioExecutor::new(&ExecutorConfig::default())?);
+        let runner = QueryRunner::new(TokioExecutor::new(executor)?);
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .map_err(|e| {

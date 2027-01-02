@@ -66,6 +66,8 @@ pub(super) struct Lake {
     /// Where another writer moves the table (metadata, its location) before the next commit.
     overtaking: Option<(serde_json::Value, String)>,
     pub(super) rival: Option<Version>,
+    /// Run when the table is loaded, before the answer.
+    pub(super) at_load: Option<Box<dyn FnMut() + Send>>,
     /// `loadTable` says that the catalog plans the table's scans.
     server_planned: bool,
     /// Whether the catalog offers the planning call ([`CONFIG`]).
@@ -166,6 +168,7 @@ pub(super) fn catalog(table: &WrittenTable, script: &[Fault]) -> (Server, Arc<Mu
         script: script.iter().copied().collect(),
         overtaking: None,
         rival: None,
+        at_load: None,
         server_planned: false,
         offers_plan: true,
         other: None,
@@ -184,6 +187,7 @@ pub(super) fn fork(lake: &Mutex<Lake>) -> (Server, Arc<Mutex<Lake>>) {
         script: VecDeque::new(),
         overtaking: None,
         rival: None,
+        at_load: None,
         server_planned: false,
         offers_plan: true,
         other: None,
@@ -204,7 +208,13 @@ fn serve_lake(lake: Lake) -> (Server, Arc<Mutex<Lake>>) {
         }
         ("GET", "/v1/namespaces") => Reply::Json(200, r#"{"namespaces": []}"#.into()),
         ("GET", "/v1/namespaces/db/tables") => Reply::Json(200, r#"{"identifiers": []}"#.into()),
-        ("GET", TABLE) => Reply::Json(200, state.lock().unwrap().load_body()),
+        ("GET", TABLE) => {
+            let mut lake = state.lock().unwrap();
+            if let Some(f) = lake.at_load.as_mut() {
+                f();
+            }
+            Reply::Json(200, lake.load_body())
+        }
         ("GET", other) if state.lock().unwrap().other.as_deref() == Some(other) => {
             Reply::Json(200, state.lock().unwrap().load_body())
         }

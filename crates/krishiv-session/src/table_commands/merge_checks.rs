@@ -44,7 +44,7 @@ use krishiv_plan::analyzer::TableColumn;
 use krishiv_types::DataType;
 
 use super::merge::{ClauseAction, ClauseKind, MergeClause, MergeExpr, Resolved};
-use super::row_level::{Assignment, ConflictFilter, ident};
+use super::row_level::{Assignment, ConflictFilter, hidden_columns, ident};
 use crate::dataframe::{DataFrame, JoinType};
 use crate::functions::expr;
 
@@ -300,6 +300,8 @@ impl Checks<'_> {
             };
             let mut values: Vec<Option<MergeExpr>> = vec![None; self.evolved.len()];
             let mut defaults = vec![false; self.evolved.len()];
+            // The values of dropped assignments: they are resolved, and nothing else.
+            let mut dropped: Vec<MergeExpr> = Vec::new();
             // `*`: each target column from the source column of its name. Under schema evolution
             // a target column the source lacks keeps its value (`UPDATE`) or is `NULL`
             // (`INSERT`), and a source column the target lacks is one of `evolved`
@@ -356,6 +358,11 @@ impl Checks<'_> {
                             .iter()
                             .position(|c| c.name.eq_ignore_ascii_case(&a.column))
                         else {
+                            let lineage = self.table.capabilities().row_lineage;
+                            if hidden_columns::is_lineage(lineage, &a.column, false) {
+                                dropped.extend(a.value.clone());
+                                continue;
+                            }
                             // Schema evolution adds no column for it: only `*` does
                             // (`SCHEMA-EVOLUTION.json`).
                             return Err(self.no_column(&a.column));
@@ -375,6 +382,7 @@ impl Checks<'_> {
                     (false, insert)
                 }
             };
+            self.analyse(frame, &dropped).await?;
             let mut texts: Vec<MergeExpr> = values.iter().flatten().cloned().collect();
             if let Some(c) = &clause.condition {
                 texts.push(c.clone());

@@ -28,6 +28,10 @@ impl<'a> Encoder<'_, 'a> {
                         self.u8(2);
                         self.i64(*id);
                     }
+                    Canonical::Staged(id) => {
+                        self.u8(3);
+                        self.str(id);
+                    }
                 }
             }
         }

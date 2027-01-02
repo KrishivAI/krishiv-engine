@@ -30,15 +30,15 @@ use crate::iceberg_rest::test_server::Server;
 
 /// The table of `write_table` with branch `b` and tag `x` at its first snapshot, `main` at its
 /// second.
-struct Table {
+pub(super) struct Table {
     _dir: tempfile::TempDir,
-    server: Server,
-    lake: Arc<Mutex<Lake>>,
+    pub(super) server: Server,
+    pub(super) lake: Arc<Mutex<Lake>>,
     first: i64,
 }
 
 impl Table {
-    fn new(wap: bool) -> Self {
+    pub(super) fn new(wap: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let mut table = write_table(dir.path()).unwrap();
         let (first, last) = (table.snapshots[0], table.snapshots[1]);
@@ -60,28 +60,28 @@ impl Table {
     }
 
     /// The snapshot `name` points at, if the ref exists.
-    fn head(&self, name: &str) -> Option<i64> {
+    pub(super) fn head(&self, name: &str) -> Option<i64> {
         self.lake.lock().unwrap().metadata["refs"][name]["snapshot-id"].as_i64()
     }
 
-    fn refs(&self) -> serde_json::Value {
+    pub(super) fn refs(&self) -> serde_json::Value {
         self.lake.lock().unwrap().metadata["refs"].clone()
     }
 }
 
-fn branch(s: &Session, name: &str) -> Vec<(i64, String)> {
+pub(super) fn branch(s: &Session, name: &str) -> Vec<(i64, String)> {
     rows(
         s,
         &format!("SELECT id, name FROM lake.db.t.branch_{name} ORDER BY id"),
     )
 }
 
-fn main_rows() -> Vec<(i64, String)> {
+pub(super) fn main_rows() -> Vec<(i64, String)> {
     pairs(&[(1, "a"), (2, "b"), (3, "c")])
 }
 
 /// `sql` fails, sends no commit and moves no ref.
-fn refused(t: &Table, s: &Session, sql: &str) -> KrishivError {
+pub(super) fn refused(t: &Table, s: &Session, sql: &str) -> KrishivError {
     let before = t.refs();
     let Err(e) = run(s, sql) else {
         panic!("{sql} succeeded")
@@ -367,38 +367,6 @@ fn a_session_reads_what_it_wrote_to_its_wap_branch() {
     assert_eq!(branch(&s, "main"), main_rows());
 }
 
-/// A row-level statement does not write to a WAP branch yet: it is refused, never run on `main`.
-#[test]
-fn a_row_level_statement_with_a_wap_branch_never_runs_on_main() {
-    let t = Table::new(true);
-    let s = writable(&t.server);
-    run(&s, "SET spark.wap.branch=audit").unwrap();
-    for sql in [
-        "DELETE FROM lake.db.t WHERE id = 1",
-        "DELETE FROM lake.db.t",
-        "UPDATE lake.db.t SET name = 'z' WHERE id = 1",
-    ] {
-        let e = refused(&t, &s, sql);
-        assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
-        assert!(e.to_string().contains("spark.wap.branch"), "{sql}: {e}");
-    }
-    let t = Table::new(false);
-    let s = writable(&t.server);
-    run(&s, "SET spark.wap.branch=audit").unwrap();
-    run(&s, "DELETE FROM lake.db.t WHERE id = 1").unwrap();
-    assert_eq!(read_back(&s), pairs(&[(2, "b"), (3, "c")]));
-}
-
-/// A staged write (`spark.wap.id`) is not built: refused, never committed to `main`.
-#[test]
-fn a_staged_write_is_refused() {
-    let t = Table::new(true);
-    let s = writable(&t.server);
-    run(&s, "SET spark.wap.id=w1").unwrap();
-    let e = refused(&t, &s, "INSERT INTO lake.db.t VALUES (9L, 'n')");
-    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
-}
-
 /// Allows every read and denies every write to the table `db.t`.
 struct NoWriteToT;
 
@@ -621,7 +589,7 @@ fn a_check_of_a_merge_source_replaces_variables_as_often_as_its_run() {
 }
 
 /// A push stream's mark belongs to the table, not to a branch: where `spark.wap.branch` would send
-/// its rows to one, the open is refused, and so is the next group of a stream opened before.
+/// its rows to one, or `spark.wap.id` would stage them, the open is refused, and so is the next group of a stream opened before.
 #[test]
 fn push_ingest_into_a_wap_branch_is_refused() {
     let ids: arrow_array::ArrayRef = Arc::new(arrow_array::Int64Array::from(vec![9]));
@@ -636,12 +604,16 @@ fn push_ingest_into_a_wap_branch_is_refused() {
         };
         block_on(s.open_push(target, batch.schema(), PushStart::New))
     };
-    for wap in [true, false] {
+    let settings = ["spark.wap.branch=audit", "spark.wap.id=w1"];
+    for (wap, setting) in [true, false]
+        .into_iter()
+        .flat_map(|w| settings.map(|s| (w, s)))
+    {
         let t = Table::new(wap);
         let s = writable(&t.server);
         let before = t.refs();
         let mut push = open(&s, "a").unwrap();
-        run(&s, "SET spark.wap.branch=audit").unwrap();
+        run(&s, &format!("SET {setting}")).unwrap();
         let group = futures::stream::iter([Ok((batch.clone(), 1))]);
         let pushed = block_on(push.append(group));
         drop(push);

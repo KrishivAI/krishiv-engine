@@ -542,6 +542,7 @@ impl Run<'_> {
             return Err(UnsupportedFeatureSqlScriptingDropTemporaryVariable {}.into());
         }
         let handle = self.handle();
+        let handle = handle.fixed_for(statement).unwrap_or(handle);
         let env = handle.query_env();
         let class = handle.statement_class(statement, &env);
         // The queries the statement runs are listed under its own text, not the script's; refused

@@ -29,6 +29,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `metastore_commit.rs` `MetastoreCommit`, the `CommitTable` of a metastore catalog's table
 - `provider.rs` `IcebergTableProvider`: a pinned snapshot's data files as the file list of `krishiv-exec`'s `FileScan`
 - `branch_write_tests.rs` tests of writes to a branch (`IcebergTableProvider::open_branch`, `WriteBranch`)
+- `staged_write_tests.rs` tests of staged writes (`WriteBranch::Staged`, `spark.wap.id`)
 - `read_format.rs` the format a data or delete file is read with, from its manifest entry; goldens `file_format_tests.rs`
 - `lazy.rs` `DeleteState`: the deletes of one built scan, loaded on its first batch
 - `metadata_answer.rs` `count`, `min` and `max` from the manifest entries when they are exact

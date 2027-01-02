@@ -856,6 +856,9 @@ impl Display for SourceText<'_> {
             Some(crate::TimeTravel::Resolved(crate::Canonical::Snapshot(id))) => {
                 write!(f, " VERSION AS OF '{id}'")?;
             }
+            Some(crate::TimeTravel::Resolved(crate::Canonical::Staged(id))) => {
+                write!(f, " STAGED AS '{id}'")?;
+            }
         }
         if !options.is_empty() {
             f.write_str(" {")?;

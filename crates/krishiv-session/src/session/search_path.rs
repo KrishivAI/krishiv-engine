@@ -11,7 +11,7 @@ impl Session {
     }
 
     fn search_path_entries(&self) -> Vec<Vec<String>> {
-        let (config, _) = self.state.conf.query_snapshot();
+        let (config, _) = self.query_settings();
         let default = config
             .get(&krishiv_common::config::SQL_DEFAULT_PATH)
             .map(ToString::to_string)

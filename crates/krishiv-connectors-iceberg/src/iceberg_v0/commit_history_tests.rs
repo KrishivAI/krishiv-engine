@@ -15,7 +15,7 @@ use super::mv_writer_tests::run;
 use super::validate::{Validation, history_complete};
 
 /// Another writer's `expire_snapshots` removes `ids`.
-fn expire(ids: Vec<i64>) -> Foreign {
+pub(super) fn expire(ids: Vec<i64>) -> Foreign {
     Box::new(move |_| {
         Box::pin(async move {
             (
@@ -47,13 +47,18 @@ fn assert_unknown(c: &mut Case) {
     assert_unknown_error(c, &e);
 }
 
-fn assert_unknown_error(c: &Case, e: &KrishivError) {
+pub(super) fn assert_unknown_error(c: &Case, e: &KrishivError) {
+    assert!(e.message().contains("is not complete"), "{e}");
+    assert_sent_once_and_kept(c, e);
+}
+
+/// The write ended as unknown after one request and kept every file it wrote.
+pub(super) fn assert_sent_once_and_kept(c: &Case, e: &KrishivError) {
     assert_eq!(
         e.error_class(),
         ErrorClass::KrishivIcebergCommitStateUnknown,
         "{e}"
     );
-    assert!(e.message().contains("is not complete"), "{e}");
     assert!(e.message().contains("w-ours"), "{e}");
     assert_eq!(c.cat.requests(), 1);
     assert!(exists(&c.list(1)) && exists(&c.manifest()) && exists(&c.data()));

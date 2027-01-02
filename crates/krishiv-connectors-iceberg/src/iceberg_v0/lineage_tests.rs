@@ -8,12 +8,15 @@
 
 use std::sync::Arc;
 
+use arrow_array::cast::AsArray;
+use arrow_array::types::Int64Type;
 use arrow_array::{Array, Int32Array, Int64Array, RecordBatch, StringViewArray};
 use arrow_schema::{DataType as A, Field};
 use iceberg::spec::TableMetadata;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_exec::planner::TableProvider;
-use krishiv_exec::{ScanPushdown, ScanPushdowns};
+use krishiv_exec::testing::CallRecorder;
+use krishiv_exec::{ScanPushdown, ScanPushdowns, Source};
 use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
 use krishiv_types::{DataType, StructField, StructType};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -24,8 +27,8 @@ use super::append_tests::{MAX, commit, create, file, ids, now};
 use super::data_file::{WrittenDataFile, data_file};
 use super::delete_tests::{build_in, data, dv, equality, positions};
 use super::lineage::{
-    INPUTS, LAST_UPDATED, LAST_UPDATED_FIELD_ID, ROW_ID, ROW_ID_FIELD_ID, check_table,
-    derive_last_updated, derive_row_ids,
+    INPUTS, LAST_UPDATED, LAST_UPDATED_FIELD_ID, LineageSource, LineageSplit, ROW_ID,
+    ROW_ID_FIELD_ID, check_table, derive_last_updated, derive_row_ids,
 };
 use super::provider::IcebergTableProvider;
 use super::provider_tests::{Env, env, session};
@@ -543,8 +546,20 @@ fn grouped_file(
     n: i64,
     group: usize,
 ) -> (i32, iceberg::spec::DataFile) {
+    grouped_file_of(env, m, name, n, group, |i| format!("n{i}"))
+}
+
+/// [`grouped_file`] with `text` of its id as each row's name.
+fn grouped_file_of(
+    env: &Env,
+    m: &TableMetadata,
+    name: &str,
+    n: i64,
+    group: usize,
+    text: impl Fn(i64) -> String,
+) -> (i32, iceberg::spec::DataFile) {
     let ids: Vec<i64> = (0..n).collect();
-    let names: Vec<String> = ids.iter().map(|i| format!("n{i}")).collect();
+    let names: Vec<String> = ids.iter().map(|i| text(*i)).collect();
     let b = super::provider_tests::batch(
         vec![
             super::provider_tests::id_field("id", A::Int64, 1),
@@ -662,6 +677,85 @@ fn row_ids_follow_physical_positions_across_row_groups_and_splits() {
             .map(|i| format!("{i}|{}", 3 + i))
             .collect::<Vec<_>>()
     );
+}
+
+/// A result without `ORDER BY` comes in file order, its drivers taking turns: under a memory
+/// limit one that holds memory out of turn has to hear whose turn it is, through the lineage
+/// source too, or the drivers wait for each other without end.
+#[test]
+fn an_ordered_read_of_row_ids_ends_under_a_small_memory_limit() {
+    const ROWS: i64 = 400_000;
+    let env = env();
+    let t = create(&env, 3);
+    let m0 = t.metadata().clone();
+    let loc0 = t.metadata_location().unwrap().to_owned();
+    let big = grouped_file_of(&env, &m0, "big.parquet", ROWS, 4_000, |i| {
+        format!("{i:0>200}")
+    });
+    let (_, loc) = append(&env, &m0, &loc0, vec![big], 501, 1);
+    let mut config = krishiv_common::config::Config::new();
+    config
+        .set("spark.sql.files.maxPartitionBytes", "4000000")
+        .unwrap();
+    config.set("spark.sql.files.openCostInBytes", "1").unwrap();
+    let table = load(&env, &loc);
+    let p = env
+        .rt
+        .block_on(IcebergTableProvider::open(
+            &table,
+            &VersionSpec::Current,
+            &config,
+            12,
+        ))
+        .unwrap();
+    assert!(p.lineage_splits() > 12, "{} splits", p.lineage_splits());
+    let session = lineage_session(&p);
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let memory = MemoryConfig {
+            limit: Some(32 << 20),
+            resident_guard: false,
+            ..MemoryConfig::default()
+        };
+        let executor = krishiv_exec::ExecutorConfig {
+            compute_threads: 12,
+            ..krishiv_exec::ExecutorConfig::default()
+        };
+        let sql = "SELECT id, name, _row_id FROM t";
+        let _ = done.send(session.run_with(sql, &memory, &executor));
+    });
+    let (batches, _) = result
+        .recv_timeout(std::time::Duration::from_secs(120))
+        .expect("the query hung")
+        .unwrap();
+    let mut next = 0;
+    for b in &batches {
+        let long = |i: usize| b.column(i).as_primitive::<Int64Type>().values();
+        for (id, row_id) in long(0).iter().zip(long(2)) {
+            assert_eq!((*id, *row_id), (next, next));
+            next += 1;
+        }
+    }
+    assert_eq!(next, ROWS);
+}
+
+/// [`LineageSource`] passes on every call the drivers and the planner make of a source.
+#[test]
+fn the_drivers_and_the_planners_calls_reach_the_source_below_the_lineage() {
+    let longs = INPUTS
+        .iter()
+        .copied()
+        .chain([krishiv_exec::ROW_POSITION_COLUMN])
+        .map(|n| Field::new(n, A::Int64, true));
+    let read = arrow_schema::Schema::new(longs.collect::<Vec<_>>());
+    let wanted = [krishiv_io::ColumnPath::new(ROW_ID)];
+    let projection = LineageSplit::new(&read, Some(&wanted), false)
+        .unwrap()
+        .projection(&read)
+        .unwrap();
+    let inner = CallRecorder::new();
+    let source = LineageSource::new(Arc::clone(&inner) as Arc<dyn Source>, projection);
+    assert_eq!(inner.through(&source).unwrap(), CallRecorder::ALL);
 }
 
 /// `m` upgraded to format v3, written as the `n`th metadata; its location.

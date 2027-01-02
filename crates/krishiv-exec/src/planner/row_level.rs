@@ -16,7 +16,7 @@ use arrow_array::RecordBatch;
 use arrow_schema::{DataType, Field, FieldRef, Schema, SchemaRef};
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
-use krishiv_io::{ColumnPath, FilterId};
+use krishiv_io::{ColumnPath, FilterId, ScanTurn};
 use krishiv_plan::Expr;
 use krishiv_types::batch::Batch;
 
@@ -24,7 +24,7 @@ use super::table::TableIdentity;
 use super::table_base::{ReadContext, TableBase, TableVersion};
 use crate::context::TaskContext;
 use crate::error::Result;
-use crate::operator::{GlobalState, LocalState, Sink, Source};
+use crate::operator::{ClaimReport, GlobalState, LocalState, Sink, Source};
 use crate::operators::{
     FilterPushdown, PushedFilter, ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ScanPushdown, ScanPushdowns,
 };
@@ -927,6 +927,18 @@ impl Source for Reordered {
         self.inner.unmark_spark_dpp(id);
     }
 
+    fn single_partition(&self, global: &GlobalState) -> bool {
+        self.inner.single_partition(global)
+    }
+
+    fn parked(&self, local: &LocalState, parked: bool) {
+        self.inner.parked(local, parked);
+    }
+
+    fn set_turn(&self, local: &mut LocalState, turn: Arc<ScanTurn>, claims: ClaimReport) {
+        self.inner.set_turn(local, turn, claims);
+    }
+
     fn extra_metrics(&self) -> crate::metrics::ExtraMetrics {
         self.inner.extra_metrics()
     }
@@ -941,6 +953,16 @@ mod tests {
 
     use super::*;
     use crate::planner::{MemoryTable, TableProvider as _};
+
+    #[test]
+    fn a_reordered_source_passes_every_call_on() {
+        let inner = crate::testing::CallRecorder::new();
+        let source = Reordered::new(Arc::clone(&inner) as Arc<dyn Source>, vec![0]).unwrap();
+        assert_eq!(
+            inner.through(&source).unwrap(),
+            crate::testing::CallRecorder::ALL
+        );
+    }
 
     /// A table of `a INT` whose scan reads the row id as the file scan does (appended last,
     /// `BinaryView` file, `Int64` position), and records the pushdowns it was built with.

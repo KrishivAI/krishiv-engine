@@ -25,17 +25,17 @@ use super::sink_tests::{
     Catalog, create, expected, input_schema, parquet_files, range, read_back, request, run,
 };
 use super::table::IcebergTable;
-use crate::plan::{ReadDialect, VersionSpec};
+use crate::plan::{ReadDialect, VersionSpec, WriteDestination};
 
-fn existing(name: &str) -> WriteBranch {
+pub(super) fn existing(name: &str) -> WriteBranch {
     WriteBranch::Existing(name.to_owned())
 }
 
-fn or_new(name: &str) -> WriteBranch {
+pub(super) fn or_new(name: &str) -> WriteBranch {
     WriteBranch::OrNew(name.to_owned())
 }
 
-fn open(
+pub(super) fn open(
     env: &Env,
     catalog: &Arc<Catalog>,
     branch: &WriteBranch,
@@ -53,7 +53,7 @@ fn open(
 }
 
 /// Appends the rows `ids` to `branch`, under the idempotency key `key`.
-fn append(
+pub(super) fn append(
     env: &Env,
     catalog: &Arc<Catalog>,
     branch: &WriteBranch,
@@ -64,7 +64,7 @@ fn append(
     append_to(env, &p, ids, key);
 }
 
-fn append_to(env: &Env, p: &IcebergTableProvider, ids: Range<i64>, key: Option<&str>) {
+pub(super) fn append_to(env: &Env, p: &IcebergTableProvider, ids: Range<i64>, key: Option<&str>) {
     let mut req = request(None);
     if let Some(key) = key {
         req.options
@@ -83,7 +83,7 @@ fn update(env: &Env, catalog: &Catalog, updates: Vec<TableUpdate>) {
 }
 
 /// Points `name` at the snapshot `id`, as another writer does.
-fn point(env: &Env, catalog: &Catalog, name: &str, kind: &str, id: i64) {
+pub(super) fn point(env: &Env, catalog: &Catalog, name: &str, kind: &str, id: i64) {
     let set = TableUpdate::SetSnapshotRef {
         ref_name: name.to_owned(),
         reference: serde_json::from_value(json!({"snapshot-id": id, "type": kind})).unwrap(),
@@ -100,24 +100,24 @@ fn drop_ref(env: &Env, catalog: &Catalog, name: &str) {
     );
 }
 
-fn head(m: &TableMetadata, name: &str) -> Option<Arc<Snapshot>> {
+pub(super) fn head(m: &TableMetadata, name: &str) -> Option<Arc<Snapshot>> {
     m.snapshot_for_ref(name).cloned()
 }
 
-fn head_id(catalog: &Catalog, name: &str) -> i64 {
+pub(super) fn head_id(catalog: &Catalog, name: &str) -> i64 {
     head(&catalog.metadata(), name).unwrap().snapshot_id()
 }
 
-fn prop(s: &Snapshot, key: &str) -> Option<String> {
+pub(super) fn prop(s: &Snapshot, key: &str) -> Option<String> {
     s.summary().additional_properties.get(key).cloned()
 }
 
-fn snapshots(catalog: &Catalog) -> usize {
+pub(super) fn snapshots(catalog: &Catalog) -> usize {
     catalog.metadata().snapshots().count()
 }
 
 /// The rows a read of the ref `name` returns.
-fn read_ref(env: &Env, catalog: &Catalog, name: &str) -> Vec<String> {
+pub(super) fn read_ref(env: &Env, catalog: &Catalog, name: &str) -> Vec<String> {
     let table = env
         .rt
         .block_on(IcebergTable::load(&env.reg, &catalog.location(), "db", "t"))
@@ -133,7 +133,7 @@ fn read_ref(env: &Env, catalog: &Catalog, name: &str) -> Vec<String> {
 }
 
 /// A table with the rows 0..10 on `main`.
-fn table(env: &Env) -> Arc<Catalog> {
+pub(super) fn table(env: &Env) -> Arc<Catalog> {
     let catalog = Catalog::new(&create(env, ixn_schema(), false, &[]));
     append(env, &catalog, &existing("main"), 0..10, None);
     catalog
@@ -277,7 +277,7 @@ fn a_branch_made_meanwhile_is_appended_to() {
 }
 
 /// Another writer lands during the next commit: `catalog` takes the state `after`, once, before it answers the request.
-fn meanwhile(catalog: &Arc<Catalog>, after: (TableMetadata, String)) {
+pub(super) fn meanwhile(catalog: &Arc<Catalog>, after: (TableMetadata, String)) {
     let (weak, after) = (Arc::downgrade(catalog), std::sync::Mutex::new(Some(after)));
     *catalog.observe.lock().unwrap() = Some(Box::new(move || {
         if let Some(s) = after.lock().unwrap().take() {
@@ -448,7 +448,10 @@ fn a_wap_branch_counts_only_where_the_table_enables_it() {
         wap_branch: Some("audit".to_owned()),
         wap_id: None,
     };
-    for (enabled, branch) in [("true", Some("audit")), ("false", None)] {
+    for (enabled, branch) in [
+        ("true", WriteDestination::Branch("audit".to_owned())),
+        ("false", WriteDestination::Table),
+    ] {
         let env = env();
         let props = [("write.wap.enabled", enabled)];
         let catalog = Catalog::new(&create(&env, ixn_schema(), false, &props));
@@ -457,7 +460,7 @@ fn a_wap_branch_counts_only_where_the_table_enables_it() {
         let table = env.rt.block_on(load).unwrap();
         for dialect in [ReadDialect::Legacy, ReadDialect::Current] {
             let chosen = table.write_branch(dialect, &request).unwrap();
-            assert_eq!(chosen.as_deref(), branch, "{enabled} {dialect:?}");
+            assert_eq!(chosen, branch, "{enabled} {dialect:?}");
         }
     }
 }

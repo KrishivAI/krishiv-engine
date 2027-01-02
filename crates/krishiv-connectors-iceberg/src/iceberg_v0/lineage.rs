@@ -46,9 +46,9 @@ use arrow_schema::{DataType, Field, FieldRef, Schema, SchemaRef};
 use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::{
-    GlobalState, LocalState, ROW_FILE_COLUMN, ROW_POSITION_COLUMN, Source, TaskContext,
+    ClaimReport, GlobalState, LocalState, ROW_FILE_COLUMN, ROW_POSITION_COLUMN, Source, TaskContext,
 };
-use krishiv_io::{ColumnPath, FilterId, ScalarValue};
+use krishiv_io::{ColumnPath, FilterId, ScalarValue, ScanTurn};
 use krishiv_types::batch::Batch;
 
 use crate::plan::DataFileEntry;
@@ -500,5 +500,22 @@ impl Source for LineageSource {
 
     fn extra_metrics(&self) -> krishiv_exec::ExtraMetrics {
         self.inner.extra_metrics()
+    }
+
+    fn single_partition(&self, global: &GlobalState) -> bool {
+        self.inner.single_partition(global)
+    }
+
+    fn parked(&self, local: &LocalState, parked: bool) {
+        self.inner.parked(local, parked);
+    }
+
+    /// Without it the drivers of an ordered result wait for each other under a memory limit.
+    fn set_turn(&self, local: &mut LocalState, turn: Arc<ScanTurn>, claims: ClaimReport) {
+        self.inner.set_turn(local, turn, claims);
+    }
+
+    fn unmark_spark_dpp(&self, id: FilterId) {
+        self.inner.unmark_spark_dpp(id);
     }
 }

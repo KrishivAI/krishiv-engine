@@ -204,15 +204,22 @@ impl Session {
                 // The text of the statement does not see a running script's locals (Spark's
                 // `EXECUTE IMMEDIATE` runs it apart from the script); its arguments did.
                 let plain = self.with_locals(Vec::new());
-                let mut env = plain.query_env();
+                let fixed = plain.fixed_for(&statement);
+                let session = fixed.as_ref().unwrap_or(&plain);
+                let mut env = session.query_env();
                 env.identifier_spans = identifier_spans.into();
                 env.identifier_written = identifier_written.into();
                 // `system.queries` records the statement under its text and class (P3-T063 N3).
                 env.statement_class = Some(class.name());
-                plain.authorize_statement(&statement, class, &env).await?;
-                plain
+                session.authorize_statement(&statement, class, &env).await?;
+                let frame = session
                     .run_statement(statement, env, &bound, &inner_text)
-                    .await?
+                    .await?;
+                if fixed.is_some() {
+                    plain.hand_back(frame)
+                } else {
+                    frame
+                }
             }
         };
         Ok(frame)

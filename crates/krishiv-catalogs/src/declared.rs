@@ -514,6 +514,8 @@ mod convert_equality_deletes_tests;
 mod ddl_tests;
 #[cfg(test)]
 mod default_tests;
+#[cfg(test)]
+mod deleted_rows_memory_tests;
 #[cfg(all(test, any(feature = "unity-session", feature = "hive-session")))]
 mod delta_test_tables;
 #[cfg(test)]
@@ -586,5 +588,7 @@ mod view_write_session_tests;
 #[cfg(test)]
 #[cfg(unix)]
 mod view_write_tests;
+#[cfg(test)]
+mod wap_write_tests;
 #[cfg(test)]
 mod write_tests;
