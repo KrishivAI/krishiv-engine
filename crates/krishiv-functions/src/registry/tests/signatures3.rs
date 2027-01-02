@@ -776,6 +776,15 @@ fn from_to_csv_signatures() {
         ErrorClass::DatatypeMismatchUnsupportedInputType
     );
     assert!(err.to_string().contains("`to_csv`"), "{err}");
+    let args = [ty(DataType::Integer)];
+    let err = (def("to_csv").result)(
+        &CallTypes::new(&args, &[Some(Constant::Integral(1))]).with_profile(SparkProfile::V3_5),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::DatatypeMismatchUnexpectedInputType
+    );
     let got = result(
         "to_csv",
         &[ArgType::new(
