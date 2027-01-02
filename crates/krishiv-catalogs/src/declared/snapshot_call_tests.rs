@@ -46,8 +46,10 @@ enum Create {
 }
 
 /// The metadata of a table without columns, partitions or properties: what an `assert-create` commit starts from, so
-/// that the created table has only what the commit sets.
-fn no_table() -> Value {
+/// that the created table has only what the commit sets. Its schema, and its spec when `partitioned`, have the id -1, so
+/// that the commit's get the id 0, as in a new table; an unpartitioned spec of the commit takes the id of this one.
+fn no_table(partitioned: bool) -> Value {
+    let spec = if partitioned { -1 } else { 0 };
     json!({
         "format-version": 2,
         "table-uuid": "00000000-0000-4000-8000-000000000000",
@@ -55,10 +57,10 @@ fn no_table() -> Value {
         "last-sequence-number": 0,
         "last-updated-ms": 0,
         "last-column-id": 0,
-        "current-schema-id": 0,
-        "schemas": [{"type": "struct", "schema-id": 0, "fields": []}],
-        "default-spec-id": 0,
-        "partition-specs": [{"spec-id": 0, "fields": []}],
+        "current-schema-id": -1,
+        "schemas": [{"type": "struct", "schema-id": -1, "fields": []}],
+        "default-spec-id": spec,
+        "partition-specs": [{"spec-id": spec, "fields": []}],
         "last-partition-id": 999,
         "default-sort-order-id": 0,
         "sort-orders": [{"order-id": 0, "fields": []}],
@@ -141,8 +143,16 @@ fn catalog(location: String, create: Create, vends: Option<(Vec<String>, Vec<Str
             // The helper commits onto a table, so an empty one stands for the one that does not exist.
             commit["requirements"] = json!([]);
             let next = format!("file://{}/v1.metadata.json", dir.path().display());
-            match apply_commit(&no_table(), &next, commit.to_string().as_bytes(), &next) {
-                Ok(m) => {
+            let partitioned = commit["updates"].as_array().unwrap().iter().any(|u| {
+                u["action"] == "add-spec" && !u["spec"]["fields"].as_array().unwrap().is_empty()
+            });
+            let base = no_table(partitioned);
+            match apply_commit(&base, &next, commit.to_string().as_bytes(), &next) {
+                Ok(mut m) => {
+                    for (list, id) in [("schemas", "schema-id"), ("partition-specs", "spec-id")] {
+                        let entries = m[list].as_array_mut().unwrap();
+                        entries.retain(|e| e[id].as_i64().unwrap() >= 0);
+                    }
                     let reply = answer(&m, true);
                     *created.lock().unwrap() = Some(m);
                     reply
