@@ -4,13 +4,16 @@
 #![cfg(all(test, feature = "jdbc"))]
 #![expect(clippy::unwrap_used, reason = "test code")]
 
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::net::TcpListener;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use arrow_schema::{DataType, Field, Schema};
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
-use krishiv_plan::analyzer::{BoxFuture, PolicyVersion};
+use krishiv_plan::analyzer::{BoxFuture, PolicyVersion, RowColumnPolicy};
 use krishiv_session::{
     AccessDecision, AccessPolicy, DataFrameWriter, EngineRuntime, Principal, PrincipalKind,
     Privilege, Securable, Session,
@@ -227,4 +230,111 @@ fn a_private_address_is_not_dialled_when_the_runtime_denies_them() {
         );
         assert_eq!(error.to_string(), expected);
     }
+}
+
+/// Every privilege allowed; a table is read through the filter `a > 1`.
+struct Filtered;
+
+impl AccessPolicy for Filtered {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let read = privilege == Privilege::Select && matches!(securable, Securable::Table(_));
+        let decision = if read {
+            AccessDecision::AllowWith(RowColumnPolicy {
+                row_filter: Some(
+                    krishiv_sql::parse_and_lower_named_expression(
+                        "a > 1",
+                        &krishiv_sql::ParserOptions::default(),
+                        krishiv_plan::SourceId(0),
+                    )
+                    .unwrap(),
+                ),
+                column_masks: BTreeMap::new(),
+            })
+        } else {
+            AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// A write of a table read through a row filter is refused like every other write of one.
+#[test]
+fn a_write_of_a_filtered_table_is_refused_before_dialling() {
+    let server = Untouched::new();
+    let s = Session::builder()
+        .principal(Principal::new("ana", PrincipalKind::User))
+        .access_policy(Arc::new(Filtered))
+        .build()
+        .unwrap();
+    let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
+    s.register_batches("t", schema, Vec::new()).unwrap();
+    let df = block_on(s.sql("SELECT a FROM t")).unwrap();
+    let writer = df
+        .write()
+        .format("jdbc")
+        .mode("append")
+        .option("url", &server.url())
+        .option("dbtable", "t");
+    let error = block_on(writer.save("")).unwrap_err();
+    server.check(&error);
+    assert_eq!(class(&error), "KRISHIV_INSUFFICIENT_PERMISSIONS", "{error}");
+    assert!(error.to_string().contains("filtered_read"), "{error}");
+}
+
+/// The first read of the table `t` is allowed as it is, each later one goes through [`Filtered`],
+/// all under one version.
+struct FilteredAfterOne(AtomicBool);
+
+impl AccessPolicy for FilteredAfterOne {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        principal: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let read = privilege == Privilege::Select
+            && matches!(securable, Securable::Table(t) if t.name == "t");
+        if read && self.0.swap(true, Ordering::SeqCst) {
+            return Filtered.check(principal, securable, privilege);
+        }
+        Box::pin(std::future::ready(Ok(AccessDecision::Allow)))
+    }
+}
+
+/// The write analyzes its query again for the rows it sends: that analysis is checked too.
+#[test]
+fn a_jdbc_write_checks_the_analysis_it_runs() {
+    let server = Untouched::new();
+    let s = Session::builder()
+        .principal(Principal::new("ana", PrincipalKind::User))
+        .access_policy(Arc::new(FilteredAfterOne(AtomicBool::new(false))))
+        .build()
+        .unwrap();
+    let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
+    s.register_batches("t", schema, Vec::new()).unwrap();
+    let df = block_on(s.sql("SELECT a FROM t")).unwrap();
+    let writer = df
+        .write()
+        .format("jdbc")
+        .mode("append")
+        .option("url", &server.url())
+        .option("dbtable", "t")
+        .option("connectTimeout", "2");
+    let error = block_on(writer.save("")).unwrap_err();
+    server.check(&error);
+    assert_eq!(class(&error), "KRISHIV_INSUFFICIENT_PERMISSIONS", "{error}");
+    assert!(error.to_string().contains("filtered_read"), "{error}");
 }

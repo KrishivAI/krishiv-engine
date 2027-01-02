@@ -1417,7 +1417,11 @@ impl Encoder {
                 self.tag(stable::join_strategy(*strategy));
                 self.plan(input, bias);
             }
-            PlanNode::SecurityBarrier { input, policy } => {
+            PlanNode::SecurityBarrier {
+                input,
+                policy,
+                query_filters,
+            } => {
                 self.tag("SecurityBarrier");
                 // A path as its option value, as the canonical encoding does:
                 // its display redacts secrets, so two paths that differ only
@@ -1434,11 +1438,16 @@ impl Encoder {
                 }
                 self.text(&policy.principal.to_string());
                 // The filters and masks are in the input; the provider's version moves on
-                // every grant, which is no change to a definition.
+                // every grant, and the noted conjuncts are the optimizer's: neither changes a
+                // definition.
                 if !self.fingerprint {
                     self.num(policy.version);
                 }
                 self.plan(input, bias);
+                // After the input, which numbers the columns they read.
+                if !self.fingerprint {
+                    self.exprs(query_filters, bias);
+                }
             }
             PlanNode::Union {
                 inputs,

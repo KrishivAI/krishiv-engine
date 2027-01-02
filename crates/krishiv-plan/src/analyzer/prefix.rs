@@ -6,14 +6,15 @@
 //!
 //! A warm analysis equals the cold one exactly, ids included. That holds because the prefix is the first
 //! relation the resolver finishes (the first-child spine of the new root), starts at the same first free id,
-//! and reads nothing but tables Bind found unchanged. Anything else is a miss. Authorization is never served
+//! and reads nothing but tables Bind found unchanged, under the row filters and column masks Bind was
+//! answered this time (the resolution holds them). Anything else is a miss. Authorization is never served
 //! from here: Bind asks the policy for every securable on every call, before Resolve runs.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::bind::{BoundTable, addr};
-use super::catalog::TableMeta;
+use super::catalog::{RowColumnPolicy, TableMeta};
 use super::resolve::{Env, Rel, Resolver};
 use super::selected::Selected;
 use super::{ContextFingerprint, Privilege, Securable};
@@ -49,6 +50,8 @@ pub(super) struct PrefixEntry {
     built_ids: HashSet<AttrId>,
     /// The securables Bind found, in order, and the columns the root read of each.
     securables: Vec<(Securable, Privilege)>,
+    /// The row filter and column masks of each securable, which the resolution was built with.
+    policies: Vec<Option<Arc<RowColumnPolicy>>>,
     columns: Vec<BTreeSet<String>>,
     /// The tables the root reads: as written, the version, the metadata resolved, and the securable index.
     tables: Vec<(Vec<String>, Selected, Arc<TableMeta>, usize)>,
@@ -159,6 +162,9 @@ impl Resolver<'_> {
             pass_exprs: self.pass_exprs.clone(),
             built_ids: self.built_ids.clone(),
             securables: self.b.securables.clone(),
+            policies: (0..self.b.securables.len())
+                .map(|i| self.b.policies.get(&i).cloned())
+                .collect(),
             columns: self.columns.clone(),
             tables,
             sql_calls: self.sql_calls,
@@ -193,6 +199,11 @@ impl Resolver<'_> {
         if !same_tables
             || b.securables.len() < n
             || b.securables[..n] != entry.securables[..]
+            || !entry
+                .policies
+                .iter()
+                .enumerate()
+                .all(|(i, policy)| b.policies.get(&i) == policy.as_ref())
             || self.next_id != entry.start_id
             || self.uncacheable
             || b.reads_files

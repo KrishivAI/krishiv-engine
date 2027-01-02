@@ -83,7 +83,7 @@ impl Rewriter {
             return Ok(Arc::clone(out));
         }
         let rebuilt = if matches!(plan.node, PlanNode::SecurityBarrier { .. }) {
-            // A barrier holds no expression; its input is rewritten in the inside mode.
+            // A barrier evaluates no expression; its input is rewritten in the inside mode.
             match inside {
                 Inside::Skip => Arc::clone(&plan),
                 Inside::Same | Inside::Step(_) => {

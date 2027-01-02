@@ -59,6 +59,7 @@ impl Resolver<'_> {
                 PrincipalKey::of(&self.ctx.principal),
                 self.ctx.policy.version().0,
             ),
+            query_filters: Vec::new(),
         };
         // No widen and nothing hidden: above the barrier only its output exists.
         Ok(self.make(origin, node, inner.out.to_vec(), &[&inner]))

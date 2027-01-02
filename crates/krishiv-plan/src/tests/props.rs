@@ -670,6 +670,7 @@ impl Gen<'_> {
             },
             37 => PlanNode::SecurityBarrier {
                 input: self.input(d),
+                query_filters: self.exprs(),
                 policy: crate::PolicyRef::new(
                     crate::analyzer::Securable::System(self.name()),
                     krishiv_common::PrincipalKey::of(&crate::analyzer::Principal::new(
@@ -815,6 +816,10 @@ macro_rules! site {
     };
 }
 
+// After `site!`, which it uses.
+mod literal;
+use literal::m_literal;
+
 fn other_type(t: &DataType) -> DataType {
     if *t == DataType::Integer {
         DataType::Long
@@ -921,83 +926,6 @@ fn m_bound(c: &mut BoundColumn, w: &mut Walk) -> bool {
     site!(w, c.name.push('x'));
     site!(w, c.nullable = !c.nullable);
     m_type(&mut c.data_type, w)
-}
-
-fn m_literal(v: &mut Literal, w: &mut Walk) -> bool {
-    site!(w, flip(v, Literal::Integer(7), Literal::Integer(8)));
-    match v {
-        Literal::Null(t) => site!(
-            w,
-            *t = if t.is_some() {
-                None
-            } else {
-                Some(DataType::Long)
-            }
-        ),
-        Literal::Boolean(b) => site!(w, *b = !*b),
-        Literal::Byte(x) => site!(w, *x = x.wrapping_add(1)),
-        Literal::Short(x) => site!(w, *x = x.wrapping_add(1)),
-        Literal::Integer(x) | Literal::Date(x) => site!(w, *x = x.wrapping_add(1)),
-        Literal::Long(x) | Literal::Timestamp(x) | Literal::TimestampNtz(x) => {
-            site!(w, *x = x.wrapping_add(1));
-        }
-        Literal::Float(x) => site!(w, *x = f32::from_bits(x.to_bits() ^ 1)),
-        Literal::Double(x) => site!(w, *x = f64::from_bits(x.to_bits() ^ 1)),
-        Literal::Decimal {
-            unscaled,
-            data_type,
-        } => {
-            site!(w, *unscaled += 1);
-            site!(w, *data_type = DecimalType::try_new(12, 3).unwrap());
-        }
-        Literal::String(s) => site!(w, s.push('x')),
-        Literal::Binary(b) => site!(w, b.push(0)),
-        Literal::Map(pairs) => site!(w, pairs.push(("k".to_owned(), "v".to_owned()))),
-        Literal::YearMonthInterval { months, start, end } => {
-            site!(w, *months += 1);
-            site!(w, flip(start, YearMonthField::Year, YearMonthField::Month));
-            site!(w, flip(end, YearMonthField::Year, YearMonthField::Month));
-        }
-        Literal::DayTimeInterval { micros, start, end } => {
-            site!(w, *micros += 1);
-            site!(w, flip(start, DayTimeField::Day, DayTimeField::Hour));
-            site!(w, flip(end, DayTimeField::Second, DayTimeField::Minute));
-        }
-        Literal::CalendarInterval {
-            months,
-            days,
-            micros,
-        } => {
-            site!(w, *months += 1);
-            site!(w, *days += 1);
-            site!(w, *micros += 1);
-        }
-        Literal::Array { elements, .. } => {
-            site!(w, elements.push(Literal::Integer(1)));
-            for e in elements.iter_mut() {
-                if m_literal(e, w) {
-                    return true;
-                }
-            }
-        }
-        Literal::KeyValueMap { entries, .. } => {
-            site!(w, entries.push((Literal::Integer(1), Literal::Integer(2))));
-            for (k, v) in entries.iter_mut() {
-                if m_literal(k, w) || m_literal(v, w) {
-                    return true;
-                }
-            }
-        }
-        Literal::Struct { fields, .. } => {
-            site!(w, fields.push(Literal::Integer(1)));
-            for f in fields.iter_mut() {
-                if m_literal(f, w) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
 }
 
 fn m_exprs(v: &mut Vec<Arc<Expr>>, w: &mut Walk) -> bool {
@@ -1882,10 +1810,14 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             name,
             params,
         } => m_string(name, w) || m_exprs(params, w) || m_plan(input, w),
-        PlanNode::SecurityBarrier { input, policy } => {
+        PlanNode::SecurityBarrier {
+            input,
+            policy,
+            query_filters,
+        } => {
             site!(w, policy.version += 1);
             site!(w, policy.principal.name.push('x'));
-            m_plan(input, w)
+            m_exprs(query_filters, w) || m_plan(input, w)
         }
         PlanNode::JoinHint { input, strategy } => {
             site!(

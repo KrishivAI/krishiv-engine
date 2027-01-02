@@ -701,3 +701,34 @@ fn open_for_write_defaults_to_open() {
     block_on(Arc::new(Rows(Arc::clone(&opens))).open_for_write(s.procedure_inputs())).unwrap();
     assert_eq!(opens.load(Ordering::SeqCst), 1);
 }
+
+/// `REFRESH TABLE` of a declared table drops the cached relations that read it: the next query
+/// opens the table again.
+#[test]
+fn refresh_table_reads_a_cached_declared_table_again() {
+    let lake = Arc::new(Lake::default());
+    let s = session(&lake);
+    let run = |sql: &str| block_on(async { s.sql(sql).await?.collect().await }).unwrap();
+    for cache in [
+        "CACHE TABLE lake.db.t",
+        "CACHE TABLE c AS SELECT x FROM lake.db.t WHERE x > 0",
+    ] {
+        run(cache);
+        let read = if cache.contains(" AS ") {
+            "SELECT x FROM c"
+        } else {
+            "SELECT x FROM lake.db.t"
+        };
+        assert_eq!(xs(&s, read), [1, 2, 3]);
+        let filled = lake.opens.load(Ordering::SeqCst);
+        assert_eq!(xs(&s, read), [1, 2, 3]);
+        assert_eq!(lake.opens.load(Ordering::SeqCst), filled, "{cache}: cached");
+        run("REFRESH TABLE lake.db.t");
+        assert_eq!(xs(&s, read), [1, 2, 3]);
+        assert!(
+            lake.opens.load(Ordering::SeqCst) > filled,
+            "{cache}: read again after REFRESH TABLE"
+        );
+        run("CLEAR CACHE");
+    }
+}

@@ -144,6 +144,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/dataframe/trial.rs` `DataFrame::trial_analysis` and `trial_analysis_for_record`: an analysis whose read denials write no audit record.
 - `src/dataframe/relist.rs` runs an action again when a listed file is gone before the first row
 - `src/explain.rs` EXPLAIN and `DataFrame::estimate`
+- `src/explain/guarded.rs` the relations whose estimates `EXPLAIN COST` prints
 - `src/cache.rs` the session relation cache; `cache/tier.rs` where an entry lives and `CacheSpill`, the `relation_cache` consumer's `Spillable`
 - `src/cache/tests.rs` unit tests of the relation cache.
 - `src/system.rs` the reserved `system` catalog

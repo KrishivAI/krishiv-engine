@@ -438,11 +438,16 @@ impl Planner<'_> {
             // The statistics that chose to build the left input, labelled
             // by the logical inputs: `probe_stats` is the left input's and
             // `build_stats` the right one's (taken before the swap).
-            detail.push_str(&format!(
-                ", builds left (left: {}; right: {})",
-                probe_stats.describe(),
-                build_stats.describe()
-            ));
+            detail.push_str(", builds left");
+            // The sizes of a guarded input are not shown, nor the other's beside it: it says
+            // what they were compared with.
+            if !self.reads_guarded(&probe.node) && !self.reads_guarded(&build.node) {
+                detail.push_str(&format!(
+                    " (left: {}; right: {})",
+                    probe_stats.describe(),
+                    build_stats.describe()
+                ));
+            }
         }
         let (probe_schema, build_schema) = (Arc::clone(&probe.schema), Arc::clone(&build.schema));
         // The plans `probe` and `build` came from (the sides may have swapped).

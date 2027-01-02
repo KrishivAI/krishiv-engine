@@ -108,7 +108,7 @@ impl Session {
                 kind: SourceKind::Pinned,
             });
         }
-        let table = self.spill_rows(df).await?;
+        let table = self.spill_rows(&df.clone().write_checked()).await?;
         let rows = Some(table.file().num_rows());
         let (name, entry) = self
             .state

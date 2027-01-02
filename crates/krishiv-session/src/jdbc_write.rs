@@ -137,6 +137,7 @@ impl Session {
             return Err(unsupported("partitionBy on a JDBC write"));
         }
         let analysis = df.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let config = &analysis.env.config;
         // A key promises that a second run writes nothing, which these transactions cannot keep.
         if crate::session::writes::write_idempotency_key(config, options)?.is_some() {
@@ -182,7 +183,7 @@ impl Session {
 
         let sink = Arc::new(OnceLock::new());
         let (scan, rows) = self.jdbc_rows(df, &columns, Arc::clone(&sink))?;
-        let planned = rows.action_analysis().await?;
+        let planned = rows.write_checked().action_analysis().await?;
         let env = &planned.env;
         let (_, physical) = self.physical(&planned.analyzed, env).await?;
         // Spark coalesces the rows to `numPartitions`. One partition can be kept to; a higher number cannot

@@ -354,7 +354,9 @@ impl Session {
         let opened = pins::scope(Arc::clone(&sources), async {
             let frame = self
                 .mv_frame(&entry.definition.query, Some(&quoted(&entry.name)))
-                .await?;
+                .await?
+                // The repair writes the rows of its runs.
+                .write_checked();
             let analysis = frame.analysis().await?;
             self.authorize_shown_definer_reads(&analysis.analyzed)
                 .await?;

@@ -26,6 +26,7 @@ use crate::cache::CacheScan;
 use crate::dataframe::{Analysis, DataFrame, ExplainMode};
 use crate::session::Session;
 
+mod guarded;
 mod ordering;
 pub(crate) mod withheld;
 
@@ -512,8 +513,9 @@ pub(crate) fn estimate_of(
         }
     }
     let root = optimized.root();
-    // Neither number for a read through a policy: both count the rows it hides (E14).
-    let guarded = root.reads_through_barrier();
+    // No number for a read through a policy, a cached one included: each follows the rows it
+    // hides (E14).
+    let guarded = !guarded::Open::of(root, &**catalog).contains(root);
     if guarded {
         scan_bytes = None;
     }
@@ -521,7 +523,8 @@ pub(crate) fn estimate_of(
         .then(|| estimates.rows(root))
         .map(f64_to_u64);
     let tree = physical.explain_all();
-    let memory = operator_total(&tree, target).filter(|m| m.basis == MemoryBasis::Statistics);
+    let memory =
+        operator_total(&tree, target).filter(|m| !guarded && m.basis == MemoryBasis::Statistics);
     let plan = tree.to_string().lines().map(str::to_owned).collect();
     Estimate {
         scan_bytes: scan_bytes.map(f64_to_u64),
@@ -642,7 +645,12 @@ impl DataFrame {
         // the defaults (only when a table was sampled, so a query that
         // samples nothing prints Spark's text).
         // A table read through a policy shows neither them nor the advice of other queries (E14).
-        let guarded = planned.optimized.root().reads_through_barrier();
+        let guarded = planned
+            .analysis
+            .analyzed
+            .plan
+            .root()
+            .reads_through_barrier();
         let samples = if guarded {
             Vec::new()
         } else {
@@ -801,6 +809,7 @@ impl DataFrame {
             optimized,
             physical,
         };
+        // Nothing was replaced by a cached relation here.
         let mut text = render(mode, &parsed, &planned, &stats);
         let _ = write!(text, "\n{WITHHELD_NOTE}\n");
         Ok(text)
@@ -852,11 +861,8 @@ fn analyzed_section(parsed_analysis: &Analysis) -> String {
 fn costed(optimized: &Plan, stats: &ProviderStatistics) -> String {
     let estimates = PlanStats::compute(optimized.root(), stats);
     // At and above a security barrier the numbers come from the rows its policy hides (E14).
-    let note = |p: &LogicalPlan| {
-        (!p.reads_through_barrier())
-            .then(|| estimates.describe(p))
-            .flatten()
-    };
+    let open = guarded::Open::of(optimized.root(), &*stats.0);
+    let note = |p: &LogicalPlan| open.contains(p).then(|| estimates.describe(p)).flatten();
     optimized.root().display_with(&note).to_string()
 }
 

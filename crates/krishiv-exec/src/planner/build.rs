@@ -227,6 +227,9 @@ pub(crate) struct Planner<'a> {
     pub(super) next_scan: u64,
     /// The scans planned under a security barrier.
     pub(super) guarded: HashSet<ScanId>,
+    /// The scans whose size is not shown ([`super::TableProviderResolver::withholds_estimates`]):
+    /// no barrier is above them, so they are not in `guarded`.
+    pub(super) withheld: HashSet<ScanId>,
     /// Per shared plan, every scan it reads (its own and those of the shared plans it reads), so
     /// a barrier that reads a shared plan planned earlier from outside still guards them.
     pub(super) shared_scans: HashMap<SharedId, Vec<ScanId>>,
@@ -303,6 +306,7 @@ impl<'a> Planner<'a> {
             next_filter: 1,
             next_scan: 0,
             guarded: HashSet::new(),
+            withheld: HashSet::new(),
             shared_scans: HashMap::new(),
             scan_reads: Vec::new(),
             barriers: 0,
@@ -584,7 +588,7 @@ impl<'a> Planner<'a> {
                 let input = self.plan(input)?;
                 self.sort(logical, input, order, *global)
             }
-            PlanNode::SecurityBarrier { input, policy } => self.barrier(input, policy),
+            PlanNode::SecurityBarrier { input, policy, .. } => self.barrier(input, policy),
             PlanNode::JoinHint { input, strategy } => {
                 if !self.consumed_hints.contains(&(Arc::as_ptr(p) as usize)) {
                     self.warnings.push(format!(
@@ -1383,8 +1387,18 @@ impl<'a> Planner<'a> {
             None => factory.output_schema(&pushdowns)?,
         };
         let id = self.next_scan_id()?;
+        let size_withheld = self.cx.tables.withholds_estimates(scan);
+        if size_withheld {
+            self.withheld.insert(id);
+        }
         let sites = if self.rf.enabled() {
-            let scan_rows = self.estimated_rows(plan);
+            // The filters of the scan are shown in the plan: their form must not follow the size of
+            // a table whose estimates are withheld.
+            let scan_rows = if size_withheld {
+                f64::INFINITY
+            } else {
+                self.estimated_rows(plan)
+            };
             let name = source_name(scan);
             let source = Arc::new(scan.source.clone());
             scan.output

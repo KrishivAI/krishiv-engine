@@ -7,11 +7,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use krishiv_exec::planner::{MemoryTable, MemoryTables};
+use krishiv_exec::planner::{DefaultPlanner, MemoryTable, MemoryTables, PhysicalPlanner};
 use krishiv_optimizer::TableStats;
 use krishiv_plan::analyzer::testing::context;
 use krishiv_plan::analyzer::{MemoryCatalog, ResolutionConf, TableColumn};
+use krishiv_plan::{LogicalPlan, Plan};
 
+use super::barrier::{is_filter, policy};
 use super::{Env, table};
 
 /// `t` (10 rows), `big` and `mid` (the same rows, statistics claiming 100
@@ -256,4 +258,36 @@ fn the_build_side_setting_keeps_sparks_side() {
     assert_eq!(joins.len(), 1, "{text}");
     assert!(joins[0].starts_with("HashJoin LeftSemi"), "{text}");
     assert!(!joins[0].contains("builds left"), "{text}");
+}
+
+/// A join that builds its left input says so, and with what sizes only when neither input reads a
+/// guarded table, in place or through a shared plan.
+#[test]
+fn a_join_over_a_guarded_input_shows_no_sizes() {
+    let env = env();
+    let direct = "SELECT f.b, big.a FROM (SELECT * FROM t WHERE a < 3) f \
+                  LEFT JOIN big ON f.b = big.b";
+    let shared = "WITH f AS (SELECT *, rand(1) AS x FROM (SELECT * FROM t WHERE a < 3)) \
+                  SELECT f.b, big.a FROM f LEFT JOIN big ON f.b = big.b \
+                  UNION ALL SELECT b, a FROM f";
+    for sql in [direct, shared] {
+        let text = |guard: bool| {
+            let root = Arc::clone(env.analyze(sql).root())
+                .transform_up(&mut |p| {
+                    Ok::<_, std::convert::Infallible>(if guard && is_filter(&p) {
+                        Arc::new(LogicalPlan::clone(&p).security_barrier(policy("t")))
+                    } else {
+                        p
+                    })
+                })
+                .unwrap_or_else(|e| match e {});
+            let plan = krishiv_optimizer::optimize(&Plan::try_new(root).unwrap()).unwrap();
+            DefaultPlanner.plan(&plan, &env.cx()).unwrap().to_string()
+        };
+        let (open, guarded) = (text(false), text(true));
+        assert!(open.contains("builds left (left: "), "{open}");
+        assert!(guarded.contains("builds left"), "{guarded}");
+        assert!(!guarded.contains("builds left ("), "{guarded}");
+        assert!(!guarded.contains(" rows / "), "{guarded}");
+    }
 }

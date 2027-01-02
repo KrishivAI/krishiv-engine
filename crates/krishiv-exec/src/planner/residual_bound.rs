@@ -103,6 +103,7 @@ impl Planner<'_> {
         if residual.iter().any(|c| may_raise(c, ansi)) || keys.iter().any(|k| may_raise(k, ansi)) {
             return;
         }
+        let build_rows = self.filter_build_rows(&build.node, build_rows);
         let input_type = |id: AttrId| column_type(probe, id);
         for conjunct in residual {
             let Some((p, b, side)) = bound_of(conjunct, build) else {

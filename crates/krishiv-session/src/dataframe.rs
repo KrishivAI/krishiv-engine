@@ -278,6 +278,8 @@ pub struct DataFrame {
     write_row: Option<count::RowSlot>,
     /// Whether the frame recomputes a materialized view ([`Self::refreshing`]).
     refreshing: bool,
+    /// Whether the rows are written somewhere ([`Self::write_checked`]).
+    write_checked: bool,
 }
 
 impl fmt::Debug for DataFrame {
@@ -311,6 +313,7 @@ impl DataFrame {
             internal: false,
             write_row: None,
             refreshing: false,
+            write_checked: false,
         }
     }
 
@@ -371,6 +374,7 @@ impl DataFrame {
             internal: self.internal,
             write_row: None,
             refreshing: self.refreshing,
+            write_checked: self.write_checked,
         }
     }
 
@@ -1002,7 +1006,7 @@ impl DataFrame {
     /// inside `sql` its refusal handler records it.
     pub(crate) async fn action_analysis(&self) -> Result<Arc<Analysis>, KrishivError> {
         let error = match self.analysis_with(false, true, None).await {
-            Ok(a) => return Ok(a),
+            Ok(a) => return self.refuse_unwritable(a),
             Err(error) => error,
         };
         let cached = self

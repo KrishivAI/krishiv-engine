@@ -26,7 +26,7 @@ fn tpch() -> (Tpch, tokio::runtime::Runtime) {
     (super::tpch::parquet_tables(&dir, &rt), rt)
 }
 
-fn policy(table: &str) -> PolicyRef {
+pub(super) fn policy(table: &str) -> PolicyRef {
     PolicyRef::new(
         Securable::Table(TableIdent {
             catalog: "spark_catalog".to_owned(),
@@ -688,4 +688,66 @@ fn a_chain_of_shared_plans_read_twice_keeps_its_scan_list_a_set() {
         "one scan, read through the chain\n{plan}"
     );
     assert_eq!(plan.guarded(), lineitem.as_slice(), "{plan}");
+}
+
+/// `filter` over `part`, which a barrier then guards: the policy's filter.
+pub(super) fn is_filter(p: &LogicalPlan) -> bool {
+    matches!(&p.node, PlanNode::Filter { .. })
+}
+
+/// The filters a guarded build gives another scan are the same whatever the policy's filter is:
+/// one the estimator models, one it guesses, none, one that leaves fewer rows than a Bloom filter
+/// takes; and read in place or through a shared plan.
+#[test]
+fn the_runtime_filters_of_a_guarded_build_do_not_depend_on_the_policy_filter() {
+    let (mut tpch, _rt) = tpch();
+    super::runtime_filters::configured(
+        &mut tpch,
+        &[
+            ("krishiv.runtimeFilter.bloom.minApplicationRows", "0"),
+            ("krishiv.runtimeFilter.inList.maxValues", "0"),
+            ("krishiv.runtimeFilter.exactSet.maxValues", "0"),
+            ("krishiv.runtimeFilter.bloom.maxItems", "100"),
+        ],
+    );
+    let filters = |filter: &str, shared: bool| -> Vec<String> {
+        let sql = if shared {
+            format!(
+                "WITH p AS (SELECT *, rand(1) AS r FROM (SELECT * FROM part WHERE {filter})) \
+                 SELECT /*+ BROADCAST(p) */ l_quantity FROM lineitem \
+                 JOIN p ON l_partkey = p_partkey \
+                 UNION ALL SELECT p_size FROM p"
+            )
+        } else {
+            format!(
+                "SELECT /*+ BROADCAST(p) */ l_quantity FROM lineitem \
+                 JOIN (SELECT * FROM part WHERE {filter}) p ON l_partkey = p_partkey"
+            )
+        };
+        let (plan, placed) = placed_at(&tpch, &sql, "part", usize::MAX, &is_filter);
+        assert!(placed >= 1, "{plan}");
+        let text = plan.to_string();
+        assert_eq!(text.contains("SharedRead"), shared, "{text}");
+        text.lines()
+            .filter_map(|l| l.find("RuntimeFilter").map(|i| l[i..].to_owned()))
+            .collect()
+    };
+    for shared in [false, true] {
+        let guessed = filters("p_name LIKE '%a%b%'", shared);
+        assert!(!guessed.is_empty(), "shared: {shared}");
+        for filter in [
+            "p_size < 40",
+            "p_partkey IS NOT NULL",
+            "p_name <> 'x'",
+            "p_partkey < 5",
+            "p_partkey < 50",
+            "p_partkey = 7",
+        ] {
+            assert_eq!(
+                filters(filter, shared),
+                guessed,
+                "{filter}, shared: {shared}"
+            );
+        }
+    }
 }

@@ -396,16 +396,18 @@ fn held_under(
                 }
             }
             // Row-preserving nodes: what holds of the input columns below
-            // holds above. A security barrier too: `held` only finds an
-            // inferred filter redundant, it moves nothing in, and a masked
-            // column leaves the barrier under a new id (`mask(b) AS b`), so
-            // nothing known of the column below is read as known of it.
-            PlanNode::SecurityBarrier { input, .. }
-            | PlanNode::Sort { input, .. }
+            // holds above.
+            PlanNode::Sort { input, .. }
             | PlanNode::SubqueryAlias { input, .. }
             | PlanNode::WithCte { input, .. }
             | PlanNode::JoinHint { input, .. }
             | PlanNode::Window { input, .. } => stack.push((input, p, known)),
+            // At a security barrier what the query itself moved in, which an
+            // earlier run noted there and a second one must find. What is
+            // below is never read: the filter may be the policy's.
+            PlanNode::SecurityBarrier { query_filters, .. } if implies(query_filters, &p) => {
+                return true;
+            }
             _ => {}
         }
     }

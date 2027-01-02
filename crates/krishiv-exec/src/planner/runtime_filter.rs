@@ -130,7 +130,7 @@ pub(crate) struct Site {
     pub(crate) dpp_only: bool,
     /// The scan.
     pub(crate) scan: ScanId,
-    /// The scan's estimated rows.
+    /// The scan's estimated rows; infinite when its table withholds its estimates.
     pub(crate) scan_rows: f64,
     /// The scan's source, for `EXPLAIN`.
     pub(crate) scan_name: String,
@@ -452,6 +452,35 @@ pub(crate) struct JoinFilters {
 }
 
 impl Planner<'_> {
+    /// Whether `node` reads a scan under a security barrier, or one whose size is withheld, itself
+    /// or through a shared plan.
+    pub(super) fn reads_guarded(&self, node: &PhysNode) -> bool {
+        let guarded = |id: &ScanId| self.guarded.contains(id) || self.withheld.contains(id);
+        let own = match node {
+            PhysNode::Scan(s) => guarded(&s.id),
+            PhysNode::SharedRead { id, .. } => self
+                .shared_scans
+                .get(id)
+                .is_some_and(|scans| scans.iter().any(guarded)),
+            _ => false,
+        };
+        own || node.children().into_iter().any(|c| self.reads_guarded(c))
+    }
+
+    /// The rows the runtime filters of `build` are planned for: its estimate `rows`, or one fixed
+    /// by the settings alone when it reads a guarded table, whose rows then show in no choice. It
+    /// is the most keys a Bloom filter takes; with none allowed, more than any.
+    pub(super) fn filter_build_rows(&self, build: &PhysNode, rows: f64) -> f64 {
+        if !self.reads_guarded(build) {
+            return rows;
+        }
+        match self.rf.bloom_max_items {
+            0 => f64::INFINITY,
+            #[expect(clippy::cast_precision_loss, reason = "an estimate")]
+            items => items as f64,
+        }
+    }
+
     /// The runtime filters an inner or left semi hash join publishes for
     /// its probe keys (`probe_exprs`, of types `key_types`), given the
     /// build side's plan and estimated rows. A `partitioned` build (one
@@ -475,6 +504,8 @@ impl Planner<'_> {
             gaps: Vec::new(),
         };
         let s = self.rf;
+        let guarded = self.reads_guarded(build);
+        let build_rows = self.filter_build_rows(build, build_rows);
         let gap = |key: usize, e: &Expr, reason| FilterGap {
             key,
             probe_key: e.to_string(),
@@ -510,7 +541,9 @@ impl Planner<'_> {
                 // capped there for the scan-size test and the planned size.
                 // So is a build cut by a predicate the estimator cannot
                 // model (TPC-H q20's `LIKE`: estimated 16M, holds 869K).
-                let guessed = filtered_aggregate(build) || guessed_filter(build);
+                // And so is one that reads through a security barrier, whatever
+                // the policy's filter is (`filter_build_rows`).
+                let guessed = guarded || filtered_aggregate(build) || guessed_filter(build);
                 #[expect(clippy::cast_precision_loss, reason = "estimates")]
                 let rows = if s.bloom_max_items > 0 && guessed {
                     build_rows.min(s.bloom_max_items as f64)
