@@ -160,6 +160,25 @@ fn a_key_that_is_not_there_is_an_error() {
     Definition::join(&rows, &rows, &plan()).unwrap_err();
 }
 
+/// The state holds whole rows: a stored column that is computed in another way is another state.
+#[test]
+fn another_column_of_a_side_changes_the_detail() {
+    let first = hashes(|_| ());
+    let (left, right) = (source(&["a", "b"], false), source(&["a", "c"], false));
+    for side in 0..2 {
+        for edit in ["another", "more"] {
+            let mut sides = [left.clone(), right.clone()];
+            match edit {
+                "another" => sides[side].columns[1] ^= 1,
+                _ => sides[side].columns.push(1),
+            }
+            let hashes = Definition::join(&sides[0], &sides[1], &plan()).unwrap().0;
+            assert_eq!(hashes.lineage, first.0, "{side} {edit}");
+            assert_ne!(hashes.detail, first.1, "{side} {edit}");
+        }
+    }
+}
+
 /// Checkpoints store these hashes: a value that changes makes every join in them another operator.
 #[test]
 fn the_stored_values_of_a_join_never_change() {
@@ -175,8 +194,8 @@ fn the_stored_values_of_a_join_never_change() {
     assert_eq!(
         stored,
         [
-            (12_740_055_064_925_751_889, 7_735_893_240_642_268_414),
-            (12_740_055_064_925_751_889, 9_944_321_348_688_627_888),
+            (12_740_055_064_925_751_889, 16_965_240_723_094_420_348),
+            (12_740_055_064_925_751_889, 11_686_545_849_923_445_474),
         ]
     );
 }

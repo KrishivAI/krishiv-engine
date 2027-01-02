@@ -42,6 +42,11 @@ impl Definition {
         let mut detail = DefinitionHasher::new("join-rows").number(join_number(plan.join_type));
         for (rows, side) in [(left, &plan.left), (right, &plan.right)] {
             detail = rows.side(detail, side)?;
+            // The state holds whole rows, and those already in it keep the values of the old expressions.
+            detail = detail.number(rows.columns.len() as u64);
+            for column in &rows.columns {
+                detail = detail.hash(*column);
+            }
         }
         detail = match plan.bound {
             StreamJoinBound::Key(at) => detail.number(0).number(at as u64),

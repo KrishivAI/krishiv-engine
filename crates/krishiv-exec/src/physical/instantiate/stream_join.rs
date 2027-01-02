@@ -7,6 +7,7 @@ use std::sync::Arc;
 use arrow_schema::{Schema, SchemaRef};
 
 use super::{WorkerContext, compile};
+use crate::error::internal;
 use crate::physical::{
     ExprEnv, Residual, StreamDeltaJoinPlan, StreamMatchJoinPlan, StreamSymmetricJoinPlan,
 };
@@ -24,26 +25,66 @@ pub struct StreamJoinPredicates {
     pub residual: Option<Arc<dyn Predicate>>,
 }
 
-/// Compiles the conditions of `plan`, whose inputs have the schemas `left` and `right`. `env` is the environment of the
-/// physical plan `plan` is a node of, and `worker` supplies the session's UDFs.
-///
-/// # Errors
-/// When an expression does not compile over its columns.
-pub fn stream_join_predicates(
-    plan: &StreamSymmetricJoinPlan,
-    left: &SchemaRef,
-    right: &SchemaRef,
-    env: &ExprEnv,
-    worker: &WorkerContext,
-) -> Result<StreamJoinPredicates> {
-    let mut env = EvalEnv::from_plan(env);
-    env.udfs.clone_from(&worker.udfs);
-    let none = Arc::new(Schema::empty());
-    Ok(StreamJoinPredicates {
-        left: compile::residual(left, &none, plan.left.predicate.as_ref(), &env)?,
-        right: compile::residual(right, &none, plan.right.predicate.as_ref(), &env)?,
-        residual: compile::residual(left, right, plan.residual.as_ref(), &env)?,
-    })
+/// The conditions of a [`StreamSymmetricJoinPlan`], compiled again for every epoch: `current_timestamp()` in them is the
+/// epoch's time, which a replay of the epoch reads back from the checkpoint.
+#[derive(Debug, Clone)]
+pub struct StreamJoinConditions {
+    inputs: [SchemaRef; 2],
+    left: Option<Residual>,
+    right: Option<Residual>,
+    residual: Option<Residual>,
+    env: EvalEnv,
+}
+
+impl StreamJoinConditions {
+    /// The conditions of `plan`, whose inputs have the schemas `left` and `right`. `env` is the environment of the
+    /// physical plan `plan` is a node of, and `worker` supplies the session's UDFs.
+    ///
+    /// # Errors
+    /// When an expression does not compile over its columns.
+    pub fn new(
+        plan: &StreamSymmetricJoinPlan,
+        left: &SchemaRef,
+        right: &SchemaRef,
+        env: &ExprEnv,
+        worker: &WorkerContext,
+    ) -> Result<Self> {
+        let mut env = EvalEnv::from_plan(env);
+        env.udfs.clone_from(&worker.udfs);
+        let conditions = Self {
+            inputs: [Arc::clone(left), Arc::clone(right)],
+            left: plan.left.predicate.clone(),
+            right: plan.right.predicate.clone(),
+            residual: plan.residual.clone(),
+            env,
+        };
+        conditions.at(0)?;
+        Ok(conditions)
+    }
+
+    /// The conditions for the epoch whose time is `micros`, microseconds since 1970.
+    ///
+    /// # Errors
+    /// When an expression does not compile, which [`Self::new`] has checked, or no thread can be started for it.
+    pub fn at(&self, micros: i64) -> Result<StreamJoinPredicates> {
+        if self.left.is_none() && self.right.is_none() && self.residual.is_none() {
+            return Ok(StreamJoinPredicates::default());
+        }
+        let run = || -> Result<StreamJoinPredicates> {
+            let mut env = self.env.clone();
+            env.set_query_start_micros(micros);
+            let [left, right] = &self.inputs;
+            let none = Arc::new(Schema::empty());
+            Ok(StreamJoinPredicates {
+                left: compile::residual(left, &none, self.left.as_ref(), &env)?,
+                right: compile::residual(right, &none, self.right.as_ref(), &env)?,
+                residual: compile::residual(left, right, self.residual.as_ref(), &env)?,
+            })
+        };
+        // Compiling recurses once per expression level, as planning does.
+        krishiv_common::stack::on_big_stack(run)
+            .ok_or_else(|| internal("cannot start an instantiation thread".to_owned()))?
+    }
 }
 
 /// Compiles the residual of `plan` over its joined output `joined`: every input's projection, in input order.
@@ -88,8 +129,8 @@ mod tests {
     use arrow_array::{ArrayRef, BooleanArray, Int64Array, RecordBatch};
     use arrow_schema::{DataType as ArrowType, Field};
     use krishiv_plan::{
-        AttrId, BoundColumn, Builtin, Expr, ExprNode, FunctionId, FunctionKind, ResolvedExpr,
-        ResolvedFunction,
+        AttrId, BoundColumn, Builtin, Expr, ExprNode, FunctionId, FunctionKind, Literal,
+        ResolvedExpr, ResolvedFunction,
     };
     use krishiv_types::DataType;
 
@@ -112,23 +153,26 @@ mod tests {
 
     /// `c<a> < c<b>` over the columns `layout`.
     fn less(a: u64, b: u64, layout: &[u64]) -> Residual {
+        let less = FunctionId::Builtin(Builtin::Lt);
+        Residual {
+            layout: layout.iter().map(|id| AttrId(*id)).collect(),
+            conjuncts: vec![call(less, vec![column(a), column(b)], DataType::Boolean)],
+        }
+    }
+
+    fn call(id: FunctionId, args: Vec<Arc<Expr>>, data_type: DataType) -> Arc<Expr> {
         let call = ResolvedFunction {
-            id: FunctionId::Builtin(Builtin::Lt),
+            id,
             kind: FunctionKind::Scalar,
-            args: vec![column(a), column(b)],
+            args,
             distinct: false,
             filter: None,
             within_group: Vec::new(),
-            data_type: DataType::Boolean,
+            data_type,
             nullable: true,
             deterministic: true,
         };
-        Residual {
-            layout: layout.iter().map(|id| AttrId(*id)).collect(),
-            conjuncts: vec![Arc::new(Expr::new(ExprNode::Resolved(
-                ResolvedExpr::Function(call),
-            )))],
-        }
+        Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(call))))
     }
 
     fn side(predicate: Option<Residual>) -> StreamJoinSide {
@@ -184,6 +228,10 @@ mod tests {
     }
 
     fn compile(plan: &StreamSymmetricJoinPlan) -> Result<StreamJoinPredicates> {
+        conditions(plan)?.at(0)
+    }
+
+    fn conditions(plan: &StreamSymmetricJoinPlan) -> Result<StreamJoinConditions> {
         let two = || {
             Arc::new(Schema::new(vec![
                 Field::new("a", ArrowType::Int64, true),
@@ -191,7 +239,7 @@ mod tests {
             ]))
         };
         let worker = WorkerContext::new(Arc::new(crate::planner::MemoryTables::new()));
-        stream_join_predicates(plan, &two(), &two(), &env(), &worker)
+        StreamJoinConditions::new(plan, &two(), &two(), &env(), &worker)
     }
 
     /// One predicate over columns with these values, one row each.
@@ -220,6 +268,36 @@ mod tests {
         assert_eq!(holds(compiled.residual.as_ref(), &pair), yes);
         let pair = [Some(0), Some(2), Some(1), Some(9)];
         assert_eq!(holds(compiled.residual.as_ref(), &pair), no);
+    }
+
+    #[test]
+    fn the_current_time_in_a_condition_is_the_epochs() {
+        let now = FunctionId::Registry {
+            name: "current_timestamp".to_owned(),
+            id: 0,
+        };
+        let now = call(now, Vec::new(), DataType::Timestamp);
+        let time = Arc::new(Expr::new(ExprNode::Literal(Literal::Timestamp(100))));
+        let less = FunctionId::Builtin(Builtin::Lt);
+        let passed = |layout: &[u64]| Residual {
+            layout: layout.iter().map(|id| AttrId(*id)).collect(),
+            conjuncts: vec![call(
+                less.clone(),
+                vec![Arc::clone(&time), Arc::clone(&now)],
+                DataType::Boolean,
+            )],
+        };
+        let mut join = plan(Some(passed(&[1, 2])), Some(passed(&[3, 4])));
+        join.residual = Some(passed(&[1, 2, 3, 4]));
+        let conditions = conditions(&join).unwrap();
+        for (micros, expected) in [(99, false), (101, true), (99, false)] {
+            let at = conditions.at(micros).unwrap();
+            let expected = BooleanArray::from(vec![expected]);
+            let row = [Some(1); 4];
+            assert_eq!(holds(at.left.as_ref(), &row[..2]), expected);
+            assert_eq!(holds(at.right.as_ref(), &row[..2]), expected);
+            assert_eq!(holds(at.residual.as_ref(), &row), expected);
+        }
     }
 
     #[test]

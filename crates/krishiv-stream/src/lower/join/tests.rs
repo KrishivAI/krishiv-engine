@@ -3,7 +3,8 @@
 
 use arrow_schema::{DataType as ArrowType, Field, Schema, TimeUnit};
 use krishiv_exec::physical::{
-    OperatorId, StreamJoinBound, StreamJoinColumn, StreamJoinKey, StreamJoinTime, StreamJoinType,
+    OperatorId, StreamDedupKey, StreamDedupKind, StreamDedupPlan, StreamJoinBound,
+    StreamJoinColumn, StreamJoinKey, StreamJoinRange, StreamJoinTime, StreamJoinType,
 };
 use krishiv_types::stream::SourceId;
 
@@ -79,17 +80,80 @@ fn a_join_reads_a_fragment_of_each_input() {
     assert_eq!(descriptor.states.len(), 3, "{:?}", descriptor.states.keys());
 }
 
+/// What the join below returns when its rows expire is late for the watermark the operator above has already.
 #[test]
-fn the_edges_of_a_join_below_the_right_input_follow_the_left_ones() {
-    let below = join(watermark(1, leaf(), 0), watermark(2, leaf(), 0));
-    let root = join(watermark(0, leaf(), 0), below);
-    let query = lowered_over(root, sources(3), vec![0]).unwrap();
+fn an_operator_with_state_above_a_join_is_refused() {
+    let below = || join(watermark(1, leaf(), 0), watermark(2, leaf(), 0));
+    let dedup = |columns: &[usize], input| {
+        let key = |column: &usize| StreamDedupKey {
+            column: *column,
+            field: None,
+            data_type: DataType::Timestamp,
+        };
+        PhysNode::StreamDedup(StreamDedupPlan {
+            operator_id: OperatorId(1),
+            input: Box::new(input),
+            keys: columns.iter().map(key).collect(),
+            time: None,
+            kind: StreamDedupKind::Keys,
+        })
+    };
+    let refused = [
+        ("a join", join(watermark(0, leaf(), 0), below())),
+        ("a join", join(below(), watermark(0, leaf(), 0))),
+        ("a join", join(watermark(0, below(), 0), leaf())),
+        ("streaming deduplication", dedup(&[0], below())),
+        ("streaming deduplication", dedup(&[], below())),
+    ];
+    for (what, root) in refused {
+        let error = lowered_over(root, sources(3), vec![0]).unwrap_err();
+        assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+        let text = error.to_string();
+        assert!(
+            text.contains(what) && text.contains("above a join of two streams"),
+            "{text}"
+        );
+    }
+    // A watermark alone keeps nothing.
+    lowered_over(watermark(0, below(), 0), sources(2), vec![0]).unwrap();
+}
+
+#[test]
+fn the_edges_of_a_later_input_follow_those_of_the_first() {
+    let pair = |first| {
+        let root = join(watermark(first, leaf(), 0), watermark(first + 1, leaf(), 0));
+        lowered_over(root, sources(2), vec![0]).unwrap()
+    };
+    let mut query = pair(0);
+    assert_eq!(query.feed(pair(2)).unwrap(), EdgeId(4));
     let written: Vec<_> = query.feeds.iter().map(|f| f.exchange.edge.0).collect();
-    assert_eq!(written, [0, 1, 2, 3]);
-    let read: Vec<_> = query.feeds.iter().map(|f| edges(&f.input)).collect();
-    assert_eq!(read, [vec![], vec![], vec![], vec![1, 2]]);
-    assert_eq!(edges(&query.input), [0, 3]);
-    assert_eq!(query.stateful().len(), 2);
+    assert_eq!(written, [0, 1, 2, 3, 4]);
+    assert_eq!(edges(&query.feeds[4].input), [2, 3]);
+    assert_eq!(edges(&query.input), [0, 1]);
+}
+
+#[test]
+fn a_join_without_a_bound_on_both_ends_is_refused_before_it_starts() {
+    let PhysNode::StreamSymmetricJoin(mut root) =
+        join(watermark(0, leaf(), 0), watermark(1, leaf(), 0))
+    else {
+        panic!("a join");
+    };
+    let open = StreamJoinRange {
+        lower: None,
+        upper: None,
+    };
+    root.bound = StreamJoinBound::Time {
+        left: open,
+        right: open,
+    };
+    let root = PhysNode::StreamSymmetricJoin(root);
+    let error = lowered_over(root, sources(2), vec![0]).unwrap_err();
+    assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+    assert!(
+        error.to_string().contains("time bound on both ends"),
+        "{error}"
+    );
 }
 
 #[test]

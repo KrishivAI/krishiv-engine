@@ -266,6 +266,10 @@ impl Planner<'_> {
 
     /// What the comparison `e` says of the distance between the event times `l` and `r`, if it compares them.
     fn distance(&self, e: &Expr, l: Marked, r: Marked) -> Option<Distance> {
+        // Windows compare by their start first, which says nothing of their ends: only keys bound a join on windows.
+        if l.window || r.window {
+            return None;
+        }
         let (op, [a, b]) = builtin(e)? else {
             return None;
         };
@@ -381,20 +385,21 @@ fn key_parts(
             l || r
         };
         let first = parts.len();
-        let mut part = |field, data_type| {
+        let mut part = |field, data_type, null_safe| {
             let of = |column| StreamJoinColumn { column, field };
             parts.push(StreamJoinKey {
                 left: of(pair.left),
                 right: of(pair.right),
                 data_type,
-                null_safe: pair.null_safe,
+                null_safe,
             });
         };
         let mut window = false;
         match (&data_type, of(right, pair.right)?) {
             (DataType::Struct(l), DataType::Struct(r)) => {
                 window = time;
-                // Structs are equal where NULL fields meet, which their fields as keys are not.
+                // Structs are equal where NULL fields meet, which their fields as keys are only if NULL-safe, and then
+                // NULL structs meet too. Those of an event time do not: their end is NULL, and its key is not NULL-safe.
                 let whole =
                     |s: &krishiv_types::StructType| s.fields().iter().all(|f| !f.nullable());
                 if !(time || (whole(l) && whole(&r))) {
@@ -403,10 +408,11 @@ fn key_parts(
                     ));
                 }
                 for (at, field) in l.fields().iter().enumerate() {
-                    part(Some(at), field.data_type().clone());
+                    let null_safe = pair.null_safe || time && at != WINDOW_END;
+                    part(Some(at), field.data_type().clone(), null_safe);
                 }
             }
-            (_, _) => part(None, data_type),
+            (_, _) => part(None, data_type, pair.null_safe),
         }
         if time && timed.is_none() {
             timed = Some(TimeKey {

@@ -107,7 +107,7 @@ mod compile;
 mod observe;
 mod stream_join;
 pub use stream_join::{
-    StreamJoinPredicates, delta_join_residual, match_join_residual, stream_join_predicates,
+    StreamJoinConditions, StreamJoinPredicates, delta_join_residual, match_join_residual,
 };
 
 use bad_records::{bad_rows, item_exprs};

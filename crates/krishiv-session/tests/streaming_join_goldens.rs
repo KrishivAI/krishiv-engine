@@ -250,6 +250,28 @@ impl Replay {
         })
     }
 
+    /// The generator's `build` of a run: its join, or a chain with one.
+    fn query(&self, definition: &Value, on: &str) -> Result<DataFrame, KrishivError> {
+        let shape = definition["shape"].as_str().unwrap_or_default();
+        if !shape.starts_with("chain_join") {
+            return self.joined(definition, on);
+        }
+        let below = self.joined(&json!({"how": "inner", "cond": "interval_between"}), on)?;
+        if shape == "chain_join_agg" {
+            let window = self.session.expr("window(lt, '10 seconds')")?;
+            return Ok(below.group_by([window]).count());
+        }
+        let below = match shape {
+            "chain_join_join_one_time" => below.drop(["rt"]),
+            _ => below,
+        };
+        let third = self.session.read_stream().format("r").load()?;
+        let third = third.with_watermark("rt", "10 seconds")?;
+        let third = third.select_expr(["rk AS tk", "rt AS tt", "rv AS tv"])?;
+        let on = "lk = tk AND tt BETWEEN lt - INTERVAL 5 SECONDS AND lt + INTERVAL 5 SECONDS";
+        Ok(below.join(&third, self.session.expr(on)?, JoinType::Inner))
+    }
+
     /// Gives every row so far once more. Spark's file source knows its files by path, so an input that takes the
     /// other one's place in the query is read from its start; the offset of the source here is a count.
     fn read_again(&self) {
@@ -273,7 +295,7 @@ impl Replay {
         }
         self.told.lock().unwrap().clear();
         let told = Arc::clone(&self.told);
-        let writer = (self.joined(definition, on)?.write_stream())
+        let writer = (self.query(definition, on)?.write_stream())
             .output_mode("append")
             .trigger(Trigger::AvailableNow)
             .option(
@@ -332,10 +354,12 @@ fn a_join_restarted_before_every_step_emits_what_spark_emitted() {
     let mut counts = [0; 3];
     for run in golden["runs"].as_array().unwrap() {
         let id = run["id"].as_str().unwrap();
-        if CHAINS.contains(&id) {
-            continue;
-        }
-        let cond = run["cond"].as_str().unwrap();
+        let chain = CHAINS.contains(&id);
+        let cond = if chain {
+            "interval_between"
+        } else {
+            run["cond"].as_str().unwrap()
+        };
         let on = golden["conditions"][cond].as_str().unwrap();
         let replay = Replay::new(&run["conf"]);
         let observed = &run["observed"];
@@ -348,7 +372,7 @@ fn a_join_restarted_before_every_step_emits_what_spark_emitted() {
         }
         for (n, step) in observed["steps"].as_array().unwrap().iter().enumerate() {
             let got = replay.step(&step["input"], run, on);
-            if UNBOUNDED.contains(&cond) {
+            if chain || UNBOUNDED.contains(&cond) {
                 let error = got.expect_err(id);
                 assert_eq!(error.error_class().name(), UNSUPPORTED, "{id}: {error}");
                 counts[1] += 1;
@@ -357,10 +381,10 @@ fn a_join_restarted_before_every_step_emits_what_spark_emitted() {
             let got = got.unwrap_or_else(|e| panic!("{id}, step {n}: {e}"));
             assert_eq!(got, expected(step), "{id}, step {n}");
         }
-        counts[2] += usize::from(!UNBOUNDED.contains(&cond));
+        counts[2] += usize::from(!chain && !UNBOUNDED.contains(&cond));
     }
     // Refused by both, refused only here, and equal.
-    assert_eq!(counts, [5, 13, 68]);
+    assert_eq!(counts, [6, 15, 68]);
 }
 
 /// The input of the restart cases: the `STEPS` of their generator, which the golden file does not repeat.
@@ -453,7 +477,9 @@ fn a_join_restarted_with_another_definition_does_what_spark_did() {
                     // The one step that fails for its rows does so in the generator's own sink.
                     let spark = spark_class(step).filter(|c| c.starts_with("STATE_STORE_"));
                     let ours = error.error_class().name();
-                    if spark.is_some_and(|spark| spark != ours) {
+                    // A join this engine does not run yet is refused before its state is looked at.
+                    let unbounded = error.to_string().contains("without a time bound");
+                    if spark.is_some_and(|spark| spark != ours) && !unbounded {
                         wrong.push(format!("{id}, step {n}: Spark {spark:?}, here: {error}"));
                     }
                 }

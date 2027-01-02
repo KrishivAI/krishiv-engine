@@ -375,3 +375,39 @@ async fn an_inner_join_goes_on_from_an_outer_one_and_not_back() {
     let error = refused(&mut run, spec(StreamJoinType::LeftOuter)).await;
     assert!(error.contains("another join type"), "{error}");
 }
+
+/// The bucket an eviction falls into keeps its rows in the store; a restart must not read them as held again.
+#[tokio::test]
+async fn a_restart_with_a_wider_interval_does_not_bring_evicted_rows_back() {
+    for how in [StreamJoinType::Inner, StreamJoinType::LeftOuter] {
+        let backend = Arc::new(MemoryBackend::new());
+        let mut run = Run::new(join(how, &backend, 5)).await;
+        run.begin(NO_WATERMARK).await;
+        // A left row goes when the watermark passes its time by more than 10 seconds: 12 goes and 14 stays, both in
+        // the bucket of 10 to 15.
+        run.push(Left, &batch(&[row(1, 12, 10), row(1, 14, 11)]))
+            .await;
+        run.begin(23).await;
+        let mut wider = join(how, &backend, 5);
+        wider.bounds = JoinStateBounds {
+            left: SideBound::Interval {
+                lower: TimeEnd::inclusive(-60 * S),
+                upper: TimeEnd::inclusive(0),
+            },
+            right: SideBound::Interval {
+                lower: TimeEnd::inclusive(0),
+                upper: TimeEnd::inclusive(60 * S),
+            },
+        };
+        let mut again = restored(&mut run, wider).await;
+        let outer = how == StreamJoinType::LeftOuter;
+        let gone = if outer { vec![(10, NONE)] } else { Vec::new() };
+        assert_eq!(returned(&mut run), gone, "{how:?}");
+
+        again.begin(23).await;
+        let matched = again.push(Right, &batch(&[row(1, 30, 20)])).await;
+        assert_eq!(matched, [(11, 20)], "{how:?}");
+        again.checkpoint().await;
+        assert_eq!(returned(&mut again), [], "{how:?}");
+    }
+}

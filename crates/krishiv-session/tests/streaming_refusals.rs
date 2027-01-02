@@ -86,6 +86,8 @@ fn difference(want: &Value, got: &Result<(), KrishivError>) -> Option<String> {
                 want == "started"
                     && e.error_class().name() == ACCEPTED
                     && (text.contains("running a streaming query over")
+                        || text.contains("a stream join without a time bound")
+                        || text.contains("a join of two streams without an equality")
                         || text.contains("in a streaming query"))
             }
         };

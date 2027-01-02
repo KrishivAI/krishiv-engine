@@ -7,8 +7,8 @@ use std::sync::Arc;
 use arrow_schema::{Field, SchemaRef};
 use krishiv_common::error::KrishivError;
 use krishiv_exec::physical::{
-    PhysNode, PhysicalPlan, StreamExchangePlan, StreamJoinSide, StreamSymmetricJoinPlan,
-    WorkerContext, stream_join_predicates,
+    PhysNode, PhysicalPlan, StreamExchangePlan, StreamJoinConditions, StreamJoinPredicates,
+    StreamJoinSide, StreamSymmetricJoinPlan, WorkerContext,
 };
 use krishiv_exec::rows::norm_key::NormKeyEncoder;
 use krishiv_types::stream::EdgeId;
@@ -16,10 +16,11 @@ use krishiv_types::{DataType, StructField};
 
 use super::{
     Bind, Feed, LoweredQuery, StagePlan, StageState, StatefulStage, internal, lower_chain,
+    unsupported,
 };
 use crate::definition::Definition;
 use crate::join::bounds::JoinSide;
-use crate::join::lower::{JoinState, join_spec};
+use crate::join::lower::{JoinState, check_bounds, join_spec};
 use crate::join::symmetric::{META, SymmetricJoin, output_schema, rows_state};
 use crate::local::LocalInput;
 use crate::operator::StreamStateOp;
@@ -37,7 +38,9 @@ pub(super) fn lower_join(
     }
     // Spark joins two streams in append mode only, so an aggregate below is as refused as below an aggregate.
     let left = lower_chain(plan, &node.left.input, worker, None, bind)?;
+    left.no_join_below("a join of two streams")?;
     let right = lower_chain(plan, &node.right.input, worker, None, bind)?;
+    right.no_join_below("a join of two streams")?;
     let (stage, definition) = join_stage(plan, node, worker, &left, &right)?;
     let schema = output_schema(node.join_type, left.schema(), right.schema());
 
@@ -58,6 +61,15 @@ pub(super) fn lower_join(
 }
 
 impl LoweredQuery {
+    /// Refuses a join of two streams among the input of `what`: what a join returns late, when its rows expire, is
+    /// behind the watermark the operator above already has.
+    pub(super) fn no_join_below(&self, what: &str) -> Result<(), KrishivError> {
+        if self.feeds.is_empty() {
+            return Ok(());
+        }
+        Err(unsupported(format!("{what} above a join of two streams")))
+    }
+
     /// Adds all of `below` as fragments of this query. Returns the edge its rows come over, which has the number of
     /// the fragment that writes it.
     fn feed(&mut self, mut below: Self) -> Result<EdgeId, KrishivError> {
@@ -115,6 +127,7 @@ fn join_stage(
     left: &LoweredQuery,
     right: &LoweredQuery,
 ) -> Result<(StatefulStage, Definition), KrishivError> {
+    check_bounds(node)?;
     let (hashes, definition) = Definition::join(left.defined()?, right.defined()?, node)?;
     let (left, right) = (Arc::clone(left.schema()), Arc::clone(right.schema()));
     let types: Vec<DataType> = node.keys.iter().map(|k| k.data_type.clone()).collect();
@@ -151,7 +164,7 @@ fn join_stage(
         .states
         .extend([right_state, (META.to_owned(), meta)]);
 
-    let predicates = stream_join_predicates(node, &left, &right, plan.env(), worker)?;
+    let conditions = StreamJoinConditions::new(node, &left, &right, plan.env(), worker)?;
     let mut node = node.clone();
     // The operator is made once per run and does not read its inputs' plans.
     node.left.input = Box::new(PhysNode::OneRow);
@@ -164,7 +177,7 @@ fn join_stage(
                 &node,
                 Arc::clone(&left),
                 Arc::clone(&right),
-                predicates.clone(),
+                StreamJoinPredicates::default(),
                 &state.conf,
                 JoinState {
                     backend: state.backend,
@@ -173,6 +186,7 @@ fn join_stage(
                 },
             )?;
             spec.operator = state.operator;
+            spec.conditions = Some(conditions.clone());
             Ok(Arc::new(SymmetricJoin::new(spec)?) as Arc<dyn StreamStateOp>)
         }),
     };
