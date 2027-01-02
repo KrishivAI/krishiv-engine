@@ -167,11 +167,14 @@ fn record_fields(fields: &[FieldRef], named: &mut HashSet<String>) -> FormatResu
 /// The schema of `field`'s values, a union with null when it is optional.
 fn optional(field: &Field, named: &mut HashSet<String>) -> FormatResult<J> {
     let value = value_type(field, named)?;
-    Ok(if field.is_nullable() {
-        json!(["null", value])
-    } else {
-        value
-    })
+    // An `unknown` column is a plain `null`: a union holds a type once.
+    Ok(
+        if field.is_nullable() && *field.data_type() != DataType::Null {
+            json!(["null", value])
+        } else {
+            value
+        },
+    )
 }
 
 fn value_type(field: &Field, named: &mut HashSet<String>) -> FormatResult<J> {
@@ -180,6 +183,7 @@ fn value_type(field: &Field, named: &mut HashSet<String>) -> FormatResult<J> {
         .get(crate::ARROW_EXTENSION_KEY)
         .is_some_and(|n| n == crate::UUID_EXTENSION);
     Ok(match field.data_type() {
+        DataType::Null => json!("null"),
         DataType::Boolean => json!("boolean"),
         DataType::Int32 => json!("int"),
         DataType::Int64 => json!("long"),
