@@ -561,3 +561,18 @@ pub(super) fn unseeded_sample_seed(salt: Option<u64>, n: u64) -> i64 {
     };
     (draw % 1000).cast_signed()
 }
+
+impl Planner<'_> {
+    /// Whether `p` reads a stream, also through a `WITH` definition in scope.
+    pub(in crate::planner) fn streams(&self, p: &LogicalPlan) -> bool {
+        if p.is_streaming() {
+            return true;
+        }
+        let mut found = false;
+        if let PlanNode::CteRef(r) = &p.node {
+            found = (self.ctes.get(&r.source)).is_some_and(|def| self.streams(def));
+        }
+        p.for_each_child(&mut |c| found = found || self.streams(c));
+        found
+    }
+}

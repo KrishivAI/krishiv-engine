@@ -157,6 +157,7 @@ plan_data!(enum PhysNode {
     StreamTopN(plan),
     StreamWindow(plan),
     StreamIncAggregate(plan),
+    StreamSessionAggregate(plan),
     StreamDistinct(plan),
     StreamRecomputeGroups(plan),
     StreamLookupJoin(plan),

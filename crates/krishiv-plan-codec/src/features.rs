@@ -42,7 +42,7 @@ use krishiv_exec::JoinType;
 use krishiv_exec::aggregate::{AggregateExpr, AggregateFunction, AggregateOutput, is_moment};
 use krishiv_exec::physical::{
     HashScheme, Partitioning, PhysNode, PhysicalPlan, ProjectItemPlan, StreamAggregatePlan,
-    StreamWindowPlan, TableWriteRequest,
+    StreamSessionPlan, StreamWindowPlan, TableWriteRequest,
 };
 use krishiv_exec::planner::{
     DELETE_WHERE_OPTION, INGEST_MARK_OPTION, TableBase, TableVersion, WriteMode,
@@ -208,6 +208,7 @@ registry! {
     (stream_exchange, StreamExchange, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamExchange` and `StreamExchangeSource` nodes: a stream plan's exchange over a stream edge, routed by key group (0.4 S1)."),
     (stream_join_v1, StreamJoinV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamSymmetricJoin` node: the join of two append-only streams, each kept in state for the other (0.4 S13)."),
     (stream_limit_v1, StreamLimitV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamLimit` node: the first rows of an append-only stream over the query's life, their count kept in state (0.4 P4-T034)."),
+    (stream_session_v1, StreamSessionV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamSessionAggregate` node: the `GROUP BY session_window(..)` of a stream, whose operator merges the rows' own windows and the sessions in its state (0.4 S4)."),
     (stream_source, StreamSource, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamSource` node: a streaming query's source (`readStream`), its format or table, options and columns (0.4 DS-2)."),
     (stream_topn_v1, StreamTopnV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamTopN` node: the rows of each partition of a stream whose rank is at most a limit, kept in state (0.4 P4-T034)."),
     (stream_watermark_v1, StreamWatermarkV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamWatermark` node: the event time of a stream and how far its watermark stays behind it (`withWatermark`, 0.4 S1)."),
@@ -660,6 +661,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             | PhysNode::StreamIncAggregate(_)
             | PhysNode::StreamDistinct(_)
             | PhysNode::StreamRecomputeGroups(_) => Some(Feature::IvmV1),
+            PhysNode::StreamSessionAggregate(_) => Some(Feature::StreamSessionV1),
             PhysNode::StreamMatchJoin(_) => Some(Feature::IvmMatchJoinV1),
             PhysNode::StreamSymmetricJoin(_) => Some(Feature::StreamJoinV1),
             PhysNode::StreamSource(_) => Some(Feature::StreamSource),
@@ -999,6 +1001,7 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
         }
         PhysNode::Aggregate { aggregate, .. }
         | PhysNode::StreamIncAggregate(StreamAggregatePlan { aggregate, .. })
+        | PhysNode::StreamSessionAggregate(StreamSessionPlan { aggregate, .. })
         | PhysNode::StreamRecomputeGroups(StreamAggregatePlan { aggregate, .. }) => {
             if aggregate.unsorted_map_keys_from.is_some() {
                 f(Construct::DistinctMapOrder);
@@ -1271,6 +1274,7 @@ fn arrow_types_of(node: &PhysNode) -> Vec<&arrow_schema::DataType> {
         }
         PhysNode::Aggregate { aggregate, .. }
         | PhysNode::StreamIncAggregate(StreamAggregatePlan { aggregate, .. })
+        | PhysNode::StreamSessionAggregate(StreamSessionPlan { aggregate, .. })
         | PhysNode::StreamRecomputeGroups(StreamAggregatePlan { aggregate, .. }) => {
             out.extend(aggregate.aggregates.iter().map(|a| &a.arg_type));
         }
@@ -1478,6 +1482,7 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
         | PhysNode::PythonCoGroupMap { .. }
         | PhysNode::PythonUdtf { .. }
         | PhysNode::StreamIncAggregate(_)
+        | PhysNode::StreamSessionAggregate(_)
         | PhysNode::StreamDistinct(_)
         | PhysNode::StreamDedup(_)
         | PhysNode::StreamLimit(_)

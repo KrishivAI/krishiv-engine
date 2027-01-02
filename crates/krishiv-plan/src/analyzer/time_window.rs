@@ -39,15 +39,16 @@ use krishiv_types::equals_ignore_case;
 
 use krishiv_common::error::{
     CannotParseInterval, DatatypeMismatchParameterConstraintViolation,
-    DatatypeMismatchValueOutOfRange, InternalError, LegacyErrorTemp1006, LegacyErrorTemp1039,
-    LegacyErrorTemp1207, LegacyErrorTemp3231, MissingAggregation,
-    MissingAttributesResolvedAttributeMissingFromInput, UnresolvedColumnWithSuggestion,
-    WrongNumArgsWithoutSuggestion,
+    DatatypeMismatchValueOutOfRange, InternalError, InvalidSqlSyntaxFunctionWithUnsupportedSyntax,
+    LegacyErrorTemp1006, LegacyErrorTemp1039, LegacyErrorTemp1207, LegacyErrorTemp3231,
+    MissingAggregation, MissingAttributesResolvedAttributeMissingFromInput,
+    NamedParametersNotSupported, UnresolvedColumnWithSuggestion, WrongNumArgsWithoutSuggestion,
 };
 use krishiv_types::DataType;
 use krishiv_types::interval_parse::parse_string;
 
 mod columns;
+mod frames;
 
 use super::AnalysisError;
 use super::bind::unsupported;
@@ -55,10 +56,11 @@ use super::exprs::SPARK_DOC_ROOT;
 use crate::walk::{Node, visit_distinct};
 use crate::{
     Builtin, CastMode, Cte, Expr, ExprNode, FrameBound, FrameUnits, FunctionCall, GeneratorKind,
-    Grouping, Literal, LogicalPlan, NullOrdering, Plan, PlanNode, SortDirection, SortOrder, Star,
+    Grouping, Literal, LogicalPlan, NullOrdering, PlanNode, SortDirection, SortOrder, Star,
     WindowExpr, WindowFrame, WindowSpec, WindowSpecRef,
 };
 use columns::{derived_column_name, is_window_column, kept_columns_input};
+use frames::{kept_call, key};
 
 const WINDOW: &str = "window";
 const SESSION: &str = "session_window";
@@ -140,14 +142,6 @@ fn window_calls(p: &LogicalPlan) -> Vec<Arc<Expr>> {
     let mut seen = Seen::new();
     p.for_each_expr(&mut |e| collect(e, &mut seen, &mut found));
     found
-}
-
-/// The structural identity of an expression (origins excluded).
-fn key(e: &Arc<Expr>, origin: crate::Origin) -> Result<crate::StructuralHash, AnalysisError> {
-    let plan = LogicalPlan::new(PlanNode::OneRowRelation).project(vec![(**e).clone()]);
-    Plan::try_new(plan)
-        .map(|p| p.structural_hash())
-        .map_err(|err| AnalysisError::new(err, origin))
 }
 
 /// How a `GROUP BY` names select items (the session's configuration).
@@ -478,6 +472,7 @@ fn rename_window_time(p: Arc<LogicalPlan>) -> Result<Arc<LogicalPlan>, AnalysisE
             ExprNode::Function(f)
                 if f.qualifier.is_empty() && f.name.eq_ignore_ascii_case(WINDOW_TIME) =>
             {
+                plain_window_time(f, x.origin)?;
                 let mut f = f.clone();
                 WINDOW_TIME_SCALAR.clone_into(&mut f.name);
                 Ok::<_, AnalysisError>(Arc::new(
@@ -620,9 +615,10 @@ fn qualify_over_project(p: &LogicalPlan) -> Option<(&Arc<LogicalPlan>, &Arc<Expr
 }
 
 /// Whether `e` calls `window_time` (renamed) outside any aggregate function (outside subqueries): inside
-/// `max(window_time(window))` the call reads the group's window, so it is no error.
+/// `max(window_time(window))` the call reads the group's window, so it is no error. Inside
+/// `window(window_time(w), ..)` it is the time of the window call, which is the grouping key itself.
 fn calls_window_time(e: &Arc<Expr>, seen: &mut Seen) -> bool {
-    if !seen.insert(Arc::as_ptr(e)) {
+    if !seen.insert(Arc::as_ptr(e)) || is_window_call(e) {
         return false;
     }
     if let ExprNode::Function(f) = &e.node
@@ -935,7 +931,7 @@ fn node(p: Arc<LogicalPlan>) -> Result<Arc<LogicalPlan>, AnalysisError> {
     let Some(f) = call_of(&call, WINDOW).or_else(|| call_of(&call, SESSION)) else {
         return Ok(p);
     };
-    if f.distinct || f.filter.is_some() || !f.within_group.is_empty() || !f.arg_names.is_empty() {
+    if has_clauses(f) {
         return Err(unsupported("a modified window call", origin));
     }
     // `window_time(window)` of a grouped window is not a grouping key or an aggregate.
@@ -988,6 +984,11 @@ fn node(p: Arc<LogicalPlan>) -> Result<Arc<LogicalPlan>, AnalysisError> {
         None => only_input(&p),
     }
     .ok_or_else(|| unsupported("a window over several inputs", origin))?;
+    // The calls may name different DataFrames.
+    let call = kept_call(base, &found, wkey, origin)?.unwrap_or(call);
+    let Some(f) = call_of(&call, WINDOW).or_else(|| call_of(&call, SESSION)) else {
+        return Ok(p);
+    };
     // Spark tells the two `window` columns apart by attribute id; names are all there is here.
     let clash = is_time
         && qualify.is_none()
@@ -1014,6 +1015,11 @@ fn node(p: Arc<LogicalPlan>) -> Result<Arc<LogicalPlan>, AnalysisError> {
     } else {
         (session_input(&p, base, f, wkey, origin)?, false)
     };
+    // The inner window's name, when the input holds it, and whether this call added it.
+    let inner = inner_added.then(|| match forwarded_window(base, f).map(|e| &e.node) {
+        Some(ExprNode::Column(c)) => (c.name.last().map_or(WINDOW, String::as_str), false),
+        _ => (WINDOW, true),
+    });
     // The columns the rewrite adds, which a bare `*` does not stand for.
     let added: &[&str] = if inner_added { &[name, INNER] } else { &[name] };
     // `window(window(ts, ..), ..)` grouped: a bare `window` in the select list names the inner window's
@@ -1074,7 +1080,8 @@ fn node(p: Arc<LogicalPlan>) -> Result<Arc<LogicalPlan>, AnalysisError> {
     let Some(project) = qualify else {
         let with_input = p.map_children(|_| Ok::<_, AnalysisError>(Arc::clone(&input)))?;
         let with_input = except_added_columns(with_input, added);
-        return with_input.map_expressions(replace);
+        let replaced = with_input.map_expressions(replace)?;
+        return Ok(added_columns_first(replaced, name, inner, added));
     };
     let PlanNode::Project { exprs, .. } = &project.node else {
         return Ok(p);
@@ -1107,6 +1114,35 @@ fn except_added_columns(p: Arc<LogicalPlan>, added: &[&str]) -> Arc<LogicalPlan>
         })
         .with_origin(p.origin),
     )
+}
+
+/// A filter or a sort that calls a window shows the columns the rewrite added, as in Spark: a `*` over
+/// `WHERE window(ts, ..) IS NOT NULL` starts with `window`. Over an `inner` window its `window_time` follows, and
+/// an inner window the same call added (`window(window(ts, ..), ..)`) comes after that.
+fn added_columns_first(
+    p: Arc<LogicalPlan>,
+    name: &str,
+    inner: Option<(&str, bool)>,
+    added: &[&str],
+) -> Arc<LogicalPlan> {
+    if !matches!(p.node, PlanNode::Filter { .. } | PlanNode::Sort { .. }) {
+        return p;
+    }
+    let origin = p.origin;
+    let mut shown = vec![if name == OUTER {
+        alias(Expr::column([name]), WINDOW, origin)
+    } else {
+        col(name, origin)
+    }];
+    if let Some((inner, nested)) = inner {
+        let time = Expr::function(WINDOW_TIME_SCALAR, vec![Expr::column([INNER])]);
+        shown.push(alias(time, &format!("{WINDOW_TIME}({inner})"), origin));
+        if nested {
+            shown.push(alias(Expr::column([INNER]), WINDOW, origin));
+        }
+    }
+    shown.push(except_star(&star(origin), added));
+    project(p, shown, origin)
 }
 
 /// `e`, a bare `*`, without the columns the rewrite added; any other expression as it is.
@@ -1218,12 +1254,12 @@ fn time_window_input(
         return Ok((single_window(&inner_input, f, output, time, origin)?, true));
     }
     // `window(w, ..)` where `w` is a column a derived table took from an inner `window(..)`: Spark reads the
-    // window's `window_time`, as for the nested call above.
-    if let Some(name) = forwarded_window(base, f) {
+    // window's `window_time`, as for the nested call above, so `window(window_time(w), ..)` is the same call.
+    if let Some(window) = forwarded_window(base, f) {
         // The column is read under the name the `window_time` check accepts for a window column.
         let renamed = project(
             Arc::clone(base),
-            vec![star(origin), alias(Expr::column([name]), INNER, origin)],
+            vec![star(origin), alias(Expr::clone(window), INNER, origin)],
             origin,
         );
         let time = Expr::function(WINDOW_TIME_SCALAR, vec![Expr::column([INNER])]);
@@ -1233,12 +1269,50 @@ fn time_window_input(
     Ok((input, false))
 }
 
-/// The column the window call `f` reads, when it is a derived table's window column.
-fn forwarded_window<'a>(base: &Arc<LogicalPlan>, f: &'a FunctionCall) -> Option<&'a str> {
-    let ExprNode::Column(c) = &f.args.first()?.node else {
+/// The column the window call `f` reads, itself or as its `window_time`, when it is a derived table's window column:
+/// the reference as written, which may name a DataFrame.
+fn forwarded_window<'a>(base: &Arc<LogicalPlan>, f: &'a FunctionCall) -> Option<&'a Arc<Expr>> {
+    let time = f.args.first()?;
+    let read = match call_of(time, WINDOW_TIME_SCALAR) {
+        Some(call) => match call.args.as_slice() {
+            [window] => window,
+            _ => return None,
+        },
+        None => time,
+    };
+    let ExprNode::Column(c) = &read.node else {
         return None;
     };
-    derived_column_name(base, &c.name).filter(|name| is_window_column(base, name))
+    derived_column_name(base, &c.name)
+        .is_some_and(|name| is_window_column(base, name))
+        .then_some(read)
+}
+
+/// Refuses a `window_time` with argument names or a clause, as Spark does for a scalar function.
+fn plain_window_time(f: &FunctionCall, origin: crate::Origin) -> Result<(), AnalysisError> {
+    if !f.arg_names.iter().all(Option::is_none) {
+        let function_name = format!("`{WINDOW_TIME}`");
+        return Err(AnalysisError::new(
+            NamedParametersNotSupported { function_name },
+            origin,
+        ));
+    }
+    let syntax = match f {
+        f if f.distinct => "DISTINCT",
+        f if f.filter.is_some() => "FILTER CLAUSE",
+        f if !f.within_group.is_empty() => "WITHIN GROUP (ORDER BY ...)",
+        _ => return Ok(()),
+    };
+    let error = InvalidSqlSyntaxFunctionWithUnsupportedSyntax {
+        pretty_name: format!("`{WINDOW_TIME}`"),
+        syntax: syntax.to_owned(),
+    };
+    Err(AnalysisError::new(error, origin))
+}
+
+/// Whether the call has more than positional arguments.
+fn has_clauses(f: &FunctionCall) -> bool {
+    f.distinct || f.filter.is_some() || !f.within_group.is_empty() || !f.arg_names.is_empty()
 }
 
 /// `p` with each select item that is the window call itself named `window`, as Spark names it.

@@ -503,6 +503,9 @@ impl Encoder {
                 Kind::StreamSymmetricJoin(self.stream_symmetric_join(j)?)
             }
             PhysNode::StreamIncAggregate(a) => Kind::StreamIncAggregate(self.stream_aggregate(a)?),
+            PhysNode::StreamSessionAggregate(a) => {
+                Kind::StreamSessionAggregate(self.stream_session(a)?)
+            }
             PhysNode::StreamRecomputeGroups(a) => {
                 Kind::StreamRecomputeGroups(self.stream_aggregate(a)?)
             }

@@ -1103,6 +1103,7 @@ impl Instantiation<'_> {
             | PhysNode::StreamTopN(_)
             | PhysNode::StreamWindow(_)
             | PhysNode::StreamIncAggregate(_)
+            | PhysNode::StreamSessionAggregate(_)
             | PhysNode::StreamDistinct(_)
             | PhysNode::StreamRecomputeGroups(_)
             | PhysNode::StreamWatermark(_)

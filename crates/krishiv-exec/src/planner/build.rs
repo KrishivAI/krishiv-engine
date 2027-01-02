@@ -270,6 +270,8 @@ pub(crate) struct Planner<'a> {
     /// `krishiv.exec.scan.instanceProjection`: whether a scan reads only its `demand`.
     instance_projection: bool,
     pub(super) transfer: super::transfer::Edges,
+    /// Relations the planner made itself. Several maps know a relation by its address, so none may be freed.
+    pub(super) made: Vec<Arc<LogicalPlan>>,
 }
 
 impl<'a> Planner<'a> {
@@ -319,6 +321,7 @@ impl<'a> Planner<'a> {
             referenced: referenced_attrs(root),
             demand: None,
             transfer: super::transfer::Edges::default(),
+            made: Vec::new(),
             instance_projection: cx
                 .config
                 .get(&krishiv_common::config::EXEC_SCAN_INSTANCE_PROJECTION)

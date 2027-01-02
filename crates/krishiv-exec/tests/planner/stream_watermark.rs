@@ -38,8 +38,8 @@ fn stream(env: &Env, next: &mut u64) -> Arc<LogicalPlan> {
     panic!("no scan of t:\n{}", table.plan)
 }
 
-/// `sql` over the stream `t`, analyzed with a watermark of `delay_ms` on the column `ts` of each aliased
-/// subquery. The table is a stream before the analysis: over a batch input the analyzer drops the watermark.
+/// `sql` over the stream `t`, analyzed with a watermark of `delay_ms` on the column `ts` of each subquery
+/// with an alias. The table is a stream before the analysis: over a batch input the analyzer drops the watermark.
 pub(super) fn marked(env: &Env, sql: &str, delay_ms: i64) -> Plan {
     let mut next = 9_000;
     let root = Arc::clone(lowered(sql).root())
@@ -47,9 +47,11 @@ pub(super) fn marked(env: &Env, sql: &str, delay_ms: i64) -> Plan {
             if let PlanNode::Read(ReadSource::Table { .. }) = &p.node {
                 return Ok(stream(env, &mut next));
             }
-            let PlanNode::SubqueryAlias { .. } = &p.node else {
+            // A subquery without an alias has a generated one.
+            let marks = matches!(&p.node, PlanNode::SubqueryAlias { alias, .. } if !alias.starts_with("__"));
+            if !marks {
                 return Ok::<_, Infallible>(p);
-            };
+            }
             p.map_children(&mut |input| {
                 Ok(Arc::new(LogicalPlan::new(PlanNode::EventTimeWatermark {
                     input,
@@ -154,6 +156,27 @@ fn an_aggregate_names_the_grouping_key_with_the_watermark() {
     assert_eq!(by_a[0].0, None, "the watermark is on no key");
 }
 
+/// The window of an aggregate's rows still has the watermark, itself and as `window_time`, so both aggregates are by
+/// event time.
+#[test]
+fn an_aggregate_over_the_windows_of_another_one_names_its_event_time() {
+    for time in ["window_time(win)", "win"] {
+        let sql = format!(
+            "SELECT window({time}, '20 seconds'), sum(c) FROM (\
+             SELECT window(ts, '10 seconds') AS win, count(*) AS c \
+             FROM (SELECT timestamp_seconds(b) AS ts FROM t) AS w GROUP BY window(ts, '10 seconds')) \
+             GROUP BY window({time}, '20 seconds')"
+        );
+        let found = times(&sql);
+        assert_eq!(found.len(), 2, "{sql}: {found:?}");
+        for (time, keys) in found {
+            let time = time.expect("both have an event time");
+            assert!(time.window, "{sql}");
+            assert_eq!(keys, [time.column], "{sql}");
+        }
+    }
+}
+
 #[test]
 fn an_aggregate_by_two_event_times_is_refused() {
     let env = env();
@@ -161,15 +184,4 @@ fn an_aggregate_by_two_event_times_is_refused() {
                FROM (SELECT timestamp_seconds(b) AS ts FROM t) AS w GROUP BY ts, window(ts, '10 seconds')";
     let e = planned_stream(&env, &marked(&env, sql, 0)).unwrap_err();
     assert!(e.to_string().contains("more than one event time"), "{e}");
-}
-
-/// Session windows need an operator of their own, which merges them.
-#[test]
-fn a_session_window_over_a_stream_is_refused() {
-    let env = env();
-    let sql = "SELECT a, session_window(ts, '5 seconds'), count(*) \
-               FROM (SELECT a, timestamp_seconds(b) AS ts FROM t) AS w \
-               GROUP BY a, session_window(ts, '5 seconds')";
-    let e = planned_stream(&env, &marked(&env, sql, 0)).unwrap_err();
-    assert!(e.to_string().contains("a session window"), "{e}");
 }

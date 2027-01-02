@@ -25,7 +25,7 @@ use krishiv_exec::physical::{
     StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound,
     StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
     StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
-    StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
+    StreamSessionPlan, StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
     StreamWatermarkPlan, StreamWindowOutput, StreamWindowPlan,
 };
 use krishiv_exec::planner::{
@@ -1312,6 +1312,17 @@ pub(crate) fn stream_aggregate(operator_id: OperatorId) -> StreamAggregatePlan {
     }
 }
 
+pub(crate) fn stream_session() -> StreamSessionPlan {
+    let of = stream_aggregate(OperatorId(2));
+    StreamSessionPlan {
+        input: of.input,
+        operator_id: of.operator_id,
+        aggregate: of.aggregate,
+        session: 2,
+        watermark: true,
+    }
+}
+
 pub(crate) fn residual() -> Residual {
     Residual {
         layout: vec![AttrId(1), AttrId(2), AttrId(3)],
@@ -1976,6 +1987,10 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                 }),
                 ..stream_aggregate(OperatorId(2))
             }),
+        ),
+        (
+            "stream_session",
+            PhysNode::StreamSessionAggregate(stream_session()),
         ),
         (
             "ivm_recompute_groups",

@@ -34,6 +34,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/walk.rs` child mapping and tree rewrites
 - `src/analyzer/mod.rs` analyzer entry; `src/analyzer/bind.rs` Bind stage
 - `src/analyzer/windows.rs` window binding and extraction into `Window` relations
+- `src/analyzer/time_window.rs` the `window` / `session_window` / `window_time` rewrite, before columns are resolved; `src/analyzer/time_window/frames.rs` which window calls of one node are one window (`key`, always followed by `kept_call`)
 - `src/analyzer/repartition.rs` `DISTRIBUTE BY`
 - `src/analyzer/python_relations.rs` resolves `MapPartitions`, `GroupMap`, `CoGroupMap` built over unresolved inputs
 - `src/analyzer/char_varchar.rs` `CHAR(n)` / `VARCHAR(n)`

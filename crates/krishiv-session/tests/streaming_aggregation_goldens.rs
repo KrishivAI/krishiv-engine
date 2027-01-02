@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `GROUP BY` over a stream with time windows and plain keys, started from SQL (feature `streaming`):
+//! `GROUP BY` over a stream with time windows, session windows and plain keys, started from SQL (feature `streaming`):
 //! every batch's rows as Spark 4.2.0 emitted them, its refusals, and its restarts with an edited query
 //! (`tests/fixtures/spark-4.2.0/stream-aggregation`). The cases of `tests/scripts/gen_stream_aggregation_goldens.py`.
 #![cfg(feature = "streaming")]
@@ -31,17 +31,12 @@ use serde_json::{Map, Value, json};
 const GOLDEN: &str =
     include_str!("../../../tests/fixtures/spark-4.2.0/stream-aggregation/aggregation.json");
 
-/// An aggregate over the rows of another one is not lowered yet.
-const NOT_YET: [&str; 2] = [
-    "multi_agg_windowed_chain_append",
-    "multi_agg_windowed_chain_append_allowMultiple_false",
-];
+/// Spark drops the upper aggregate's rows as late under `spark.sql.streaming.statefulOperator.allowMultiple=false`.
+/// Krishiv does not read that setting (`docs/reference/streaming/support.md`) and gives the rows of the default, `true`.
+const NOT_SPARK: &str = "multi_agg_windowed_chain_append_allowMultiple_false";
 
 /// The cases of other tests: every aggregate function (`krishiv-stream`), windows of a batch, state layouts.
 const ELSEWHERE: [&str; 4] = ["_meta", "agg_fn_", "expansion_", "state_format_"];
-
-/// Session windows are not lowered yet: the part after this one.
-const SESSION: &str = "session";
 
 /// The rows added so far, for every source built from them.
 #[derive(Debug, Default)]
@@ -164,6 +159,7 @@ fn query(name: &str) -> (Option<&'static str>, String) {
             None,
             windowed("window(ts, '10 seconds', '5 seconds')", "", BOTH),
         ),
+        "session_complete_before_1970" => (None, windowed(five, "k,", BOTH)),
         _ if name.starts_with("session_") => (Some("1 second"), windowed(five, "k,", BOTH)),
         _ if name.starts_with("sliding_10s_5s") => (
             wm,
@@ -171,6 +167,17 @@ fn query(name: &str) -> (Option<&'static str>, String) {
         ),
         _ if name.starts_with("tumbling_") || name.starts_with("null_time_tumbling") => {
             (wm, windowed(ten, "", BOTH))
+        }
+        "multi_agg_windowed_chain_append" => {
+            let tens = format!("SELECT window, count(*) AS c FROM s GROUP BY {ten}");
+            // The key is in the output too, as `groupBy` puts it there.
+            let twenty = "window(window_time(window), '20 seconds')";
+            let totals =
+                format!("SELECT {twenty} AS w, sum(c) AS total FROM ({tens}) GROUP BY {twenty}");
+            let chain = format!(
+                "SELECT CAST(w.start AS BIGINT) AS ws, CAST(w.end AS BIGINT) AS we, total FROM ({totals})"
+            );
+            (wm, chain)
         }
         _ if name.starts_with("multi_agg_plain_chain") => {
             let counts = format!("SELECT k {BOTH} FROM s GROUP BY k");
@@ -287,8 +294,7 @@ fn goldens() -> Map<String, Value> {
 /// The cases of this file that are no restart.
 fn cases() -> Vec<(String, Value)> {
     let cases = goldens().into_iter().filter(|(name, _)| {
-        !NOT_YET.contains(&name.as_str())
-            && !name.contains(SESSION)
+        name != NOT_SPARK
             && !name.starts_with("restart_")
             && !ELSEWHERE.iter().any(|other| name.starts_with(other))
     });
@@ -358,7 +364,7 @@ fn a_running_query_emits_what_spark_emitted() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert_eq!(ran, 24);
+    assert_eq!(ran, 37);
 }
 
 /// A new query over the same checkpoint for every step: the groups, the sessions and the watermark come back from it.
@@ -424,23 +430,11 @@ fn a_refused_query_is_refused_as_in_spark() {
             "multi_agg_plain_chain_complete",
             "multi_agg_plain_chain_update",
             "plain_append_refused",
+            "session_update",
+            "session_without_key_refused",
             "tumbling_append_nowm_refused",
         ]
     );
-}
-
-/// Spark runs this chain ([`NOT_YET`]). Until this engine does, it says so.
-#[test]
-fn a_windowed_aggregate_over_another_is_refused() {
-    let sql = "SELECT sum(c) AS total FROM \
-               (SELECT window AS win, count(*) AS c FROM s GROUP BY window(ts, '10 seconds')) \
-               GROUP BY window(window_time(win), '20 seconds')";
-    let run = Run::new(&Value::Null);
-    run.steps.add(&[]);
-    let query = (Some("5 seconds"), sql.to_owned());
-    let error = block_on(run.start(&query, "append", Trigger::AvailableNow, None)).unwrap_err();
-    let class = error.error_class().name();
-    assert_eq!(class, "KRISHIV_UNSUPPORTED_FEATURE", "{error}");
 }
 
 /// The generator's `ro_*` queries.
@@ -463,7 +457,7 @@ fn restarted(query: &str) -> (&'static str, String) {
             "update",
             windowed(ten, "", ", count(*) AS c, collect_list(v) AS l"),
         ),
-        "ro_sess5" => (
+        "ro_sess5" | "ro_sess5_complete" => (
             "complete",
             windowed("session_window(ts, '5 seconds')", "k,", COUNT),
         ),
@@ -478,6 +472,10 @@ fn restarted(query: &str) -> (&'static str, String) {
                 "k,",
                 ", count(*) AS c, sum(v) AS s",
             ),
+        ),
+        "ro_sess5_append" => (
+            "append",
+            windowed("session_window(ts, '5 seconds')", "k,", COUNT),
         ),
         "ro_plain_k_complete" => ("complete", plain(COUNT)),
         "ro_plain_k_update" => ("update", plain(COUNT)),
@@ -515,16 +513,19 @@ fn an_edited_query_restarts_or_is_refused_as_in_spark() {
     ];
     let mut wrong = Vec::new();
     for (name, case) in goldens() {
-        if !name.starts_with("restart_") || name.contains(SESSION) {
+        if !name.starts_with("restart_") {
             continue;
         }
         let run = Run::new(&Value::Null);
         let dir = tempfile::tempdir().unwrap();
         let once = async |which: &str| {
             run.steps.add(&rows);
-            let (mode, sql) = restarted(case[which].as_str().unwrap());
+            let query = case[which].as_str().unwrap();
+            let (mode, sql) = restarted(query);
+            let timed = ["ro_sess5_append", "ro_sess5_complete"].contains(&query);
+            let watermark = timed.then_some("1 second");
             let (now, at) = (Trigger::AvailableNow, dir.path().to_str());
-            let started = run.start(&(None, sql), mode, now, at).await?;
+            let started = run.start(&(watermark, sql), mode, now, at).await?;
             started.await_termination().await
         };
         block_on(once("base")).unwrap_or_else(|e| panic!("{name}: {e}"));
