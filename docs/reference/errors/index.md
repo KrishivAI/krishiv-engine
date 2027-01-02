@@ -2088,6 +2088,7 @@ Krishiv raises.
 | [`KRISHIV_STREAM_STOP_TIMEOUT`](krishiv.md#krishiv_stream_stop_timeout) | `57014` |
 | [`KRISHIV_STREAM_TIMEOUT_NOT_POSITIVE`](krishiv.md#krishiv_stream_timeout_not_positive) | `22023` |
 | [`KRISHIV_STREAM_TOO_MANY_QUERIES`](krishiv.md#krishiv_stream_too_many_queries) | `54000` |
+| [`KRISHIV_STREAM_TRIGGER_UNSUPPORTED`](krishiv.md#krishiv_stream_trigger_unsupported) | `0A000` |
 | [`KRISHIV_STREAM_WAIT_ON_OWN_THREAD`](krishiv.md#krishiv_stream_wait_on_own_thread) | `55000` |
 | [`KRISHIV_STREAM_WRITER_FENCED.LOWER_TOKEN`](krishiv.md#krishiv_stream_writer_fencedlower_token) | `40001` |
 | [`KRISHIV_STREAM_WRITER_FENCED.REPLACED`](krishiv.md#krishiv_stream_writer_fencedreplaced) | `40001` |

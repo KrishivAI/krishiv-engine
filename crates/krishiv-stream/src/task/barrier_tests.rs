@@ -101,6 +101,7 @@ const NONE: StepInput<'static> = StepInput {
     source_positions: &[],
     ended_splits: &[],
     source_gaps: &[],
+    source_requests: &[],
 };
 
 /// Accepts `frame` and collects every output.
@@ -330,6 +331,7 @@ async fn stateless_state_is_rebuilt_per_epoch_and_finished_at_the_barrier() {
         from: SourceOffset::new(1, b"3"),
         missing: Some(2),
     }];
+    let requests = [(split.clone(), 7)];
     let at = [(split, unit, SourceOffset::new(1, b"9"))];
     s.accept(
         0,
@@ -338,6 +340,7 @@ async fn stateless_state_is_rebuilt_per_epoch_and_finished_at_the_barrier() {
             source_positions: &at,
             ended_splits: &ended,
             source_gaps: &gaps,
+            source_requests: &requests,
         },
     )
     .await
@@ -359,6 +362,7 @@ async fn stateless_state_is_rebuilt_per_epoch_and_finished_at_the_barrier() {
     assert_eq!(ack.source_positions, at.to_vec());
     assert_eq!(ack.ended_splits, ended.to_vec());
     assert_eq!(ack.source_gaps, gaps.to_vec());
+    assert_eq!(ack.source_requests, requests.to_vec());
     assert!(ack.state.is_empty() && s.take_ack().is_none());
     out.extend(feed(&mut s, start(2, 0, 0)).await.unwrap());
     out.extend(feed(&mut s, StreamFrame::Data(batch(2))).await.unwrap());

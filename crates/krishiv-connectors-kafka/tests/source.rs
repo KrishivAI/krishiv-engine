@@ -488,6 +488,22 @@ async fn deleted_partitions_are_data_loss() {
     assert_eq!(class(&e), ErrorClass::KafkaDataLossPartitionsDeleted);
 }
 
+/// A continuous run asks about them when it starts again: it plans no batch that would find them.
+#[tokio::test(flavor = "multi_thread")]
+async fn deleted_partitions_are_data_loss_at_a_continuous_restart() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 1);
+    let lost = BTreeMap::from([(split("t-1"), offset(4))]);
+    let failing = source(&broker, &[("subscribe", "t")]);
+    let e = failing.splits_lost(&lost).expect_err("data loss");
+    assert_eq!(class(&e), ErrorClass::KafkaDataLossPartitionsDeleted);
+    failing.splits_lost(&BTreeMap::new()).expect("none");
+
+    let lenient = source(&broker, &[("subscribe", "t"), ("failOnDataLoss", "false")]);
+    lenient.splits_lost(&lost).expect("goes on");
+    assert!(lenient.data_lost());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn available_now_reads_in_limited_batches_up_to_its_targets() {
     let broker = FakeBroker::start().await.expect("broker");
@@ -628,6 +644,20 @@ async fn a_truncated_partition_is_data_loss() {
         .await
         .expect("moves on");
     assert_eq!(decode(&until[&split("t-0")]), 4);
+    let t0 = split("t-0");
+    assert!(lenient.cut_back(&t0, &start[&t0], &until[&t0]));
+
+    // The same for a topic created again with fewer records than were read.
+    assert!(broker.delete_topic("t"));
+    broker.create_topic("t", 1);
+    fill(&broker, "t", 0, 5).await;
+    let lenient = source(&broker, &[("subscribe", "t"), ("failOnDataLoss", "false")]);
+    let until = lenient
+        .latest_offset(&start, &ReadLimit::All)
+        .await
+        .expect("moves on");
+    assert_eq!(decode(&until[&t0]), 5);
+    assert!(lenient.cut_back(&t0, &start[&t0], &until[&t0]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -938,6 +968,53 @@ async fn a_truncated_log_restarts_a_read_without_an_end() {
     assert_eq!(read_records(&mut reader, 2).await, vec![0, 1]);
     assert_eq!(decode(&reader.position()), 2);
     assert!(source.data_lost());
+    // Told once, with the position it went back from.
+    let gaps = reader.take_gaps();
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    assert_eq!(gaps[0].split.source, source.id());
+    assert_eq!(gaps[0].split.split, split("t-0"));
+    assert_eq!((decode(&gaps[0].from), gaps[0].missing), (5, None));
+    assert!(reader.take_gaps().is_empty());
+}
+
+/// An idle reader counts its fetches, and never counts past an answer that it has not dealt with:
+/// two more than before the cut, and it has told the gap.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reader_counts_its_requests_only_after_it_told_a_gap() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 1);
+    fill(&broker, "t", 0, 5).await;
+    let source = source(
+        &broker,
+        &[
+            ("subscribe", "t"),
+            ("failOnDataLoss", "false"),
+            ("kafkaConsumer.pollTimeoutMs", "60000"),
+        ],
+    );
+    let mut reader = open_ended(&source).await;
+    assert_eq!(read_records(&mut reader, 5).await, vec![0, 1, 2, 3, 4]);
+    let wait = Duration::from_secs(30);
+    let before = reader.requests().expect("counted");
+    tokio::time::timeout(wait, async {
+        while reader.requests() < Some(before + 2) {
+            let _idle = reader.next().await.expect("idle");
+        }
+    })
+    .await
+    .expect("an idle reader goes on asking");
+    assert!(reader.take_gaps().is_empty());
+    // The log ends at 5 again, where the reader stands.
+    cut_and_refill(&broker, &mut reader, 3).await;
+    let before = reader.requests().expect("counted");
+    tokio::time::timeout(wait, async {
+        while reader.take_gaps().is_empty() {
+            assert!(reader.requests() < Some(before + 2), "counted, not told");
+            let _event = reader.next().await.expect("goes back");
+        }
+    })
+    .await
+    .expect("the gap is told");
 }
 
 /// The client goes back to the cut without an error, so the records written there since come with
@@ -1635,4 +1712,7 @@ async fn cached_partitions_hide_new_ones_until_the_ttl() {
     assert_eq!(long.splits().await.expect("splits").len(), 1);
     assert_eq!(short.splits().await.expect("splits").len(), 2);
     assert_eq!(off.splits().await.expect("splits").len(), 2);
+    // Past the cache, which then knows the new one.
+    assert_eq!(long.splits_now().await.expect("splits").len(), 2);
+    assert_eq!(long.splits().await.expect("splits").len(), 2);
 }

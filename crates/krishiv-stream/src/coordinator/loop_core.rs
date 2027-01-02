@@ -550,11 +550,13 @@ impl<'a> LoopCore<'a> {
     /// and every split ended so far (S0 §5.5). An ended task's position of a split is carried
     /// while no other task holds the split, and for a moved split until its new owner reports
     /// it ([`Handover`]).
-    /// `watermarks` are the tracker's values with this epoch's acks observed (R7).
+    /// `watermarks` are the tracker's values with this epoch's acks observed (R7); `positions` the
+    /// epoch's ends when its record has none (a continuous epoch).
     pub(crate) fn push_manifest(
         &mut self,
         epoch: EpochId,
         watermarks: BTreeMap<WatermarkId, i64>,
+        positions: Option<Offsets>,
     ) -> Result<(), KrishivError> {
         let carried = self
             .tracker
@@ -571,6 +573,7 @@ impl<'a> LoopCore<'a> {
                 .data_time
                 .once_committed(epoch, &|s, at, head| io.reached(s, at, head)),
             key_load: crate::key_load::fold(acks.iter().flat_map(|a| &a.key_load)),
+            positions,
         };
         io.epoch_facts(epoch, &facts);
         let manifest = self

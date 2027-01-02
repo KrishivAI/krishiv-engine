@@ -151,11 +151,10 @@ fn an_offset_from_another_process_is_refused() {
 }
 
 #[test]
-fn malformed_offsets_units_and_unbounded_reads_are_refused() {
+fn malformed_offsets_and_units_are_refused() {
     let source = source();
     let from = start(&source);
     let split = split(&source);
-    assert!(block_on(source.read_units(split.clone(), from.clone(), None)).is_err());
     let short = SourceOffset::new(1, &[0; 3]);
     assert!(block_on(source.read_units(split.clone(), short, Some(from.clone()))).is_err());
     let unknown = SourceOffset::new(99, &from.bytes);
@@ -168,6 +167,76 @@ fn malformed_offsets_units_and_unbounded_reads_are_refused() {
         descriptor: Arc::from([].as_slice()),
     };
     assert!(block_on(source.reader(unit)).is_err());
+}
+
+/// One event of a reader: its rows, or `None` while there is nothing to read.
+fn next(reader: &mut Box<dyn krishiv_stream::SplitReader>) -> Option<Vec<i64>> {
+    match block_on(reader.next()).unwrap() {
+        SplitEvent::Data(data) => {
+            let column = data.data().column(0);
+            Some(column.as_primitive::<Int64Type>().values().to_vec())
+        }
+        SplitEvent::Idle => None,
+        other => panic!("unexpected event {other:?}"),
+    }
+}
+
+/// The continuous profile's read: no end is known, so the reader waits for batches added later.
+#[test]
+fn a_unit_without_an_end_reads_on_as_batches_are_added() {
+    let source = source();
+    source.add(batch(&[1])).unwrap();
+    source.add(batch(&[2])).unwrap();
+    let from = cut(&source, &start(&source));
+    let mut open = block_on(source.read_units(split(&source), from.clone(), None)).unwrap();
+    assert_eq!(open.len(), 1);
+    let unit = open.remove(0);
+    let mut reader = block_on(source.reader(unit.clone())).unwrap();
+    assert_eq!(next(&mut reader), None);
+    assert_eq!(reader.position(), from);
+    source.add(batch(&[3])).unwrap();
+    source.add(batch(&[4])).unwrap();
+    assert_eq!(next(&mut reader), Some(vec![3]));
+    let at = reader.position();
+    assert_eq!(
+        source
+            .combine_positions(split(&source), &[(unit, at.clone())])
+            .unwrap(),
+        at
+    );
+    assert_eq!(read(&source, &at, &cut(&source, &at)), [4]);
+    assert_eq!(next(&mut reader), Some(vec![4]));
+    assert_eq!(next(&mut reader), None);
+}
+
+/// A replayed epoch reads one unit per batch: the position is the first batch not read.
+#[test]
+fn the_positions_of_a_replay_combine_to_the_first_batch_not_read() {
+    let source = source();
+    let from = start(&source);
+    source.add(batch(&[1])).unwrap();
+    let middle = cut(&source, &from);
+    source.add(batch(&[2])).unwrap();
+    let to = cut(&source, &from);
+    let [first, second] = units(&source, &from, &to).try_into().unwrap();
+    let combine = |one: &SourceOffset, two: &SourceOffset| {
+        let units = [(second.clone(), two.clone()), (first.clone(), one.clone())];
+        source.combine_positions(split(&source), &units)
+    };
+    assert_eq!(combine(&from, &middle).unwrap(), from);
+    assert_eq!(combine(&middle, &middle).unwrap(), middle);
+    assert_eq!(combine(&middle, &to).unwrap(), to);
+    // The second batch was read and the first was not: no single offset says so.
+    assert!(combine(&from, &to).is_err());
+    // A position outside its unit, a hole between the units, another split's unit.
+    assert!(combine(&to, &to).is_err());
+    source.add(batch(&[3])).unwrap();
+    let end = cut(&source, &from);
+    let third = units(&source, &to, &end).remove(0);
+    let hole = [(first.clone(), middle.clone()), (third, to)];
+    assert!(source.combine_positions(split(&source), &hole).is_err());
+    let other = SplitId::new("other");
+    assert!(source.combine_positions(other, &[(first, middle)]).is_err());
 }
 
 #[test]

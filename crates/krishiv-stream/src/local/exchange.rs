@@ -17,7 +17,9 @@ use krishiv_types::stream::{EdgeId, SourceId, TaskId};
 
 use super::{ControlQueue, LocalTask, SinkOutput, internal};
 use crate::context::StreamTaskContext;
-use crate::task::{EpochSourceInput, FrameInput, FrameOutput, SourceCut, TaskAligner};
+use crate::task::{
+    ContinuousSourceInput, EpochSourceInput, FrameInput, FrameOutput, SourceCut, TaskAligner,
+};
 
 /// What a task reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,6 +167,7 @@ impl Edges {
 /// The open input of a task.
 pub(super) enum TaskInput {
     Source(Box<EpochSourceInput<ControlQueue>>),
+    Continuous(Box<ContinuousSourceInput<ControlQueue>>),
     Edges(Box<dyn FrameInput>),
 }
 
@@ -172,6 +175,7 @@ impl FrameInput for TaskInput {
     fn next(&mut self) -> BoxFuture<'_, Result<Option<(usize, StreamFrame)>, KrishivError>> {
         match self {
             Self::Source(source) => source.next(),
+            Self::Continuous(source) => source.next(),
             Self::Edges(edges) => edges.next(),
         }
     }
@@ -179,6 +183,7 @@ impl FrameInput for TaskInput {
     fn barrier_cut(&mut self) -> SourceCut {
         match self {
             Self::Source(source) => source.barrier_cut(),
+            Self::Continuous(source) => source.barrier_cut(),
             Self::Edges(edges) => edges.barrier_cut(),
         }
     }
@@ -186,6 +191,7 @@ impl FrameInput for TaskInput {
     fn set_clock(&mut self, clock: &Arc<dyn Clock>) {
         match self {
             Self::Source(source) => source.set_clock(clock),
+            Self::Continuous(source) => source.set_clock(clock),
             Self::Edges(edges) => edges.set_clock(clock),
         }
     }
@@ -193,6 +199,7 @@ impl FrameInput for TaskInput {
     fn take_alignment(&mut self) -> Option<AlignmentSpan> {
         match self {
             Self::Source(source) => source.take_alignment(),
+            Self::Continuous(source) => source.take_alignment(),
             Self::Edges(edges) => edges.take_alignment(),
         }
     }

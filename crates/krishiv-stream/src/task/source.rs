@@ -222,6 +222,7 @@ impl<R: SplitReader, C: FrameInput> FrameInput for SourceInput<R, C> {
                 Vec::new()
             },
             gaps,
+            ..SourceCut::default()
         }
     }
 }
@@ -265,6 +266,10 @@ pub enum SourceControl {
         /// The newest epoch released.
         epoch: EpochId,
     },
+    /// Continuous: no barrier follows, because the run was refused its next epoch. The task reads
+    /// no further row and waits; the barriers sent before this message still go out, except one
+    /// with `at_units_end` whose units did not end, which fails the task. An epoch-batched input, which reads only what an epoch assigns, ignores it.
+    Halt,
     /// No more epochs: the task sends `End` (only between epochs).
     End,
 }
@@ -429,6 +434,7 @@ impl<C: ControlInput> EpochSourceInput<C> {
                     release(&mut self.released_through, epoch);
                     continue;
                 }
+                SourceControl::Halt => continue,
                 SourceControl::BarrierRequest { epoch, .. } => Err(InternalError {
                     message: format!(
                         "stream source: BarrierRequest {epoch:?} in the epoch-batched profile"
@@ -497,6 +503,16 @@ pub(super) fn check_units(
     }
 }
 
+/// What [`ContinuousControl::step`] read.
+#[derive(Debug)]
+pub(super) enum ControlStep {
+    Frame(StreamFrame),
+    /// A [`SourceControl::Halt`].
+    Halted,
+    /// Nothing follows `End`.
+    Ended,
+}
+
 /// A continuous source task's control input (R3): turns the coordinator's
 /// [`SourceControl::BarrierRequest`] into `Barrier(e)` then `EpochStart(e+1)` for a
 /// [`SourceInput`], `End` into `End`, and keeps the newest [`SourceControl::Release`]. A
@@ -511,6 +527,7 @@ pub struct ContinuousControl<C> {
     assigned: Vec<(SourceSplit, ReadUnit)>,
     at_units_end: bool,
     ended: bool,
+    halted: bool,
 }
 
 impl<C> std::fmt::Debug for ContinuousControl<C> {
@@ -534,6 +551,7 @@ impl<C: ControlInput> ContinuousControl<C> {
             assigned: Vec::new(),
             at_units_end: false,
             ended: false,
+            halted: false,
         }
     }
 
@@ -558,17 +576,24 @@ impl<C: ControlInput> ContinuousControl<C> {
         self.at_units_end
     }
 
+    /// Whether a [`SourceControl::Halt`] was read: no further row may leave the input.
+    pub(super) fn halted(&self) -> bool {
+        self.halted
+    }
+
     /// The newest epoch a [`SourceControl::Release`] named (R16 (b)).
     pub fn released_through(&self) -> Option<EpochId> {
         self.released_through
     }
 
-    async fn next_frame(&mut self) -> Result<Option<StreamFrame>, KrishivError> {
+    /// The next frame, or the word that a [`SourceControl::Halt`] was read: the input that races
+    /// this one against its readers must see it before it polls them again.
+    pub(super) async fn step(&mut self) -> Result<ControlStep, KrishivError> {
         if let Some(next) = self.pending.take() {
-            return Ok(Some(StreamFrame::EpochStart(next)));
+            return Ok(ControlStep::Frame(StreamFrame::EpochStart(next)));
         }
         if self.ended {
-            return Ok(None);
+            return Ok(ControlStep::Ended);
         }
         loop {
             let Some(message) = self.control.next().await? else {
@@ -584,9 +609,13 @@ impl<C: ControlInput> ContinuousControl<C> {
                     release(&mut self.released_through, epoch);
                     continue;
                 }
+                SourceControl::Halt => {
+                    self.halted = true;
+                    Ok(ControlStep::Halted)
+                }
                 SourceControl::End => {
                     self.ended = true;
-                    Ok(Some(StreamFrame::End))
+                    Ok(ControlStep::Frame(StreamFrame::End))
                 }
                 SourceControl::StartEpoch { context, .. } => Err(InternalError {
                     message: format!(
@@ -602,7 +631,8 @@ impl<C: ControlInput> ContinuousControl<C> {
                     units,
                     at_units_end,
                 } => {
-                    if self.last_epoch.is_some_and(|last| epoch <= last)
+                    if self.halted
+                        || self.last_epoch.is_some_and(|last| epoch <= last)
                         || self.open_epoch.is_some_and(|open| epoch != open)
                         // A planned replay (ADR 0085) may skip epochs: `next` only has to be later,
                         // and the request after this one has to close it.
@@ -621,7 +651,10 @@ impl<C: ControlInput> ContinuousControl<C> {
                     self.pending = Some(next);
                     self.assigned.extend(units);
                     self.at_units_end = at_units_end;
-                    Ok(Some(StreamFrame::Barrier(BarrierFrame { epoch, kind })))
+                    Ok(ControlStep::Frame(StreamFrame::Barrier(BarrierFrame {
+                        epoch,
+                        kind,
+                    })))
                 }
             };
         }
@@ -630,6 +663,14 @@ impl<C: ControlInput> ContinuousControl<C> {
 
 impl<C: ControlInput> FrameInput for ContinuousControl<C> {
     fn next(&mut self) -> BoxFuture<'_, Result<Option<(usize, StreamFrame)>, KrishivError>> {
-        Box::pin(async move { Ok(self.next_frame().await?.map(|frame| (0, frame))) })
+        Box::pin(async move {
+            loop {
+                match self.step().await? {
+                    ControlStep::Frame(frame) => return Ok(Some((0, frame))),
+                    ControlStep::Halted => {}
+                    ControlStep::Ended => return Ok(None),
+                }
+            }
+        })
     }
 }

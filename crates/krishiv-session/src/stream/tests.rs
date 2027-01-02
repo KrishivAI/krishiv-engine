@@ -507,6 +507,39 @@ fn process_all_available_waits_for_an_idle_tick_that_began_after_it() {
     block_on(wait).unwrap();
 }
 
+/// No check of a real-time query is idle: it answers the call by its number.
+#[test]
+fn process_all_available_of_a_real_time_query_ends_when_its_own_call_is_answered() {
+    let s = session(&[]);
+    let (send, recv) = mpsc::channel::<Launch>();
+    let q = block_on(launch(
+        &s.state,
+        query(&unique(), None),
+        move |l: Launch| {
+            send.send(l.clone()).unwrap();
+            until_stopped(&l)
+        },
+    ))
+    .unwrap();
+    let l = recv.recv().unwrap();
+    assert_eq!(l.wanted(), 0);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let mut first = Box::pin(q.process_all_available());
+    assert!(first.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(l.wanted(), 1);
+    let mut second = Box::pin(q.process_all_available());
+    assert!(second.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(l.wanted(), 2);
+    l.tick();
+    assert!(first.as_mut().poll(&mut cx).is_pending());
+    l.processed(1);
+    block_on(first).unwrap();
+    assert!(second.as_mut().poll(&mut cx).is_pending());
+    l.processed(2);
+    block_on(second).unwrap();
+    block_on(q.stop()).unwrap();
+}
+
 #[test]
 fn any_termination_is_remembered_until_it_is_reset() {
     let s = session(&[]);

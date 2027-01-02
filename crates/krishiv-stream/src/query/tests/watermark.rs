@@ -11,7 +11,7 @@ use crate::lower::tests::watermark;
 const SECOND_US: i64 = 1_000_000;
 
 /// A query over one event-time column.
-fn timed() -> Query {
+pub(super) fn timed() -> Query {
     let time = ArrowType::Timestamp(TimeUnit::Microsecond, None);
     let schema = Arc::new(Schema::new(vec![Field::new("t", time, true)]));
     Query {

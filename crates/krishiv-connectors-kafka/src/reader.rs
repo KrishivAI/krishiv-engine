@@ -27,10 +27,10 @@ use krafka::{ConsumerRecord, Kafka, KrafkaError, TimestampType};
 use krishiv_common::error::{KafkaDataLossCouldNotReadOffsetRange, KafkaMalformedRecordTimestamp};
 use krishiv_common::secret::REDACTED;
 use krishiv_exec::Result;
-use krishiv_stream::{SplitEvent, SplitReader};
+use krishiv_stream::{SourceGap, SplitEvent, SplitReader};
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::SourceOffset;
+use krishiv_types::stream::{SourceId, SourceOffset, SourceSplit, SplitId};
 
 use crate::options::{Hidden, KafkaOptions};
 use crate::source::{Tp, encode_offset, headers_type, internal, name, unknown_partition};
@@ -42,6 +42,7 @@ const POLL: Duration = Duration::from_millis(100);
 pub(crate) struct KafkaReader {
     kafka: Kafka,
     consumer: Consumer,
+    source: SourceId,
     tp: Tp,
     /// The next offset to read.
     position: i64,
@@ -77,6 +78,40 @@ pub(crate) struct KafkaReader {
     /// position now is not what followed the records already read. A field, so that a `next` that is
     /// dropped or fails before it has dealt with it does not forget it: the seek would hide it.
     truncated: bool,
+    /// The positions a split without an end went back from, since the last
+    /// [`SplitReader::take_gaps`]: the coordinator cannot tell it from the position, which may have
+    /// reached the same number again.
+    gaps: Vec<SourceGap>,
+    /// What [`SplitReader::requests`] returns.
+    requests: Requests,
+}
+
+/// Counts the fetches of a consumer with one partition, which has one under way at most.
+///
+/// The client reports a fetch that failed (a lost connection, a leader that moved) only in its log,
+/// but it then waits before the next one, for at least as long as a poll takes ([`POLL`]): a poll
+/// without records that ends with no fetch under way had one that failed. Two cases still count as
+/// good: a leader that moved and named the new one, and a failure in a poll that a barrier dropped.
+#[derive(Debug, Default)]
+struct Requests {
+    sent: u64,
+    failed: u64,
+    /// The `sent` that the last failure was counted at, so that a long wait counts once.
+    failed_at: u64,
+}
+
+impl Requests {
+    fn sent(&mut self, sent: u64, failed: bool) {
+        self.sent = sent;
+        if failed && self.failed_at != sent {
+            self.failed_at = sent;
+            self.failed += 1;
+        }
+    }
+
+    fn good(&self) -> u64 {
+        self.sent.saturating_sub(self.failed)
+    }
 }
 
 impl KafkaReader {
@@ -84,9 +119,9 @@ impl KafkaReader {
     pub(crate) async fn open(
         kafka: Kafka,
         options: &KafkaOptions,
+        source: SourceId,
         tp: Tp,
-        from: i64,
-        to: i64,
+        (from, to): (i64, i64),
         schema: SchemaRef,
         lost: Arc<AtomicBool>,
     ) -> Result<Self> {
@@ -120,6 +155,7 @@ impl KafkaReader {
         Ok(Self {
             kafka,
             consumer,
+            source,
             tp,
             position: from,
             to,
@@ -139,6 +175,8 @@ impl KafkaReader {
             reseek: false,
             refused: false,
             truncated: false,
+            gaps: Vec::new(),
+            requests: Requests::default(),
         })
     }
 
@@ -183,6 +221,13 @@ impl KafkaReader {
             self.truncated = true;
             self.restart_truncated().await?;
             return Ok(self.nothing());
+        }
+        // Counted here only: a poll that was dropped, refused or sent back may have an answer this
+        // reader has not dealt with.
+        if self.is_open_ended() {
+            let client = self.consumer.metrics().consumer;
+            let failed = records.is_empty() && client.fetching.active == 0;
+            self.requests.sent(client.fetches, failed);
         }
         let mut position = start;
         let mut kept = Vec::with_capacity(records.len());
@@ -276,6 +321,15 @@ impl KafkaReader {
              may be read twice.",
             self.position
         );
+        self.gaps.push(SourceGap {
+            split: SourceSplit {
+                source: self.source,
+                split: SplitId::new(&name(&self.tp)),
+            },
+            from: encode_offset(self.position),
+            // The old log is gone, and how much of it was unread with it.
+            missing: None,
+        });
         self.position = earliest;
         self.reseek = true;
     }
@@ -603,5 +657,13 @@ impl SplitReader for KafkaReader {
 
     fn position(&self) -> SourceOffset {
         encode_offset(self.position.min(self.to))
+    }
+
+    fn take_gaps(&mut self) -> Vec<SourceGap> {
+        std::mem::take(&mut self.gaps)
+    }
+
+    fn requests(&self) -> Option<u64> {
+        self.is_open_ended().then(|| self.requests.good())
     }
 }

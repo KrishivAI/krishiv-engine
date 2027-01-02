@@ -4,7 +4,8 @@
 //!
 //! The order is S0 §5.4's: the metadata file, the generation and the checks of
 //! [`recovery::start`], the sink's staged leftovers, the tasks, the open group of the restored
-//! manifest, the epochs that have a record but no manifest, then new epochs as the trigger says.
+//! manifest, the epochs that have a record but no manifest, then new epochs as the trigger says. A
+//! real-time trigger runs the continuous loop instead of the epoch-batched one (`query/continuous.rs`).
 //! Whatever ends the run after its generation began, `generations/<g>.end` records it.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,6 +48,7 @@ use crate::source::ReadLimit;
 use crate::task::Stage;
 use crate::trigger::{Profile, StreamTrigger, TriggeredKind};
 
+mod continuous;
 #[cfg(test)]
 mod tests;
 
@@ -190,9 +192,10 @@ impl std::fmt::Debug for QueryRun {
 ///
 /// # Errors
 /// A refused start (S0 §5.4), a source, sink, task or checkpoint failure, and
-/// `KRISHIV_UNSUPPORTED_FEATURE` for a continuous or real-time trigger, a bounded trigger with a
-/// source that refuses it, a start that would fall back past a damaged checkpoint, or state in more
-/// than one task or partition.
+/// `KRISHIV_UNSUPPORTED_FEATURE` for a continuous trigger, a real-time trigger with state, an
+/// event-time watermark, `foreachBatch` or the checkpoint of another kind of trigger, a bounded
+/// trigger with a source that refuses it, a start that would fall back past a damaged checkpoint, or
+/// state in more than one task or partition.
 pub async fn run_query<C: RunState + Sync>(
     run: QueryRun,
     checks: &C,
@@ -200,11 +203,9 @@ pub async fn run_query<C: RunState + Sync>(
     on_started: impl FnOnce(LocalCancel),
 ) -> Result<DriveEnd, KrishivError> {
     run.trigger.check_at_start(&run.settings)?;
-    // The floor only sizes a continuous trigger, refused here.
+    // The floor only sizes a legacy continuous trigger, refused here.
     let profile = Profile::of_trigger(run.trigger, Duration::ZERO);
-    if matches!(profile, Profile::Continuous { .. }) {
-        return Err(unsupported("a continuous or real-time trigger"));
-    }
+    continuous::check_run(&run, profile)?;
     let bounded = matches!(
         run.trigger,
         StreamTrigger::Once | StreamTrigger::AvailableNow
@@ -318,6 +319,7 @@ async fn run_generation(
         ));
     }
     let stored = Stored::read(&run.root, restored.map(|m| m.epoch), &started.replay.chain).await?;
+    continuous::check_profile(&stored, &started.replay_files, profile)?;
     let replayed = stored.replayed(restored.map(|m| m.epoch));
     for removed in &started.removed_sources {
         env.warn(&removed_source_warning(removed, replayed));
@@ -380,7 +382,7 @@ async fn run_generation(
             LocalInput::Edges(_) => aligned_tasks.push(task.ctx.task),
         }
     }
-    let mut io = LocalQuery {
+    let query = LocalQuery {
         sources: vec![Arc::clone(run.lowered.source())],
         sink: Arc::clone(&run.sink),
         sink_id: run.sink_id.clone(),
@@ -409,20 +411,26 @@ async fn run_generation(
             plan_features: run.plan_features.clone(),
         },
         start,
-    }
-    .start()?;
+    };
+    let mut io = match profile {
+        // The loop plans what each task reads; the tasks start with that plan.
+        Profile::Continuous { .. } => query.prepare_continuous()?,
+        Profile::EpochBatched { .. } | Profile::Triggered(_) => query.start()?,
+    };
     on_started(io.canceller());
 
     let epochs = async {
-        let cadence = Cadence::from_conf(
-            &settings,
-            cadence::Profile::EpochBatched {
-                trigger: match profile {
-                    Profile::EpochBatched { interval } => interval,
-                    _ => Duration::ZERO,
-                },
-            },
-        )?;
+        let batched =
+            |trigger| Cadence::from_conf(&settings, cadence::Profile::EpochBatched { trigger });
+        let cadence = match profile {
+            Profile::Continuous {
+                epoch_interval,
+                checkpoint_interval,
+                ..
+            } => continuous::cadence(&settings, epoch_interval, checkpoint_interval)?,
+            Profile::EpochBatched { interval } => batched(interval)?,
+            Profile::Triggered(_) => batched(Duration::ZERO)?,
+        };
         let config = LoopConfig {
             generation: started.generation,
             start_slot: started.start_slot,
@@ -442,16 +450,32 @@ async fn run_generation(
             released,
             cancel_grace_period: cadence.cancel_grace_period,
         };
+        let retention = retention(log, &settings).await?;
+        let watermarks = watermarks(
+            &settings,
+            run.lowered.delays_ms(),
+            stored.newest(),
+            restored,
+        )?;
+        let resume = stored.resume(&io, restored, &started.replay).await?;
+        if matches!(profile, Profile::Continuous { .. }) {
+            let epochs = continuous::Epochs {
+                config,
+                cadence,
+                retention,
+                resume: Resume {
+                    cuts: continuous::cuts(started),
+                    ..resume
+                },
+                restored,
+            };
+            return continuous::run_epochs(epochs, &io, env).await;
+        }
         let mut epochs = EpochBatchedLoop::new(
             &io,
             &io,
             config,
-            watermarks(
-                &settings,
-                run.lowered.delays_ms(),
-                stored.newest(),
-                restored,
-            )?,
+            watermarks,
             NoDataRule::new(
                 no_data_batches(&settings),
                 profile == Profile::Triggered(TriggeredKind::Once),
@@ -460,8 +484,8 @@ async fn run_generation(
         )
         .with_profile(profile.kind())
         .with_no_data_epochs(no_data_epochs)
-        .with_retention(retention(log, &settings).await?)
-        .resume(stored.resume(&io, restored, &started.replay).await?)?;
+        .with_retention(retention)
+        .resume(resume)?;
 
         let result = run_epochs(&mut epochs, &io, run, profile, &settings, env).await;
         // A cancelled `foreachBatch` call still running keeps the query active, so a new start of it
@@ -672,6 +696,7 @@ impl Stored {
             b_max: None,
             first_new: Some(replay.first_new),
             starts: replay.start_offsets.clone(),
+            recorded: !(replay.chain.is_empty() && replay.skipped.is_empty()),
             committed: self.committed,
             manifests: restored
                 .map(|m| (m.epoch, m.source_offsets.clone()))

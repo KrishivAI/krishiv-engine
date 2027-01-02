@@ -3,7 +3,9 @@
 //!
 //! `foreach` calls `open(partitionId, epochId)`, `process` for each row and `close(error)` once per
 //! partition and epoch; `close` runs also when `open` returned false and, with the error, when `process`
-//! raised, and an error of `close` fails the epoch too (Spark 4.2.0 run, `tests/spark-golden/streaming/sinks`). `foreachBatch` calls the function once
+//! raised, and an error of `close` fails the epoch too (Spark 4.2.0 run, `tests/spark-golden/streaming/sinks`).
+//! The epoch-batched profile makes these calls at the barrier. The continuous one makes them as the
+//! rows come, and closes a writer that the task leaves open with an error. `foreachBatch` calls the function once
 //! per epoch with the epoch's rows and the batch id, the same id and rows on a replay, so it is at
 //! least once per batch and is refused in the continuous profile.
 
@@ -78,6 +80,7 @@ impl ForeachSink {
             partition,
             user: (self.factory)(),
             rows: Vec::new(),
+            live: None,
         })
     }
 }
@@ -123,9 +126,73 @@ struct ForeachTask {
     partition: u32,
     user: Box<dyn ForeachWriter>,
     rows: Vec<RecordBatch>,
+    /// The epoch whose rows go to the user's writer as they come (the continuous profile).
+    live: Option<Live>,
 }
 
+/// An epoch in the continuous profile.
+#[derive(Clone, Copy)]
+struct Live {
+    epoch: EpochId,
+    /// What `open` returned; `None` before the call.
+    opened: Option<bool>,
+}
+
+/// What `close` is told when the task ends inside an epoch (Spark's `ForeachDataWriter.abort`).
+const ABORTED: &str = "Foreach writer has been aborted due to a task failure.";
+
 impl ForeachTask {
+    /// Opens the live epoch's writer unless it is open. `open` failing closes it.
+    fn open_live(&mut self, live: Live) -> Result<bool> {
+        if let Some(opened) = live.opened {
+            return Ok(opened);
+        }
+        match self.user.open(self.partition, live.epoch.0) {
+            Ok(opened) => {
+                let opened_live = Live {
+                    opened: Some(opened),
+                    ..live
+                };
+                self.live = Some(opened_live);
+                Ok(opened)
+            }
+            Err(reason) => Err(self.fail_live(reason)),
+        }
+    }
+
+    /// Closes the writer with the error `open` or `process` raised.
+    fn fail_live(&mut self, reason: String) -> KrishivError {
+        self.live = None;
+        let error = self.close_with(Err(reason)).err();
+        error.unwrap_or_else(|| {
+            KrishivError::from(ForeachUserFunctionError {
+                reason: ABORTED.to_owned(),
+            })
+        })
+    }
+
+    /// Calls `close` and gives the epoch's outcome: both errors when `close` fails too.
+    fn close_with(&mut self, outcome: std::result::Result<(), String>) -> Result<()> {
+        let closed = self.user.close(outcome.as_ref().err().map(String::as_str));
+        let outcome = match (outcome, closed) {
+            (Err(run), Err(close)) => Err(format!("{run}\nclose then failed: {close}")),
+            (outcome, closed) => outcome.and(closed),
+        };
+        outcome.map_err(|reason| KrishivError::from(ForeachUserFunctionError { reason }))
+    }
+
+    fn write_live(&mut self, live: Live, batch: &RecordBatch) -> Result<()> {
+        if batch.num_rows() == 0 || !self.open_live(live)? {
+            return Ok(());
+        }
+        for row in 0..batch.num_rows() {
+            if let Err(reason) = self.user.process(batch, row) {
+                return Err(self.fail_live(reason));
+            }
+        }
+        Ok(())
+    }
+
     fn run(&mut self, epoch: u64) -> std::result::Result<(), String> {
         if !self.user.open(self.partition, epoch)? {
             return Ok(());
@@ -139,28 +206,53 @@ impl ForeachTask {
     }
 }
 
+impl Drop for ForeachTask {
+    fn drop(&mut self) {
+        if self.live.take().is_some_and(|l| l.opened.is_some()) {
+            let _ended_anyway = self.user.close(Some(ABORTED));
+        }
+    }
+}
+
 impl StreamSinkWriter for ForeachTask {
+    fn begin(&mut self, epoch: EpochId, assigned: bool) -> Result<()> {
+        let live = Live {
+            epoch,
+            opened: None,
+        };
+        self.live = Some(live);
+        if assigned {
+            self.open_live(live)?;
+        }
+        Ok(())
+    }
+
     fn write<'a>(&'a mut self, batch: &'a Batch) -> BoxFuture<'a, Result<()>> {
+        if let Some(live) = self.live {
+            return ready(self.write_live(live, batch.data())).boxed();
+        }
         self.rows.push(batch.data().clone());
         ready(Ok(())).boxed()
     }
 
     fn prepare(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<PreparedTxn>> {
-        let outcome = self.run(epoch.0);
-        self.rows.clear();
-        let closed = self.user.close(outcome.as_ref().err().map(String::as_str));
-        let outcome = match (outcome, closed) {
-            (Err(run), Err(close)) => Err(format!("{run}\nclose then failed: {close}")),
-            (outcome, closed) => outcome.and(closed),
+        let closed = if let Some(live) = self.live {
+            self.open_live(live).and_then(|_opened| {
+                self.live = None;
+                self.close_with(Ok(()))
+            })
+        } else {
+            let outcome = self.run(epoch.0);
+            self.rows.clear();
+            self.close_with(outcome)
         };
-        let prepared = outcome
-            .map_err(|reason| KrishivError::from(ForeachUserFunctionError { reason }))
-            .map(|()| none(&self.sink_id, epoch));
-        ready(prepared).boxed()
+        ready(closed.map(|()| none(&self.sink_id, epoch))).boxed()
     }
 
     fn prepare_unassigned(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<PreparedTxn>> {
-        if self.rows.is_empty() {
+        let opened = self.live.is_some_and(|l| l.opened.is_some());
+        if self.rows.is_empty() && !opened {
+            self.live = None;
             ready(Ok(none(&self.sink_id, epoch))).boxed()
         } else {
             self.prepare(epoch)

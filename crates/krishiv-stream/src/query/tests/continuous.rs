@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Whole runs of a real-time trigger: epochs and their progress, a stop, a restart, the replay of a
+//! stored cut, the open group of a cancelled run, and what such a run refuses.
+
+use krishiv_types::stream::{ProfileKind, SourceSplit};
+
+use super::stateful::with_sum;
+use super::watermark::timed;
+use super::*;
+use crate::local::tests::until;
+use crate::lower::tests::watermark;
+use crate::record::{EpochCut, cut_path, encode_record, record_path};
+
+/// Keeps each epoch's id and rows read, and every warning.
+#[derive(Default)]
+struct Reports {
+    epochs: Mutex<Vec<(u64, u64)>>,
+    warns: Mutex<Vec<String>>,
+}
+
+impl Reports {
+    fn epochs(&self) -> Vec<(u64, u64)> {
+        self.epochs.lock().unwrap().clone()
+    }
+
+    fn rows_read(&self) -> u64 {
+        self.epochs().iter().map(|(_, rows)| rows).sum()
+    }
+}
+
+impl DriverEnv for Reports {
+    fn now_ms(&self) -> i64 {
+        1_765_000_000_000
+    }
+
+    fn sleep_until(&self, _at_ms: i64) -> BoxFuture<'_, ()> {
+        tokio::task::yield_now().boxed()
+    }
+
+    fn operators(&self) -> Vec<OperatorNoData> {
+        Vec::new()
+    }
+
+    fn progress(&self, progress: Progress) {
+        match progress {
+            Progress::Epoch { epoch, rows, .. } => {
+                self.epochs.lock().unwrap().push((epoch.0, rows.rows_in));
+            }
+            Progress::Idle { .. } => panic!("a real-time run is never idle"),
+        }
+    }
+
+    fn warn(&self, message: &str) {
+        self.warns.lock().unwrap().push(message.to_owned());
+    }
+
+    fn info(&self, _message: &str) {}
+}
+
+/// The epoch and the value of every row a `foreach` sink got.
+type Seen = Arc<Mutex<Vec<(u64, i64)>>>;
+
+struct Keep {
+    seen: Seen,
+    epoch: u64,
+}
+
+impl ForeachWriter for Keep {
+    fn open(&mut self, _partition: u32, epoch: u64) -> Result<bool, String> {
+        self.epoch = epoch;
+        Ok(true)
+    }
+
+    fn process(&mut self, batch: &RecordBatch, row: usize) -> Result<(), String> {
+        let value = values(&[batch.slice(row, 1)])[0];
+        let mut seen = self.seen.lock().map_err(|e| e.to_string())?;
+        seen.push((self.epoch, value));
+        Ok(())
+    }
+
+    fn close(&mut self, _error: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+fn keep(seen: &Seen) -> Arc<dyn StreamSink> {
+    let seen = Arc::clone(seen);
+    Arc::new(ForeachSink::new(
+        sink_id(),
+        Arc::new(move || {
+            Box::new(Keep {
+                seen: Arc::clone(&seen),
+                epoch: 0,
+            })
+        }),
+    ))
+}
+
+/// A run with an epoch every 20 ms, which Spark's smallest interval does not allow.
+fn real_time(query: &Query, sink: Arc<dyn StreamSink>) -> QueryRun {
+    let mut run = query.run(
+        sink,
+        StreamTrigger::RealTime {
+            batch_duration_ms: 20,
+        },
+    );
+    let key = "spark.sql.streaming.realTimeMode.minBatchDuration";
+    run.settings.insert(key.to_owned(), "0".to_owned());
+    run
+}
+
+/// Runs `run` until `done`, then ends it with `end`.
+async fn run_until(
+    run: QueryRun,
+    env: &Reports,
+    what: &str,
+    done: impl Fn() -> bool,
+    end: impl Fn(&LocalCancel),
+) -> Result<DriveEnd, KrishivError> {
+    let canceller = Mutex::new(None);
+    let started = |cancel| *canceller.lock().unwrap() = Some(cancel);
+    let (ended, ()) = tokio::join!(run_query(run, &Checks, env, started), async {
+        until(what, done).await;
+        end(canceller.lock().unwrap().as_ref().expect("started"));
+    });
+    ended
+}
+
+/// The epoch of the manifest that `generation` ended with.
+async fn last_manifest(query: &Query, generation: u32) -> EpochId {
+    EpochId(query.end(generation).await.last_manifest.unwrap())
+}
+
+async fn refusal(run: QueryRun) -> String {
+    let refused = run_query(run, &Checks, &Env::default(), |_| {}).await;
+    refused.unwrap_err().to_string()
+}
+
+#[tokio::test]
+async fn a_real_time_run_reports_every_epoch_and_a_restart_goes_on() {
+    let query = Query::new();
+    let seen = Seen::default();
+    let first = Reports::default();
+    query.source.add(rows(&[1, 2, 3])).unwrap();
+    let run = real_time(&query, keep(&seen));
+    let done = || first.rows_read() == 3 && first.epochs().len() > 2;
+    let end = run_until(run, &first, "three rows", done, LocalCancel::stop).await;
+    assert_eq!(end.unwrap(), DriveEnd::Stopped);
+    assert!(matches!(query.end(0).await.reason, EndReason::Graceful));
+    assert!(first.warns.lock().unwrap().is_empty());
+
+    // Epochs without rows are reported too, each once and in order.
+    let ids: Vec<u64> = first.epochs().iter().map(|(epoch, _)| *epoch).collect();
+    let all: Vec<u64> = (0..).take(ids.len()).collect();
+    assert_eq!(ids, all);
+    let durable = last_manifest(&query, 0).await;
+    assert_eq!(Some(&durable.0), ids.last());
+    // A stop commits every durable epoch.
+    let (committed, _) = newest_marker(&query.root, Some(durable)).await.unwrap();
+    assert_eq!(committed, Some(durable));
+
+    query.source.add(rows(&[4])).unwrap();
+    let second = Reports::default();
+    let run = real_time(&query, keep(&seen));
+    let done = || second.rows_read() == 1;
+    let end = run_until(run, &second, "the fourth row", done, LocalCancel::stop).await;
+    assert_eq!(end.unwrap(), DriveEnd::Stopped);
+    // The epoch after the checkpoint had a record and no cut when the run stopped: it is not run
+    // again, and its number is not used again.
+    assert_eq!(second.epochs()[0].0, durable.0 + 2);
+    let mut values: Vec<i64> = seen.lock().unwrap().iter().map(|(_, v)| *v).collect();
+    values.sort_unstable();
+    assert_eq!(values, [1, 2, 3, 4], "no row is lost or given twice");
+}
+
+/// The epoch after the last manifest has a record and a cut: it gets the rows up to the cut again,
+/// and a row that came later goes to a later epoch.
+#[tokio::test]
+async fn a_restart_replays_an_epoch_to_its_cut() {
+    let query = Query::new();
+    let seen = Seen::default();
+    let env = Reports::default();
+    query.source.add(rows(&[1])).unwrap();
+    let run = real_time(&query, keep(&seen));
+    let done = || env.rows_read() == 1;
+    run_until(run, &env, "the first row", done, LocalCancel::stop)
+        .await
+        .unwrap();
+    let durable = last_manifest(&query, 0).await;
+    let open = durable.next().unwrap();
+
+    // What a run that died between the cut and the manifest of `open` leaves.
+    let log = CheckpointLog::new(query.root.clone(), WriterId::random());
+    let record = log.record(open).await.unwrap().unwrap().unwrap();
+    let store: &dyn CheckpointStore = &query.root;
+    let bytes = store.read(&cut_path(durable)).await.unwrap().unwrap();
+    let ends = EpochCut::decode(durable, &bytes).unwrap().body.positions;
+    let ends = ends.into_iter().map(|(at, offset)| (at.split, offset));
+    query.source.add(rows(&[2])).unwrap();
+    let to = query
+        .source
+        .latest_offset(&ends.collect(), &ReadLimit::SourceDefault)
+        .await
+        .unwrap();
+    let source = query.source.id();
+    let cut = EpochCut {
+        epoch: open,
+        positions: to
+            .into_iter()
+            .map(|(split, offset)| (SourceSplit { source, split }, offset))
+            .collect(),
+        ended: BTreeSet::new(),
+    };
+    let bytes = cut
+        .encode(record.header.start_slot, WriterId::random())
+        .unwrap();
+    query.root.create(&cut_path(open), bytes).await.unwrap();
+
+    query.source.add(rows(&[3])).unwrap();
+    seen.lock().unwrap().clear();
+    let env = Reports::default();
+    let run = real_time(&query, keep(&seen));
+    let done = || env.rows_read() == 2;
+    run_until(run, &env, "the later rows", done, LocalCancel::stop)
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(seen[0], (open.0, 2));
+    assert_eq!(seen[1].1, 3);
+    assert!(seen[1].0 > open.0, "{seen:?}");
+}
+
+/// A cancel leaves the open commit group; the next start commits it before it runs an epoch.
+#[tokio::test]
+async fn a_restart_commits_the_open_group_of_a_cancelled_run() {
+    let query = Query::new();
+    let grouped = || {
+        let mut run = real_time(&query, keep(&Seen::default()));
+        let key = "krishiv.stream.commitEveryCheckpoints";
+        run.settings.insert(key.to_owned(), "1000".to_owned());
+        run
+    };
+    let env = Reports::default();
+    let done = || !env.epochs().is_empty();
+    let end = run_until(grouped(), &env, "an epoch", done, LocalCancel::cancel).await;
+    assert_eq!(end.unwrap(), DriveEnd::Cancelled);
+    let durable = last_manifest(&query, 0).await;
+    assert!(query.names("commits/").await.is_empty());
+
+    let env = Reports::default();
+    let done = || !env.epochs().is_empty();
+    let end = run_until(grouped(), &env, "another epoch", done, LocalCancel::cancel).await;
+    assert_eq!(end.unwrap(), DriveEnd::Cancelled);
+    let newest = last_manifest(&query, 1).await;
+    assert!(newest > durable);
+    let (committed, _) = newest_marker(&query.root, Some(newest)).await.unwrap();
+    assert_eq!(committed, Some(durable));
+}
+
+#[tokio::test]
+async fn a_real_time_run_refuses_what_it_cannot_do_before_anything_is_written() {
+    let query = Query::new();
+    let error = refusal(real_time(&query, Arc::new(Calls::default()).sink())).await;
+    assert!(error.contains("foreachBatch"), "{error}");
+    let stateful = with_sum(real_time(&query, keep(&Seen::default())));
+    let error = refusal(stateful).await;
+    assert!(error.contains("a stateful operator"), "{error}");
+    assert!(query.names("").await.is_empty());
+
+    let query = timed();
+    let mut run = real_time(&query, keep(&Seen::default()));
+    let source: Arc<dyn StreamSource> = Arc::<MemorySource>::clone(&query.source);
+    run.lowered = lowered(watermark(0, leaf(), 1_000), source, vec![0]).unwrap();
+    let error = refusal(run).await;
+    assert!(error.contains("an event-time watermark"), "{error}");
+    assert!(query.names("").await.is_empty());
+}
+
+#[tokio::test]
+async fn a_restart_does_not_change_to_or_from_a_real_time_trigger() {
+    let query = Query::new();
+    query.source.add(rows(&[1])).unwrap();
+    let seen = Seen::default();
+    query.available_now(keep(&seen)).await.unwrap();
+    let error = refusal(real_time(&query, keep(&seen))).await;
+    assert!(error.contains("another kind of trigger wrote"), "{error}");
+
+    let query = Query::new();
+    let env = Reports::default();
+    let done = || !env.epochs().is_empty();
+    let run = real_time(&query, keep(&seen));
+    run_until(run, &env, "an epoch", done, LocalCancel::stop)
+        .await
+        .unwrap();
+    let error = query.available_now(keep(&seen)).await.unwrap_err();
+    let error = error.to_string();
+    assert!(error.contains("a real-time trigger wrote"), "{error}");
+}
+
+/// A record above the checkpoint counts although nothing after the checkpoint is replayed from it.
+#[tokio::test]
+async fn a_record_of_the_other_kind_of_trigger_above_the_checkpoint_is_refused() {
+    let query = Query::new();
+    let seen = Seen::default();
+    query.source.add(rows(&[1])).unwrap();
+    query.available_now(keep(&seen)).await.unwrap();
+    let durable = last_manifest(&query, 0).await;
+    let log = CheckpointLog::new(query.root.clone(), WriterId::random());
+    let record = log.record(durable).await.unwrap().unwrap().unwrap();
+    let mut stray = record.record.clone();
+    stray.context.epoch = EpochId(durable.0 + 2);
+    stray.profile = ProfileKind::Continuous;
+    let bytes = encode_record(&stray, &record.header, WriterId::random()).unwrap();
+    let path = record_path(stray.context.epoch);
+    query.root.create(&path, bytes).await.unwrap();
+    query.source.add(rows(&[2])).unwrap();
+    let error = query.available_now(keep(&seen)).await.unwrap_err();
+    let error = error.to_string();
+    assert!(error.contains("a real-time trigger wrote"), "{error}");
+}

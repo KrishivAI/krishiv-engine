@@ -8,6 +8,11 @@
 //! a hash exchange. The state a task acks goes into the manifest; an ack with watermarks or a staged
 //! sink transaction is refused, since this writer would leave them out. A batch-scoped sink may stage
 //! one: it gets its transactions at the barrier step, before the manifest, so nothing of them is lost.
+//!
+//! The continuous profile starts in two steps, because its loop says where the tasks read from only
+//! after it ran over this transport: [`LocalQuery::prepare_continuous`] opens everything and
+//! [`LocalIo::launch`] then starts the tasks with the units the loop planned. Its tasks each read one
+//! source into the sink; an exchange and an event-time watermark are refused there.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -22,14 +27,16 @@ use futures::{FutureExt as _, StreamExt as _};
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::exchange::stream::{LocalStreamChannel, StreamFrame};
 use krishiv_exec::{Executor, QueryContext, TaskHandle};
-use krishiv_memory::Clock;
+use krishiv_memory::{Clock, Reservation};
 use krishiv_state::{StateOperatorId, StateSnapshot};
 use krishiv_types::stream::{
-    EpochId, QueryId, SinkId, SourceId, SourceIdentity, SourceOffset, SourceSplit, SplitId, TaskId,
+    EpochId, ProfileKind, QueryId, SinkId, SourceId, SourceIdentity, SourceOffset, SourceSplit,
+    SplitId, TaskId,
 };
 
 use crate::ack::BarrierAck;
 use crate::context::StreamTaskContext;
+use crate::coordinator::continuous::ContinuousStart;
 use crate::coordinator::facts::EpochFacts;
 use crate::coordinator::io::{
     BatchSinkHook, CheckpointWriter, CoordinatorEvent, CoordinatorIo, Offsets,
@@ -46,8 +53,9 @@ use crate::sink::{
 };
 use crate::source::{ReadLimit, ReadUnit, StreamSource};
 use crate::task::{
-    AckKind, AckSink, BarrierStep, ControlInput, EpochContexts, EpochSourceInput, FrameOutput,
-    SourceControl, Stage, StreamTask, WatermarkFrom, channel_config,
+    AckKind, AckSink, BarrierStep, ContinuousControl, ContinuousSourceInput, ControlInput,
+    EpochContexts, EpochSourceInput, FrameOutput, SourceControl, Stage, StreamTask, WatermarkFrom,
+    channel_config,
 };
 
 mod exchange;
@@ -56,6 +64,12 @@ mod sources;
 use self::exchange::{Edges, TaskInput, TaskOutput};
 pub use self::exchange::{LocalInput, LocalOutput};
 use self::sources::LocalSources;
+
+fn of_source(source: SourceId, splits: Vec<SplitId>) -> Vec<SourceSplit> {
+    (splits.into_iter())
+        .map(|split| SourceSplit { source, split })
+        .collect()
+}
 
 fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
@@ -171,6 +185,23 @@ impl LocalQuery {
     /// no task reads, exchange edges that do not fit together, a clock that cannot time a sleep, an operator that cannot
     /// run in a streaming task, or the sink's error from opening a writer. No task runs then.
     pub fn start(self) -> Result<LocalIo, KrishivError> {
+        let io = self.prepare(false)?;
+        io.spawn_waiting(None)?;
+        Ok(io)
+    }
+
+    /// Opens a sink writer per task for the continuous profile and starts nothing: the coordinator
+    /// loop plans over the returned transport, then [`LocalIo::launch`] starts the tasks.
+    ///
+    /// # Errors
+    /// As [`Self::start`], and a task that reads or writes an exchange or has an event-time
+    /// watermark, which a continuous run in this process does not have yet.
+    pub fn prepare_continuous(self) -> Result<LocalIo, KrishivError> {
+        self.prepare(true)
+    }
+
+    /// Everything of a start but the tasks' spawn.
+    fn prepare(self, continuous: bool) -> Result<LocalIo, KrishivError> {
         self.clock.prepare().map_err(KrishivError::from)?;
         if self.tasks.is_empty() {
             return Err(internal("a streaming query needs a task".to_owned()));
@@ -203,7 +234,7 @@ impl LocalQuery {
         let config = (self.tasks.first()).map(|task| channel_config(&task.ctx.conf));
         let channel = LocalStreamChannel::new(config.transpose()?.unwrap_or_default());
         let (events, inbox) = unbounded();
-        let mut ready = Vec::with_capacity(self.tasks.len());
+        let mut waiting = Vec::with_capacity(self.tasks.len());
         let mut controls = BTreeMap::new();
         for LocalTask {
             ctx,
@@ -215,23 +246,33 @@ impl LocalQuery {
         } in self.tasks
         {
             let (id, generation) = (ctx.task, ctx.generation);
+            if continuous
+                && (!guards.is_empty()
+                    || !matches!(
+                        (&input, &output),
+                        (LocalInput::Source(_), LocalOutput::Sink)
+                    ))
+            {
+                return Err(internal(format!(
+                    "continuous streaming task {id:?} has an exchange or an event-time watermark"
+                )));
+            }
             let prepared = Arc::new(Mutex::new(Vec::new()));
             let assigned = Arc::new(AtomicBool::new(true));
             let input = match input {
                 LocalInput::Source(source) => {
                     let (control, messages) = unbounded();
                     controls.insert(id, control);
-                    TaskInput::Source(Box::new(EpochSourceInput::new(
-                        Arc::clone(sources.get(source)?),
-                        ControlQueue {
-                            messages,
-                            source,
-                            assigned: Arc::clone(&assigned),
-                        },
-                        Arc::clone(&self.clock),
-                    )))
+                    WaitingInput::Source(ControlQueue {
+                        messages,
+                        source,
+                        assigned: Arc::clone(&assigned),
+                        assigned_next: false,
+                    })
                 }
-                LocalInput::Edges(from) => edges.reader(&channel, &ctx, &from)?,
+                LocalInput::Edges(from) => {
+                    WaitingInput::Edges(edges.reader(&channel, &ctx, &from)?)
+                }
             };
             let mut in_flight = None;
             let output = match output {
@@ -239,6 +280,7 @@ impl LocalQuery {
                     writer: self.sink.writer(&ctx)?,
                     assigned,
                     prepared: Arc::clone(&prepared),
+                    continuous,
                 }),
                 LocalOutput::Exchange(plan) => {
                     in_flight = Some(ctx.exec.consumer().reservation());
@@ -249,27 +291,25 @@ impl LocalQuery {
                 events: events.clone(),
                 prepared,
             };
-            let mut step = BarrierStep::new(stages, WatermarkFrom::Record, ctx, contexts)?;
+            let watermarks = if continuous {
+                WatermarkFrom::InBand
+            } else {
+                WatermarkFrom::Record
+            };
+            let mut step = BarrierStep::new(stages, watermarks, ctx, contexts)?;
             for (stage, guard) in guards {
                 step = step.with_event_time(stage, guard, None)?;
             }
-            let mut task = StreamTask::new(input, step, output, Arc::clone(&self.clock))
-                .with_acks(Box::new(acks));
-            if let Some(reservation) = in_flight {
-                task = task.with_in_flight(reservation);
-            }
-            ready.push(run_task(
-                task,
-                Arc::clone(&self.query),
-                (id, generation),
-                events.clone(),
-            ));
+            waiting.push(WaitingTask {
+                id,
+                generation,
+                input,
+                step,
+                output,
+                acks,
+                in_flight,
+            });
         }
-        let class = self.query.class();
-        let handles = ready
-            .into_iter()
-            .map(|task| self.executor.spawn(class, task))
-            .collect();
         Ok(LocalIo {
             writer: LocalWriter {
                 facts: self.manifest,
@@ -291,9 +331,31 @@ impl LocalQuery {
             controls,
             events,
             inbox: futures::lock::Mutex::new(inbox),
-            handles,
+            query: self.query,
+            executor: self.executor,
+            continuous,
+            waiting: Mutex::new(Some(waiting)),
+            handles: Mutex::new(Vec::new()),
         })
     }
+}
+
+/// A task with everything open that is not spawned yet.
+struct WaitingTask {
+    id: TaskId,
+    generation: u32,
+    input: WaitingInput,
+    step: BarrierStep,
+    output: TaskOutput,
+    acks: LocalAcks,
+    /// What waits in the task's exchange output is charged here.
+    in_flight: Option<Reservation>,
+}
+
+/// The input of a [`WaitingTask`]; the profile decides how a source is read.
+enum WaitingInput {
+    Source(ControlQueue),
+    Edges(TaskInput),
 }
 
 /// Runs a task to its end and reports it: `TaskLost` when it failed or panicked, then always
@@ -308,24 +370,32 @@ fn run_task(
 ) -> BoxFuture<'static, ()> {
     Box::pin(async move {
         let ended = AssertUnwindSafe(task.run(&query)).catch_unwind().await;
-        let error = match ended {
-            Ok(Ok(_times)) => None,
-            Ok(Err(error)) => Some(error),
-            Err(panic) => Some(internal(format!(
+        let panicked = |panic: Box<dyn std::any::Any + Send>| {
+            internal(format!(
                 "streaming task {id:?} panicked: {}",
                 panic_text(panic.as_ref())
-            ))),
+            ))
         };
         // A closed inbox means the run is over: nobody is left to tell.
-        if let Some(error) = error {
+        let lost = |error| {
             let _ = events.unbounded_send(CoordinatorEvent::TaskLost {
                 task: id,
                 generation,
                 worker_dead: false,
                 error,
             });
+        };
+        let failed = match ended {
+            Ok(Ok(_times)) => None,
+            Ok(Err(error)) => Some(error),
+            Err(panic) => Some(panicked(panic)),
+        };
+        let told = failed.map(lost).is_some();
+        // A user writer's `close` runs when the task is dropped, and may panic as `process` may.
+        let dropped = std::panic::catch_unwind(AssertUnwindSafe(|| drop(task)));
+        if let (false, Err(panic)) = (told, dropped) {
+            lost(panicked(panic));
         }
-        drop(task);
         let _ = events.unbounded_send(CoordinatorEvent::Closed {
             task: id,
             generation,
@@ -350,20 +420,42 @@ struct ControlQueue {
     /// Whether the task's current epoch has a read unit, for its [`SinkOutput`]. The input reads
     /// the next control message only after it gave out the epoch's barrier.
     assigned: Arc<AtomicBool>,
+    /// The last message, a `BarrierRequest`, gave the task units of the epoch it opens. `assigned`
+    /// takes that over with the next call: the request is read before the barrier of the epoch it
+    /// closes reaches the sink.
+    assigned_next: bool,
+}
+
+impl ControlQueue {
+    fn check_units(&self, units: &[(SourceSplit, ReadUnit)]) -> Result<(), KrishivError> {
+        match units.iter().find(|(split, _)| split.source != self.source) {
+            Some((split, _)) => Err(internal(format!(
+                "a streaming task of source {} was given a split of source {}",
+                self.source.0, split.source.0
+            ))),
+            None => Ok(()),
+        }
+    }
 }
 
 impl ControlInput for ControlQueue {
     fn next(&mut self) -> BoxFuture<'_, Result<Option<SourceControl>, KrishivError>> {
         Box::pin(async move {
+            if std::mem::take(&mut self.assigned_next) {
+                self.assigned.store(true, Ordering::Release);
+            }
             let control = self.messages.next().await;
-            if let Some(SourceControl::StartEpoch { units, .. }) = &control {
-                if let Some((split, _)) = units.iter().find(|(s, _)| s.source != self.source) {
-                    return Err(internal(format!(
-                        "a streaming task of source {} was given a split of source {}",
-                        self.source.0, split.source.0
-                    )));
+            match &control {
+                Some(SourceControl::StartEpoch { units, .. }) => {
+                    self.check_units(units)?;
+                    self.assigned.store(!units.is_empty(), Ordering::Release);
                 }
-                self.assigned.store(!units.is_empty(), Ordering::Release);
+                // A continuous task keeps its units, so this only ever turns on.
+                Some(SourceControl::BarrierRequest { units, .. }) => {
+                    self.check_units(units)?;
+                    self.assigned_next = !units.is_empty();
+                }
+                _ => {}
             }
             Ok(control)
         })
@@ -375,6 +467,8 @@ struct SinkOutput {
     writer: Box<dyn StreamSinkWriter>,
     assigned: Arc<AtomicBool>,
     prepared: Arc<Mutex<Vec<PreparedTxn>>>,
+    /// Whether the writer hears of an epoch's start ([`StreamSinkWriter::begin`]).
+    continuous: bool,
 }
 
 impl FrameOutput for SinkOutput {
@@ -390,6 +484,10 @@ impl FrameOutput for SinkOutput {
                     };
                     lock(&self.prepared).push(txn);
                     Ok(())
+                }
+                StreamFrame::EpochStart(ctx) if self.continuous => {
+                    let assigned = self.assigned.load(Ordering::Acquire);
+                    self.writer.begin(ctx.epoch, assigned)
                 }
                 StreamFrame::Watermark(_) | StreamFrame::EpochStart(_) | StreamFrame::End => Ok(()),
             }
@@ -446,7 +544,13 @@ pub struct LocalIo {
     controls: BTreeMap<TaskId, UnboundedSender<SourceControl>>,
     events: UnboundedSender<CoordinatorEvent>,
     inbox: futures::lock::Mutex<UnboundedReceiver<CoordinatorEvent>>,
-    handles: Vec<TaskHandle>,
+    query: Arc<QueryContext>,
+    executor: Arc<dyn Executor>,
+    /// Whether the tasks read until a barrier ([`LocalQuery::prepare_continuous`]).
+    continuous: bool,
+    /// The tasks until they are spawned, then `None`.
+    waiting: Mutex<Option<Vec<WaitingTask>>>,
+    handles: Mutex<Vec<TaskHandle>>,
 }
 
 impl std::fmt::Debug for LocalIo {
@@ -460,13 +564,89 @@ impl std::fmt::Debug for LocalIo {
 
 impl Drop for LocalIo {
     fn drop(&mut self) {
-        for handle in &self.handles {
+        for handle in lock(&self.handles).iter() {
             handle.abort();
         }
     }
 }
 
 impl LocalIo {
+    /// Starts the tasks of a continuous run ([`LocalQuery::prepare_continuous`]): each reads its
+    /// units of `start`, which the coordinator loop planned, from the first epoch on.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` when the tasks run already or the run is not a continuous one, or when
+    /// `start` names a task the query does not have, leaves one out or gives one a unit of another
+    /// source. No task runs then, and none can be started any more.
+    pub fn launch(&self, start: ContinuousStart) -> Result<(), KrishivError> {
+        self.spawn_waiting(Some(start))
+    }
+
+    /// Spawns the waiting tasks, all or none.
+    fn spawn_waiting(&self, mut start: Option<ContinuousStart>) -> Result<(), KrishivError> {
+        if start.is_some() != self.continuous {
+            return Err(internal(
+                "the streaming tasks were started in another profile than they were opened for"
+                    .to_owned(),
+            ));
+        }
+        let waiting = (lock(&self.waiting).take())
+            .ok_or_else(|| internal("the streaming tasks were started twice".to_owned()))?;
+        let mut ready = Vec::with_capacity(waiting.len());
+        for task in waiting {
+            let input = match task.input {
+                WaitingInput::Edges(edges) => edges,
+                WaitingInput::Source(queue) => self.source_input(task.id, queue, start.as_mut())?,
+            };
+            let mut stream =
+                StreamTask::new(input, task.step, task.output, Arc::clone(&self.clock))
+                    .with_acks(Box::new(task.acks));
+            if let Some(reservation) = task.in_flight {
+                stream = stream.with_in_flight(reservation);
+            }
+            ready.push(run_task(
+                stream,
+                Arc::clone(&self.query),
+                (task.id, task.generation),
+                self.events.clone(),
+            ));
+        }
+        if let Some(unknown) = start.and_then(|start| start.units.into_keys().next()) {
+            return Err(internal(format!(
+                "the query has no streaming task {unknown:?}"
+            )));
+        }
+        let class = self.query.class();
+        let spawned = (ready.into_iter()).map(|task| self.executor.spawn(class, task));
+        lock(&self.handles).extend(spawned);
+        Ok(())
+    }
+
+    /// The open input of source task `id`; takes the task's units out of a continuous `start`.
+    fn source_input(
+        &self,
+        id: TaskId,
+        queue: ControlQueue,
+        start: Option<&mut ContinuousStart>,
+    ) -> Result<TaskInput, KrishivError> {
+        let source = Arc::clone(self.sources.get(queue.source)?);
+        let clock = Arc::clone(&self.clock);
+        let Some(start) = start else {
+            let input = EpochSourceInput::new(source, queue, clock);
+            return Ok(TaskInput::Source(Box::new(input)));
+        };
+        let units = (start.units.remove(&id)).ok_or_else(|| {
+            internal(format!(
+                "the start of the run leaves out streaming task {id:?}"
+            ))
+        })?;
+        queue.check_units(&units)?;
+        queue.assigned.store(!units.is_empty(), Ordering::Release);
+        let control = ContinuousControl::new(queue).starting_at(Arc::clone(&start.context));
+        let input = ContinuousSourceInput::new(source, control, units, clock)?;
+        Ok(TaskInput::Continuous(Box::new(input)))
+    }
+
     /// A handle that cancels the run.
     #[must_use]
     pub fn canceller(&self) -> LocalCancel {
@@ -483,12 +663,15 @@ impl LocalIo {
     }
 
     /// Aborts the tasks that still run and waits until each is gone. A task stops at its next await,
-    /// so a sink writer inside a call of the user's is waited for however long the call takes.
+    /// so a sink writer inside a call of the user's is waited for however long the call takes. Tasks
+    /// that never started are dropped.
     pub async fn stop_tasks(&mut self) {
-        for handle in &self.handles {
+        drop(lock(&self.waiting).take());
+        let handles = std::mem::take(&mut *lock(&self.handles));
+        for handle in &handles {
             handle.abort();
         }
-        for handle in std::mem::take(&mut self.handles) {
+        for handle in handles {
             // A failure was already reported as `TaskLost`; the rest is the abort itself.
             let _ended = handle.await;
         }
@@ -584,10 +767,32 @@ impl CoordinatorIo for LocalIo {
     fn splits(&self, source: SourceId) -> BoxFuture<'_, Result<Vec<SourceSplit>, KrishivError>> {
         Box::pin(async move {
             let splits = self.sources.get(source)?.splits().await?;
-            Ok(splits
-                .into_iter()
-                .map(|split| SourceSplit { source, split })
-                .collect())
+            Ok(of_source(source, splits))
+        })
+    }
+
+    fn splits_now(
+        &self,
+        source: SourceId,
+    ) -> BoxFuture<'_, Result<Vec<SourceSplit>, KrishivError>> {
+        Box::pin(async move {
+            let splits = self.sources.get(source)?.splits_now().await?;
+            Ok(of_source(source, splits))
+        })
+    }
+
+    fn splits_lost<'a>(
+        &'a self,
+        source: SourceId,
+        splits: &'a Offsets,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            let reads = self.sources.get(source)?;
+            reads.splits_lost(&LocalSources::by_split(source, splits)?)?;
+            // The run goes on without them, so no later manifest may carry their old positions: a
+            // split that comes back is a new one.
+            (lock(&self.writer.state).offsets).retain(|split, _| !splits.contains_key(split));
+            Ok(())
         })
     }
 
@@ -650,6 +855,11 @@ impl CoordinatorIo for LocalIo {
 
     fn reached(&self, split: &SourceSplit, at: &SourceOffset, head: &SourceOffset) -> bool {
         (self.sources.find(split.source)).is_some_and(|reads| reads.reached(&split.split, at, head))
+    }
+
+    fn cut_back(&self, split: &SourceSplit, at: &SourceOffset, latest: &SourceOffset) -> bool {
+        (self.sources.find(split.source))
+            .is_some_and(|reads| reads.cut_back(&split.split, at, latest))
     }
 
     fn take_gaps(&self, source: SourceId) -> Vec<SourceGap> {
@@ -735,8 +945,8 @@ impl LocalIo {
     /// which is not written again.
     ///
     /// # Errors
-    /// Bytes that are not a record of the epoch `path` names, a record without end offsets, or the
-    /// source's own error when it cannot be asked.
+    /// Bytes that are not a record of the epoch `path` names, a record without end offsets of a
+    /// profile other than the continuous one, or the source's own error when it cannot be asked.
     pub async fn remember_record(&self, path: &str, bytes: &[u8]) -> Result<(), KrishivError> {
         let epoch = path
             .strip_prefix("epochs/")
@@ -746,14 +956,14 @@ impl LocalIo {
             .filter(|epoch| record_path(*epoch) == path)
             .ok_or_else(|| internal(format!("{path} is not the path of an epoch record")))?;
         let record = decode_record(epoch, bytes)?.body;
-        let ends = record.end_offsets.ok_or_else(|| {
-            internal(format!(
+        if record.end_offsets.is_none() && record.profile != ProfileKind::Continuous {
+            return Err(internal(format!(
                 "the record of epoch {} has no end offsets",
                 epoch.0
-            ))
-        })?;
+            )));
+        }
         let closed = ClosedEpoch {
-            ends,
+            ends: record.end_offsets,
             identities: self.sources.identities().await?,
             high_water: self.sources.high_water().await?,
         };
@@ -765,7 +975,8 @@ impl LocalIo {
 /// What the manifest of an epoch needs from its record and from the sources.
 #[derive(Debug, Clone)]
 struct ClosedEpoch {
-    ends: Offsets,
+    /// `None` for a continuous epoch: the loop tells its ends ([`EpochFacts::positions`]).
+    ends: Option<Offsets>,
     /// See [`StreamSource::identity`].
     identities: BTreeMap<SourceId, SourceIdentity>,
     /// See [`StreamSource::high_water`].
@@ -902,13 +1113,19 @@ impl CheckpointWriter for LocalWriter {
             .records
             .remove(&epoch)
             .ok_or_else(|| internal(format!("epoch {} has no record", epoch.0)))?;
-        state.offsets.extend(closed.ends);
         let facts = state
             .epoch_facts
             .take()
             .filter(|(of, _)| *of == epoch)
             .map(|(_, facts)| facts)
             .unwrap_or_default();
+        let ends = closed.ends.or(facts.positions).ok_or_else(|| {
+            internal(format!(
+                "nothing says where the sources ended in epoch {}",
+                epoch.0
+            ))
+        })?;
+        state.offsets.extend(ends);
         let mut ended_splits: BTreeMap<SourceId, Vec<SplitId>> = BTreeMap::new();
         for split in ended {
             ended_splits

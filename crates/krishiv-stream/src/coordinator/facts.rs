@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use krishiv_types::stream::{SourceSplit, WatermarkId};
 
+use super::io::Offsets;
 use crate::data_loss::SourceLoss;
 use crate::key_load::KeyLoad;
 use crate::propagate::StatefulOpId;
@@ -31,4 +32,7 @@ pub struct EpochFacts {
     pub data_time_us: Option<i64>,
     /// The hot and wide keys of this epoch alone, one entry per stateful operator by id.
     pub key_load: Vec<KeyLoad>,
+    /// Where the epoch ended in each split, for a continuous epoch: its record was written before
+    /// its rows were read, so it holds no end offsets. `None` when the record has them.
+    pub positions: Option<Offsets>,
 }

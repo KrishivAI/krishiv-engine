@@ -2,6 +2,7 @@
 //! Whole runs of a stateless query over an object-store checkpoint: a first run, a restart, a
 //! failed `foreachBatch` replayed, a cancel, and the refusals at start.
 
+mod continuous;
 mod stateful;
 mod watermark;
 
@@ -21,6 +22,7 @@ use object_store::path::Path;
 use super::*;
 use crate::coordinator::drive::{OperatorNoData, Progress};
 use crate::generation::{OnCorruptCheckpoint, VerifyDepth, VerifyOutcome};
+use crate::local::tests::wrapped::Wrapped;
 use crate::local::tests::{rows, runtime, sink_id, values};
 use crate::lower::tests::{leaf, lowered};
 use crate::recovery::{VerifyError, WriterClaim};
@@ -396,65 +398,13 @@ async fn a_continuous_trigger_is_refused_before_anything_is_written() {
     assert!(query.names("").await.is_empty());
 }
 
-/// A memory source that refuses the bounded triggers, as an inbox source does.
-#[derive(Debug)]
-struct Unbounded(Arc<MemorySource>);
-
 type Offsets = BTreeMap<SplitId, SourceOffset>;
 
-impl StreamSource for Unbounded {
-    fn id(&self) -> SourceId {
-        self.0.id()
-    }
-    fn schema(&self) -> SchemaRef {
-        self.0.schema()
-    }
-    fn replayable(&self) -> bool {
-        self.0.replayable()
-    }
-    fn refuses_bounded_triggers(&self) -> bool {
-        true
-    }
-    fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>, KrishivError>> {
-        self.0.splits()
-    }
-    fn initial_offset(
-        &self,
-        split: SplitId,
-        at_query_start: bool,
-    ) -> BoxFuture<'_, Result<SourceOffset, KrishivError>> {
-        self.0.initial_offset(split, at_query_start)
-    }
-    fn latest_offset<'a>(
-        &'a self,
-        start: &'a Offsets,
-        limit: &'a ReadLimit,
-    ) -> BoxFuture<'a, Result<Offsets, KrishivError>> {
-        self.0.latest_offset(start, limit)
-    }
-    fn read_units(
-        &self,
-        split: SplitId,
-        from: SourceOffset,
-        to: Option<SourceOffset>,
-    ) -> BoxFuture<'_, Result<Vec<ReadUnit>, KrishivError>> {
-        self.0.read_units(split, from, to)
-    }
-    fn reader(&self, unit: ReadUnit) -> BoxFuture<'_, Result<Box<dyn SplitReader>, KrishivError>> {
-        self.0.reader(unit)
-    }
-    fn combine_positions(
-        &self,
-        split: SplitId,
-        units: &[(ReadUnit, SourceOffset)],
-    ) -> Result<SourceOffset, KrishivError> {
-        self.0.combine_positions(split, units)
-    }
-    fn committed<'a>(&'a self, offsets: &'a Offsets) -> BoxFuture<'a, Result<(), KrishivError>> {
-        self.0.committed(offsets)
-    }
-    fn committed_is_destructive(&self) -> bool {
-        self.0.committed_is_destructive()
+/// A source that refuses the bounded triggers, as an inbox source does.
+fn unbounded(source: &Arc<MemorySource>) -> Wrapped {
+    Wrapped {
+        refuses_bounded_triggers: true,
+        ..Wrapped::new(source)
     }
 }
 
@@ -467,7 +417,7 @@ async fn a_source_can_refuse_the_bounded_triggers() {
         query.source.add(rows(&[1])).unwrap();
         let calls = Arc::new(Calls::default());
         let mut run = query.run(calls.sink(), trigger);
-        let source = Arc::new(Unbounded(Arc::clone(&query.source)));
+        let source = Arc::new(unbounded(&query.source));
         run.lowered = lowered(leaf(), source, vec![0]).unwrap();
         let mut started = false;
         let refused = run_query(run, &Checks, &Env::default(), |_| started = true).await;
@@ -488,7 +438,7 @@ async fn a_source_that_refuses_the_bounded_triggers_runs_with_another() {
         calls.sink(),
         StreamTrigger::ProcessingTime { interval_ms: 0 },
     );
-    let source = Arc::new(Unbounded(Arc::clone(&query.source)));
+    let source = Arc::new(unbounded(&query.source));
     run.lowered = lowered(leaf(), source, vec![0]).unwrap();
     let mut started = false;
     let end = run_query(run, &Checks, &Env::default(), |cancel| {

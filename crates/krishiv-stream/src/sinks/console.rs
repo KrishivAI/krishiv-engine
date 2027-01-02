@@ -92,7 +92,7 @@ impl ConsoleSink {
     pub fn task_writer(&self) -> Box<dyn StreamSinkWriter> {
         Box::new(ConsoleWriter {
             sink: self.clone(),
-            rows: Vec::new(),
+            shown: Shown::default(),
         })
     }
 }
@@ -135,30 +135,31 @@ impl StreamSink for ConsoleSink {
 
 struct ConsoleWriter {
     sink: ConsoleSink,
-    rows: Vec<RecordBatch>,
+    /// What the open epoch prints. It holds text and no batch: an epoch of the continuous profile
+    /// may be long, and a batch would keep its buffers for a few rows.
+    shown: Shown,
 }
 
 impl StreamSinkWriter for ConsoleWriter {
     fn write<'a>(&'a mut self, batch: &'a Batch) -> BoxFuture<'a, Result<()>> {
-        self.rows.push(batch.data().clone());
-        ready(Ok(())).boxed()
+        let (num_rows, truncate) = (self.sink.num_rows, self.sink.truncate);
+        ready(self.shown.add(batch.data(), num_rows, truncate)).boxed()
     }
 
     fn prepare(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<PreparedTxn>> {
-        let rows = std::mem::take(&mut self.rows);
-        let text = render(epoch.0, &rows, self.sink.num_rows, self.sink.truncate);
-        let prepared = text.map(|text| {
-            (self.sink.out)(&text);
-            PreparedTxn {
-                sink_id: self.sink.sink_id.clone(),
-                epoch,
-                generation: 0,
-                format_version: 0,
-                has_file_actions: false,
-                payload: TxnPayload::None,
-            }
-        });
-        ready(prepared).boxed()
+        let shown = std::mem::take(&mut self.shown);
+        let mut text = banner(epoch.0);
+        text.push_str(&shown.text(self.sink.num_rows, self.sink.truncate));
+        (self.sink.out)(&text);
+        ready(Ok(PreparedTxn {
+            sink_id: self.sink.sink_id.clone(),
+            epoch,
+            generation: 0,
+            format_version: 0,
+            has_file_actions: false,
+            payload: TxnPayload::None,
+        }))
+        .boxed()
     }
 }
 
@@ -172,31 +173,38 @@ pub fn render(
     num_rows: usize,
     truncate: bool,
 ) -> Result<String> {
-    let banner = "-------------------------------------------";
-    let mut out = format!("{banner}\nBatch: {batch_id}\n{banner}\n");
-    out.push_str(&show(batches, num_rows, truncate)?);
-    Ok(out)
+    let mut shown = Shown::default();
+    for batch in batches {
+        shown.add(batch, num_rows, truncate)?;
+    }
+    Ok(banner(batch_id) + &shown.text(num_rows, truncate))
 }
 
-/// Spark's `Dataset.show`.
-fn show(batches: &[RecordBatch], num_rows: usize, truncate: bool) -> Result<String> {
-    let Some(first) = batches.first() else {
-        return Ok(String::new());
-    };
-    let names: Vec<String> = first
-        .schema()
-        .fields()
-        .iter()
-        .map(|f| f.name().clone())
-        .collect();
-    let total: usize = batches.iter().map(RecordBatch::num_rows).sum();
-    let mut cells: Vec<Vec<String>> = Vec::new();
-    'rows: for batch in batches {
-        for row in 0..batch.num_rows() {
-            if cells.len() >= num_rows {
-                break 'rows;
-            }
-            let mut line = Vec::with_capacity(names.len());
+fn banner(batch_id: u64) -> String {
+    let line = "-------------------------------------------";
+    format!("{line}\nBatch: {batch_id}\n{line}\n")
+}
+
+/// Spark's `Dataset.show` over batches added one by one: the cells of the first rows, and a count
+/// of all.
+#[derive(Default)]
+struct Shown {
+    /// The column names, from the first batch; without a batch nothing is printed.
+    names: Option<Vec<String>>,
+    cells: Vec<Vec<String>>,
+    total: usize,
+}
+
+impl Shown {
+    fn add(&mut self, batch: &RecordBatch, num_rows: usize, truncate: bool) -> Result<()> {
+        if self.names.is_none() {
+            let schema = batch.schema();
+            self.names = Some(schema.fields().iter().map(|f| f.name().clone()).collect());
+        }
+        self.total += batch.num_rows();
+        let wanted = num_rows.saturating_sub(self.cells.len());
+        for row in 0..batch.num_rows().min(wanted) {
+            let mut line = Vec::with_capacity(batch.num_columns());
             for column in batch.columns() {
                 let text = if column.is_null(row) {
                     "null".to_owned()
@@ -206,9 +214,33 @@ fn show(batches: &[RecordBatch], num_rows: usize, truncate: bool) -> Result<Stri
                 let text = escape_cell(&text);
                 line.push(if truncate { cut(&text) } else { text });
             }
-            cells.push(line);
+            self.cells.push(line);
+        }
+        Ok(())
+    }
+
+    fn text(&self, num_rows: usize, truncate: bool) -> String {
+        match &self.names {
+            Some(names) => table(
+                names,
+                &self.cells,
+                self.total > num_rows,
+                num_rows,
+                truncate,
+            ),
+            None => String::new(),
         }
     }
+}
+
+/// The table `Dataset.show` prints; `more`: there are rows that are not shown.
+fn table(
+    names: &[String],
+    cells: &[Vec<String>],
+    more: bool,
+    num_rows: usize,
+    truncate: bool,
+) -> String {
     let widths: Vec<usize> = (0..names.len())
         .map(|c| {
             cells
@@ -239,20 +271,20 @@ fn show(batches: &[RecordBatch], num_rows: usize, truncate: bool) -> Result<Stri
         }
         s
     };
-    let mut out = format!("{rule}\n{}\n{rule}\n", line(&names));
-    for row in &cells {
+    let mut out = format!("{rule}\n{}\n{rule}\n", line(names));
+    for row in cells {
         out.push_str(&line(row));
         out.push('\n');
     }
     out.push_str(&rule);
     out.push('\n');
-    if total > num_rows {
+    if more {
         out.push_str(&format!("only showing top {num_rows} rows\n"));
     } else {
         // The run shows a blank line after a table that holds every row, and none after the note.
         out.push('\n');
     }
-    Ok(out)
+    out
 }
 
 /// Spark's cell escaping (`Dataset.scala:344-348`): `\n`, `\r`, `\t`, `\f`, `\b`, U+000B and

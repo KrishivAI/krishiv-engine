@@ -231,6 +231,10 @@ impl CoordinatorIo for RefreshIo {
         self.inner.splits(source)
     }
 
+    fn splits_now(&self, source: SourceId) -> BoxFuture<'_, Result<Vec<SourceSplit>>> {
+        self.inner.splits_now(source)
+    }
+
     fn read_units<'a>(
         &'a self,
         split: &'a SourceSplit,
@@ -282,6 +286,10 @@ impl CoordinatorIo for RefreshIo {
 
     fn reached(&self, split: &SourceSplit, at: &SourceOffset, head: &SourceOffset) -> bool {
         self.inner.reached(split, at, head)
+    }
+
+    fn cut_back(&self, split: &SourceSplit, at: &SourceOffset, latest: &SourceOffset) -> bool {
+        self.inner.cut_back(split, at, latest)
     }
 
     fn epoch_facts(&self, epoch: EpochId, facts: &EpochFacts) {

@@ -114,6 +114,9 @@ pub struct SourceCut {
     pub ended_splits: Vec<SourceSplit>,
     /// Gaps the readers found since the last cut.
     pub gaps: Vec<SourceGap>,
+    /// Per read unit whose reader counts them, the requests it has sent
+    /// ([`SplitReader::requests`](crate::SplitReader::requests)).
+    pub requests: Vec<(SourceSplit, u64)>,
 }
 
 /// Where a task's frames go: the next stage's stream exchange, or (S6) a sink.
@@ -136,6 +139,8 @@ pub struct StepInput<'a> {
     pub ended_splits: &'a [SourceSplit],
     /// At a barrier or `End`: the gaps of the cut. Empty otherwise.
     pub source_gaps: &'a [SourceGap],
+    /// At a barrier or `End`: the request counts of the cut. Empty otherwise.
+    pub source_requests: &'a [(SourceSplit, u64)],
 }
 
 /// What a task does with each frame: the seam S2's barrier step and the stateful operators
@@ -461,6 +466,7 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
                 source_positions: &cut.positions,
                 ended_splits: &cut.ended_splits,
                 source_gaps: &cut.gaps,
+                source_requests: &cut.requests,
             };
             let accepted = cancellable(query, self.step.accept(input, frame, &at)).await;
             self.busy(t1, self.clock.now(), barrier);

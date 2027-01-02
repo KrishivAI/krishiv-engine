@@ -143,16 +143,18 @@ impl KafkaSource {
 
     /// The partitions the strategy reads now, sorted.
     async fn partitions(&self) -> Result<Vec<Tp>> {
-        self.with_retries(|| self.describe()).await
+        self.with_retries(|| self.describe(false)).await
     }
 
-    /// The partitions, listed again when the last listing is `partition.metadata.cache.ttl.ms` old.
-    async fn describe(&self) -> Result<Vec<Tp>> {
+    /// The partitions, listed again when the last listing is `partition.metadata.cache.ttl.ms` old,
+    /// or `anew` in any case; the listing is then kept.
+    async fn describe(&self, anew: bool) -> Result<Vec<Tp>> {
         let Some(ttl) = self.options.partition_cache_ttl else {
             return self.discover().await;
         };
         let mut listed = self.listed.lock().await;
-        if let Some((at, partitions)) = &*listed
+        if !anew
+            && let Some((at, partitions)) = &*listed
             && at.elapsed() < ttl
         {
             return Ok(partitions.clone());
@@ -223,7 +225,7 @@ impl KafkaSource {
         loop {
             let (current, latest) = self
                 .with_retries(|| async {
-                    let current: BTreeSet<Tp> = self.describe().await?.into_iter().collect();
+                    let current: BTreeSet<Tp> = self.describe(false).await?.into_iter().collect();
                     let known = from.keys().filter(|tp| current.contains(*tp)).cloned();
                     let mut latest = BTreeMap::new();
                     for (tp, offset) in self.list(known, || OffsetSpec::Latest).await? {
@@ -306,6 +308,26 @@ impl KafkaSource {
         );
         self.lost.store(true, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// Partitions the query reads are gone: Spark's error for it, or a warning.
+    fn partitions_lost(&self, deleted: &[Tp]) -> Result<()> {
+        let partitions = scala_set(deleted);
+        let group = self.options.group_id.is_some();
+        self.data_loss(&format!("{partitions} are gone"), || {
+            if group {
+                KafkaDataLossPartitionsDeletedAndGroupIdConfigPresent {
+                    partitions: partitions.clone(),
+                    group_id_config: GROUP_ID_CONFIG.to_owned(),
+                }
+                .into()
+            } else {
+                KafkaDataLossPartitionsDeleted {
+                    partitions: partitions.clone(),
+                }
+                .into()
+            }
+        })
     }
 
     /// Spark's check of specific starting offsets or timestamps against the partitions read
@@ -537,22 +559,7 @@ impl KafkaSource {
             .cloned()
             .collect();
         if !deleted.is_empty() {
-            let partitions = scala_set(&deleted);
-            let group = self.options.group_id.is_some();
-            self.data_loss(&format!("{partitions} are gone"), || {
-                if group {
-                    KafkaDataLossPartitionsDeletedAndGroupIdConfigPresent {
-                        partitions: partitions.clone(),
-                        group_id_config: GROUP_ID_CONFIG.to_owned(),
-                    }
-                    .into()
-                } else {
-                    KafkaDataLossPartitionsDeleted {
-                        partitions: partitions.clone(),
-                    }
-                    .into()
-                }
-            })?;
+            self.partitions_lost(&deleted)?;
             // Not failing: a deleted partition is dropped from the next offsets.
             from.retain(|tp, _| current.contains(tp));
         }
@@ -685,14 +692,14 @@ impl KafkaSource {
 
     async fn open(&self, unit: ReadUnit) -> Result<Box<dyn SplitReader>> {
         let tp = parse_split(&unit.split)?;
-        let (from, to) = decode_unit(&unit)?;
+        let range = decode_unit(&unit)?;
         let kafka = self.client().await?.clone();
         let reader = KafkaReader::open(
             kafka,
             &self.options,
+            self.id,
             tp,
-            from,
-            to,
+            range,
             Arc::clone(&self.schema),
             Arc::clone(&self.lost),
         )
@@ -811,6 +818,12 @@ impl KafkaSource {
     }
 }
 
+fn split_ids(partitions: &[Tp]) -> Vec<SplitId> {
+    (partitions.iter())
+        .map(|tp| SplitId::new(&name(tp)))
+        .collect()
+}
+
 impl StreamSource for KafkaSource {
     fn id(&self) -> SourceId {
         self.id
@@ -828,15 +841,39 @@ impl StreamSource for KafkaSource {
         !self.options.fail_on_data_loss
     }
 
+    fn check_continuous(&self) -> Result<()> {
+        let Some((option, value)) = &self.options.not_real_time else {
+            return Ok(());
+        };
+        // Spark's text, which writes three of the names in lower case.
+        let named = match *option {
+            "maxOffsetsPerTrigger" | "minOffsetsPerTrigger" => (*option).to_owned(),
+            other => other.to_ascii_lowercase(),
+        };
+        let reason = format!("{named} is not compatible with real time mode");
+        Err(invalid(option, value, &reason))
+    }
+
     fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>>> {
+        async move { Ok(split_ids(&self.partitions().await?)) }.boxed()
+    }
+
+    fn splits_now(&self) -> BoxFuture<'_, Result<Vec<SplitId>>> {
         async move {
-            let partitions = self.partitions().await?;
-            Ok(partitions
-                .iter()
-                .map(|tp| SplitId::new(&name(tp)))
-                .collect())
+            let partitions = self.with_retries(|| self.describe(true)).await?;
+            Ok(split_ids(&partitions))
         }
         .boxed()
+    }
+
+    fn splits_lost(&self, splits: &BTreeMap<SplitId, SourceOffset>) -> Result<()> {
+        let gone = (splits.keys())
+            .map(parse_split)
+            .collect::<Result<Vec<Tp>>>()?;
+        if gone.is_empty() {
+            return Ok(());
+        }
+        self.partitions_lost(&gone)
     }
 
     fn initial_offset(
@@ -857,6 +894,14 @@ impl StreamSource for KafkaSource {
         limit: &'a ReadLimit,
     ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
         self.latest(start, limit).boxed()
+    }
+
+    fn reached(&self, _split: &SplitId, at: &SourceOffset, head: &SourceOffset) -> bool {
+        matches!((decode_offset(at), decode_offset(head)), (Ok(at), Ok(head)) if at >= head)
+    }
+
+    fn cut_back(&self, _split: &SplitId, at: &SourceOffset, latest: &SourceOffset) -> bool {
+        matches!((decode_offset(at), decode_offset(latest)), (Ok(at), Ok(latest)) if at > latest)
     }
 
     fn supports_available_now(&self) -> bool {
@@ -905,12 +950,10 @@ impl StreamSource for KafkaSource {
 
     fn combine_positions(
         &self,
-        _split: SplitId,
-        _units: &[(ReadUnit, SourceOffset)],
+        split: SplitId,
+        units: &[(ReadUnit, SourceOffset)],
     ) -> Result<SourceOffset> {
-        Err(internal(
-            "the Kafka source does not run in the continuous profile yet",
-        ))
+        combined(&split, units, self.options.fail_on_data_loss).map(encode_offset)
     }
 
     fn committed<'a>(
@@ -1180,6 +1223,52 @@ fn decode_unit(unit: &ReadUnit) -> Result<(i64, i64)> {
         .map(|b| i64::from_le_bytes(*b));
     from.zip(to)
         .ok_or_else(|| internal("not a Kafka read unit"))
+}
+
+/// Where a split that was read in `units` goes on: the units follow each other, so everything before
+/// the first one not read to its end was read. A later unit read past its start would leave a hole
+/// that one offset cannot name, which is an error.
+///
+/// Without `fail_on_data_loss` a unit without an end may stand before its start: its reader reads a
+/// truncated log, or a topic created again, from the earliest offset.
+fn combined(
+    split: &SplitId,
+    units: &[(ReadUnit, SourceOffset)],
+    fail_on_data_loss: bool,
+) -> Result<i64> {
+    let wrong = |what: &str| internal(&format!("Kafka split {}: {what}", split.as_str()));
+    let mut read = Vec::with_capacity(units.len());
+    for (unit, position) in units {
+        if unit.split != *split {
+            return Err(wrong("a read unit of another split is among its own"));
+        }
+        let (from, to) = decode_unit(unit)?;
+        let at = decode_offset(position)?;
+        let started_again = !fail_on_data_loss && to == i64::MAX && at >= 0;
+        if (at < from && !started_again) || at > to {
+            return Err(wrong("a position lies outside its read unit"));
+        }
+        read.push((from, to, at));
+    }
+    read.sort_unstable();
+    let mut read = read.into_iter();
+    let (_, mut end, mut next) = read
+        .next()
+        .ok_or_else(|| wrong("no read unit gives the position"))?;
+    for (from, to, at) in read {
+        if from != end {
+            return Err(wrong("the read units do not follow each other"));
+        }
+        if next == end {
+            next = at;
+        } else if at != from {
+            return Err(wrong(
+                "a read unit was read before the one it follows ended",
+            ));
+        }
+        end = to;
+    }
+    Ok(next)
 }
 
 pub(crate) fn unknown_partition(e: &KrafkaError) -> bool {

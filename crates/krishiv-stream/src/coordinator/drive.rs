@@ -107,6 +107,18 @@ pub trait DriverEnv: Send + Sync {
     /// comes first.
     fn idle(&self, _started_ms: i64) {}
 
+    /// Continuous: the number of the newest call that waits until all available data is processed,
+    /// from 1; `0` when none was made. The epochs of a continuous run overlap and a slow fetch may
+    /// miss several, so no tick of it is idle: the run compares its positions with what the sources
+    /// held at the call.
+    fn wanted(&self) -> u64 {
+        0
+    }
+
+    /// What the sources held at the call `call` ([`Self::wanted`]), and at every call before it, is
+    /// processed.
+    fn processed(&self, _call: u64) {}
+
     /// Asked before each epoch; an error ends the query, once the epochs that already ran are
     /// committed. A cancel of the query does not wait for the answer.
     fn before_epoch(&self) -> BoxFuture<'_, Result<(), KrishivError>> {

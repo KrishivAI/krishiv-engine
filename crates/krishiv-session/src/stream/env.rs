@@ -22,6 +22,8 @@ pub(super) struct Env {
     pub(super) launch: Launch,
     pub(super) rights: Rights,
     pub(super) reported: Reported,
+    /// A real-time query: an epoch is always open and, as in Spark, data is always said to be available.
+    pub(super) real_time: bool,
 }
 
 /// What progress reports say about the query's source and sink.
@@ -46,6 +48,13 @@ impl Reported {
 }
 
 impl Env {
+    /// The status of a real-time query from its first epoch on: the next epoch is open before one is reported.
+    fn processing(&self) {
+        if self.real_time {
+            self.launch.set_status("Processing new data", true, true);
+        }
+    }
+
     /// Reports one epoch, or with no duration and no rows, one check that found nothing.
     fn report(&self, batch_id: u64, at_ms: i64, duration_ms: Option<i64>, rows: Option<EpochRows>) {
         let reported = &self.reported;
@@ -67,6 +76,7 @@ impl Env {
                 num_output_rows: written,
             },
         );
+        self.processing();
     }
 }
 
@@ -120,6 +130,7 @@ impl DriverEnv for Env {
 
     fn tick(&self) {
         self.launch.tick();
+        self.processing();
     }
 
     fn idle(&self, started_ms: i64) {
@@ -129,6 +140,14 @@ impl DriverEnv for Env {
             .previous_ms
             .store(started_ms, Ordering::Relaxed);
         self.launch.idle();
+    }
+
+    fn wanted(&self) -> u64 {
+        self.launch.wanted()
+    }
+
+    fn processed(&self, call: u64) {
+        self.launch.processed(call);
     }
 
     fn before_epoch(&self) -> BoxFuture<'_, Result<(), KrishivError>> {

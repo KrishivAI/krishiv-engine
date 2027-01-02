@@ -209,6 +209,9 @@ pub struct Resume {
     /// The starts that skipped records resolved (R2): used, not asked again, when a new record
     /// first lists the split.
     pub starts: Offsets,
+    /// The checkpoint has an epoch record above `durable`, also one that is skipped and names no
+    /// split. Such a query is past its start: a split first listed now starts at the earliest offset.
+    pub recorded: bool,
 }
 
 impl Resume {
@@ -298,6 +301,8 @@ pub struct EpochBatchedLoop<'a> {
     /// Starts resolved for the targets (S4 §3.2), kept for the record that first assigns the
     /// split, so no start is asked twice (R2).
     pending_starts: Offsets,
+    /// [`Resume::recorded`].
+    recorded: bool,
 }
 
 impl std::fmt::Debug for EpochBatchedLoop<'_> {
@@ -350,6 +355,7 @@ impl<'a> EpochBatchedLoop<'a> {
             targets_at_us: None,
             wrapped_heads: BTreeMap::new(),
             pending_starts: Offsets::new(),
+            recorded: false,
         }
     }
 
@@ -445,7 +451,7 @@ impl<'a> EpochBatchedLoop<'a> {
                 .iter()
                 .map(|(s, o)| (s.clone(), o.clone())),
         );
-        let at_start = self.previous_end.is_none() && self.replay.is_empty();
+        let at_start = self.previous_end.is_none() && self.replay.is_empty() && !self.recorded;
         for split in first_seen(&known, &self.core.ended_splits, listed) {
             let start = raced!(self.core, io.initial_offset(&split, at_start), Ok(None));
             known.insert(split.clone(), start.clone());
@@ -588,6 +594,7 @@ impl<'a> EpochBatchedLoop<'a> {
             .unwrap_or(after_durable);
         self.replay = replay;
         self.first_new = resume.first_new;
+        self.recorded = resume.recorded;
         self.b_max = resume.b_max;
         self.last_eviction_us = last_eviction_us.unwrap_or(self.last_eviction_us);
         self.prev_epoch = resume.durable;
@@ -981,7 +988,7 @@ impl<'a> EpochBatchedLoop<'a> {
         }
         // `Durable`.
         self.core
-            .push_manifest(epoch, self.watermarks.manifest_values())?;
+            .push_manifest(epoch, self.watermarks.manifest_values(), None)?;
         let Some(()) = self.core.wait_write(epoch, WriteKind::Manifest).await? else {
             return Ok(EpochOutcome::Cancelled);
         };
@@ -1044,7 +1051,7 @@ impl<'a> EpochBatchedLoop<'a> {
             listed.retain(|s| targets.contains_key(s));
         }
         let mut new_starts = Offsets::new();
-        let at_start = self.previous_end.is_none();
+        let at_start = self.previous_end.is_none() && !self.recorded;
         for split in first_seen(&self.resolved, &self.core.ended_splits, listed) {
             let start = match self.pending_starts.remove(&split) {
                 Some(start) => start,

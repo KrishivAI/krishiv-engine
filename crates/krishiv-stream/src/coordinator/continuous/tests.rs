@@ -92,6 +92,7 @@ fn ack(
         future_rows: Vec::new(),
         bad_records: 0,
         source_gaps: Vec::new(),
+        source_requests: Vec::new(),
     }
 }
 
@@ -268,6 +269,8 @@ struct FakeIo {
     /// Splits `splits` lists besides `s0` and `s1` once that many barrier requests were sent,
     /// counted per task (added to the source while the query runs).
     added: Mutex<Vec<(usize, SourceSplit)>>,
+    /// Splits only `splits_now` lists: a source whose own listing is cached.
+    uncached: Mutex<Vec<SourceSplit>>,
     /// Each request's new units: (request epoch, task partition, split).
     assigned: Mutex<Vec<(u64, u32, SourceSplit)>>,
     /// Per request epoch, a task partition that answers it with `Ended` (R15).
@@ -281,6 +284,18 @@ struct FakeIo {
     initial: Mutex<SourceOffset>,
     /// `initial_offset` calls.
     initial_asked: AtomicUsize,
+    /// The splits `initial_offset` was asked for, with its `at_start`.
+    at_start: Mutex<BTreeMap<SourceSplit, bool>>,
+    /// Splits that `splits` does not list.
+    hidden: Mutex<BTreeSet<SourceSplit>>,
+    /// What `splits_lost` was told, and whether it refuses.
+    lost: Mutex<Offsets>,
+    loss_fails: AtomicBool,
+    /// What `latest_offset` answers, and its calls.
+    latest: Mutex<Offsets>,
+    latest_asked: AtomicUsize,
+    /// The offsets have an order, as Kafka's: a later position reached an earlier one.
+    ordered: AtomicBool,
     /// Every `source_committed` call.
     told: Mutex<Vec<(EpochId, Offsets)>>,
     /// What `source_committed` does from this epoch on.
@@ -316,6 +331,14 @@ impl FakeIo {
             split_ends: Mutex::new(BTreeMap::new()),
             initial: Mutex::new(off(0)),
             initial_asked: AtomicUsize::new(0),
+            at_start: Mutex::default(),
+            uncached: Mutex::default(),
+            hidden: Mutex::default(),
+            lost: Mutex::default(),
+            loss_fails: AtomicBool::new(false),
+            latest: Mutex::default(),
+            latest_asked: AtomicUsize::new(0),
+            ordered: AtomicBool::new(false),
             told: Mutex::new(Vec::new()),
             told_ends: Mutex::new(None),
             destructive: AtomicBool::new(false),
@@ -345,6 +368,9 @@ impl FakeIo {
 
 impl CoordinatorIo for FakeIo {
     fn send(&self, task: TaskId, msg: SourceControl) -> BoxFuture<'_, Result<(), KrishivError>> {
+        if matches!(msg, SourceControl::Halt) {
+            note(&self.log, format!("halt to {}", task.partition));
+        }
         if let SourceControl::BarrierRequest {
             epoch,
             kind,
@@ -429,9 +455,12 @@ impl CoordinatorIo for FakeIo {
 
     fn initial_offset<'a>(
         &'a self,
-        _split: &'a SourceSplit,
-        _at_start: bool,
+        split: &'a SourceSplit,
+        at_start: bool,
     ) -> BoxFuture<'a, Result<SourceOffset, KrishivError>> {
+        if let Ok(mut asked) = self.at_start.lock() {
+            let _old = asked.insert(split.clone(), at_start);
+        }
         let _n = self.initial_asked.fetch_add(1, Ordering::SeqCst);
         let at = self.initial.lock().map_or_else(|_| off(0), |a| a.clone());
         Box::pin(async move { Ok(at) })
@@ -440,13 +469,26 @@ impl CoordinatorIo for FakeIo {
     fn latest_offset<'a>(
         &'a self,
         _source: SourceId,
-        _start: &'a Offsets,
+        start: &'a Offsets,
         _limit: &'a ReadLimit,
     ) -> BoxFuture<'a, Result<Offsets, KrishivError>> {
-        Box::pin(async { Ok(Offsets::new()) })
+        let _n = self.latest_asked.fetch_add(1, Ordering::SeqCst);
+        let mut latest = self.latest.lock().map(|l| l.clone()).unwrap_or_default();
+        // As a real source: an answer for the splits asked about only.
+        latest.retain(|split, _| start.contains_key(split));
+        Box::pin(async move { Ok(latest) })
+    }
+
+    fn reached(&self, _split: &SourceSplit, at: &SourceOffset, head: &SourceOffset) -> bool {
+        at == head || (self.ordered.load(Ordering::SeqCst) && at.bytes > head.bytes)
+    }
+
+    fn cut_back(&self, _split: &SourceSplit, at: &SourceOffset, latest: &SourceOffset) -> bool {
+        self.ordered.load(Ordering::SeqCst) && at.bytes > latest.bytes
     }
 
     fn splits(&self, _source: SourceId) -> BoxFuture<'_, Result<Vec<SourceSplit>, KrishivError>> {
+        note(&self.log, "splits".to_owned());
         let mut listed = vec![split(0), split(1)];
         if let Ok(added) = self.added.lock() {
             let sent = self.requests();
@@ -457,7 +499,39 @@ impl CoordinatorIo for FakeIo {
                     .map(|(_, s)| s.clone()),
             );
         }
+        if let Ok(hidden) = self.hidden.lock() {
+            listed.retain(|s| !hidden.contains(s));
+        }
         Box::pin(async move { Ok(listed) })
+    }
+
+    fn splits_now(
+        &self,
+        source: SourceId,
+    ) -> BoxFuture<'_, Result<Vec<SourceSplit>, KrishivError>> {
+        Box::pin(async move {
+            let mut listed = self.splits(source).await?;
+            listed.extend(self.uncached.lock().map(|s| s.clone()).unwrap_or_default());
+            Ok(listed)
+        })
+    }
+
+    fn splits_lost<'a>(
+        &'a self,
+        _source: SourceId,
+        splits: &'a Offsets,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        if let Ok(mut lost) = self.lost.lock() {
+            lost.extend(splits.clone());
+        }
+        let fails = self.loss_fails.load(Ordering::SeqCst);
+        Box::pin(async move {
+            if fails {
+                let message = "a split is gone".to_owned();
+                return Err(InternalError { message }.into());
+            }
+            Ok(())
+        })
     }
 
     fn read_units<'a>(
@@ -469,7 +543,9 @@ impl CoordinatorIo for FakeIo {
         if let Ok(mut reads) = self.reads.lock() {
             reads.push((split.clone(), from.clone(), to.cloned()));
         }
-        Box::pin(async move { Ok(vec![unit(split, 0)]) })
+        // As a real source: nothing to read gives no unit.
+        let units = (to != Some(from)).then(|| unit(split, 0));
+        Box::pin(async move { Ok(units.into_iter().collect()) })
     }
 
     fn combine_positions(
@@ -1737,6 +1813,8 @@ async fn a_restart_tells_the_last_committed_checkpoint_again() {
 }
 
 mod fall_back;
+mod hooks;
+mod resume;
 
 #[tokio::test(start_paused = true)]
 async fn another_writers_record_or_cut_ends_the_attempt() {

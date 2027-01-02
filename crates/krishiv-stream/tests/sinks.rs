@@ -98,6 +98,42 @@ fn console_renders_as_spark_shows() -> TestResult {
     Ok(())
 }
 
+/// The writer keeps the text of the first rows only, whatever the batches are.
+#[test]
+fn console_prints_the_same_for_one_batch_and_for_many() -> TestResult {
+    let whole = text_batch(22)?;
+    let expected = observed("console-defaults")?;
+    let expected = expected["stdout"].as_str().ok_or("stdout")?;
+    for size in [1, 7, 20, 21] {
+        let batches: Vec<RecordBatch> = (0..22)
+            .step_by(size)
+            .map(|at| whole.slice(at, size.min(22 - at)))
+            .collect();
+        assert_eq!(render(0, &batches, 20, true)?, expected, "{size}");
+
+        let seen = Arc::new(Mutex::new(String::new()));
+        let sink_seen = Arc::clone(&seen);
+        let out: krishiv_stream::sinks::console::Output = Arc::new(move |t: &str| {
+            sink_seen
+                .lock()
+                .map(|mut s| s.push_str(t))
+                .unwrap_or_default();
+        });
+        let sink = ConsoleSink::try_new(SinkId::default_single(), &opts(&[]), out)?;
+        let mut writer = sink.task_writer();
+        for batch in batches {
+            now(writer.write(&Batch::new(batch)))?;
+        }
+        now(writer.prepare(EpochId(0)))?;
+        assert_eq!(*seen.lock().map_err(|_| "lock")?, expected, "{size}");
+        // The next epoch starts empty.
+        seen.lock().map_err(|_| "lock")?.clear();
+        now(writer.prepare(EpochId(1)))?;
+        assert!(!seen.lock().map_err(|_| "lock")?.contains('|'));
+    }
+    Ok(())
+}
+
 /// Spark escapes `\\n`, `\\t` and the like in a cell (`Dataset.scala:344-348`).
 #[test]
 fn console_escapes_control_characters_in_a_cell() -> TestResult {
@@ -373,6 +409,63 @@ fn an_error_of_foreach_close_fails_the_epoch() -> TestResult {
             assert!(err.to_string().contains(want), "{err}");
         }
     }
+    Ok(())
+}
+
+fn taken(events: &Events) -> Vec<String> {
+    events
+        .lock()
+        .map(|mut e| std::mem::take(&mut *e))
+        .unwrap_or_default()
+}
+
+/// The calls are those of the batched epochs, made while the epoch is open.
+#[test]
+fn foreach_gets_the_rows_of_a_continuous_epoch_as_they_come() -> TestResult {
+    let events = Events::default();
+    let mut writer = foreach(&events, true, None).task_writer(0);
+    writer.begin(EpochId(0), true)?;
+    assert_eq!(taken(&events), ["open 0 0"]);
+    now(writer.write(&ints(vec![1])?))?;
+    assert_eq!(taken(&events), ["process 1"]);
+    now(writer.write(&ints(vec![2])?))?;
+    now(writer.prepare(EpochId(0)))?;
+    assert_eq!(taken(&events), ["process 2", "close none"]);
+
+    // No partition: nothing is called, until rows of a split found in the epoch come.
+    writer.begin(EpochId(1), false)?;
+    now(writer.write(&ints(vec![])?))?;
+    now(writer.prepare_unassigned(EpochId(1)))?;
+    assert!(taken(&events).is_empty());
+    writer.begin(EpochId(2), false)?;
+    now(writer.write(&ints(vec![3])?))?;
+    now(writer.prepare_unassigned(EpochId(2)))?;
+    assert_eq!(taken(&events), ["open 0 2", "process 3", "close none"]);
+
+    // The task ends inside an epoch.
+    writer.begin(EpochId(3), true)?;
+    drop(writer);
+    assert_eq!(taken(&events), ["open 0 3", "close error"]);
+
+    let mut writer = foreach(&events, false, None).task_writer(0);
+    writer.begin(EpochId(0), true)?;
+    now(writer.write(&ints(vec![1])?))?;
+    now(writer.prepare(EpochId(0)))?;
+    assert_eq!(taken(&events), ["open 0 0", "close none"]);
+    Ok(())
+}
+
+#[test]
+fn foreach_closes_once_when_a_row_of_a_continuous_epoch_fails() -> TestResult {
+    let events = Events::default();
+    let mut writer = foreach(&events, true, Some(2)).task_writer(0);
+    writer.begin(EpochId(0), true)?;
+    let error = now(writer.write(&ints(vec![1, 2, 3])?)).err();
+    let error = error.ok_or("the row passed")?;
+    assert_eq!(error.error_class(), ErrorClass::ForeachUserFunctionError);
+    drop(writer);
+    let calls = ["open 0 0", "process 1", "process 2", "close error"];
+    assert_eq!(taken(&events), calls);
     Ok(())
 }
 

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
-use krishiv_common::error::InternalError;
+use krishiv_common::error::{InternalError, KrishivStreamSourceDataLoss};
 use krishiv_exec::Result;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{SourceId, SourceIdentity, SourceOffset, SplitId};
@@ -52,6 +52,15 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
         false
     }
 
+    /// Whether the source can be read by a continuous run, whose read units have no end. Asked at the
+    /// start of such a run, before anything is written. Default: yes.
+    ///
+    /// # Errors
+    /// What stands in the way, for example an option that bounds an epoch.
+    fn check_continuous(&self) -> Result<()> {
+        Ok(())
+    }
+
     /// The gaps the source found since the last call, while it listed its splits or cut an epoch
     /// ([`DataLossGuard::take`](crate::DataLossGuard::take)). Asked after each cut. Default: none.
     fn take_gaps(&self) -> Vec<SourceGap> {
@@ -60,6 +69,37 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
 
     /// The current splits, re-listed for each epoch record.
     fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>>>;
+
+    /// [`splits`](Self::splits) as they are now, for a caller that must not miss one added a
+    /// moment ago (`process_all_available()`). A source that keeps a listing for a while asks
+    /// anew, and its next `splits` know what this one found. Default: `splits`.
+    fn splits_now(&self) -> BoxFuture<'_, Result<Vec<SplitId>>> {
+        self.splits()
+    }
+
+    /// The query has read these splits up to the given positions, and
+    /// [`splits`](Self::splits) no longer lists them although they had not ended: `Ok` when the
+    /// query may go on without them. Asked by the continuous profile at a restart; an epoch-batched
+    /// query finds them when it cuts an epoch. Default: an error, unless the source
+    /// [`may_lose`](Self::may_lose) rows.
+    ///
+    /// # Errors
+    /// The source's data-loss error.
+    fn splits_lost(&self, splits: &BTreeMap<SplitId, SourceOffset>) -> Result<()> {
+        if self.may_lose() {
+            return Ok(());
+        }
+        let Some(split) = splits.keys().next() else {
+            return Ok(());
+        };
+        Err(KrishivStreamSourceDataLoss {
+            format: format!("source {}", self.id().0),
+            split: split.as_str().to_owned(),
+            wanted: "the position of the checkpoint".to_owned(),
+            available: "nothing: the source no longer has the split".to_owned(),
+        }
+        .into())
+    }
 
     /// The start of a split nobody has read yet: `startingOffsets` for splits known at query
     /// start, earliest for a split found later.
@@ -91,6 +131,17 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
     /// offsets have an order compares them; the default takes equal ones only.
     fn reached(&self, _split: &SplitId, at: &SourceOffset, head: &SourceOffset) -> bool {
         at == head
+    }
+
+    /// Whether `split`'s log was cut back: a reader stands at `at`, past `latest`, the newest
+    /// offset [`StreamSource::latest_offset`] just gave. `at` is then a place in a log that is
+    /// gone (a truncated Kafka partition, a topic created again), and the rows up to `latest` may
+    /// all be unread, though [`StreamSource::reached`] compares the numbers only. Default: no; a
+    /// source whose positions may run ahead of its latest offset (`rate`) keeps it. A source that
+    /// answers yes needs readers that count their [`SplitReader::requests`]: a reader that never
+    /// notices the cut is waited for until they show that it asked the new log.
+    fn cut_back(&self, _split: &SplitId, _at: &SourceOffset, _latest: &SourceOffset) -> bool {
+        false
     }
 
     /// Whether `AvailableNow` reads this source by its read limit up to targets fixed at the
@@ -317,6 +368,16 @@ pub trait SplitReader: Send {
     /// ([`DataLossGuard::take`](crate::DataLossGuard::take)). Asked at each cut. Default: none.
     fn take_gaps(&mut self) -> Vec<SourceGap> {
         Vec::new()
+    }
+
+    /// How many requests for rows the reader has sent, less the failed ones, when it last looked at
+    /// an answer and found its position still good. It sends one at a time, so two more than at an
+    /// earlier cut mean that one sent after that cut was answered, and that
+    /// [`position`](Self::position) and [`take_gaps`](Self::take_gaps) hold what it said. An empty
+    /// answer of [`next`](Self::next) does not mean that: the request may still be under way.
+    /// Default: `None`, not counted.
+    fn requests(&self) -> Option<u64> {
+        None
     }
 }
 

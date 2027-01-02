@@ -55,6 +55,10 @@ pub struct BarrierAck {
     /// Source tasks: gaps the readers found in the epoch, with `failOnDataLoss` off
     /// ([`DataLossGuard`](crate::DataLossGuard)).
     pub source_gaps: Vec<SourceGap>,
+    /// Source tasks: per read unit, how many requests its reader has sent
+    /// ([`SplitReader::requests`](crate::SplitReader::requests)); none of a reader that does not
+    /// count them.
+    pub source_requests: Vec<(SourceSplit, u64)>,
 }
 
 /// Max, min, average and count of the event times an assigner saw (Spark's `EventTimeStats`,

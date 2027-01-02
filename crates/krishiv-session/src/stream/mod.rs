@@ -7,7 +7,9 @@
 //! no session: a session that is dropped stops its queries, and dropping a handle stops nothing.
 
 mod env;
+pub(crate) mod legacy_continuous;
 mod manager;
+pub(crate) mod real_time;
 mod registry;
 mod rights;
 mod run;
@@ -32,7 +34,7 @@ use tokio::sync::watch;
 
 pub use manager::StreamingQueryManager;
 pub(crate) use registry::{SessionStreams, close_timeout};
-pub(crate) use start::{Request, Target, plain, start};
+pub(crate) use start::{Request, Target, plain, start, start_failed};
 
 use crate::conf::ConfStore;
 use crate::runtime::EngineRuntime;
@@ -65,6 +67,8 @@ struct Signals {
     phase: Phase,
     /// The number of the last tick that found no new data.
     idle_tick: u64,
+    /// The newest numbered call ([`Inner::calls`]) whose data a real-time query committed.
+    processed: u64,
 }
 
 #[derive(Default)]
@@ -92,6 +96,8 @@ struct Inner {
     stop: Mutex<StopState>,
     /// Ticks started so far; see [`StreamingQuery::process_all_available`].
     ticks: AtomicU64,
+    /// The calls of [`StreamingQuery::process_all_available`] so far.
+    calls: AtomicU64,
     status: Mutex<StreamingQueryStatus>,
     progress: Mutex<VecDeque<StreamingQueryProgress>>,
     plan: OnceLock<String>,
@@ -518,8 +524,9 @@ impl StreamingQuery {
     }
 
     /// Waits until all data that was available at the call is processed and committed: until a
-    /// check of the sources that began after the call finds nothing new. With data that never
-    /// stops coming this may never return. Meant for tests.
+    /// check of the sources that began after the call finds nothing new, or, in a real-time query,
+    /// until it has committed what its sources held when it heard of the call. With data that
+    /// never stops coming this may never return. Meant for tests.
     ///
     /// # Errors
     /// `STREAM_FAILED` when an error ends the query; `KRISHIV_STREAM_WAIT_ON_OWN_THREAD` from the
@@ -527,8 +534,9 @@ impl StreamingQuery {
     pub async fn process_all_available(&self) -> Result<(), KrishivError> {
         self.0.refuse_own_thread()?;
         let seen = self.0.ticks.load(Ordering::Acquire);
+        let call = self.0.calls.fetch_add(1, Ordering::AcqRel) + 1;
         self.0
-            .wait_until(|s| s.phase == Phase::Ended || s.idle_tick > seen)
+            .wait_until(|s| s.phase == Phase::Ended || s.idle_tick > seen || s.processed >= call)
             .await;
         self.0.failure()
     }

@@ -45,7 +45,7 @@ The `memory` table grows for as long as the query runs, so use it for tests and 
 | Source | `rate`, `rate-micro-batch`, `socket` (for tests only: its lines cannot be read again) | every other source, and tables; `socket` where an egress policy is enforced (`krishiv.io.egress.privateAddresses` = `deny`, the server's default) |
 | Between them | projections, filters, `withWatermark`, `dropDuplicates`, `dropDuplicatesWithinWatermark`, `distinct`, and aggregations in `update` and `complete` mode, and in `append` mode when grouped by an event time with a watermark (or a `window` of one) | other aggregations in `append` mode, `GROUPING SETS`, `CUBE` and `ROLLUP`, `SELECT DISTINCT` in SQL (use `distinct()`), joins and every other operator; subqueries; functions such as `rand()` whose result changes on each call |
 | Sink | `memory`, `console`, `noop`, `foreach`, `foreachBatch` | files, `toTable`, and any sink with `partitionBy` |
-| Trigger | `processingTime`, `once`, `availableNow` | `continuous`, `realTime` |
+| Trigger | `processingTime`, `once`, `availableNow`; `realTime` (from Kafka only, through projections and filters into `console` or `foreach`, in `update` mode; Python has no Kafka source yet, so no Python query can use it) | `continuous`; `realTime` with state, a watermark or a join, and on a checkpoint that another kind of trigger wrote |
 | Checkpoint | a temporary one, or a folder you name | a location with credentials in its URL; a `memory` query started again from its location, unless its output mode is complete |
 
 A query that Spark also refuses gives Spark's error. One that only Krishiv cannot run yet gives

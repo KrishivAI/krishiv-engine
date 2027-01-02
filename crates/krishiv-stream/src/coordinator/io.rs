@@ -149,6 +149,33 @@ pub trait CoordinatorIo: Send + Sync {
     /// The source's error.
     fn splits(&self, source: SourceId) -> BoxFuture<'_, Result<Vec<SourceSplit>, KrishivError>>;
 
+    /// `source`'s splits, past any listing the source keeps for a while
+    /// ([`StreamSource::splits_now`](crate::source::StreamSource::splits_now)).
+    ///
+    /// # Errors
+    /// The source's error.
+    fn splits_now(
+        &self,
+        source: SourceId,
+    ) -> BoxFuture<'_, Result<Vec<SourceSplit>, KrishivError>> {
+        self.splits(source)
+    }
+
+    /// `source` no longer lists these splits, which the query has read up to the given positions:
+    /// [`StreamSource::splits_lost`](crate::StreamSource::splits_lost). `Ok`: the query goes on
+    /// without them. Default: `Ok`.
+    ///
+    /// # Errors
+    /// The source's data-loss error; the query fails with it.
+    fn splits_lost<'a>(
+        &'a self,
+        source: SourceId,
+        splits: &'a Offsets,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        let _ = (source, splits);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
     /// The read units of `split` in `[from, to)`, deterministic so a replay reads the same units
     /// (R3).
     ///
@@ -230,6 +257,12 @@ pub trait CoordinatorIo: Send + Sync {
     /// ([`StreamSource::reached`](crate::source::StreamSource::reached)).
     fn reached(&self, _split: &SourceSplit, at: &SourceOffset, head: &SourceOffset) -> bool {
         at == head
+    }
+
+    /// Whether `split`'s log no longer holds what was read up to `at`, as it ends at `latest`
+    /// ([`StreamSource::cut_back`](crate::source::StreamSource::cut_back)).
+    fn cut_back(&self, _split: &SourceSplit, _at: &SourceOffset, _latest: &SourceOffset) -> bool {
+        false
     }
 
     /// `epoch`'s facts, given just before [`CheckpointWriter::manifest`] builds its manifest.

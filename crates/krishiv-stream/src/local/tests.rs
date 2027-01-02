@@ -22,12 +22,15 @@ use crate::coordinator::run::{EpochBatchedLoop, EpochOutcome, LoopConfig};
 use crate::coordinator::store::MemoryCheckpointStore;
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
 use crate::log_entry::{EntryBody, EntryHeader, decode_entry, entry_path};
+use crate::record::{RecordHeader, encode_record};
 use crate::sink::{LeftStaged, StagedCleanup};
 use crate::sinks::foreach::{ForeachBatchSink, ForeachSink, ForeachWriter};
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
 use crate::sources::memory::MemorySource;
 
+mod continuous;
 mod exchange;
+pub(crate) mod wrapped;
 
 const WRITER: WriterId = WriterId([3; 16]);
 
@@ -113,6 +116,11 @@ impl Setup {
     }
 
     fn start(&self, sink: Arc<dyn StreamSink>) -> Result<LocalIo, KrishivError> {
+        self.query(sink).start()
+    }
+
+    /// The setup's query, with a task for each of its ids.
+    fn query(&self, sink: Arc<dyn StreamSink>) -> LocalQuery {
         let (query, executor) = runtime();
         let context = |query: &Arc<QueryContext>, executor: &Arc<dyn Executor>, op| {
             Arc::new(TaskContext::for_stream(
@@ -147,7 +155,7 @@ impl Setup {
             }
         });
         let tasks = tasks.collect();
-        self.start_tasks(sink, tasks, query, executor)
+        self.query_of(sink, tasks, query, executor)
     }
 
     /// Starts `tasks` over the setup's source and store.
@@ -158,6 +166,16 @@ impl Setup {
         query: Arc<QueryContext>,
         executor: Arc<dyn Executor>,
     ) -> Result<LocalIo, KrishivError> {
+        self.query_of(sink, tasks, query, executor).start()
+    }
+
+    fn query_of(
+        &self,
+        sink: Arc<dyn StreamSink>,
+        tasks: Vec<LocalTask>,
+        query: Arc<QueryContext>,
+        executor: Arc<dyn Executor>,
+    ) -> LocalQuery {
         LocalQuery {
             sources: std::iter::once(&self.source)
                 .chain(&self.second)
@@ -183,7 +201,6 @@ impl Setup {
             },
             start: self.start.clone(),
         }
-        .start()
     }
 }
 
@@ -200,6 +217,15 @@ pub(crate) fn runtime() -> (Arc<QueryContext>, Arc<dyn Executor>) {
     );
     let executor = TokioExecutor::new(&ExecutorConfig::default()).unwrap();
     (query, executor)
+}
+
+/// Waits until `done`; fails the test after a time no run needs.
+pub(crate) async fn until(what: &str, done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "never: {what}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 pub(crate) fn sink_id() -> SinkId {
@@ -230,34 +256,43 @@ fn loop_reading<'a>(
     EpochBatchedLoop::new(
         io,
         io,
-        LoopConfig {
-            destructive_hold_back: false,
-            released: Default::default(),
-            generation: 1,
-            writer: WRITER,
-            start_slot: START_SLOT,
-            start_header: EntryHeader::start(None, None, 1),
-            sources: (sources.iter())
-                .map(|id| SourceEntry {
-                    id: *id,
-                    name: None,
-                })
-                .collect(),
-            tasks,
-            task_sources,
-            limit: ReadLimit::SourceDefault,
-            conf: BTreeMap::new(),
-            commit_every: 1,
-            close_timeout: Duration::from_secs(10),
-            aligned_tasks,
-            commit_retry: Duration::from_secs(60),
-            previous: None,
-            cancel_grace_period: Duration::from_secs(30),
-        },
+        loop_config(sources, tasks, aligned_tasks, task_sources),
         WatermarkTracker::epoch_batched(MultipleWatermarkPolicy::Min, BTreeMap::new()),
         NoDataRule::new(true, false),
         EpochId::FIRST,
     )
+}
+
+fn loop_config(
+    sources: &[SourceId],
+    tasks: Vec<TaskId>,
+    aligned_tasks: Vec<TaskId>,
+    task_sources: BTreeMap<TaskId, SourceId>,
+) -> LoopConfig {
+    LoopConfig {
+        destructive_hold_back: false,
+        released: Default::default(),
+        generation: 1,
+        writer: WRITER,
+        start_slot: START_SLOT,
+        start_header: EntryHeader::start(None, None, 1),
+        sources: (sources.iter())
+            .map(|id| SourceEntry {
+                id: *id,
+                name: None,
+            })
+            .collect(),
+        tasks,
+        task_sources,
+        limit: ReadLimit::SourceDefault,
+        conf: BTreeMap::new(),
+        commit_every: 1,
+        close_timeout: Duration::from_secs(10),
+        aligned_tasks,
+        commit_retry: Duration::from_secs(60),
+        previous: None,
+        cancel_grace_period: Duration::from_secs(30),
+    }
 }
 
 /// The log entry of the checkpoint of `epoch`: one slot per epoch after the `start` entry.
@@ -453,6 +488,49 @@ async fn the_manifest_holds_the_facts_of_its_own_epoch() {
     assert!(run.wait_for_close().await);
 }
 
+/// A continuous epoch's record is written before its rows are read, so the loop says where it ended.
+#[tokio::test]
+async fn the_manifest_of_a_continuous_epoch_takes_its_ends_from_the_loop() {
+    let setup = Setup::new();
+    let tables = MemoryTables::new();
+    let sink = MemorySink::open(&tables, "t", sink_id(), OutputMode::Append, None).unwrap();
+    let io = setup.start(Arc::new(sink)).unwrap();
+    let mut run = new_loop(&io);
+    setup.source.add(rows(&[1])).unwrap();
+    run.run_epoch(10, &[]).await.unwrap();
+
+    let path = record_path(EpochId(0));
+    let record = setup.store.get(&path).unwrap();
+    let mut body = decode_record(EpochId(0), &record).unwrap().body;
+    let ends = body.end_offsets.take().unwrap();
+    let header = RecordHeader::new(START_SLOT, None);
+    let without_ends = encode_record(&body, &header, WRITER).unwrap();
+    let refused = io.remember_record(&path, &without_ends).await.unwrap_err();
+    assert!(refused.to_string().contains("no end offsets"), "{refused}");
+
+    body.profile = ProfileKind::Continuous;
+    let continuous = encode_record(&body, &header, WRITER).unwrap();
+    for positions in [Some(ends.clone()), None] {
+        io.remember_record(&path, &continuous).await.unwrap();
+        let facts = EpochFacts {
+            positions: positions.clone(),
+            ..EpochFacts::default()
+        };
+        io.epoch_facts(EpochId(0), &facts);
+        let manifest = io.writer().manifest(EpochId(0), &[], &BTreeSet::new());
+        match positions {
+            Some(_) => assert_eq!(manifest.unwrap().source_offsets, ends),
+            None => {
+                let error = manifest.unwrap_err().to_string();
+                assert!(error.contains("where the sources ended"), "{error}");
+            }
+        }
+    }
+
+    io.end_tasks();
+    assert!(run.wait_for_close().await);
+}
+
 #[tokio::test]
 async fn a_panicking_operator_fails_the_epoch_and_every_task_closes() {
     let mut setup = Setup::new();
@@ -468,6 +546,37 @@ async fn a_panicking_operator_fails_the_epoch_and_every_task_closes() {
     io.end_tasks();
     assert!(run.wait_for_close().await);
     assert_eq!(tables.rows("t").len(), 0);
+}
+
+/// A split the source gave up is a new one when it comes back: a later manifest with its old
+/// position would make the next start read it from there.
+#[tokio::test]
+async fn a_split_the_source_lost_leaves_the_next_manifest() {
+    let split = |id: &str| SourceSplit {
+        source: SourceId(0),
+        split: SplitId::new(id),
+    };
+    for may_lose in [false, true] {
+        let mut setup = Setup::new();
+        let at = MemorySource::new(SourceId(0), schema());
+        let at = at.initial_offset(SplitId::new("gone"), true).await.unwrap();
+        setup.start.offsets = [(split("gone"), at.clone()), (split("kept"), at.clone())].into();
+        let tables = MemoryTables::new();
+        let sink = MemorySink::open(&tables, "t", sink_id(), OutputMode::Append, None).unwrap();
+        let mut query = setup.query(Arc::new(sink));
+        query.sources = vec![Arc::new(wrapped::Wrapped {
+            may_lose,
+            ..wrapped::Wrapped::new(&setup.source)
+        })];
+        let mut io = query.start().unwrap();
+        let lost = [(split("gone"), at)].into();
+        let told = io.splits_lost(SourceId(0), &lost).await;
+        assert_eq!(told.is_ok(), may_lose, "{told:?}");
+        let offsets = lock(&io.writer.state).offsets.clone();
+        assert_eq!(offsets.contains_key(&split("gone")), !may_lose);
+        assert!(offsets.contains_key(&split("kept")));
+        io.stop_tasks().await;
+    }
 }
 
 #[tokio::test]
@@ -796,6 +905,7 @@ fn empty_ack() -> BarrierAck {
         future_rows: Vec::new(),
         bad_records: 0,
         source_gaps: Vec::new(),
+        source_requests: Vec::new(),
     }
 }
 

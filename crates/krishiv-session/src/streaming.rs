@@ -58,7 +58,7 @@ pub(crate) fn is_built_in(name: &str) -> bool {
 }
 
 /// Whether `name` (from [`provider`]) is a file format.
-fn is_file_format(name: &str) -> bool {
+pub(crate) fn is_file_format(name: &str) -> bool {
     [
         "parquet",
         "csv",
@@ -74,7 +74,7 @@ fn is_file_format(name: &str) -> bool {
 
 /// The settings under which a query keeps its sources' and sinks' names in the checkpoint; this engine cannot yet.
 const SOURCE_EVOLUTION: &str = "spark.sql.streaming.queryEvolution.enableSourceEvolution";
-const SINK_EVOLUTION: &str = "spark.sql.streaming.queryEvolution.enableSinkEvolution";
+pub(crate) const SINK_EVOLUTION: &str = "spark.sql.streaming.queryEvolution.enableSinkEvolution";
 
 /// Whether the session has the boolean `key` set to true (its default when unset).
 fn flag(session: &Session, key: &str) -> bool {
