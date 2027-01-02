@@ -601,9 +601,18 @@ async fn sink_state(
     tables: &crate::delta::DeltaReads,
     location: &str,
 ) -> Result<SinkState, KrishivError> {
+    Ok(sink_state_at(entry, tables, location).await?.0)
+}
+
+/// [`sink_state`], and for a table [`SinkState::AsRecorded`] that the entry has a version of, the version it is at.
+pub(super) async fn sink_state_at(
+    entry: &MvEntry,
+    tables: &crate::delta::DeltaReads,
+    location: &str,
+) -> Result<(SinkState, Option<u64>), KrishivError> {
     let (Some(since), Some(table_id)) = (entry.state.table_version, entry.table_id.as_deref())
     else {
-        return Ok(SinkState::AsRecorded);
+        return Ok((SinkState::AsRecorded, None));
     };
     let since = u64::try_from(since).map_err(|_| internal("a negative table version"))?;
     let source = crate::table_commands::delta_source(location);
@@ -616,17 +625,20 @@ async fn sink_state(
         .check(TableVersion::Delta { version: since }, &mark, table_id)
         .await?;
     Ok(match check {
-        TableCheck::HistoryExpired { .. } => SinkState::HistoryExpired,
-        TableCheck::Clean { .. } => {
+        TableCheck::HistoryExpired { .. } => (SinkState::HistoryExpired, None),
+        TableCheck::Clean { head } => {
             let newest = table.newest_own_commit(&mark).await?;
             if newest.is_some_and(|c| c.epoch > epoch) {
-                SinkState::CommitNotRecorded
+                (SinkState::CommitNotRecorded, None)
             } else {
-                SinkState::AsRecorded
+                let TableVersion::Delta { version } = head else {
+                    return Err(internal("the version of a Delta table is of another kind"));
+                };
+                (SinkState::AsRecorded, Some(version))
             }
         }
         // A foreign commit or metadata change, and any verdict added later.
-        _ => SinkState::ModifiedExternally,
+        _ => (SinkState::ModifiedExternally, None),
     })
 }
 

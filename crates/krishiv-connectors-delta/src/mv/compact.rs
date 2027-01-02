@@ -2,7 +2,8 @@
 //! The compaction of a view's table after a refresh (design `0.4-M3-lake-mvs.md` §2.3), in bounded steps.
 //!
 //! Each refresh adds small files and deletion vectors. Files are put in size tiers by the bytes of their live rows,
-//! each tier [`GROWTH`] times the one below. A file at the top, of at least [`SETTLED`] bytes, is left alone. Once the
+//! each tier [`GROWTH`] times the one below. A file at the top, of at least [`SETTLED`] bytes, is left alone, and so is
+//! one too large on disk to be merged with another ([`MAX_MERGED`]), which has few live rows. Once the
 //! files below that number `krishiv.mv.compactAfterFiles`, one step merges the files of the fullest tier into one, at
 //! most [`MAX_INPUT`] bytes of them. A row is therefore rewritten about once per tier it climbs, and no step reads
 //! the whole of a large table. When no merge is due, a step rewrites one settled file most of whose rows are deleted.
@@ -29,6 +30,8 @@ const GROWTH: u64 = 8;
 const SETTLED: u64 = 64 * 1024 * 1024;
 /// The most bytes of files one merge reads.
 const MAX_INPUT: u64 = 512 * 1024 * 1024;
+/// The most bytes on disk of a file that is merged with others: any two such files fit into [`MAX_INPUT`].
+const MAX_MERGED: u64 = MAX_INPUT / 2;
 /// The share of deleted rows above which a settled file is rewritten on its own.
 const MAX_DELETED: f64 = 0.5;
 
@@ -75,8 +78,9 @@ pub async fn next_compaction(
 
 /// The files the next step writes as one, if a step is due.
 fn step(files: Vec<Candidate>, after_files: u64) -> Option<Vec<Candidate>> {
-    let (settled, small): (Vec<_>, Vec<_>) =
-        files.into_iter().partition(|f| f.logical_size() >= SETTLED);
+    let (settled, small): (Vec<_>, Vec<_>) = files
+        .into_iter()
+        .partition(|f| f.logical_size() >= SETTLED || f.size > MAX_MERGED);
     if small.len() as u64 >= after_files
         && let Some(merge) = fullest_tier(small)
     {
@@ -90,8 +94,8 @@ fn step(files: Vec<Candidate>, after_files: u64) -> Option<Vec<Candidate>> {
         .map(|(_, f)| vec![f])
 }
 
-/// The smallest files of the tier that holds the most, up to [`MAX_INPUT`] bytes; of equal tiers the lowest. `None`
-/// when that is not two files.
+/// The smallest files of the tier that holds the most, up to [`MAX_INPUT`] bytes; of equal tiers the lowest. A file
+/// that does not fit any more is passed over, as a later one can be smaller on disk. `None` when that is not two files.
 fn fullest_tier(mut files: Vec<Candidate>) -> Option<Vec<Candidate>> {
     files.sort_by_key(|f| (f.logical_size(), f.unit));
     // `max_by_key` keeps the last of equals, so the tiers go by from the highest.
@@ -102,9 +106,13 @@ fn fullest_tier(mut files: Vec<Candidate>) -> Option<Vec<Candidate>> {
     let mut bytes = 0u64;
     let merge: Vec<Candidate> = tier
         .iter()
-        .take_while(|f| {
-            bytes = bytes.saturating_add(f.size);
-            bytes <= MAX_INPUT
+        .filter(|f| {
+            let with = bytes.saturating_add(f.size);
+            let fits = with <= MAX_INPUT;
+            if fits {
+                bytes = with;
+            }
+            fits
         })
         .cloned()
         .collect();

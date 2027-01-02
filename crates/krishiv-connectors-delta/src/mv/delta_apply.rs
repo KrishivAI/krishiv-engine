@@ -20,7 +20,8 @@
 //!    deletion vectors feature (an accepted external `ALTER`, §3.1) is refused by name: the
 //!    copy-on-write fallback is not built.
 //! 3. **Inserts.** Written as data files under the head's metadata, as the append's, in the order
-//!    of the identity columns when memory allows, so the next change can skip most of them.
+//!    of the identity columns when memory allows (they are written as they come when the sorted copy leaves too little
+//!    for the files), so the next change can skip most of them.
 //! 4. **Commit.** Operation `MERGE` staged by `write/dml.rs` `stage` with delta-spark's 22
 //!    `operationMetrics` (`write/merge.rs`): the change read as the MERGE `t USING Δ ON
 //!    <identity>` making it (Krishiv's mapping, design §2.4 and Q3: a keyed key with a
@@ -45,7 +46,9 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
 use arrow_array::{Array, ArrayRef};
 use krishiv_common::config::Config;
-use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature, UnableToAcquireMemory};
+use krishiv_common::error::{
+    ErrorClass, KrishivError, KrishivUnsupportedFeature, UnableToAcquireMemory,
+};
 use krishiv_exec::mv_table::{DeltaAttempt, MvCommit, MvDelta, SinkCommit, TableVersion};
 use krishiv_exec::{ExecConfig, QueryContext, QueryId, ScanPushdowns, WorkloadClass};
 use krishiv_io::ColumnPath;
@@ -129,13 +132,20 @@ impl DeltaMvTable {
             let plan = self.plan_on(&self.engine, &snapshot).await?;
             let mut copy = consumer.reservation();
             let sorted = locate::sorted(&table, change, &mut copy);
-            if sorted.is_none() {
-                copy.shrink(copy.size());
+            let in_order = match &sorted {
+                Some(rows) => match Self::write_rows(&self.engine, w, &plan, rows).await {
+                    // The sorted copy may have taken the room the files need.
+                    Err(e) if e.error_class() == ErrorClass::UnableToAcquireMemory => None,
+                    written => Some(written?),
+                },
+                None => None,
+            };
+            drop(sorted);
+            copy.shrink(copy.size());
+            match in_order {
+                Some(written) => written,
+                None => Self::write_rows(&self.engine, w, &plan, change.inserts()).await?,
             }
-            let rows = sorted
-                .as_ref()
-                .map_or(change.inserts(), std::slice::from_ref);
-            Self::write_rows(&self.engine, w, &plan, rows).await?
         } else {
             Written::default()
         };

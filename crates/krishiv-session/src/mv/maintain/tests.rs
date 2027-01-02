@@ -6,7 +6,7 @@ use arrow_array::RecordBatch;
 use arrow_cast::display::{ArrayFormatter, FormatOptions};
 
 use super::STATE_DIR;
-use crate::mv::refresh::tests::sql;
+use crate::mv::refresh::tests::{delete_unread_files, sql};
 use crate::mv::store::{MvEntry, MvState, PendingRoot, RefreshRecord, RootRef};
 use crate::session::Session;
 
@@ -246,17 +246,21 @@ fn a_merge_into_a_source_is_followed() {
     }
 }
 
-/// The files of the versions between two refreshes are gone: the view is computed again.
+/// The files of the versions between two refreshes are gone: the view is computed again. They are deleted by hand, as
+/// a `VACUUM` of this process keeps the files its views still have to read.
 #[test]
-fn a_vacuumed_source_is_recomputed() {
+fn a_source_whose_old_files_are_gone_is_recomputed() {
     let w = World::new();
+    // Not for the size of the change.
+    w.ok(NO_COST_RULE);
     let query = "SELECT k, v FROM p";
     w.ok("CREATE TABLE p (k INT, v INT) USING delta");
     w.ok("INSERT INTO p VALUES (1, 10), (2, 20)");
     w.create("INCREMENTAL AUTO", query);
     w.ok("UPDATE p SET v = 11 WHERE k = 1");
-    w.ok("SET spark.databricks.delta.retentionDurationCheck.enabled = false");
-    w.ok("VACUUM p RETAIN 0 HOURS");
+    assert!(delete_unread_files(&w.dir.path().join("wh/p")) > 0);
+    // The cache can still hold them.
+    w.session.state.io.cache().clear();
     assert_eq!(w.refresh(query), ["expired_source_snapshot"]);
     w.ok("INSERT INTO p VALUES (3, 30)");
     assert_eq!(w.refresh(query), [""; 0]);

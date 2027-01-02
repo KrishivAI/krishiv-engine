@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Which files one compaction step takes.
 
-use super::{GROWTH, LOWEST, MAX_INPUT, SETTLED, step, tier};
+use super::{GROWTH, LOWEST, MAX_INPUT, MAX_MERGED, SETTLED, step, tier};
 use crate::optimize::plan::Candidate;
 
 const KIB: u64 = 1024;
@@ -88,6 +88,30 @@ fn a_settled_file_of_mostly_deleted_rows_is_rewritten() {
     assert_eq!(units(step(all.clone(), 32)), Some(vec![1]));
     all[1].deleted = Some(500);
     assert_eq!(step(all, 32), None);
+}
+
+/// A file of few live rows can be large on disk: it stops neither the files after it nor itself from being rewritten.
+#[test]
+fn files_large_on_disk_do_not_stop_the_merges() {
+    // One live row in ten thousand, so these are the smallest files of the lowest tier.
+    let mut all = files(&[(3, 250 * MIB), (29, 100 * KIB)]);
+    for f in &mut all[..3] {
+        f.records = Some(10_000);
+        f.deleted = Some(9_999);
+        f.size -= 160 * MIB * u64::from(f.unit == 2);
+    }
+    // 90 MiB and 250 MiB fit, the next 250 MiB do not, and the small files still do.
+    let due = units(step(all.clone(), 32)).unwrap();
+    assert_eq!(due.len(), 31);
+    assert!(due.contains(&2) && due.contains(&31));
+
+    // Larger than any merge may read: not one of the small files, and rewritten on its own.
+    all[0].size = MAX_INPUT + 1;
+    assert_eq!(units(step(all.clone(), 32)), Some(vec![0]));
+    all[0].size = MAX_MERGED + 1;
+    assert_eq!(units(step(all.clone(), 32)), Some(vec![0]));
+    all[0].size = MAX_MERGED;
+    assert_eq!(units(step(all, 32)).unwrap().len(), 31);
 }
 
 /// The rows of refreshes of one file each are rewritten a few times, whatever their number.

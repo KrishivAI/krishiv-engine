@@ -3,7 +3,8 @@
 //!
 //! It runs once the refresh is recorded and its lock is free, so that it never holds up the next one. The connector
 //! chooses the files ([`next_compaction`]): one bounded merge. Its commit changes no row of the table, so the view's
-//! entry still holds; a refresh that changes one of the files first wins, and the merge fails.
+//! entry still holds; a refresh that changes one of the files first wins, and the merge fails. The entry then records
+//! the merged version: the drift check reads the table at the recorded one, whose files `VACUUM` may delete.
 
 use krishiv_common::config::{ConfigValue, MV_COMPACT_AFTER_FILES};
 use krishiv_common::error::KrishivError;
@@ -11,7 +12,7 @@ use krishiv_connectors_delta::mv::compact::next_compaction;
 use krishiv_plan::analyzer::TableColumn;
 use krishiv_types::DataType;
 
-use crate::mv::refresh::quoted;
+use crate::mv::refresh::{SinkState, quoted, sink_state_at};
 use crate::mv::store::{MvEntry, MvName};
 use crate::session::Session;
 
@@ -57,6 +58,11 @@ impl Session {
         let source = crate::table_commands::delta_source(&location);
         let label = quoted(mv);
         let table = env.catalog.delta.open(&source, Some(label.clone())).await?;
+        // Another table took its place at this path: its files are not the view's to merge.
+        let found = table.snapshot().table_configuration().metadata().id();
+        if entry.table_id.as_deref() != Some(found) {
+            return Ok(false);
+        }
         let Some(mut run) = next_compaction((*table).clone(), after_files, &env.config).await?
         else {
             return Ok(false);
@@ -84,7 +90,45 @@ impl Session {
             run.commit(batch).await?;
         }
         self.refresh_files();
+        if let Err(e) = self.record_compaction(mv, &entry.id).await {
+            tracing::warn!(
+                target: "krishiv::mv",
+                view = %label,
+                error = %e,
+                "the merge of a materialized view's files was not recorded"
+            );
+        }
         Ok(true)
+    }
+
+    /// Records the version the table of the view `mv` with the id `id` is at, when only compactions and accepted
+    /// metadata commits came after the recorded one. Otherwise the next refresh finds out what happened.
+    async fn record_compaction(&self, mv: &MvName, id: &str) -> Result<(), KrishivError> {
+        let mvs = &self.runtime().mvs;
+        // No refresh of this process is between its commit and its record.
+        let lock = mvs.lock_of(mv);
+        let _held = lock.lock().await;
+        let Some(stored) = mvs.store.get(mv)? else {
+            return Ok(());
+        };
+        let mut entry = stored.entry;
+        if entry.id != id || !self.owns(&entry) {
+            return Ok(());
+        }
+        let location = self.check_refresh(&entry).await?;
+        let env = self.query_env();
+        let sink = sink_state_at(&entry, &env.catalog.delta, &location).await?;
+        let (SinkState::AsRecorded, Some(version)) = sink else {
+            return Ok(());
+        };
+        let version = i64::try_from(version).ok();
+        if version.is_none() || entry.state.table_version == version {
+            return Ok(());
+        }
+        entry.state.table_version = version;
+        // `None` when the entry changed meanwhile, in another process: that change stands.
+        mvs.store.replace(entry, stored.revision)?;
+        Ok(())
     }
 
     /// The columns to sort the merged rows by: the view's key, so that a later refresh finds the rows it changes in

@@ -8,7 +8,9 @@ use krishiv_types::DataType;
 
 use super::sort_columns;
 #[cfg(feature = "streaming-state")]
-use crate::mv::refresh::tests::{block_on, sql};
+use crate::mv::refresh::tests::{
+    block_on, delete_unread_files, live_files, log_actions, sql, stored_location,
+};
 #[cfg(feature = "streaming-state")]
 use crate::session::Session;
 
@@ -58,23 +60,15 @@ fn step(session: &Session, k: i32) {
 
 #[cfg(feature = "streaming-state")]
 fn files(session: &Session) -> usize {
-    let files = block_on(async { session.sql("SELECT * FROM v").await?.input_files().await });
-    files.unwrap().len()
+    live_files(&stored_location(session)).len()
 }
 
 #[cfg(feature = "streaming-state")]
 /// The commits of `v` that `OPTIMIZE` its table.
 fn merges(session: &Session) -> usize {
-    let history = sql(session, "DESCRIBE HISTORY v").unwrap();
-    let merges = history.iter().map(|batch| {
-        let column = batch.column_by_name("operation").unwrap();
-        (0..batch.num_rows())
-            .filter(|&row| {
-                arrow_cast::display::array_value_to_string(column, row).unwrap() == "OPTIMIZE"
-            })
-            .count()
-    });
-    merges.sum()
+    let log = log_actions(&stored_location(session));
+    let operations = log.iter().flatten().map(|a| &a["commitInfo"]["operation"]);
+    operations.filter(|o| *o == "OPTIMIZE").count()
 }
 
 #[test]
@@ -90,6 +84,67 @@ fn a_refresh_merges_the_small_files_and_the_next_one_goes_on_from_changes() {
         assert_eq!(last.reasons, [""; 0], "after row {k}");
     }
     assert!(merges(&session) >= 3);
+}
+
+/// The drift check reads the view's table at the recorded version, so a merge has to move it: the files of the
+/// version before the merge may be gone.
+#[test]
+#[cfg(feature = "streaming-state")]
+fn a_merge_is_recorded_as_the_version_of_the_view() {
+    use crate::mv::store::CheckOutcome;
+    let (_dir, session) = world(4);
+    for k in 0..3 {
+        step(&session, k);
+    }
+    assert_eq!(merges(&session), 1);
+    let store = &session.runtime().mvs.store;
+    let name = session.mv_name(&["v".to_owned()]);
+    let recorded = store.get(&name).unwrap().unwrap().entry.state.table_version;
+    let table = stored_location(&session);
+    let newest = log_actions(&table).len() - 1;
+    assert_eq!(recorded, Some(i64::try_from(newest).unwrap()));
+
+    assert!(delete_unread_files(&table) >= 4);
+    // The cache can still hold them.
+    session.state.io.cache().clear();
+    let key = krishiv_common::config::IVM_DRIFT_CHECK_INTERVAL.key;
+    session.conf().set(key, "1us").unwrap();
+    block_on(session.check_drift_when_due(&name, 0)).unwrap();
+    let checks = store.checks(&name).unwrap();
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].outcome, CheckOutcome::Clean);
+    session.conf().set(key, "0").unwrap();
+    step(&session, 3);
+}
+
+/// Another table at the view's path is not merged.
+#[test]
+#[cfg(feature = "streaming-state")]
+fn a_table_that_is_not_the_view_s_is_left_alone() {
+    let (_dir, session) = world(0);
+    for k in 0..4 {
+        step(&session, k);
+    }
+    let after = MV_COMPACT_AFTER_FILES.key;
+    sql(&session, &format!("SET {after} = 2")).unwrap();
+    let store = &session.runtime().mvs.store;
+    let name = session.mv_name(&["v".to_owned()]);
+    let own = store.get(&name).unwrap().unwrap();
+    for id in [Some("another".to_owned()), None] {
+        let mut stored = store.get(&name).unwrap().unwrap();
+        stored.entry.table_id = id;
+        store
+            .replace(stored.entry, stored.revision)
+            .unwrap()
+            .unwrap();
+        assert!(!block_on(session.compact_view(&name)).unwrap());
+    }
+    assert_eq!(merges(&session), 0);
+
+    let revision = store.get(&name).unwrap().unwrap().revision;
+    store.replace(own.entry, revision).unwrap().unwrap();
+    assert!(block_on(session.compact_view(&name)).unwrap());
+    assert_eq!(merges(&session), 1);
 }
 
 #[test]

@@ -23,6 +23,7 @@
 //! single row of the change is inside all of them.
 
 use std::collections::{BTreeSet, HashSet};
+use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
@@ -320,22 +321,32 @@ fn values(kind: Kind, arrays: &[&ArrayRef]) -> Result<(Values, bool), KrishivErr
     Ok((values, null))
 }
 
-/// `change`'s inserts as one batch in the order of its identity columns that prune, so each file
-/// written from it covers a narrow range. The order is for speed only: `None` (write them as they
-/// are) when nothing prunes or `memory` has no room for the copy.
+/// The most rows of one batch of [`sorted`].
+const SORTED_ROWS: usize = 8192;
+
+/// `change`'s inserts in the order of its identity columns that prune, so each file written from
+/// them covers a narrow range. The order is for speed only: `None` (write them as they are) when
+/// nothing prunes, `memory` has no room for the copy, or there are more rows than Arrow sorts.
+///
+/// The batches own their rows, so a writer that reserves memory for one batch at a time needs as
+/// little as for any small batch. `memory` is left at what they hold.
 pub(super) fn sorted(
     table: &DeltaTable,
     change: &MvDelta,
     memory: &mut Reservation,
-) -> Option<RecordBatch> {
+) -> Option<Vec<RecordBatch>> {
     let inserts = change.inserts();
     let columns = prunable(table, change.schema(), &change.identity());
     if columns.is_empty() {
         return None;
     }
+    let rows = sortable_rows(inserts)?;
     let bytes: usize = inserts.iter().map(RecordBatch::get_array_memory_size).sum();
-    // The rows joined, then the rows taken in order.
-    memory.try_grow(bytes.saturating_mul(2)).ok()?;
+    // The rows joined, then the rows taken in order, and the order.
+    let order_bytes = rows.saturating_mul(size_of::<u32>());
+    memory
+        .try_grow(bytes.saturating_mul(2).saturating_add(order_bytes))
+        .ok()?;
     let all = arrow_select::concat::concat_batches(change.schema(), inserts).ok()?;
     let keys: Vec<SortColumn> = columns
         .iter()
@@ -345,7 +356,38 @@ pub(super) fn sorted(
         })
         .collect();
     let order = lexsort_to_indices(&keys, None).ok()?;
-    arrow_select::take::take_record_batch(&all, &order).ok()
+    let mut batches = Vec::with_capacity(rows.div_ceil(SORTED_ROWS));
+    for at in (0..rows).step_by(SORTED_ROWS) {
+        let part = order.slice(at, SORTED_ROWS.min(rows - at));
+        let batch = arrow_select::take::take_record_batch(&all, &part).ok()?;
+        batches.push(own_views(batch)?);
+    }
+    let held: usize = batches.iter().map(RecordBatch::get_array_memory_size).sum();
+    memory.shrink(memory.size().saturating_sub(held));
+    Some(batches)
+}
+
+/// How many rows `batches` have, if Arrow can sort them: a position in a sorted array has 32 bits.
+fn sortable_rows(batches: &[RecordBatch]) -> Option<usize> {
+    let rows = batches
+        .iter()
+        .try_fold(0_usize, |sum, b| sum.checked_add(b.num_rows()))?;
+    u32::try_from(rows).is_ok().then_some(rows)
+}
+
+/// `batch` with its string and binary views copied out of the buffers they were taken from, which
+/// each batch taken from the same rows would otherwise keep, and be charged for, as a whole.
+fn own_views(batch: RecordBatch) -> Option<RecordBatch> {
+    let (schema, mut columns, _) = batch.into_parts();
+    for column in &mut columns {
+        let owned: ArrayRef = match column.data_type() {
+            ArrowType::Utf8View => Arc::new(column.as_string_view().gc()),
+            ArrowType::BinaryView => Arc::new(column.as_binary_view().gc()),
+            _ => continue,
+        };
+        *column = owned;
+    }
+    RecordBatch::try_new(schema, columns).ok()
 }
 
 #[cfg(test)]

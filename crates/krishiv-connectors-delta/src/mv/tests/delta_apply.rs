@@ -297,6 +297,70 @@ fn a_merge_writes_its_inserts_in_key_order() {
     assert_eq!(written, [2, 3, 7, 8, 9]);
 }
 
+/// The sorted copy of the inserts never makes a merge fail that a smaller pool lets through: where
+/// the copy leaves too little for the files, the rows are written as they come.
+#[test]
+fn a_larger_pool_never_refuses_what_a_smaller_one_takes() {
+    const ROWS: i64 = 64 * 1024;
+    let env = Env::seeded(vec![file(&[(-1, 0)])]);
+    let retry = crate::commit::RetryLimits {
+        max_attempts: 1,
+        timeout: std::time::Duration::from_secs(30),
+        backoff_min: std::time::Duration::from_millis(1),
+        backoff_max: std::time::Duration::from_millis(2),
+        own_commit: false,
+    };
+    let mut taken = Vec::new();
+    for (i, step) in (0_i64..).zip(8..48_usize) {
+        let limit = (64 << 10) * step * step / 32;
+        let pool: Arc<dyn krishiv_memory::MemoryPool> =
+            krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig {
+                limit: Some(limit),
+                quantum: 1,
+                ..krishiv_memory::MemoryConfig::default()
+            });
+        let sink = env
+            .mv
+            .clone()
+            .with_writer(super::super::MvWriter::new(pool, retry));
+        // New keys each time, the last first, in many batches.
+        let keys: Vec<i64> = (i * ROWS..(i + 1) * ROWS).rev().collect();
+        let batches = keys
+            .chunks(1024)
+            .map(|keys| change(&keys.iter().map(|k| (*k, *k, 1)).collect::<Vec<_>>()))
+            .collect();
+        // A bag view: nothing but the inserts needs memory.
+        let d = MvDelta::new("cat.db.mv", None, batches).unwrap();
+        let head = env.head();
+        let epoch = 10 + u64::try_from(i).unwrap();
+        let done = env
+            .rt
+            .block_on(commit_delta(&sink, &group(epoch), v(head), TABLE_ID, &d));
+        match done {
+            Ok(_) => taken.push(true),
+            Err(e) => {
+                assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory, "{e}");
+                assert_eq!(env.head(), head);
+                taken.push(false);
+            }
+        }
+    }
+    let first = taken.iter().position(|t| *t).expect("the largest pool");
+    assert!(first > 0, "the smallest pool is too large for this test");
+    assert!(taken[first..].iter().all(|t| *t), "{taken:?}");
+    // The largest pool had room for the order.
+    let table = env.open_latest();
+    let rows = live_rows(&env, &table);
+    let last_key = i64::try_from(taken.len()).unwrap() * ROWS - 1;
+    let keys: Vec<i64> = rows
+        .iter()
+        .flat_map(|b| b.column(0).as_primitive::<Int64Type>().values().to_vec())
+        .filter(|k| *k > last_key - ROWS)
+        .collect();
+    assert_eq!(keys.len() as i64, ROWS);
+    assert!(keys.is_sorted());
+}
+
 #[test]
 fn a_bag_retraction_deletes_the_first_copies_in_path_and_position_order() {
     // Two files, each with two copies of (5, 50).

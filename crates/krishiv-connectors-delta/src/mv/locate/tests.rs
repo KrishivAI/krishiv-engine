@@ -184,3 +184,27 @@ fn a_floating_point_a_collated_and_a_char_column_never_prune() {
     );
     assert_eq!(Kind::of(&with("__COLLATIONS", "icu.UNICODE_CI")), None);
 }
+
+/// Arrow's sort numbers rows with 32 bits, and fails or wraps past them.
+#[test]
+fn more_rows_than_arrow_can_sort_are_not_sorted() {
+    let rows = |n: usize| {
+        let options = arrow_array::RecordBatchOptions::new().with_row_count(Some(n));
+        let schema = Arc::new(arrow_schema::Schema::empty());
+        RecordBatch::try_new_with_options(schema, Vec::new(), &options).unwrap()
+    };
+    let most = u32::MAX as usize;
+    assert_eq!(sortable_rows(&[rows(most - 1), rows(1)]), Some(most));
+    assert_eq!(sortable_rows(&[rows(most), rows(1)]), None);
+    assert_eq!(sortable_rows(&[]), Some(0));
+}
+
+#[test]
+fn a_batch_keeps_only_the_strings_it_shows() {
+    let long = "a string too long to be stored in its view";
+    let all: ArrayRef = Arc::new(arrow_array::StringViewArray::from(vec![long; 10_000]));
+    let all = RecordBatch::try_from_iter([("s", all)]).unwrap();
+    let part = own_views(all.slice(10, 2)).unwrap();
+    assert_eq!(part, all.slice(10, 2));
+    assert!(part.get_array_memory_size() * 100 < all.get_array_memory_size());
+}
