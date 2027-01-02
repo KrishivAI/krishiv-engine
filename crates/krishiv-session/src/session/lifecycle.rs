@@ -695,20 +695,22 @@ impl Session {
         principal: krishiv_common::principal::Principal,
         policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
     ) -> Self {
-        let run = self.state.pipeline_run.clone();
-        self.clean_session(store, principal, policy, run)
+        // Another principal's session is no part of this session's run.
+        let run = (principal == *self.state.principal).then(|| self.state.pipeline_run.clone());
+        self.clean_session(store, principal, policy, run.flatten())
     }
 
-    /// The [`Self::deploy_session`] a pipeline run works in: `run` is the run's request id, `None` for a
-    /// run without one. Every session made from it for the same principal keeps the id.
+    /// The [`Self::deploy_session`] a pipeline run works in: `run` is the id this server gave the run. A caller's
+    /// request id must not come here, since any client can set that one. Every session made from it for the same
+    /// principal keeps the id.
     pub(crate) fn run_session(
         &self,
         store: Arc<crate::store::InMemoryCatalogStore>,
         principal: krishiv_common::principal::Principal,
         policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
-        run: Option<&str>,
+        run: &str,
     ) -> Self {
-        self.clean_session(store, principal, policy, run.map(Arc::from))
+        self.clean_session(store, principal, policy, Some(Arc::from(run)))
     }
 
     fn clean_session(

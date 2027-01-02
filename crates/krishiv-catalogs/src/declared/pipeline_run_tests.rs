@@ -14,11 +14,13 @@ use krishiv_session::catalog_decl::DeclMode;
 use krishiv_session::catalog_registry::{
     CallerCatalog, CatalogCaller, CatalogFactory, IdentityKey,
 };
+use krishiv_session::pipelines::{RunRequest, RunStatus, RunTrigger, RunWriter};
 use krishiv_store::egress::PrivateAddresses;
 use serde_json::json;
 use url::Url;
 
 use super::act_as_tests::{build, catalog, user, write_token};
+use super::pipeline_tests::{deploy, key, optional_table, sql};
 use super::tests::{FORM, decl, deps, ident, path};
 use super::{IcebergRestFactory, rest_caller};
 use crate::iceberg_rest::test_server::{Reply, Server, serve};
@@ -315,32 +317,65 @@ fn a_run_and_a_query_do_not_share_a_loaded_table() {
     }
 }
 
-/// The id comes from the run's record alone: the setting that names a start makes no header by itself.
+/// A client may set the request id of a start to any text, also to the id of another run. Neither its queries nor the
+/// run it starts name that text to the catalog: the run names the id the server gave it.
 #[test]
-fn a_users_setting_makes_no_header() {
+fn a_users_setting_does_not_reach_the_header() {
     let dir = tempfile::tempdir().unwrap();
+    let warehouse = tempfile::tempdir().unwrap();
     let file = dir.path().join("token");
     write_token(&file, "good-1").unwrap();
-    let server = catalog();
     let token = format!("file:{}", file.display());
-    let s = super::read_tests::session_with(
-        DeclMode::Server,
+    let (server, _lake) = super::write_tests::catalog(&optional_table(dir.path()), &[]);
+    let s = super::read_tests::session_under(
+        None,
+        DeclMode::Embedded,
         &[
             ("krishiv.catalog.lake.type", "iceberg-rest"),
             ("krishiv.catalog.lake.uri", server.base.as_str()),
             ("krishiv.catalog.lake.allowInsecure", "true"),
             ("krishiv.catalog.lake.auth", "token"),
             ("krishiv.catalog.lake.token", token.as_str()),
+            ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+            ("krishiv.catalog.lake.option.write", "true"),
             ("krishiv.catalog.lake.option.actAsUser", "true"),
         ],
-        &[],
+        &[(
+            "spark.sql.warehouse.dir",
+            warehouse.path().to_str().unwrap(),
+        )],
     );
-    let sql = |text: &str| block_on(async { s.sql(text).await?.collect().await }).unwrap();
-    sql("SET krishiv.pipelines.requestId = run-1");
-    sql("SHOW NAMESPACES IN lake");
-    let named = runs(&server, 0);
+    deploy(&s, "SELECT 1L AS id, 'x' AS name").unwrap();
+    let scope = block_on(s.pipelines().status(&key())).unwrap().pipeline_id;
+    sql(&s, "SET krishiv.stream.writerToken = 1");
+    sql(&s, &format!("SET krishiv.stream.writerScope = {scope}"));
+    sql(&s, "SET krishiv.pipelines.requestId = another-run");
+    let from = server.seen().len();
+    // The deploy left the table in the session's cache.
+    sql(&s, "REFRESH TABLE lake.db.t");
+    sql(&s, "SELECT * FROM lake.db.t");
+    let named = runs(&server, from);
     assert!(
         !named.is_empty() && named.iter().all(Option::is_none),
         "{named:?}"
     );
+
+    let from = server.seen().len();
+    let mut request = RunRequest::new(key(), RunTrigger::Manual);
+    request.writer = RunWriter::of_session(&s).unwrap();
+    assert_eq!(request.writer.as_ref().unwrap().request_id, "another-run");
+    let run = block_on(s.pipelines().run(request, &mut |_| {})).unwrap();
+    assert_eq!(run.status, RunStatus::Succeeded);
+    // What starts or ends the run may ask as the user; the run's own calls, its commit among them, name the run.
+    let seen = server.seen();
+    let named = runs(&server, from);
+    assert!(
+        named.iter().flatten().all(|n| *n == run.run_id),
+        "{named:?}"
+    );
+    let commits = seen[from..]
+        .iter()
+        .filter(|r| r.method == "POST" && r.body.contains("\"add-snapshot\""));
+    let commits: Vec<_> = commits.map(|r| r.header(PIPELINE_RUN)).collect();
+    assert_eq!(commits, [Some(run.run_id.as_str())]);
 }

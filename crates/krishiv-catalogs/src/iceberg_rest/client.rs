@@ -112,8 +112,8 @@ const ANY_404: &[&str] = &["*"];
 /// listener reads for plain act-as).
 pub const ACT_AS_USER: &str = "x-krishiv-act-as-user";
 
-/// The header with the id of the pipeline run that makes the call, sent beside [`ACT_AS_USER`]. Only the pipeline
-/// runner sets it: no setting, option or statement does.
+/// The header with the id of the pipeline run that makes the call, sent beside [`ACT_AS_USER`]. It is the id the server
+/// made for the run: no setting, option or statement of a client changes it.
 pub const PIPELINE_RUN: &str = "x-krishiv-pipeline-run";
 
 /// The longest run id sent; a longer one is refused, not cut.

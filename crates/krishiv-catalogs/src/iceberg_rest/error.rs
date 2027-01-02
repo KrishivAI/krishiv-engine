@@ -241,7 +241,7 @@ impl RestError {
                 "the catalog acts for the statement's user, and this call has none".to_owned()
             }
             Self::BadPipelineRun => format!(
-                "the pipeline run's request id must be 1 to {} visible ASCII characters to be sent to the catalog",
+                "the pipeline run's id must be 1 to {} visible ASCII characters to be sent to the catalog",
                 super::client::MAX_PIPELINE_RUN_BYTES
             ),
             Self::Delegation(_) | Self::DelegationLimit { .. } => {

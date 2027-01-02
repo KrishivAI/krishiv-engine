@@ -1020,7 +1020,7 @@ async fn refresh_members(
         Arc::clone(&state.runtime.catalog_store),
         deploy::owner_principal(&run.run_as, &state.principal),
         Arc::clone(&state.policy),
-        run.writer.as_ref().map(|writer| writer.request_id.as_str()),
+        &run.run_id,
     );
     claim_storage(&owner, snapshot).await?;
     let steps = plan(&owner, snapshot, events).await?;
