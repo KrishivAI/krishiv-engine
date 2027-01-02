@@ -223,10 +223,11 @@ impl MetadataNeeds {
 /// row with its own copy of a text that the file stores once for many.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColumnBytes {
-    /// The column's path in the file.
-    pub path: std::sync::Arc<str>,
+    /// The names on the column's path in the file.
+    pub path: std::sync::Arc<[String]>,
     /// The least. A text of up to 12 bytes takes none besides the 16 that every
-    /// one has, and how many are so short the metadata does not say.
+    /// one has, and how many are so short the metadata does not say. Where it
+    /// has no exact length of the text, no text counts here.
     pub least: u64,
     /// The most.
     pub most: u64,

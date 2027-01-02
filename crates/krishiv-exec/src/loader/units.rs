@@ -750,23 +750,27 @@ async fn measure_whole(
     Ok(kept)
 }
 
-/// The most bytes that one column of text or lists can take more in a unit of
+/// The most bytes that one column of the result can take more in a unit of
 /// `rows` rows and the cost `cost` than in as many rows of a unit of `of_rows`
 /// rows and the cost `of`.
+///
+/// It can have its values from several columns, as `coalesce(a, b)` has, so what
+/// each of those has more is added up. How much of the measured unit's text
+/// takes no bytes of its own the metadata does not say: that counts once, as
+/// each value of the result is from one column.
 fn growth(of: &UnitCost, of_rows: u64, cost: &UnitCost, rows: u64) -> u64 {
-    let least = |at: usize, path: &str| {
+    // Rounded down: one byte less than rounded up.
+    let scaled = |bytes| scale(bytes, of_rows, rows).saturating_sub(1);
+    let (mut more, mut unsure) = (0_u64, 0);
+    for (at, c) in cost.columns.iter().enumerate() {
         // Units of one schema have their columns in one order.
-        let same = of.columns.get(at).filter(|c| *c.path == *path);
-        let same = same.or_else(|| of.columns.iter().find(|c| *c.path == *path));
-        // Rounded down: one byte less than rounded up.
-        same.map_or(0, |c| scale(c.least, of_rows, rows).saturating_sub(1))
-    };
-    cost.columns
-        .iter()
-        .enumerate()
-        .map(|(at, c)| c.most.saturating_sub(least(at, &c.path)))
-        .max()
-        .unwrap_or(0)
+        let same = of.columns.get(at).filter(|s| s.path == c.path);
+        let same = same.or_else(|| of.columns.iter().find(|s| s.path == c.path));
+        let (least, most) = same.map_or((0, 0), |s| (scaled(s.least), scaled(s.most)));
+        more = more.saturating_add(c.most.saturating_sub(most));
+        unsure = unsure.max(most.saturating_sub(least));
+    }
+    more.saturating_add(unsure)
 }
 
 /// The bytes a query that keeps every row gives of each unit.
@@ -776,15 +780,17 @@ fn growth(of: &UnitCost, of_rows: u64, cost: &UnitCost, rows: u64) -> u64 {
 /// Text and lists do not: the units `samples` names are read too, and the
 /// others estimated from them ([`Samples::spread`]). The footers have how large
 /// the columns are decoded ([`UnitCost::decoded`]), and a unit takes at least
-/// that. Where a column has longer text or lists than in a measured unit, the
-/// query may give it in every column of its result, so what it has more counts
-/// once for each ([`growth`], [`Spare::copies`]). Where either is more than
+/// that. Where columns have longer text or lists than in a measured unit, the
+/// query may give them in every column of its result, so what they have more
+/// counts once for each ([`growth`], [`Spare::copies`]). Where either is more than
 /// twice the estimate, there is long text that the samples lack or a large
 /// column the query only reads; the footer does not say which, so that unit is
 /// read. So is one whose footer does not have the size.
 ///
-/// The estimate has one limit: text that is not in the file, which the query
-/// makes or takes from a file's partition, is as long as in the samples.
+/// The estimate takes what the query does with the values to be as in the
+/// samples: the text it makes or takes from a file's partition is as long, a
+/// wider type it casts to is not known, and where it chooses between columns it
+/// chooses the longer one as often.
 async fn whole_bytes(
     reader: &dyn UnitReader,
     units: &[LoaderUnit],

@@ -4,8 +4,9 @@
 
 use std::sync::Arc;
 
-use arrow_array::builder::{BooleanBuilder, LargeListBuilder, ListBuilder};
-use arrow_array::{ArrayRef, Int32Array, RecordBatch, StringArray};
+use arrow_array::builder::{BooleanBuilder, LargeListBuilder, ListBuilder, UInt32Builder};
+use arrow_array::{ArrayRef, Int32Array, RecordBatch, StringArray, StructArray};
+use arrow_schema::{DataType, Field};
 use parquet::basic::Compression;
 use parquet::file::properties::{EnabledStatistics, WriterProperties};
 
@@ -372,12 +373,64 @@ fn a_cost_has_the_bytes_of_each_text_column() {
     let batch = RecordBatch::try_from_iter([("n", n), ("a", text(12)), ("b", text(200))]).unwrap();
     let file = env.put("each.parquet", write(&[batch], WriterProperties::new()));
     let columns = costs(&env, &file, &[]).remove(0).columns;
-    let names: Vec<&str> = columns.iter().map(|c| &*c.path).collect();
+    let names: Vec<&str> = columns.iter().map(|c| c.path[0].as_str()).collect();
     assert_eq!(names, ["a", "b"]);
     assert_eq!(columns[0].least, 16_000);
     assert!((28_000..29_000).contains(&columns[0].most), "{columns:?}");
     assert_eq!(columns[1].least, 204_000);
     assert!((216_000..217_000).contains(&columns[1].most), "{columns:?}");
+}
+
+/// Without size statistics the footer has the bytes of the pages, which are
+/// more than the text, so no text is sure.
+#[test]
+fn a_cost_has_no_sure_text_without_its_length() {
+    let env = Env::new();
+    let text = StringArray::from_iter_values((0..1_000).map(|i| format!("{i:012}")));
+    let batch = RecordBatch::try_from_iter([("a", Arc::new(text) as ArrayRef)]).unwrap();
+    let props = WriterProperties::builder()
+        .set_dictionary_enabled(false)
+        .set_statistics_enabled(EnabledStatistics::None)
+        .set_data_page_row_count_limit(1)
+        .set_write_batch_size(1)
+        .build();
+    let file = env.put("pages.parquet", write(&[batch], props));
+    let columns = costs(&env, &file, &[]).remove(0).columns;
+    assert_eq!(columns[0].least, 16_000);
+    // More than 12 bytes and the length a value: the headers.
+    assert!(columns[0].most > 33_000, "{columns:?}");
+}
+
+/// Unsigned numbers are read as the next wider type.
+#[test]
+fn a_cost_has_the_width_numbers_are_read_with() {
+    let env = Env::new();
+    let mut lists = ListBuilder::new(UInt32Builder::new());
+    for _ in 0..100 {
+        lists.append_value((0..50).map(Some));
+    }
+    let batch = RecordBatch::try_from_iter([("l", Arc::new(lists.finish()) as ArrayRef)]).unwrap();
+    let file = env.put("wide.parquet", write(&[batch], WriterProperties::new()));
+    let columns = costs(&env, &file, &[]).remove(0).columns;
+    // A list may have no item and still count as a value.
+    assert_eq!(columns[0].least, 8 * (5_000 - 100));
+    assert!((40_000..43_000).contains(&columns[0].most), "{columns:?}");
+}
+
+/// A dot in a name does not make it the path of a field in a struct.
+#[test]
+fn a_cost_tells_a_dotted_name_from_a_nested_one() {
+    let env = Env::new();
+    let text = |s: &str| Arc::new(StringArray::from(vec![s; 10])) as ArrayRef;
+    let field = Arc::new(Field::new("b", DataType::Utf8, false));
+    let nested = StructArray::from(vec![(field, text("nested"))]);
+    let batch =
+        RecordBatch::try_from_iter([("a.b", text("dotted")), ("a", Arc::new(nested) as ArrayRef)])
+            .unwrap();
+    let file = env.put("dots.parquet", write(&[batch], WriterProperties::new()));
+    let columns = costs(&env, &file, &[]).remove(0).columns;
+    assert_eq!(*columns[0].path, ["a.b"]);
+    assert_eq!(*columns[1].path, ["a", "b"]);
 }
 
 /// A scan does not read a Bloom filter larger than an eighth of its column.

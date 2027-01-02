@@ -341,43 +341,46 @@ async fn long_text_outside_the_samples_is_measured() {
 /// The cost of a column of text, every value `len` bytes.
 fn text_column(name: &str, len: u64, rows: u64) -> ColumnBytes {
     ColumnBytes {
-        path: name.into(),
+        path: [name.to_owned()].into(),
         least: (16 + len.saturating_sub(12)) * rows,
         most: (16 + len) * rows,
     }
 }
 
-/// The footer has a text once that the query gives four times. So text a
+/// The footer has a text once that the query gives several times. So text a
 /// little longer than in the samples can make much longer rows, also where
-/// another column has shorter text, or where it no longer fits in the 16 bytes
-/// every text has.
+/// another column has shorter text, where it no longer fits in the 16 bytes
+/// every text has, or where a column of the result has text of two.
 #[tokio::test]
 async fn text_given_more_than_once_is_covered_in_units_not_read() {
     // The last unit has the fewest bytes in the file, so it is no sample.
     let groups = [(20_000, 2_000), (10_000, 100_000), (10_000, 900)];
-    // The lengths of `a`, given four times, and `b`: in the samples and there.
+    // The lengths in the result and in the columns `a` and `b` of the file.
+    let aliases = |a: u64, b: u64| (vec![a, a, a, a, b], [a, b]);
+    // Twice `coalesce(a, b)`, each null in every other row.
+    let chosen = |len: u64| (vec![len, len], [len / 2, len / 2]);
     for (samples, last) in [
-        ([16, 16], [16, 16]),
-        ([16, 16], [40, 16]),
-        ([16, 16], [200, 16]),
-        ([12, 12], [13, 12]),
-        ([16, 200], [200, 16]),
+        (aliases(16, 16), aliases(16, 16)),
+        (aliases(16, 16), aliases(40, 16)),
+        (aliases(16, 16), aliases(200, 16)),
+        (aliases(12, 12), aliases(13, 12)),
+        (aliases(16, 200), aliases(200, 16)),
+        (chosen(100), chosen(180)),
     ] {
-        let lengths = [samples, samples, last];
+        let lengths = [&samples, &samples, &last];
         // In small batches: an estimate has room for one of them.
         let batches: Vec<Vec<RecordBatch>> = groups
             .iter()
             .zip(lengths)
-            .map(|(&(rows, _), lengths)| {
-                let [a, b] = lengths.map(|len| -> ArrayRef {
-                    Arc::new(StringViewArray::from_iter_values(std::iter::repeat_n(
-                        "x".repeat(usize::try_from(len).unwrap()),
-                        1_000,
-                    )))
+            .map(|(&(rows, _), (result, _))| {
+                let columns = result.iter().enumerate().map(|(i, &len)| {
+                    let text = "x".repeat(usize::try_from(len).unwrap());
+                    let values = std::iter::repeat_n(text, 1_000);
+                    let array = StringViewArray::from_iter_values(values);
+                    (format!("c{i}"), Arc::new(array) as ArrayRef)
                 });
-                let copies = ["a", "a2", "a3", "a4"].map(|name| (name, Arc::clone(&a)));
-                let batch = RecordBatch::try_from_iter(copies.into_iter().chain([("b", b)]));
-                vec![batch.unwrap(); usize::try_from(rows / 1_000).unwrap()]
+                let batch = RecordBatch::try_from_iter(columns).unwrap();
+                vec![batch; usize::try_from(rows / 1_000).unwrap()]
             })
             .collect();
         let taken: u64 = (batches[2].iter())
@@ -385,9 +388,9 @@ async fn text_given_more_than_once_is_covered_in_units_not_read() {
             .sum();
         let mut units = units(&groups);
         let mut costs = costs(&units);
-        for ((cost, unit), [a, b]) in costs.iter_mut().zip(&units).zip(lengths) {
+        for ((cost, unit), (_, [a, b])) in costs.iter_mut().zip(&units).zip(lengths) {
             let rows = unit.group_rows;
-            cost.columns = vec![text_column("a", a, rows), text_column("b", b, rows)];
+            cost.columns = vec![text_column("a", *a, rows), text_column("b", *b, rows)];
             cost.decoded = Some(cost.columns.iter().map(|c| c.most).sum());
         }
         let reader = BatchReader(batches);
