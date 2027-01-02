@@ -21,7 +21,8 @@ use crate::context::StreamTaskContext;
 pub struct StagedCleanup<'a> {
     /// The generation that recovers.
     pub generation: u32,
-    /// The newest epoch the sink is known to have committed.
+    /// An epoch the sink committed through, or an older one than the newest: `keep` then has every
+    /// committed transaction above it.
     pub committed_through: Option<EpochId>,
     /// Staged data of a generation `<= floor.0` at an epoch `<= floor.1` stays.
     pub floor: Option<(u32, EpochId)>,

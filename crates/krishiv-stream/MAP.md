@@ -138,7 +138,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   is S0 §5.4 step 4 (commits the unmarked groups again with `recovered = true`, the restored manifest's open one too,
   and writes their markers; at-least-once sinks left out; a damaged marker counts as absent and is not rewritten), the
   first live `commit` runs `StreamSink::recover` (step 5: this generation's first manifest is durable by then) and keeps
-  what the sinks left (`left_staged_warning`, for the run driver to log);
+  what the sinks left (`left_staged_warning`, for the run driver to log). Until that cleanup ended, each manifest repeats
+  the restored one's groups and `committed_through`, not raised by markers, so a start after a kill in between can still
+  clean (`committed_through` and `keep` belong together: a lower bound is safe only with every group above it in `keep`);
   `manifest_offsets` is `Resume.manifests` (manifests that cannot be read are left out). `Resume.committed` is the
   restored epoch after `open`.
   `recovery/slate.rs` (feature `slatedb`): `FullCheckFiles` for `SlateDbBackend`.

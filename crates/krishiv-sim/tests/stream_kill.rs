@@ -228,6 +228,20 @@ fn a_query_survives_a_kill_during_its_restart() {
     }
 }
 
+/// The files staged before the first manifest outlive a process that dies before `recover`, and the one that commits
+/// their epoch: a later one must still know that nothing cleaned that epoch.
+#[test]
+fn files_staged_before_a_kill_go_when_the_cleanup_was_killed_too() {
+    let first = [at(Point::BeforeManifest, 0), at(Point::BeforeRecover, 0)];
+    for third in [
+        at(Point::AfterStatePut2, 1),
+        at(Point::BeforeRecover, 0),
+        at(Point::AfterRecover, 0),
+    ] {
+        check(Kind::Count, &[first[0], first[1], third], 3);
+    }
+}
+
 /// Files that a dead generation staged for epochs nothing committed go; output is not touched.
 #[test]
 fn staged_files_of_a_dead_generation_are_removed() {
