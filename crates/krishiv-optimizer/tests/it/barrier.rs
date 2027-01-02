@@ -1129,10 +1129,11 @@ fn a_filter_that_moves_into_a_barrier_shows_nothing_above_it() {
 fn a_barrier_is_selective_by_the_querys_filter_only() {
     let selective = |filter: &str, on: &str, above: &str| {
         let root = joined_barrier("a, b", filter, on, above);
-        let mut found = Vec::new();
-        barriers(&root, &mut found);
-        assert_eq!(found.len(), 1, "{root}");
-        krishiv_optimizer::has_selective_predicate(&found[0])
+        let mut all = Vec::new();
+        nodes(&root, &mut all);
+        all.retain(|p| matches!(p.node, PlanNode::SecurityBarrier { .. }));
+        assert_eq!(all.len(), 1, "{root}");
+        krishiv_optimizer::has_selective_predicate(&all[0])
     };
     for filter in ["true", "a IS NOT NULL", "a = 3", "a > 0"] {
         // The query's own filter, and one inferred from the other side's.
