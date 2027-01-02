@@ -79,6 +79,9 @@ Paths are relative to this crate.
   no wildcard arm (a new proto arm fails to compile); `enforce` asks the session's policy for a
   `Check::Privilege` (`Session::authorize_privilege`, one `krishiv::audit` record per denial); `tests/auth.rs`
   A pipeline `StartRun` is its own class (`Check::PipelineRun`): a read-only session refuses it like any side effect, a no-paths session does not (grants decide its writes; the pipeline's SQL keeps the no-path rule). Its storage is still checked as a path (`tests/no_paths.rs`).
+- `src/auth/app.rs` (DP-E2) `CommandCheck` (taken from a command before it is run, enforced on the session) and
+  `allows_catalog_call`: allow lists, so a new command or catalog call is refused until it is listed. SQL text is not
+  judged here: `krishiv_sql::app_limits` does that in the session. Tests: `src/auth/app_tests.rs`
 - `src/auth/session_open.rs` (MCP-E3 PRs 1 and 2, SES-E1a; design `design/0.3.3-MCP-E3-certificate-session-open.md` r-next §2-§3)
   the platform's session-open check: `SessionOpenCheck` (the call to `platformd`'s `access:check`; the HTTP client is
   `krishiv-server`'s `access_check`, injected by `krishiv server`) and `SessionOpenGate` (token case: allowed answers kept
@@ -93,6 +96,11 @@ Paths are relative to this crate.
   `get_or_create*` that would create with a gate set is refused (fail closed). Tests: `src/auth/session_open_tests.rs`
   (paused clock), `src/manager/tests.rs` `open_gate` (clone included), `tests/session_open.rs` (Connect end to end),
   `tests/session_open_program.rs` (a program certificate over mutual TLS, also through a byte-copying proxy)
+- `src/auth/session_grant.rs` (`design/engine-for-platform-0.4.md` §4) `Grants`: one task per admitted session renews its
+  grant on `GrantSchedule`'s times and closes it once when the session's `GrantGuard` is dropped, the open is abandoned or
+  refused, or the server stops (`SessionOpenGate::close_grants`, bounded). The platform gets a random session id, never the
+  client's. An answer for another person, actor or delegator is closed, not kept. Audit event `session_grant` without the
+  grant. Tests: `src/auth/session_grant_tests.rs` (a fake platform that counts live grants, paused clock)
 - `src/cors.rs` (HQ-E3, ADR 0067 §1, review `review-p2-t8-router-edb10bd04` finding 1) `AllowedOrigins` (the list of
   `krishiv.statement.allowedOriginsFile`, one origin per line, shared by clones; `reload` swaps it whole and keeps the
   last good list on a bad file; `krishiv-cli` reads it at start and on SIGHUP) and `CorsLayer`, the tower layer the
@@ -167,8 +175,17 @@ Paths are relative to this crate.
   holds the source's guard (`DataFrame::keeping`), and `SessionEntry::keep_source` the guards of the newest 5 loads with a
   plan id, so `partitions()` runs once per DataFrame as in Spark (fixture `python-datasource-partitions`), not once per
   action; an older DataFrame plans again. A view keeps the source after its frame is gone; reading it asks for `Usage`
-  again (`krishiv-session` `session/view_table.rs`). A secret reference in its options is refused. `tests/udf/data_source.rs`
-  (goldens `tests/fixtures/spark-4.2.0/python-datasource-registration`)
+  again (`krishiv-session` `session/view_table.rs`). A cancelled query stops the worker that plans or reads for it.
+  A clone's views run on the clone's workers with its files (`SessionPython::adopt_sources`, in `manager/clone.rs`
+  once the files are copied); a global temporary view keeps those of the session that made it.
+  A password, token or credential URL the client wrote in an option reaches the class (`option_text`); a secret
+  reference is refused. `SourceSecrets` (`src/data_source/secrets.rs`) masks those values (as written, percent-decoded, as `repr`, `ascii` and JSON
+  show them; also those inside a JSON value such as `paths`, with every string and number below a sensitive name) in every
+  error of the class: load, plan, open and each batch. It keeps at most 1,000 secrets and 1 MiB of their forms per load, found in
+  one pass without building the JSON; options with more, with more than four JSON texts one inside the other, or with a secret number
+  Python writes otherwise (`1.2e7`) leave no message (`KrishivError::with_message_withheld`).
+  Code can write a secret in a form nobody masks, so once any option or field has a sensitive name an error is also its client's only
+  (`KrishivError::for_its_client_only`): `system.queries.error_message` gets its class, the source's name and a note. `tests/udf/data_source.rs` (goldens `tests/fixtures/spark-4.2.0/python-datasource-registration`)
 - `src/codec.rs` `WireCodec`: requests decode only through `wire::decode_request` (bounded size, count, depth, fields)
 - `src/trace_errors.rs` `TraceErrorLayer` (OB4), outermost on the listener (Flight SQL too): a failed call of a
   request with a valid `traceparent` carries `x-krishiv-trace-id` next to `grpc-status`, and `traceId` in a

@@ -370,9 +370,16 @@ impl Caller {
             Box::new(move || {
                 let mut job = job;
                 let outcome =
-                    with_worker(&pool, &owner, &registered, &artifacts, &call, |worker| {
-                        drive(worker, &mut job, worker_end)
-                    });
+                    // The operator hands its callers no memory pool, so this worker is charged to none.
+                    with_worker(
+                        &pool,
+                        &owner,
+                        &registered,
+                        &artifacts,
+                        &call,
+                        None,
+                        |worker| drive(worker, &mut job, worker_end),
+                    );
                 drop(slot);
                 if let Err(e) = outcome {
                     report.set(e);

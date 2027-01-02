@@ -55,12 +55,13 @@ mod principals;
 mod program;
 mod revocations;
 mod roles;
-mod secret_ref;
+mod scope;
+pub(crate) mod secret_ref;
 mod server;
 mod throttle;
 #[cfg(feature = "tls")]
 mod tls;
-mod tls_config;
+pub(crate) mod tls_config;
 mod tokens;
 
 #[cfg(test)]
@@ -91,7 +92,7 @@ mod oidc_tests;
 #[cfg(feature = "oidc")]
 mod revocations_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::fmt;
 use std::net::SocketAddr;
@@ -117,8 +118,9 @@ pub use oidc_config::OidcConfig;
 pub use principals::{ImpersonationTarget, PrincipalPrivilege, PrincipalRights, PrincipalTable};
 pub use program::{ConfirmedProgram, ProgramRoles};
 pub use revocations::{Revoke, RevokeError, RevokedEntry, RevokedKind};
-pub use roles::RolePolicy;
 pub(crate) use roles::SYSTEM_UDF;
+pub use roles::{RolePolicy, ScopedRolePolicy};
+pub use scope::ScopeCheck;
 pub use secret_ref::SecretRef;
 pub use server::{FailureCount, ImpersonationCount, ServerAuth};
 pub use throttle::FailureThrottle;
