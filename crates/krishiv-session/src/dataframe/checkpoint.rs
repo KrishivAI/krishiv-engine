@@ -258,7 +258,11 @@ impl DataFrame {
             crate::access::refuse_guarded_write(&self.session, &a.analyzed)?;
         }
         let schema = self.schema().await?;
-        let batches: Vec<RecordBatch> = self.clone().internal().collect().await?;
+        let mut run = self.clone().internal();
+        if dir.is_some() {
+            run = run.write_checked();
+        }
+        let batches: Vec<RecordBatch> = run.collect().await?;
         // The analysed schema can name a type (`Utf8View`) the result batches carry as another
         // (`Utf8`, a table registered by a client); the snapshot's table takes the batches' types.
         let schema = match batches.first() {

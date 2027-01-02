@@ -130,7 +130,7 @@ pub(crate) struct Site {
     pub(crate) dpp_only: bool,
     /// The scan.
     pub(crate) scan: ScanId,
-    /// The scan's estimated rows.
+    /// The scan's estimated rows; infinite when its table withholds its estimates.
     pub(crate) scan_rows: f64,
     /// The scan's source, for `EXPLAIN`.
     pub(crate) scan_name: String,

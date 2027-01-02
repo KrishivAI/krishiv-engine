@@ -183,7 +183,7 @@ impl Session {
 
         let sink = Arc::new(OnceLock::new());
         let (scan, rows) = self.jdbc_rows(df, &columns, Arc::clone(&sink))?;
-        let planned = rows.action_analysis().await?;
+        let planned = rows.write_checked().action_analysis().await?;
         let env = &planned.env;
         let (_, physical) = self.physical(&planned.analyzed, env).await?;
         // Spark coalesces the rows to `numPartitions`. One partition can be kept to; a higher number cannot

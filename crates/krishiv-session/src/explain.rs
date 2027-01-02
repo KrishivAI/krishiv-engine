@@ -513,7 +513,7 @@ pub(crate) fn estimate_of(
         }
     }
     let root = optimized.root();
-    // Neither number for a read through a policy, a cached one included: both count the rows it
+    // No number for a read through a policy, a cached one included: each follows the rows it
     // hides (E14).
     let guarded = !guarded::Open::of(root, &**catalog).contains(root);
     if guarded {
@@ -523,7 +523,8 @@ pub(crate) fn estimate_of(
         .then(|| estimates.rows(root))
         .map(f64_to_u64);
     let tree = physical.explain_all();
-    let memory = operator_total(&tree, target).filter(|m| m.basis == MemoryBasis::Statistics);
+    let memory =
+        operator_total(&tree, target).filter(|m| !guarded && m.basis == MemoryBasis::Statistics);
     let plan = tree.to_string().lines().map(str::to_owned).collect();
     Estimate {
         scan_bytes: scan_bytes.map(f64_to_u64),

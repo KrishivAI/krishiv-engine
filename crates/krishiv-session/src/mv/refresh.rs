@@ -492,7 +492,11 @@ impl Session {
         query: &str,
         view: Option<&str>,
     ) -> Result<(DataFrame, Arc<Analysis>), KrishivError> {
-        let df = self.mv_frame(query, view).await?.refreshing();
+        let df = self
+            .mv_frame(query, view)
+            .await?
+            .refreshing()
+            .write_checked();
         let analysis = df.analysis().await?;
         self.authorize_shown_definer_reads(&analysis.analyzed)
             .await?;

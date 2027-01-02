@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::net::TcpListener;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use arrow_schema::{DataType, Field, Schema};
 use futures::executor::block_on;
@@ -283,6 +284,55 @@ fn a_write_of_a_filtered_table_is_refused_before_dialling() {
         .mode("append")
         .option("url", &server.url())
         .option("dbtable", "t");
+    let error = block_on(writer.save("")).unwrap_err();
+    server.check(&error);
+    assert_eq!(class(&error), "KRISHIV_INSUFFICIENT_PERMISSIONS", "{error}");
+    assert!(error.to_string().contains("filtered_read"), "{error}");
+}
+
+/// The first read of the table `t` is allowed as it is, each later one goes through [`Filtered`],
+/// all under one version.
+struct FilteredAfterOne(AtomicBool);
+
+impl AccessPolicy for FilteredAfterOne {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        principal: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let read = privilege == Privilege::Select
+            && matches!(securable, Securable::Table(t) if t.name == "t");
+        if read && self.0.swap(true, Ordering::SeqCst) {
+            return Filtered.check(principal, securable, privilege);
+        }
+        Box::pin(std::future::ready(Ok(AccessDecision::Allow)))
+    }
+}
+
+/// The write analyzes its query again for the rows it sends: that analysis is checked too.
+#[test]
+fn a_jdbc_write_checks_the_analysis_it_runs() {
+    let server = Untouched::new();
+    let s = Session::builder()
+        .principal(Principal::new("ana", PrincipalKind::User))
+        .access_policy(Arc::new(FilteredAfterOne(AtomicBool::new(false))))
+        .build()
+        .unwrap();
+    let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
+    s.register_batches("t", schema, Vec::new()).unwrap();
+    let df = block_on(s.sql("SELECT a FROM t")).unwrap();
+    let writer = df
+        .write()
+        .format("jdbc")
+        .mode("append")
+        .option("url", &server.url())
+        .option("dbtable", "t")
+        .option("connectTimeout", "2");
     let error = block_on(writer.save("")).unwrap_err();
     server.check(&error);
     assert_eq!(class(&error), "KRISHIV_INSUFFICIENT_PERMISSIONS", "{error}");

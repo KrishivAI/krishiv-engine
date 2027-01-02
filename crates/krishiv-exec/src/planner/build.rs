@@ -1387,11 +1387,18 @@ impl<'a> Planner<'a> {
             None => factory.output_schema(&pushdowns)?,
         };
         let id = self.next_scan_id()?;
-        if self.cx.tables.withholds_estimates(scan) {
+        let size_withheld = self.cx.tables.withholds_estimates(scan);
+        if size_withheld {
             self.withheld.insert(id);
         }
         let sites = if self.rf.enabled() {
-            let scan_rows = self.estimated_rows(plan);
+            // The filters of the scan are shown in the plan: their form must not follow the size of
+            // a table whose estimates are withheld.
+            let scan_rows = if size_withheld {
+                f64::INFINITY
+            } else {
+                self.estimated_rows(plan)
+            };
             let name = source_name(scan);
             let source = Arc::new(scan.source.clone());
             scan.output

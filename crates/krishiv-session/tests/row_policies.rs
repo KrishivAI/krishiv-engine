@@ -887,6 +887,168 @@ fn a_refresh_of_a_view_of_a_newly_filtered_table_is_refused() {
     );
 }
 
+/// Allows the first `.allowed` reads of the table `t` as they are, answers the next `.filtered` ones
+/// with `.policy` and allows the rest; its version changes with the answer.
+struct AfterReads {
+    allowed: usize,
+    filtered: usize,
+    asked: AtomicUsize,
+    policy: Arc<Filtered>,
+}
+
+impl AfterReads {
+    fn new(allowed: usize, filtered: usize) -> Arc<Self> {
+        Arc::new(Self {
+            allowed,
+            filtered,
+            asked: AtomicUsize::new(0),
+            policy: policy(Some("a > 1"), &[]),
+        })
+    }
+}
+
+impl AccessPolicy for AfterReads {
+    fn version(&self) -> PolicyVersion {
+        let asked = self.asked.load(Ordering::SeqCst);
+        let open_again = self.allowed.saturating_add(self.filtered);
+        PolicyVersion(1 + u64::from(asked >= self.allowed) + u64::from(asked >= open_again))
+    }
+
+    fn check<'a>(
+        &'a self,
+        principal: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let read = privilege == Privilege::Select
+            && matches!(securable, Securable::Table(t) if t.name == "t");
+        if read {
+            let before = self.asked.fetch_add(1, Ordering::SeqCst);
+            if before
+                .checked_sub(self.allowed)
+                .is_some_and(|n| n < self.filtered)
+            {
+                return self.policy.check(principal, securable, privilege);
+            }
+        }
+        Box::pin(std::future::ready(Ok(AccessDecision::Allow)))
+    }
+}
+
+/// Runs `write` with the policy's answer changing after 0, 1, 2, ... reads of `t`, for the rest of
+/// the run and for one read only. Each run either
+/// writes every row of `t` or is refused as a write of filtered rows. `write` gives the rows
+/// written, and checks itself that a refused run wrote none.
+fn whole_or_refused(write: impl Fn(Arc<AfterReads>) -> Result<Vec<i64>, KrishivError>) {
+    for filtered in [usize::MAX, 1] {
+        let (mut refused, mut whole) = (0, 0);
+        for allowed in 0..16 {
+            let what = format!("{filtered} filtered after {allowed} reads");
+            match write(AfterReads::new(allowed, filtered)) {
+                Ok(rows) => {
+                    whole += 1;
+                    assert_eq!(rows, [1, 2, 3], "{what}");
+                }
+                Err(e) => {
+                    refused += 1;
+                    assert_eq!(e.error_class().name(), DENIED, "{what}: {e}");
+                    assert!(e.to_string().contains("filtered_read"), "{what}: {e}");
+                }
+            }
+        }
+        // One filtered read may be one of the schema alone, which no rows are written from.
+        let least = if filtered == 1 { 1 } else { 2 };
+        assert!(
+            refused >= least && whole > 0,
+            "{filtered} filtered: {refused} refused, {whole} whole"
+        );
+    }
+}
+
+/// A checkpoint writes the rows of the analysis it checked.
+#[test]
+fn a_checkpoint_checks_the_analysis_it_runs() {
+    whole_or_refused(|policy| {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let private = std::fs::Permissions::from_mode(0o700);
+            std::fs::set_permissions(dir.path(), private).unwrap();
+        }
+        let s = session_with(
+            policy,
+            Session::builder().config("spark.checkpoint.dir", dir.path().to_str().unwrap()),
+        );
+        let written = block_on(s.table("t").checkpoint(true));
+        if written.is_err() {
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        }
+        Ok(ints(&block_on(written?.collect()).unwrap()))
+    });
+}
+
+/// So does a `MERGE`, which copies its source first.
+#[cfg(feature = "delta")]
+#[test]
+fn a_merge_checks_the_analysis_it_runs() {
+    whole_or_refused(|policy| {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session_with(
+            policy,
+            Session::builder().config("spark.sql.warehouse.dir", dir.path().to_str().unwrap()),
+        );
+        run(&s, "CREATE TABLE d (a INT, b INT) USING delta").unwrap();
+        run(&s, "INSERT INTO d VALUES (1, 0)").unwrap();
+        let merged = run(
+            &s,
+            "MERGE INTO d USING (SELECT a, max(b) AS b FROM t GROUP BY a) s ON d.a = s.a \
+             WHEN MATCHED THEN UPDATE SET b = s.b \
+             WHEN NOT MATCHED THEN INSERT (a, b) VALUES (s.a, s.b)",
+        );
+        let rows =
+            |column: &str| ints(&run(&s, &format!("SELECT {column} FROM d ORDER BY a")).unwrap());
+        if merged.is_err() {
+            assert_eq!(rows("b"), [0]);
+        } else {
+            assert_eq!(rows("b"), [10, 20, 30]);
+        }
+        merged.map(|_| rows("a"))
+    });
+}
+
+/// So does the refresh that fills a materialized view.
+#[cfg(feature = "delta")]
+#[test]
+fn a_materialized_view_checks_the_analysis_it_runs() {
+    let tokio = tokio::runtime::Runtime::new().unwrap();
+    let run = |s: &Session, sql: &str| tokio.block_on(async { s.sql(sql).await?.collect().await });
+    whole_or_refused(|policy| {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = krishiv_session::EngineRuntime::builder()
+            .config("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+            .build()
+            .unwrap();
+        let of = |policy: Option<Arc<AfterReads>>| {
+            let mut builder = Session::builder()
+                .runtime(Arc::clone(&rt))
+                .principal(Principal::new("ana", PrincipalKind::User));
+            if let Some(policy) = policy {
+                builder = builder.access_policy(policy);
+            }
+            builder.build().unwrap()
+        };
+        let open = of(None);
+        run(&open, "CREATE TABLE t (a INT) USING delta").unwrap();
+        run(&open, "INSERT INTO t VALUES (1), (2), (3)").unwrap();
+        run(
+            &of(Some(policy)),
+            "CREATE MATERIALIZED VIEW mv INCREMENTAL AUTO AS SELECT a FROM t",
+        )?;
+        Ok(ints(&run(&open, "SELECT a FROM mv ORDER BY a").unwrap()))
+    });
+}
+
 /// A reliable checkpoint writes files, so it is refused, when taken at once and when taken by the
 /// first action; a local one holds the rows in the session.
 #[test]
@@ -1184,6 +1346,98 @@ fn explain_cost_of_a_shared_read_shows_no_statistics_of_a_guarded_table() {
     }
 }
 
+/// Admits everything and keeps the estimates it was given.
+#[derive(Debug, Default)]
+struct Estimates(std::sync::Mutex<Vec<krishiv_session::Estimate>>);
+
+impl krishiv_session::AdmissionController for Estimates {
+    fn admit<'a>(
+        &'a self,
+        request: &'a krishiv_session::QueryRequest,
+    ) -> BoxFuture<'a, Result<krishiv_session::Permit, KrishivError>> {
+        self.0.lock().unwrap().extend(request.estimate.clone());
+        Box::pin(std::future::ready(Ok(krishiv_session::Permit::unlimited())))
+    }
+}
+
+/// The estimate a query is admitted with is made from the plan that runs, which reads the cached
+/// rows: it holds no number of a guarded table, and those of an open one.
+#[test]
+fn the_admission_estimate_of_a_cached_read_holds_no_number_of_a_guarded_table() {
+    for (guarded, query) in [
+        (true, "SELECT a FROM t"),
+        (true, "SELECT b, count(*) FROM t WHERE a > 0 GROUP BY b"),
+        (true, "SELECT x.a FROM t x JOIN t y ON x.a = y.a"),
+        (false, "SELECT x.a FROM t x JOIN t y ON x.a = y.a"),
+    ] {
+        let seen = Arc::new(Estimates::default());
+        let access: Arc<dyn AccessPolicy> = if guarded {
+            Arc::new(OnlyT(secret_policy()))
+        } else {
+            Arc::new(krishiv_session::AllowAll)
+        };
+        let s = session_with(
+            access,
+            Session::builder().admission_controller(
+                Arc::clone(&seen) as Arc<dyn krishiv_session::AdmissionController>
+            ),
+        );
+        run(&s, "CACHE TABLE t").unwrap();
+        seen.0.lock().unwrap().clear();
+        run(&s, query).unwrap();
+        let estimates = std::mem::take(&mut *seen.0.lock().unwrap());
+        assert_eq!(estimates.len(), 1, "{query}");
+        for e in estimates {
+            let numbers = [e.scan_bytes, e.rows, e.peak_memory_bytes];
+            assert_eq!(
+                numbers.map(|n| n.is_none()),
+                [guarded; 3],
+                "{query}: {numbers:?}"
+            );
+        }
+    }
+}
+
+/// The filters a join gives the scan of the cached rows, and their form, are the same whatever the
+/// number of rows of the guarded table.
+#[test]
+fn the_plan_of_a_join_does_not_show_the_size_of_a_cached_guarded_table() {
+    let plan_of = |rows: i32, query: &str, guarded: bool| {
+        let access: Arc<dyn AccessPolicy> = if guarded {
+            Arc::new(OnlyT(policy(Some("a > 1"), &[])))
+        } else {
+            Arc::new(krishiv_session::AllowAll)
+        };
+        let s = Session::builder()
+            .config("krishiv.runtimeFilter.bloom.minApplicationRows", "1000")
+            .principal(Principal::new("ana", PrincipalKind::User))
+            .access_policy(access)
+            .build()
+            .unwrap();
+        for (name, rows) in [("t", rows), ("o", 50)] {
+            let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
+            let batch = RecordBatch::try_new(
+                Arc::clone(&schema),
+                vec![Arc::new(Int32Array::from_iter_values(0..rows))],
+            )
+            .unwrap();
+            s.register_batches(name, schema, vec![batch]).unwrap();
+        }
+        run(&s, "CACHE TABLE t").unwrap();
+        text_of(&run(&s, &format!("EXPLAIN {query}")).unwrap())
+    };
+    for query in [
+        "SELECT /*+ BROADCAST(o) */ t.a FROM t JOIN o ON t.a = o.a",
+        "SELECT t.a FROM t LEFT SEMI JOIN o ON t.a = o.a",
+    ] {
+        let small = plan_of(20, query, true);
+        assert_eq!(small, plan_of(20_000, query, true), "{query}");
+    }
+    // The sizes are on both sides of the limit: the plans of an open table differ.
+    let query = "SELECT /*+ BROADCAST(o) */ t.a FROM t JOIN o ON t.a = o.a";
+    assert_ne!(plan_of(20, query, false), plan_of(20_000, query, false));
+}
+
 /// [`Later`] with one version for both answers, as a provider whose answer can change without it.
 struct SameVersion(Arc<Later>);
 
@@ -1438,24 +1692,29 @@ fn a_derived_dataframe_reads_through_the_current_policy() {
     });
     let s = session(Arc::clone(&answers) as Arc<dyn AccessPolicy>);
     let collect = |df: krishiv_session::DataFrame| ints(&block_on(df.collect()).unwrap());
-    let df = s.table("t");
-    for (now, a, b) in [
-        (0, vec![1, 2, 3], vec![10, 20, 30]),
-        (1, vec![2, 3], vec![20, 30]),
-        (2, vec![3], vec![30]),
-        (3, vec![1, 2, 3], vec![0, 0, 0]),
-        (4, vec![1, 2, 3], vec![1, 1, 1]),
-        (5, vec![1, 2, 3], vec![10, 20, 30]),
-    ] {
-        answers.now.store(now, Ordering::SeqCst);
-        let above = df.filter(col("a").gt(lit(0)));
-        assert_eq!(collect(above.select([col("a")])), a, "{now}");
-        assert_eq!(collect(above.select([col("b")])), b, "{now}");
-        assert_eq!(collect(df.select([col("b")])), b, "{now}");
-        assert_eq!(ints(&run(&s, "SELECT a FROM t").unwrap()), a, "{now}");
-        assert_eq!(ints(&run(&s, "SELECT b FROM t").unwrap()), b, "{now}");
-        // The base is analyzed under this answer for the next one.
-        block_on(df.collect()).unwrap();
+    let shown = [
+        (vec![1, 2, 3], vec![10, 20, 30]),
+        (vec![2, 3], vec![20, 30]),
+        (vec![3], vec![30]),
+        (vec![1, 2, 3], vec![0, 0, 0]),
+        (vec![1, 2, 3], vec![1, 1, 1]),
+        (vec![1, 2, 3], vec![10, 20, 30]),
+    ];
+    for (before, (rows, _)) in shown.iter().enumerate() {
+        for (now, (a, b)) in shown.iter().enumerate() {
+            let what = format!("{before}, then {now}");
+            // A frame of its own, first analyzed under the answer before.
+            answers.now.store(before, Ordering::SeqCst);
+            let df = s.table("t");
+            assert_eq!(&collect(df.clone()), rows, "{what}");
+            answers.now.store(now, Ordering::SeqCst);
+            assert_eq!(&collect(df.select([col("b")])), b, "{what}");
+            let above = df.filter(col("a").gt(lit(0)));
+            assert_eq!(&collect(above.select([col("a")])), a, "{what}");
+            assert_eq!(&collect(above.select([col("b")])), b, "{what}");
+            assert_eq!(&ints(&run(&s, "SELECT a FROM t").unwrap()), a, "{what}");
+            assert_eq!(&ints(&run(&s, "SELECT b FROM t").unwrap()), b, "{what}");
+        }
     }
 }
 
