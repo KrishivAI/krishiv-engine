@@ -349,9 +349,9 @@ fn a_merge_repeated_with_the_same_idempotency_key_applies_once() {
     }
 }
 
-/// A merge-on-read table and a read-only catalog refuse a `MERGE` before anything is written.
+/// A read-only catalog refuses a `MERGE` before anything is written; a merge-on-read table takes it.
 #[test]
-fn a_merge_that_cannot_be_done_changes_nothing() {
+fn a_read_only_catalog_refuses_a_merge_and_merge_on_read_takes_it() {
     let merge =
         "MERGE INTO <t> t USING (SELECT 3L AS id) s ON t.id = s.id WHEN MATCHED THEN DELETE";
     let lake = Lake::new();
@@ -368,15 +368,9 @@ fn a_merge_that_cannot_be_done_changes_nothing() {
     ] {
         lake.run(&s, sql).unwrap();
     }
-    let e = lake.run(&s, &merge.replace("<t>", "<t>_mor")).unwrap_err();
-    assert_eq!(
-        e.error_class(),
-        ErrorClass::KrishivUnsupportedFeature,
-        "{e}"
-    );
-    assert!(e.to_string().contains("merge-on-read"), "{e}");
+    lake.run(&s, &merge.replace("<t>", "<t>_mor")).unwrap();
     assert_eq!(
         rows(&s, "SELECT id, name FROM lake.db.t_mor"),
-        pairs(&[(3, "c"), (4, "d")])
+        pairs(&[(4, "d")])
     );
 }

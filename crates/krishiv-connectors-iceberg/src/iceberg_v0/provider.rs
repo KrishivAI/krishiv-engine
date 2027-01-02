@@ -35,14 +35,16 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use arrow_schema::{FieldRef, SchemaRef};
 use iceberg::spec::TableMetadata;
 use krishiv_common::config::{
-    Config, ConfigValue, ICEBERG_COMMIT_MAX_INTERVENING, ICEBERG_WRITE_MAX_OPEN_FILES,
+    Config, ConfigEntry, ConfigValue, ICEBERG_COMMIT_MAX_INTERVENING, ICEBERG_WRITE_MAX_OPEN_FILES,
     ICEBERG_WRITE_STATISTICS_ENABLED,
 };
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivIngestUnsupportedTable, KrishivUnsupportedFeature,
+};
 use krishiv_exec::mv_table::MvTarget;
 use krishiv_exec::planner::{
     MetadataAnswer, MetadataQuestion, RowLevelOperation, RowLevelTable, TableCapabilities,
-    TableIdentity, TableProvider, WriteClustering, WriteMode, WriteRequest,
+    TableIdentity, TablePartitioning, TableProvider, WriteClustering, WriteMode, WriteRequest,
 };
 use krishiv_exec::{
     FileScan, FilterPushdown, PushedFilter, ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ScanPushdown,
@@ -58,22 +60,27 @@ use krishiv_io::{
 use krishiv_memory::MemoryPool;
 use krishiv_optimizer::TableStats;
 
+use super::append::{MAIN_BRANCH, tag_target};
+use super::commit::CommitTable;
 use super::eq_deletes::{self, EqProjection, FILE_ORDINAL};
 use super::lazy::{
     self, DeleteEnv, DeleteSource, DeleteState, LazySelections, Locate, ScanTask, locate_in,
 };
 use super::lineage::{self, LineageSource, LineageSplit};
 use super::read_format;
+use super::scan::snapshot_refs;
 use super::sink::{IcebergWriteSink, WriteTarget};
 use super::statistics_file::enabled as statistics_enabled;
 use super::table::IcebergTable;
 use super::types::scan_schema;
 use super::write::{DEFAULT_MAX_OPEN_FILES, IcebergClustering};
 use crate::plan::deletes::DeleteIndex;
+use crate::plan::snapshot::time_travel_error;
 use crate::plan::{
     DataFileEntry, FileScanTask, PartitionValue, PruneOptions, Pruner, ScanPlan, TableSnapshot,
     Transform, VersionSpec, WriterMetrics, decode,
 };
+use crate::rest_plan::ServerPlan;
 use futures::future::BoxFuture;
 
 /// The table property naming a name mapping for files without field ids.
@@ -104,6 +111,64 @@ fn unsupported(feature: String) -> KrishivError {
 
 fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
+}
+
+/// The branch a write goes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WriteBranch {
+    /// A branch the statement names (`t.branch_b`): it must exist.
+    Existing(String),
+    /// A branch a write option or `spark.wap.branch` names: the write makes it
+    /// from the table's current snapshot when the table does not have it.
+    OrNew(String),
+}
+
+impl WriteBranch {
+    /// The branch's name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Existing(name) | Self::OrNew(name) => name,
+        }
+    }
+}
+
+/// Where a write to `branch` of `table` goes, with the limits of `config`.
+fn write_target(
+    table: &IcebergTable,
+    committer: &Arc<dyn CommitTable>,
+    branch: String,
+    config: &Config,
+) -> WriteTarget {
+    let count = |entry: &ConfigEntry| {
+        config
+            .get(entry)
+            .and_then(ConfigValue::as_int)
+            .and_then(|n| usize::try_from(n).ok())
+    };
+    let statistics = config
+        .get(&ICEBERG_WRITE_STATISTICS_ENABLED)
+        .and_then(ConfigValue::as_bool)
+        .or_else(|| {
+            ICEBERG_WRITE_STATISTICS_ENABLED
+                .default
+                .as_ref()
+                .and_then(ConfigValue::as_bool)
+        })
+        .unwrap_or(false);
+    let base = table.table.metadata();
+    WriteTarget {
+        committer: Arc::clone(committer),
+        branch,
+        statistics: statistics_enabled(statistics, base.properties()),
+        base: base.clone(),
+        registered: table.registered.clone(),
+        file_io: table.table.file_io().clone(),
+        max_metadata_bytes: table.max_metadata_bytes,
+        max_open_files: count(&ICEBERG_WRITE_MAX_OPEN_FILES).unwrap_or(DEFAULT_MAX_OPEN_FILES),
+        max_intervening: count(&ICEBERG_COMMIT_MAX_INTERVENING)
+            .unwrap_or(super::validate::DEFAULT_MAX_INTERVENING),
+    }
 }
 
 /// An Iceberg table pinned at one snapshot, read by the executor (see the
@@ -151,6 +216,27 @@ impl SnapshotSource {
     }
 }
 
+/// Who chose the files of a scan.
+#[derive(Clone, Copy)]
+enum Planner {
+    /// Krishiv, from the snapshot's manifests.
+    Krishiv,
+    /// The REST catalog: the snapshot's own statistics may count other files.
+    Catalog,
+}
+
+/// The branch or tag a read of `version` names. The current snapshot is `main`'s
+/// by the spec; one found by id or time may be on no branch.
+fn reference_of(version: &VersionSpec, snapshot: &TableSnapshot) -> Option<String> {
+    match version {
+        VersionSpec::Ref(name) | VersionSpec::Branch(name) => Some(name.clone()),
+        VersionSpec::Current => snapshot.snapshot_id.map(|_| MAIN_BRANCH.to_owned()),
+        VersionSpec::Id(_) | VersionSpec::IdWithSchema { .. } | VersionSpec::TimestampMicros(_) => {
+            None
+        }
+    }
+}
+
 impl IcebergTableProvider {
     /// The provider of `table` at `version`: resolves the snapshot, plans its
     /// data files (reading the manifest list and manifests through the
@@ -172,55 +258,111 @@ impl IcebergTableProvider {
         worker_slots: u64,
     ) -> Result<Self, KrishivError> {
         let snapshot = table.snapshot(version)?;
-        // The current snapshot is `main`'s by the spec; one found by id or time may be on no branch.
-        let reference = match version {
-            VersionSpec::Ref(name) => Some(name.clone()),
-            VersionSpec::Current => snapshot
-                .snapshot_id
-                .map(|_| iceberg::spec::MAIN_BRANCH.to_owned()),
-            VersionSpec::Id(_) | VersionSpec::TimestampMicros(_) => None,
-        };
+        let reference = reference_of(version, &snapshot);
         let (plan, index) = table.plan_files(&snapshot).await?;
-        let mut provider = Self::from_plan(table, snapshot, plan, index, config, worker_slots)?;
+        let mut provider = Self::from_plan(
+            table,
+            snapshot,
+            plan,
+            index,
+            config,
+            worker_slots,
+            Planner::Krishiv,
+        )?;
         provider.reference = reference;
         // A time-travelled read is not a write target.
         if let (Some(committer), VersionSpec::Current) = (&table.committer, version) {
-            let max_open_files = config
-                .get(&ICEBERG_WRITE_MAX_OPEN_FILES)
-                .and_then(ConfigValue::as_int)
-                .and_then(|n| usize::try_from(n).ok())
-                .unwrap_or(DEFAULT_MAX_OPEN_FILES);
-            let statistics = config
-                .get(&ICEBERG_WRITE_STATISTICS_ENABLED)
-                .and_then(ConfigValue::as_bool)
-                .or_else(|| {
-                    ICEBERG_WRITE_STATISTICS_ENABLED
-                        .default
-                        .as_ref()
-                        .and_then(ConfigValue::as_bool)
-                })
-                .unwrap_or(false);
             let base = table.table.metadata();
             provider.source = Some(Arc::new(SnapshotSource {
                 table: table.at_metadata(base.clone())?,
                 config: config.clone(),
                 worker_slots,
             }));
-            provider.write = Some(Arc::new(WriteTarget {
-                committer: Arc::clone(committer),
-                statistics: statistics_enabled(statistics, base.properties()),
-                base: base.clone(),
-                registered: table.registered.clone(),
-                file_io: table.table.file_io().clone(),
-                max_metadata_bytes: table.max_metadata_bytes,
-                max_open_files,
-                max_intervening: config
-                    .get(&ICEBERG_COMMIT_MAX_INTERVENING)
-                    .and_then(ConfigValue::as_int)
-                    .and_then(|n| usize::try_from(n).ok())
-                    .unwrap_or(super::validate::DEFAULT_MAX_INTERVENING),
-            }));
+            provider.write = Some(Arc::new(write_target(
+                table,
+                committer,
+                MAIN_BRANCH.to_owned(),
+                config,
+            )));
         }
+        Ok(provider)
+    }
+
+    /// The provider of `table` at `version` over the files its REST catalog
+    /// planned ([`ServerPlan::fetch`], for the same snapshot): no manifest is
+    /// read, and the table is not a write target. The snapshot's summary and
+    /// its Puffin statistics are not used, for no answer and no estimate: the
+    /// catalog may plan fewer files than the snapshot has.
+    ///
+    /// # Errors
+    /// As [`IcebergTableProvider::open`], without those of the manifests;
+    /// `INTERNAL_ERROR` for a plan of another snapshot.
+    pub fn open_planned(
+        table: &IcebergTable,
+        version: &VersionSpec,
+        planned: ServerPlan,
+        config: &Config,
+        worker_slots: u64,
+    ) -> Result<Self, KrishivError> {
+        let snapshot = table.snapshot(version)?;
+        if planned.snapshot_id != snapshot.snapshot_id {
+            return Err(internal(format!(
+                "the catalog's plan is for the snapshot {:?}, the read for {:?}",
+                planned.snapshot_id, snapshot.snapshot_id
+            )));
+        }
+        let reference = reference_of(version, &snapshot);
+        let mut provider = Self::from_plan(
+            table,
+            snapshot,
+            planned.plan,
+            planned.index,
+            config,
+            worker_slots,
+            Planner::Catalog,
+        )?;
+        provider.reference = reference;
+        Ok(provider)
+    }
+
+    /// The provider of a write to `branch` of `table`: it reads the state the
+    /// write starts from (the branch's snapshot with the table's current
+    /// schema) and appends to the branch. For a branch the write may make, that
+    /// state is the table's current one, as Iceberg starts such a branch from
+    /// the current snapshot. The branch itself is made by the commit. `main` is
+    /// the table as [`IcebergTableProvider::open`] reads it at
+    /// [`VersionSpec::Current`].
+    ///
+    /// # Errors
+    /// `KRISHIV_TIME_TRAVEL_NOT_FOUND` for a branch that must exist and does
+    /// not; `KRISHIV_UNSUPPORTED_FEATURE` for a tag; otherwise those of
+    /// [`IcebergTableProvider::open`].
+    pub async fn open_branch(
+        table: &IcebergTable,
+        branch: &WriteBranch,
+        config: &Config,
+        worker_slots: u64,
+    ) -> Result<Self, KrishivError> {
+        let name = branch.name();
+        let version = if name == MAIN_BRANCH {
+            VersionSpec::Current
+        } else {
+            match (snapshot_refs(table.table.metadata())?.get(name), branch) {
+                (Some(r), _) if r.is_branch() => VersionSpec::Branch(name.to_owned()),
+                (Some(_), _) => return Err(tag_target(name)),
+                (None, WriteBranch::OrNew(_)) => VersionSpec::Current,
+                (None, WriteBranch::Existing(_)) => {
+                    return Err(time_travel_error(format!(
+                        "Cannot use branch (does not exist): {name}"
+                    )));
+                }
+            }
+        };
+        let mut provider = Self::open(table, &version, config, worker_slots).await?;
+        provider.write = table
+            .committer
+            .as_ref()
+            .map(|c| Arc::new(write_target(table, c, name.to_owned(), config)));
         Ok(provider)
     }
 
@@ -232,6 +374,7 @@ impl IcebergTableProvider {
         index: DeleteIndex,
         config: &Config,
         worker_slots: u64,
+        planner: Planner,
     ) -> Result<Self, KrishivError> {
         let schema = table
             .table
@@ -253,9 +396,12 @@ impl IcebergTableProvider {
             .transpose()?;
         let locate = locate_in(&table.registered);
         let metrics = table.writer_metrics(&snapshot);
-        let ndv = snapshot.snapshot_id.map_or_else(HashMap::new, |id| {
-            super::puffin_stats::ndv_by_field(table.table.metadata(), id)
-        });
+        let ndv = match (planner, snapshot.snapshot_id) {
+            (Planner::Krishiv, Some(id)) => {
+                super::puffin_stats::ndv_by_field(table.table.metadata(), id)
+            }
+            _ => HashMap::new(),
+        };
         let scan = IcebergScan::new(
             snapshot,
             plan,
@@ -350,7 +496,7 @@ impl IcebergTableProvider {
         config: &Config,
     ) -> Result<Self, KrishivError> {
         let (plan, index) = table.plan_files(&snapshot).await?;
-        Self::from_plan(table, snapshot, plan, index, config, 1)
+        Self::from_plan(table, snapshot, plan, index, config, 1, Planner::Krishiv)
     }
 
     /// The provider of `files` alone, whole, under `snapshot`'s schema fields: no manifest is
@@ -377,7 +523,7 @@ impl IcebergTableProvider {
                 .collect(),
             ..ScanPlan::default()
         };
-        Self::from_plan(table, snapshot, plan, index, config, 1)
+        Self::from_plan(table, snapshot, plan, index, config, 1, Planner::Krishiv)
     }
 
     /// The scan of the one data file at the Iceberg path `path`, its deletes applied.
@@ -598,7 +744,15 @@ impl IcebergTableProvider {
         let metrics = table.writer_metrics(&snapshot);
         let index = DeleteIndex::new(&plan.delete_files, &snapshot.partition_specs)?
             .with_fields(&snapshot.fields, &metrics);
-        Self::from_plan(table, snapshot, plan, index, &Config::new(), 4)
+        Self::from_plan(
+            table,
+            snapshot,
+            plan,
+            index,
+            &Config::new(),
+            4,
+            Planner::Krishiv,
+        )
     }
 
     /// How many files a scan with the pushed filter `expr` opens.
@@ -715,6 +869,8 @@ impl TableProvider for IcebergTableProvider {
     /// `BATCH_WRITE`, `TRUNCATE`, `OVERWRITE_BY_FILTER` and
     /// `OVERWRITE_DYNAMIC` (as Iceberg's `SparkTable`) when the table has a
     /// committer and the provider reads its current state; else none.
+    /// Push ingest only on `main`: its marks belong to the whole table, and the
+    /// sink refuses them on another branch.
     fn capabilities(&self) -> TableCapabilities {
         let mut caps = TableCapabilities::default();
         let writes = self.write.is_some();
@@ -722,7 +878,37 @@ impl TableProvider for IcebergTableProvider {
         caps.truncate = writes;
         caps.overwrite_by_filter = writes;
         caps.overwrite_dynamic = writes;
+        caps.ingest_marks = self.write.as_ref().is_some_and(|w| w.branch == MAIN_BRANCH);
         caps
+    }
+
+    /// The table's current default partition spec, for a table that can be
+    /// written. Transforms (`bucket(4, id)`) and `void` name no column a
+    /// `PARTITION` clause may set.
+    fn partitioning(&self) -> Option<TablePartitioning> {
+        let base = &self.write.as_ref()?.base;
+        let schema = base.current_schema();
+        let fields = base.default_partition_spec().fields();
+        Some(TablePartitioning {
+            identity: fields
+                .iter()
+                .filter(|f| f.transform == iceberg::spec::Transform::Identity)
+                .filter_map(|f| schema.name_by_field_id(f.source_id))
+                .map(str::to_owned)
+                .collect(),
+        })
+    }
+
+    /// The stream's mark in the metadata a write starts from.
+    fn ingest_mark<'a>(&'a self, stream: &'a str) -> krishiv_exec::planner::HeldMark<'a> {
+        let held = match &self.write {
+            Some(target) => super::append::held_ingest_mark(&target.base, stream),
+            None => Err(KrishivIngestUnsupportedTable {
+                table_name: "the Iceberg table, opened without a way to commit".to_owned(),
+            }
+            .into()),
+        };
+        Box::pin(std::future::ready(held))
     }
 
     /// A copy-on-write row-level table (`row_level.rs`) when the provider

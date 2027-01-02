@@ -309,8 +309,8 @@ impl VendedCache {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// An empty cache on `clock`.
-    #[cfg(test)]
+    /// An empty cache on `clock`: a scan planned by its catalog keeps its credentials in one of its own, on the
+    /// table's clock.
     pub(crate) fn with_clock(clock: Arc<VendedClock>) -> Self {
         Self {
             inner: Mutex::default(),

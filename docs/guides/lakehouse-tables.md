@@ -43,12 +43,40 @@ table's files from several workers, with one commit made by the coordinator, com
 
 ### Reading an older version of a Delta table
 
-Time travel is not supported in 0.3. A Delta read option that would choose another version (`versionAsOf`,
-`timestampAsOf`) is refused with `KRISHIV_UNSUPPORTED_FEATURE`, and a read option that would choose another snapshot of a
-declared Iceberg table is refused with `UNSUPPORTED_FEATURE.TIME_TRAVEL`; neither is ignored, so you never get the
-latest rows in place of the old ones. A read without such an option returns the latest version. To keep a version,
-write it out (`df.write.format("delta").save(...)` or Parquet) before the next commit, or read the old version with
-Spark.
+Time travel on a Delta table is not supported. A read option that would choose another version (`versionAsOf`,
+`timestampAsOf`) is refused with `KRISHIV_UNSUPPORTED_FEATURE`, never ignored, so you never get the latest rows in place
+of the old ones. A read without such an option returns the latest version. To keep a version, write it out
+(`df.write.format("delta").save(...)` or Parquet) before the next commit, or read the old version with Spark.
+
+### Reading an older version of an Iceberg table
+
+A table of a declared Iceberg catalog can be read at a snapshot, a time, a branch or a tag:
+
+<!-- no-run: needs an Iceberg catalog -->
+```sql
+SELECT * FROM lake.sales.orders VERSION AS OF 5937117119577207079;   -- a snapshot id
+SELECT * FROM lake.sales.orders VERSION AS OF 'audit';               -- a branch or a tag
+SELECT * FROM lake.sales.orders TIMESTAMP AS OF '2026-12-01 00:00:00';
+SELECT * FROM lake.sales.orders.branch_audit;                        -- also tag_x, snapshot_id_1, at_timestamp_1000
+```
+
+<!-- no-run: needs an Iceberg catalog -->
+```python
+spark.read.option("versionAsOf", "audit").table("lake.sales.orders")
+spark.read.option("timestampAsOf", "2026-12-01 00:00:00").table("lake.sales.orders")
+spark.read.option("branch", "audit").table("lake.sales.orders")
+```
+
+- **Columns.** A branch is read with the table's current columns; a tag, a snapshot id or a time with the columns the
+  table had at that snapshot.
+- **Names.** `branch_`, `tag_`, `snapshot_id_` and `at_timestamp_` (milliseconds) are lower case, and a real table with
+  that name wins. A version that is a number is a snapshot id, even when a branch or a tag has that name.
+- **Several versions in one query** are allowed, for example a table joined with its own branch.
+- **Iceberg's options** `snapshot-id`, `as-of-timestamp` and `tag` work with the Spark 3.5 and 4.0 profiles. From 4.1 on
+  they are refused, as Iceberg does there: use `versionAsOf` or `timestampAsOf`.
+  Unlike `versionAsOf`, these options read with the table's current columns.
+- **Not found.** A snapshot or branch that does not exist is `KRISHIV_TIME_TRAVEL_NOT_FOUND`.
+- **Writes.** See [Writing to a branch](#writing-to-a-branch-of-an-iceberg-table). A tag and a snapshot are read-only.
 
 ### A schema on a Delta read
 
@@ -73,8 +101,9 @@ table of the catalog is read-only: `INSERT`, `DELETE`, `UPDATE` and `MERGE` are 
 `write.update.mode` or `write.merge.mode` says so. A `MERGE` with only `WHEN NOT MATCHED` clauses appends instead, so it does not conflict with other
 appends, and two such statements running at once can both insert the same key, as in Spark. A `DELETE` whose condition selects whole data files (by partition or by column statistics) removes them without
 rewriting anything, as Spark does. `USE lake.ns` makes `ns` the current namespace, so bare names resolve there. Not
-yet available: `INSERT ... PARTITION`, a dynamic partition overwrite, `REPLACE WHERE`, a multi-table insert, a writer's create, replace or overwrite (the SQL statements below do these), and `UPDATE` or `MERGE INTO` a table whose format
-version is 3 (refused with `KRISHIV_UNSUPPORTED_FEATURE`). Use Spark for those, or write the table as Delta or Parquet.
+yet available: a multi-table insert, a writer's create or replace (the SQL statements below do these), and `UPDATE` or
+`MERGE INTO` a table whose format version is 3 (refused with `KRISHIV_UNSUPPORTED_FEATURE`). Use Spark for those, or write
+the table as Delta or Parquet.
 
 On an Iceberg REST catalog, `option.write` also allows `CREATE`, `ALTER` and `DROP SCHEMA`, `CREATE TABLE` and `DROP
 TABLE`. `CREATE TABLE` takes columns, `COMMENT`, `TBLPROPERTIES`, `LOCATION`, `PARTITIONED BY` column names and `IF NOT
@@ -93,6 +122,47 @@ rows, stay in the table) and the properties the statement does not set; a failed
 and the query may read the table it replaces. `REPLACE TABLE` needs the table to exist;
 `CREATE OR REPLACE TABLE` creates a missing one. A commit by another writer between the start of the statement and its
 end makes it fail with `KRISHIV_ICEBERG_COMMIT_CONFLICT`: run it again.
+
+### Writing to a branch of an Iceberg table
+
+<!-- no-run: needs an Iceberg catalog -->
+```sql
+INSERT INTO lake.sales.orders.branch_audit VALUES (9, 'new');
+UPDATE lake.sales.orders.branch_audit SET name = 'z' WHERE id = 1;
+DELETE FROM lake.sales.orders.branch_audit WHERE id = 1;
+```
+
+<!-- no-run: needs an Iceberg catalog -->
+```python
+df.writeTo("lake.sales.orders").option("branch", "audit").append()
+```
+
+- `main` and the other branches do not change. A branch in the name must exist; the `branch` option makes a missing one
+  from the head of `main`.
+- In a statement on a branch, qualify a column with the branch name (`branch_audit.id`), not with the table's
+  (`orders.id`).
+- On a table with `write.wap.enabled`, `SET spark.wap.branch=audit` sends `INSERT` to that branch, and reads that name no
+  version follow it once it exists. `DELETE` and `UPDATE` without a branch in the name are refused while it is set.
+- `MERGE INTO` a branch, [push ingest](push-ingest.md) into a branch, and any write to a tag or a snapshot, is refused
+  with `KRISHIV_UNSUPPORTED_FEATURE`.
+
+### Overwriting part of an Iceberg table
+
+What an overwrite replaces is what Spark with Iceberg replaces:
+
+| Write | Replaces |
+|---|---|
+| `INSERT OVERWRITE t ...` | the whole table; with `spark.sql.sources.partitionOverwriteMode=dynamic`, the partitions the new rows reach |
+| `INSERT OVERWRITE t PARTITION (day = '2026-12-01') ...` | the rows with that value; in dynamic mode, the partitions the new rows reach |
+| `INSERT INTO t REPLACE WHERE cond ...`, `df.writeTo("t").overwrite(cond)` | the rows that satisfy `cond`, in both modes |
+| `df.writeTo("t").overwritePartitions()` | the partitions the new rows reach, in both modes |
+
+A dynamic overwrite of an unpartitioned table replaces the whole table, and one without rows changes nothing.
+A static overwrite without rows empties what it names. The columns of a `PARTITION` clause must be identity partition columns of the
+table (`NON_PARTITION_COLUMN` otherwise, for example for a `bucket` or `truncate` column), and `IF NOT EXISTS` is refused
+as in Spark. A condition must match whole data files: when some rows of a file match and others do not, the write
+fails with `KRISHIV_ICEBERG_OVERWRITE_PARTIAL_FILE` and changes nothing. Use `DELETE` and then `INSERT` for such a
+condition.
 
 ## Declare a catalog
 
@@ -122,9 +192,17 @@ for the prefixes you list instead. A write (`INSERT`, `DELETE`, `UPDATE`, a writ
 maintenance procedure (`CALL lake.system.rewrite_data_files(...)`) ask the catalog for credentials that write for
 the table they change, and only for that table: a statement the caller may not write fails before it reads or writes a file,
 and the other tables it reads keep read credentials. A table whose catalog answers with remote signing instead of credentials is read
-through the catalog's signer under vended storage; writing it or running a procedure on it is refused
-with `KRISHIV_UNSUPPORTED_FEATURE`, and so is `storage = remote-signing`. The `sql` and `hadoop` catalogs have no vended credentials
+and written through the catalog's signer under vended storage: `INSERT`, `DELETE`, `UPDATE`, `MERGE`, `ALTER TABLE` and
+the maintenance procedures ask the signer for every storage request, one per part of a large file. Two limits apply: the
+signer must be on the catalog's own origin, and a table whose `write.data.path` or `write.metadata.path` is outside its
+location is refused (`KRISHIV_CATALOG_LOCATION_REFUSED`). The metric `krishiv.iceberg.signer.calls` counts the requests
+to signers. `storage = remote-signing` is refused with `KRISHIV_UNSUPPORTED_FEATURE`. The `sql` and `hadoop` catalogs have no vended credentials
 (their files are local), so `storage = vended` on them is refused.
+
+A catalog can plan the reads of a table itself (`scan-planning-mode = server` in the table's configuration). Krishiv then
+reads the files the catalog names, and does not open the table's manifests. The catalog must offer the planning endpoints
+of the Iceberg REST specification; if it does not, the table is refused. Such a table can be read, but not written,
+altered or maintained with a procedure.
 
 A vended answer's `s3.endpoint` is not used: against an S3-compatible store that is not AWS (MinIO, for example), set
 `fs.s3a.endpoint` and `fs.s3a.path.style.access` on the session, or reads go to the AWS endpoint.
@@ -140,7 +218,8 @@ A vended answer's `s3.endpoint` is not used: against an S3-compatible store that
 | `allowInsecure` | allows an `http://` uri, server mode only |
 
 With `auth = delegated` every request to the catalog carries the calling user's identity, so the catalog decides what
-that user may see. Declaring a catalog never connects: a catalog that is down does not stop the server. The names
+that user may see. For a server several people use, and for the setups in which the catalog's rights do not hold per user, see
+[Let the catalog decide who may read](../connectors/iceberg-rest-catalog.md#let-the-catalog-decide-who-may-read). Declaring a catalog never connects: a catalog that is down does not stop the server. The names
 `delegation` and `vended` are reserved for engine settings. `krishiv.catalog.requestTimeout`, `maxMetadataBytes` and
 `maxColumns` bound one request, one piece of metadata and one schema.
 
@@ -181,15 +260,15 @@ spark.sql("SELECT * FROM lake.db.events").show()
 - **Reads** cover every table of the file, its metadata on the local disk or on an object store (`s3://`, `gs://`,
   `abfss://`, read with the session's storage settings), plain or compressed with gzip
   (`write.metadata.compression-codec = gzip`, files named `*.gz.metadata.json`). `krishiv.catalog.maxMetadataBytes`
-  limits the file and the document it decompresses to. `VERSION AS OF` on its tables is not available yet.
+  limits the file and the document it decompresses to. Creating, changing and dropping a view needs
+  `option.write = true` too.
 - **Writes** need `krishiv.catalog.<name>.option.write = true`; without it the tables are read-only. A write that finds
   the table changed by PyIceberg or Spark is applied again on top of that change, or refused when the two conflict.
 - **Schemas and tables.** With `option.write = true`, `CREATE SCHEMA`, `DROP SCHEMA`, `CREATE TABLE ... USING iceberg`,
   `DROP TABLE` and `ALTER TABLE ... RENAME TO schema.table` change the file as Spark's `JdbcCatalog` does. A new table
   goes to `<warehouse>/<schema>/<table>` (set `krishiv.catalog.<name>.warehouse`, or give a `LOCATION`); a schema's own
   location is stored but does not place its tables. `DROP TABLE` keeps the files, `PURGE` is refused, and a schema that
-  holds a table or a schema is not dropped, even with `CASCADE`. Names keep their case. `CREATE TABLE ... AS SELECT` and
-  `REPLACE` are not available yet.
+  holds a table or a schema is not dropped, even with `CASCADE`. Names keep their case.
 - **When a commit's outcome is unknown** (the disk fills up or fails while SQLite saves it), the statement ends with
   `KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN` and its files are kept. Read the table before running the statement again.
 - **Keep the file on a local disk.** Commits are compare-and-swap on the table's row, which relies on SQLite's file
@@ -232,8 +311,9 @@ A declared Iceberg REST catalog runs Iceberg's table maintenance procedures with
 `system` namespace. Arguments are named (`table => 'db.t'`) or positional, and `table` is required. A `CALL` needs
 `option.write = true` on the catalog, like any change to a table; without it the call is refused as read-only. It runs
 with `storage = allowed-prefixes`, as in the [declaration above](#declare-a-catalog), and with vended credentials (the
-default for `iceberg-rest`): the engine then asks the catalog for credentials that write, before it reads a file. A
-table that asks for remote signing is refused (`KRISHIV_UNSUPPORTED_FEATURE`).
+default for `iceberg-rest`): the engine then asks the catalog for credentials that write, before it reads a file. On a
+table that asks for remote signing, the catalog's signer signs each storage request. `remove_orphan_files` lists the
+table's folders, which a signer may refuse: the call then fails with an error that names the signer.
 
 <!-- no-run: needs a configured Iceberg REST catalog named lake -->
 ```sql
@@ -276,8 +356,9 @@ of a table where they are; it copies and deletes nothing. The target and the sou
 caller also needs `SELECT` on the source: on the folder's path, or on the table. A table with a row filter or a column
 mask is refused as a source.
 
-`migrate` replaces a table of the session catalog in place, so in a declared Iceberg catalog it is refused with Spark's
-error, `Cannot migrate a table from a non-Iceberg Spark Session Catalog`.
+`migrate`, which replaces a table of the session catalog with an Iceberg table in place, is not in 0.4.0: every call is
+refused, and the error names the alternatives. To get an Iceberg table with the same rows, copy them with
+`CREATE TABLE ... AS SELECT` into a connected Iceberg catalog. The other alternative is `snapshot`, with the limit below.
 
 `snapshot` makes a new Iceberg table over the files of a Parquet, ORC or Avro table of the session catalog:
 `CALL lake.system.snapshot(source_table => 'raw.orders', table => 'lake.sales.orders')`. No file is copied and the
@@ -318,6 +399,24 @@ On a format version 3 table the call differs from Iceberg's Java library in two 
   together, even when `max-file-group-size-bytes` would split them.
 - If another writer adds a deletion vector to one of those data files while the call runs, the commit is refused with
   `KRISHIV_ICEBERG_COMMIT_CONFLICT`. Run the call again.
+
+`cherrypick_snapshot` applies one snapshot's changes to the `main` branch, and `publish_changes` does the same for the
+snapshot that was staged with that `wap.id`. If the snapshot follows the current one, `main` moves to it. Otherwise its
+changes are copied into a new snapshot, which works for an append and for a dynamic partition overwrite; any other
+snapshot is refused. A snapshot that was already applied is refused too, so running the call again adds no rows twice.
+
+`add_files` registers the Parquet, ORC or Avro files of a folder (``source_table => '`parquet`.`s3://lake/raw/orders`'``) or
+of a table where they are; it copies and deletes nothing. The target and the source then share the files, so do not run
+`expire_snapshots` or `remove_orphan_files` on the target while the source is still in use. With an access policy, the
+caller also needs `SELECT` on the source: on the folder's path, or on the table. A table with a row filter or a column
+mask is refused as a source.
+
+`migrate` replaces a table of the session catalog in place, so in a declared Iceberg catalog it is refused with Spark's
+error, `Cannot migrate a table from a non-Iceberg Spark Session Catalog`.
+
+`snapshot`, which makes a new Iceberg table over the files of a session catalog table, checks its arguments and is then
+refused with `KRISHIV_UNSUPPORTED_FEATURE`: no catalog can create a table and its files in one commit yet. The call
+leaves nothing behind.
 
 `register_table` adds a table to the catalog from an existing Iceberg `metadata.json`, and returns its current snapshot and
 row and data file counts. No file is copied: the new table uses the files the metadata names, so do not register the same

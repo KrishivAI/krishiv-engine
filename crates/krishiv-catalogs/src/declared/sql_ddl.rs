@@ -69,7 +69,7 @@ impl Inner {
 impl SqlCatalog {
     /// Runs a change on the blocking pool. Plans over the old state are analyzed again after it, also when it
     /// failed: a COMMIT that failed may have been saved.
-    async fn change<T: Send + 'static>(
+    async fn file_change<T: Send + 'static>(
         &self,
         call: impl FnOnce(&Inner) -> Result<T, KrishivError> + Send + 'static,
     ) -> Result<T, KrishivError> {
@@ -188,7 +188,7 @@ impl CallerWrite for SqlCatalog {
                 }
             }
             let namespace = namespace.to_vec();
-            self.change(move |c| c.file()?.create_namespace(&namespace, &properties))
+            self.file_change(move |c| c.file()?.create_namespace(&namespace, &properties))
                 .await
         })
     }
@@ -204,7 +204,7 @@ impl CallerWrite for SqlCatalog {
                 return Err(self.inner.no_schema(namespace));
             }
             let namespace = namespace.to_vec();
-            self.change(move |c| c.file()?.drop_namespace(&namespace))
+            self.file_change(move |c| c.file()?.drop_namespace(&namespace))
                 .await
         })
     }
@@ -266,7 +266,7 @@ impl CallerWrite for SqlCatalog {
                 ));
             }
             let (namespace, name) = (id.namespace.clone(), id.name.clone());
-            self.change(move |c| match c.file()?.drop_table(&namespace, &name) {
+            self.file_change(move |c| match c.file()?.drop_table(&namespace, &name) {
                 Ok(()) => Ok(true),
                 Err(e) if is(&e, "TABLE_OR_VIEW_NOT_FOUND") => Ok(false),
                 Err(e) => Err(e),
@@ -298,7 +298,7 @@ impl CallerWrite for SqlCatalog {
             }
             let (from, to) = (from.clone(), to.clone());
             // One transaction checks both names and moves the row, so a commit is before or after it, never lost.
-            self.change(move |c| {
+            self.file_change(move |c| {
                 c.file()?
                     .rename_table(&from.namespace, &from.name, &to.namespace, &to.name)
             })

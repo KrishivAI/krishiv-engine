@@ -115,7 +115,7 @@ impl Drop for Changed {
             t.cache
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .retain(|(_, ns, name), _| !(ns == &t.id.namespace && name == &t.id.name));
+                .retain(|(_, ns, name, _), _| !(ns == &t.id.namespace && name == &t.id.name));
         }
         self.epoch.fetch_add(1, Ordering::SeqCst);
     }

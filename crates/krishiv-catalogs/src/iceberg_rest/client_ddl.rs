@@ -148,7 +148,8 @@ impl RestClient {
             },
         )?;
         if let Staged::Table(loaded) = &staged {
-            self.check_answer(&relation(namespace, Some(table)), loaded)?;
+            // A staged table is written, and a table whose scans the catalog plans is not.
+            self.check_answer(&relation(namespace, Some(table)), false, loaded)?;
         }
         Ok(staged)
     }

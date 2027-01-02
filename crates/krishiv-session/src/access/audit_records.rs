@@ -70,12 +70,16 @@ pub(crate) fn audit_read_only(
 }
 
 /// [`log_denial`] with the `provider` label given (`None`: the policy that decided).
-fn log_denial_by(
+pub(super) fn log_denial_by(
     session: &SessionState,
     class: StatementClass,
     e: &KrishivError,
     provider: Option<&'static str>,
 ) {
+    // A check asks what a statement would need: its refusals are no one's denied access.
+    if session.mode == crate::session::SessionMode::Check {
+        return;
+    }
     if e.error_class() == ErrorClass::KrishivInsufficientPermissions
         && let Some((counts, surface)) = session.denials.get()
         && let Some((_, privilege)) = e
@@ -113,6 +117,7 @@ fn log_denial_by(
         acting_as = acting_as.as_deref(),
         delegated_by = session.principal.delegated_by.as_deref(),
         actor = session.principal.actor.as_deref(),
+        acting_app = session.principal.acting_app.as_deref(),
         definer_for = session.principal.definer_for.as_deref(),
         client_user_id_unverified = client_user_id.as_deref(),
         statement_class = class.name(),

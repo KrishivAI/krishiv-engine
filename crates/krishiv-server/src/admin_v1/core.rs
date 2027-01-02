@@ -12,15 +12,16 @@ use super::action::{self, Action};
 use super::idempotency::{Idempotency, MAX_ID_LEN, Run};
 use super::{
     AdminApi, AdminError, AdminResult, Call, CancelQueriesByTagRequest, CancelQueryRequest,
-    DrainRequest, GetCapabilitiesRequest, GetConfigRequest, GetDiagnosticBundleRequest,
-    GetDrainStatusRequest, GetLoadRequest, GetPipelineRequest, GetPipelineRunRequest,
-    GetReadinessRequest, GetResourceGroupConfigRequest, GetVersionRequest, KillSessionRequest,
-    LiftRevocationRequest, ListPipelineRunsRequest, ListPipelinesRequest, ListQueriesRequest,
-    ListResourceGroupsRequest, ListRevocationsRequest, ListSessionsRequest, ListStreamsRequest,
-    PausePipelineRequest, RefreshPipelineRequest, ReloadResourceGroupConfigRequest,
-    ReplaceResourceGroupConfigRequest, ResumePipelineRequest, ResumeServingRequest,
-    RevokeCredentialsRequest, RunPipelineRequest, SetConfigDefaultsRequest, SetLogLevelRequest,
-    StopPipelineRequest, ValidateResourceGroupConfigRequest,
+    CheckStatementRequest, DrainRequest, GetCapabilitiesRequest, GetConfigRequest,
+    GetDiagnosticBundleRequest, GetDrainStatusRequest, GetLoadRequest, GetPipelineRequest,
+    GetPipelineRunRequest, GetReadinessRequest, GetResourceGroupConfigRequest, GetVersionRequest,
+    KillSessionRequest, LiftRevocationRequest, ListPipelineRunsRequest, ListPipelinesRequest,
+    ListQueriesRequest, ListResourceGroupsRequest, ListRevocationsRequest, ListSessionsRequest,
+    ListStreamsRequest, PausePipelineRequest, RefreshPipelineRequest,
+    ReloadResourceGroupConfigRequest, ReplaceResourceGroupConfigRequest, ResumePipelineRequest,
+    ResumeServingRequest, RevokeCredentialsRequest, RunPipelineRequest, SetConfigDefaultsRequest,
+    SetLogLevelRequest, StopPipelineRequest, TransferPipelineRequest,
+    ValidateResourceGroupConfigRequest,
 };
 
 /// The RPCs that change something: they take a `request_id`, are remembered by the idempotency
@@ -42,6 +43,7 @@ const MUTATING: &[&str] = &[
     "StopPipeline",
     "PausePipeline",
     "ResumePipeline",
+    "TransferPipeline",
 ];
 
 pub(super) struct Core {
@@ -284,6 +286,10 @@ impl Core {
                 let r = ListStreamsRequest::decode(request).map_err(bad)?;
                 Ok(api.list_streams(call, r).await?.encode_to_vec())
             }
+            "CheckStatement" => {
+                let r = CheckStatementRequest::decode(request).map_err(bad)?;
+                Ok(api.check_statement(call, r).await?.encode_to_vec())
+            }
             "ListPipelines" => {
                 let r = ListPipelinesRequest::decode(request).map_err(bad)?;
                 Ok(api.list_pipelines(call, r).await?.encode_to_vec())
@@ -315,6 +321,10 @@ impl Core {
             "ResumePipeline" => {
                 let r = ResumePipelineRequest::decode(request).map_err(bad)?;
                 Ok(api.resume_pipeline(call, r).await?.encode_to_vec())
+            }
+            "TransferPipeline" => {
+                let r = TransferPipelineRequest::decode(request).map_err(bad)?;
+                Ok(api.transfer_pipeline(call, r).await?.encode_to_vec())
             }
             other => Err(AdminError::internal(format!("no handler for {other}"))),
         }
@@ -382,6 +392,11 @@ fn request_id_in(rpc: &str, request: &[u8]) -> AdminResult<String> {
         }
         "ResumePipeline" => {
             ResumePipelineRequest::decode(request)
+                .map_err(bad)?
+                .request_id
+        }
+        "TransferPipeline" => {
+            TransferPipelineRequest::decode(request)
                 .map_err(bad)?
                 .request_id
         }
@@ -471,6 +486,11 @@ fn without_request_id(rpc: &str, request: &[u8]) -> AdminResult<Vec<u8>> {
         }
         "ResumePipeline" => {
             let mut m = ResumePipelineRequest::decode(request).map_err(bad)?;
+            m.request_id.clear();
+            m.encode_to_vec()
+        }
+        "TransferPipeline" => {
+            let mut m = TransferPipelineRequest::decode(request).map_err(bad)?;
             m.request_id.clear();
             m.encode_to_vec()
         }

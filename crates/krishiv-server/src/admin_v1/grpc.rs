@@ -15,25 +15,26 @@ use super::core::Core;
 use super::rest::{MAX_BODY, bearer, fresh_request_id, refusal_error};
 use super::{
     AdminError, AdminService, AdminServiceServer, Call, CancelQueriesByTagRequest,
-    CancelQueriesByTagResponse, CancelQueryRequest, CancelQueryResponse, DrainRequest,
-    DrainResponse, ErrorKind, GetCapabilitiesRequest, GetCapabilitiesResponse, GetConfigRequest,
-    GetConfigResponse, GetDiagnosticBundleRequest, GetDiagnosticBundleResponse,
-    GetDrainStatusRequest, GetDrainStatusResponse, GetLoadRequest, GetLoadResponse,
-    GetPipelineRequest, GetPipelineResponse, GetPipelineRunRequest, GetPipelineRunResponse,
-    GetReadinessRequest, GetReadinessResponse, GetResourceGroupConfigRequest,
-    GetResourceGroupConfigResponse, GetVersionRequest, GetVersionResponse, KillSessionRequest,
-    KillSessionResponse, LiftRevocationRequest, LiftRevocationResponse, ListPipelineRunsRequest,
-    ListPipelineRunsResponse, ListPipelinesRequest, ListPipelinesResponse, ListQueriesRequest,
-    ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
-    ListRevocationsRequest, ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse,
-    ListStreamsRequest, ListStreamsResponse, PausePipelineRequest, PausePipelineResponse,
-    RefreshPipelineRequest, RefreshPipelineResponse, ReloadResourceGroupConfigRequest,
-    ReloadResourceGroupConfigResponse, ReplaceResourceGroupConfigRequest,
-    ReplaceResourceGroupConfigResponse, ResumePipelineRequest, ResumePipelineResponse,
-    ResumeServingRequest, ResumeServingResponse, RevokeCredentialsRequest,
+    CancelQueriesByTagResponse, CancelQueryRequest, CancelQueryResponse, CheckStatementRequest,
+    CheckStatementResponse, DrainRequest, DrainResponse, ErrorKind, GetCapabilitiesRequest,
+    GetCapabilitiesResponse, GetConfigRequest, GetConfigResponse, GetDiagnosticBundleRequest,
+    GetDiagnosticBundleResponse, GetDrainStatusRequest, GetDrainStatusResponse, GetLoadRequest,
+    GetLoadResponse, GetPipelineRequest, GetPipelineResponse, GetPipelineRunRequest,
+    GetPipelineRunResponse, GetReadinessRequest, GetReadinessResponse,
+    GetResourceGroupConfigRequest, GetResourceGroupConfigResponse, GetVersionRequest,
+    GetVersionResponse, KillSessionRequest, KillSessionResponse, LiftRevocationRequest,
+    LiftRevocationResponse, ListPipelineRunsRequest, ListPipelineRunsResponse,
+    ListPipelinesRequest, ListPipelinesResponse, ListQueriesRequest, ListQueriesResponse,
+    ListResourceGroupsRequest, ListResourceGroupsResponse, ListRevocationsRequest,
+    ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse, ListStreamsRequest,
+    ListStreamsResponse, PausePipelineRequest, PausePipelineResponse, RefreshPipelineRequest,
+    RefreshPipelineResponse, ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
+    ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResumePipelineRequest,
+    ResumePipelineResponse, ResumeServingRequest, ResumeServingResponse, RevokeCredentialsRequest,
     RevokeCredentialsResponse, RunPipelineRequest, RunPipelineResponse, SetConfigDefaultsRequest,
     SetConfigDefaultsResponse, SetLogLevelRequest, SetLogLevelResponse, StopPipelineRequest,
-    StopPipelineResponse, ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
+    StopPipelineResponse, TransferPipelineRequest, TransferPipelineResponse,
+    ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
 };
 use super::{GRPC_PREFIX, Privilege, routes};
 use crate::guard::{Access, Caller, Guard, GuardRequest, GuardSurface, peer_leaf_of, peer_of};
@@ -219,6 +220,13 @@ impl AdminService for Service {
         self.run("SetConfigDefaults", request).await
     }
 
+    async fn check_statement(
+        &self,
+        request: tonic::Request<CheckStatementRequest>,
+    ) -> Result<tonic::Response<CheckStatementResponse>, Status> {
+        self.run("CheckStatement", request).await
+    }
+
     async fn set_log_level(
         &self,
         request: tonic::Request<SetLogLevelRequest>,
@@ -316,6 +324,13 @@ impl AdminService for Service {
     ) -> Result<tonic::Response<ResumePipelineResponse>, Status> {
         self.run("ResumePipeline", request).await
     }
+
+    async fn transfer_pipeline(
+        &self,
+        request: tonic::Request<TransferPipelineRequest>,
+    ) -> Result<tonic::Response<TransferPipelineResponse>, Status> {
+        self.run("TransferPipeline", request).await
+    }
 }
 
 pub(super) fn router(core: Arc<Core>, guard: Arc<dyn Guard>) -> Router {
@@ -339,7 +354,7 @@ fn code_of(kind: ErrorKind) -> Code {
         ErrorKind::NotFound => Code::NotFound,
         ErrorKind::FailedPrecondition => Code::FailedPrecondition,
         ErrorKind::AlreadyExists => Code::AlreadyExists,
-        ErrorKind::ResourceExhausted => Code::ResourceExhausted,
+        ErrorKind::ResourceExhausted | ErrorKind::TooManyCalls => Code::ResourceExhausted,
         ErrorKind::Unavailable => Code::Unavailable,
         ErrorKind::Internal => Code::Internal,
     }

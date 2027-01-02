@@ -18,20 +18,28 @@ spark.sql("SELECT region, sum(amount) FROM lake.sales.orders GROUP BY region").s
 |---|---|
 | Read, including partitioned tables | yes |
 | Position deletes, deletion vectors, equality deletes | read |
-| Parquet, Avro and ORC data and delete files, also mixed in one table | read; Parquet and Avro are written, as `write.format.default` and `write.delete.format.default` say, with Iceberg's `write.avro.compression-codec` and `write.avro.compression-level` (delete files: `write.delete.avro.*`, each falling back to its `write.avro.*` key); a write to a table whose format is ORC is refused with `KRISHIV_UNSUPPORTED_FEATURE`. A column default applies to older ORC files too, which Spark's reader refuses. An Avro or ORC file without field ids is read through the table's `schema.name-mapping.default`; without that property it is refused, where Iceberg's Java reader matches the columns by name. `rewrite_position_delete_files` always writes Parquet |
+| Parquet, Avro and ORC data and delete files, also mixed in one table | read and written, as `write.format.default` and `write.delete.format.default` say, with Iceberg's `write.avro.compression-codec` and `write.avro.compression-level` (delete files: `write.delete.avro.*`, each falling back to its `write.avro.*` key) and `write.orc.compression-codec` (`zlib`, `none`, `snappy`, `lz4`, `zstd`; `lzo` and `brotli` are refused with `KRISHIV_UNSUPPORTED_FEATURE`), `write.orc.compression-strategy` and `write.orc.stripe-size-bytes` (delete files: `write.delete.orc.*`). ORC files are written without bloom filters; a timestamp from 1969-12-31 23:59:59.001 up to 1970-01-01 00:00:00 UTC, which ORC cannot store unchanged (ORC-763), is refused. A column default applies to older ORC files too, which Spark's reader refuses. An Avro or ORC file without field ids is read through the table's `schema.name-mapping.default`; without that property it is refused, where Iceberg's Java reader matches the columns by name. `rewrite_position_delete_files` always writes Parquet |
 | Schema evolution by field id, name mapping for files without ids | yes |
 | `INSERT INTO`, `INSERT OVERWRITE` (whole table), `insertInto`, `writeTo(...).append()`, append-mode `saveAsTable` | yes, on a catalog declared with `option.write = true`; without it every table is read-only and a write is refused with `UNSUPPORTED_FEATURE.TABLE_OPERATION` (the log names the option) |
-| `INSERT ... PARTITION`, dynamic partition overwrite, `REPLACE WHERE`, a multi-table insert | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
+| `INSERT ... PARTITION`, dynamic partition overwrite, `REPLACE WHERE`, `writeTo(...).overwritePartitions()` and `.overwrite(condition)` | yes, with `option.write = true`; see [Overwriting part of an Iceberg table](../guides/lakehouse-tables.md#overwriting-part-of-an-iceberg-table) |
+| `INSERT`, `UPDATE`, `DELETE` and `writeTo(...).append()` on a branch | yes, with `option.write = true`; see [Writing to a branch](../guides/lakehouse-tables.md#writing-to-a-branch-of-an-iceberg-table) |
+| A multi-table insert | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
 | `CREATE TABLE` (columns), `DROP TABLE`, schema DDL | yes, with `option.write = true`: see [Schemas and tables](iceberg-rest-catalog.md#schemas-and-tables) |
-| `REPLACE TABLE`, a writer's create, replace or overwrite | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
-| `DELETE`, `UPDATE` | yes, with `option.write = true`: copy-on-write, or merge-on-read where the table's `write.delete.mode` or `write.update.mode` says so; a `DELETE` whose condition selects whole data files removes them without rewriting; `UPDATE` of a format version 3 table: refused with `KRISHIV_UNSUPPORTED_FEATURE`, until it writes row lineage; read-only: `UNSUPPORTED_FEATURE.TABLE_OPERATION` |
+| `REPLACE TABLE`, a writer's create or replace | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
+| `DELETE`, `UPDATE` | yes, with `option.write = true`: copy-on-write, or merge-on-read where the table's `write.delete.mode` or `write.update.mode` says so; a `DELETE` whose condition selects whole data files removes them without rewriting; on a format version 3 table every row keeps its row id, and a changed row gets the sequence number of the statement's commit; read-only: `UNSUPPORTED_FEATURE.TABLE_OPERATION` |
 | `ALTER TABLE` columns (add, drop, rename, widen a type, comment, move, drop `NOT NULL`; nested fields can be added), `SET` / `UNSET TBLPROPERTIES`, `COMMENT ON TABLE` | yes, with `option.write = true`: only the table's metadata changes, no data file is rewritten; column names match in any case; two writers that set the same property at the same time: the last one wins; errors have Spark 4's classes and texts whatever the Spark version of the session; `format-version` goes up to 3; read-only: `KRISHIV_UNSUPPORTED_FEATURE` |
 | `ALTER TABLE` that adds a `NOT NULL` or `VARIANT` column, or a column default; `SET LOCATION` | no: refused |
 | `ALTER TABLE ... REPLACE COLUMNS`, `ADD` / `DROP` / `REPLACE PARTITION FIELD`, `WRITE [LOCALLY] ORDERED BY`, `WRITE UNORDERED`, `WRITE DISTRIBUTED BY PARTITION`, `SET` / `DROP IDENTIFIER FIELDS` | yes, with `option.write = true`: only the table's metadata changes; files already written keep their partition spec and their order; on a Glue or Hive catalog, a second time transform of the same column (`hours(ts)` beside `days(ts)`) and dropping an identity partition field of a format version 1 table are refused; read-only: `KRISHIV_UNSUPPORTED_FEATURE` |
 | Several columns in one `ALTER COLUMN` (`ALTER COLUMN a TYPE bigint, b COMMENT 'x'`, Spark 4.0 and later) | yes, with `option.write = true`: all of them in one commit, or none; a syntax error with Spark 3.5's grammar |
-| `MERGE INTO` | yes, with `option.write = true`: copy-on-write, or merge-on-read (position delete files) where the table's `write.merge.mode` says so, and an append when it has only `WHEN NOT MATCHED` clauses; duplicate source rows are treated as Spark treats them (`MERGE_CARDINALITY_VIOLATION`). A format version 3 table: refused with `KRISHIV_UNSUPPORTED_FEATURE`, a `MERGE` with only `WHEN NOT MATCHED` clauses too, until `MERGE` writes row lineage |
+| `MERGE INTO` | yes, with `option.write = true`: copy-on-write, or merge-on-read (position delete files) where the table's `write.merge.mode` says so, and an append when it has only `WHEN NOT MATCHED` clauses; duplicate source rows are treated as Spark treats them (`MERGE_CARDINALITY_VIOLATION`). On a format version 3 table rows keep their row ids as with `UPDATE`, and inserted rows get new ones |
 | `USE lake.ns` | yes: bare names then resolve in that namespace |
-| Time travel (a read option that chooses a snapshot) | refused, never ignored: Spark's `versionAsOf` and `timestampAsOf` with `UNSUPPORTED_FEATURE.TIME_TRAVEL`; Iceberg's `snapshot-id`, `as-of-timestamp`, `branch` and `tag` with `KRISHIV_UNSUPPORTED_FEATURE`, naming the option |
+| Time travel, branches and tags (read) | yes: `VERSION AS OF`, `TIMESTAMP AS OF`, `versionAsOf`, `timestampAsOf`, the `branch` read option and names such as `t.branch_b`; see [Reading an older version of an Iceberg table](../guides/lakehouse-tables.md#reading-an-older-version-of-an-iceberg-table) |
+| Metadata tables (`t.files`, `t.snapshots`, ...) | no: refused by name |
+| Views the catalog stores: read, `SHOW VIEWS`, `DESCRIBE`, `SHOW CREATE TABLE`, `SHOW TBLPROPERTIES` | yes, see "Views" below |
+| `DROP VIEW [IF EXISTS]` of a catalog view | yes on a REST or SQL catalog declared with `option.write = true`; refused with `KRISHIV_UNSUPPORTED_FEATURE` otherwise |
+| `CREATE [OR REPLACE] VIEW`, `ALTER VIEW ... RENAME TO`, `ALTER VIEW ... SET` / `UNSET TBLPROPERTIES` in an Iceberg catalog | yes on a REST or SQL catalog declared with `option.write = true`; refused with `KRISHIV_UNSUPPORTED_FEATURE` otherwise |
+| `ALTER VIEW ... AS`, `ALTER VIEW ... WITH SCHEMA` | no |
+| Time travel on a view | no |
 | Streaming | no |
 
 **Safe writes.** A table file the engine writes is created only if no object has its name (`If-None-Match: *`): a manifest, a
@@ -45,6 +53,26 @@ On a catalog with `storage = vended`, a write outside the prefixes the catalog v
 come from the [object store](object-stores.md) settings (`storage = allowed-prefixes`), or are the ones the catalog
 returns (`storage = vended`).
 
+**Views.** A view another engine stored in the catalog is read from its `spark` SQL text, or from its first SQL
+text when it has none for Spark; other dialects are not translated. A view with no SQL text fails with "Cannot load SQL
+for view". Names inside the text resolve in the view's own default catalog and namespace, not in the
+session's current ones, and the session's temporary views and functions are not seen there. You need the right to read the
+view and also the tables under it. A temporary view of the same name is read first.
+
+The query's columns are matched to the view's schema by position and cast to its types.
+`spark.sql.iceberg.view.schema-binding-mode` (or `krishiv.iceberg.view.schemaBindingMode`) says which casts are allowed:
+`BINDING` (the default) allows only a cast that cannot lose data and fails with `CANNOT_UP_CAST_DATATYPE` otherwise;
+`COMPENSATION` allows any ANSI cast, so a value that does not fit fails when it is read.
+
+With `option.write = true` a REST or SQL catalog also takes `CREATE VIEW`, `CREATE OR REPLACE VIEW`, `ALTER VIEW` (rename,
+set and unset properties) and `DROP VIEW`. The view is stored with its SQL text for the `spark` dialect, and a replace
+adds a version and keeps the older ones. Not supported: `ALTER VIEW ... AS` (use `CREATE OR REPLACE VIEW`),
+`WITH SCHEMA`, `SQL SECURITY DEFINER`, `DEFAULT COLLATION`, setting the reserved properties `provider` and `location`,
+renaming a view into another catalog, and a view that reads itself. A view Krishiv cannot store fails with
+`KRISHIV_ICEBERG_VIEW_UNSUPPORTED`. When another writer changed the view first, the statement fails with
+`KRISHIV_ICEBERG_VIEW_COMMIT_FAILED` and changed nothing. With `KRISHIV_ICEBERG_VIEW_COMMIT_STATE_UNKNOWN` the catalog
+did not say whether the change was made: look at the view before running the statement again.
+
 **Concurrent changes.** Under `serializable` isolation (Iceberg's default) a `DELETE`, `UPDATE` or `MERGE` fails with a commit
 conflict when another writer added rows during the statement that its condition may select; files whose statistics rule
 the condition out do not conflict. Under `serializable` and `snapshot` isolation, a copy-on-write statement also fails
@@ -52,5 +80,4 @@ when another writer deleted rows from a file it rewrites, including rows its con
 merge-on-read statement also fails when the table was upgraded from format version 2 to 3 meanwhile; an upgrade in
 the moment between that check and the commit is not seen. Run a failed statement again.
 
-**Limits.** Krishiv does not replace part of an Iceberg table: use Spark for the forms the table above marks as
-refused.
+**Limits.** For what the table above refuses, use Spark, or write Delta or Parquet from Krishiv.

@@ -413,7 +413,7 @@ fn encode_identity(key: &IdentityKey) -> String {
 pub(crate) fn rest_caller(caller: &CatalogCaller) -> RestCaller {
     let (Some(_), Some(limit_key)) = (&caller.identity.principal_id, &caller.identity.limit_key)
     else {
-        return RestCaller::server();
+        return RestCaller::server().with_metadata_only(caller.metadata_only);
     };
     let subject = caller.credential.as_ref().map(|c| {
         SubjectToken::new(
@@ -431,7 +431,8 @@ pub(crate) fn rest_caller(caller: &CatalogCaller) -> RestCaller {
         caller.authenticated_with(),
         subject,
     )
-    .with_actor(caller.identity.actor.clone());
+    .with_actor(caller.identity.actor.clone())
+    .with_metadata_only(caller.metadata_only);
     match &caller.identity.name {
         Some(name) => user.with_act_as_user(name.clone()),
         None => user,
@@ -474,18 +475,22 @@ mod hive_ddl_tests;
 mod hive_write_tests;
 #[cfg(any(feature = "hive-session", feature = "glue-session", feature = "sqlite"))]
 mod iceberg_ddl;
+mod iceberg_read;
 mod local_iceberg;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod metastore;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod metastore_ddl;
 mod metric_views;
+mod rest_views;
 #[cfg(feature = "sqlite")]
 mod sql;
 #[cfg(feature = "sqlite")]
 mod sql_commit;
 #[cfg(feature = "sqlite")]
 mod sql_ddl;
+#[cfg(feature = "sqlite")]
+mod sql_views;
 mod store_options;
 mod table;
 #[cfg(feature = "unity-session")]
@@ -514,6 +519,8 @@ mod act_as_tests;
 #[cfg(test)]
 mod alter_tests;
 #[cfg(test)]
+mod branch_write_tests;
+#[cfg(test)]
 mod call_tests;
 #[cfg(test)]
 mod commit_events_tests;
@@ -533,6 +540,8 @@ mod default_tests;
 mod delta_test_tables;
 #[cfg(test)]
 mod dml_tests;
+#[cfg(test)]
+mod dml_v3_tests;
 #[cfg(all(test, feature = "glue-session"))]
 mod glue_tests;
 #[cfg(test)]
@@ -550,6 +559,8 @@ mod metastore_test_tables;
 #[cfg(all(test, unix))]
 mod metric_views_tests;
 #[cfg(test)]
+mod overwrite_tests;
+#[cfg(test)]
 mod pipeline_tests;
 #[cfg(test)]
 mod read_tests;
@@ -565,6 +576,8 @@ mod rewrite_partial_tests;
 mod rewrite_position_deletes_tests;
 #[cfg(test)]
 mod rewrite_sort_tests;
+#[cfg(test)]
+mod signed_write_tests;
 #[cfg(test)]
 mod snapshot_call_tests;
 #[cfg(test)]
@@ -583,6 +596,8 @@ mod sql_write_tests;
 mod store_options_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod time_travel_tests;
 #[cfg(all(test, feature = "unity-session"))]
 mod unity_ddl_tests;
 #[cfg(all(test, feature = "unity-session"))]
@@ -601,5 +616,16 @@ mod unity_write_tests;
 mod vended_read_tests;
 #[cfg(test)]
 mod vended_write_tests;
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
+mod view_session_tests;
+#[cfg(test)]
+mod view_tests;
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
+mod view_write_session_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod view_write_tests;
 #[cfg(test)]
 mod write_tests;

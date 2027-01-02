@@ -256,6 +256,7 @@ mod tests {
         registry.add_gauge("krishiv.events.queue_depth", Vec::new(), || Some(0))?;
         registry.add_gauge("krishiv.memory.reserved", Vec::new(), || Some(8))?;
         registry.add_gauge("krishiv.memory.limit", Vec::new(), || Some(16))?;
+        registry.add_gauge("krishiv.python.workers.resident", Vec::new(), || Some(0))?;
         registry.add_gauge("krishiv.spill.disk.used", Vec::new(), || Some(0))?;
         registry.add_gauge(
             "krishiv.cache.size",
@@ -263,6 +264,7 @@ mod tests {
             || Some(4),
         )?;
         for name in [
+            "krishiv.iceberg.signer.calls",
             "krishiv.delta.log_pool.wait_ms",
             "krishiv.delta.snapshot_cache.hits",
             "krishiv.delta.snapshot_cache.misses",

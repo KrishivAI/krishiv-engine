@@ -1320,15 +1320,19 @@ impl Session {
         };
         if let Some(op) = op {
             let env = self.query_env();
+            let declared = self.declared_write_parts(table, &env)?;
             let target_columns = self
-                .target_columns(
-                    &name,
-                    &quoted,
-                    self.declared_write_parts(table, &env)?,
-                    &env,
-                )
+                .target_columns(&name, &quoted, declared.clone(), &env)
                 .await?;
-            let alias = alias.map_or_else(|| name.name.clone(), |a| a.value.clone());
+            // A declared target is known by its name as written: `t.branch_b` is `branch_b`.
+            let written = declared.filter(|_| alias.is_none());
+            let alias = alias.map_or_else(
+                || {
+                    let last = written.as_ref().and_then(|w| w.last());
+                    last.unwrap_or(&name.name).clone()
+                },
+                |a| a.value.clone(),
+            );
             let assignments: Vec<super::row_level::Assignment> = changes
                 .targets
                 .iter()
@@ -1337,7 +1341,9 @@ impl Session {
                     // `SET t.c = ..`: the qualifier names the target (its alias, or else its table name).
                     let mut parts: Vec<&str> =
                         target.parts.iter().map(|p| p.value.as_str()).collect();
-                    if parts.len() > 1 && parts[0].eq_ignore_ascii_case(&alias) {
+                    if let Some(written) = &written {
+                        parts = super::declared_writes::unqualified(&parts, written).to_vec();
+                    } else if parts.len() > 1 && parts[0].eq_ignore_ascii_case(&alias) {
                         parts.remove(0);
                     }
                     super::row_level::Assignment {
@@ -1433,13 +1439,14 @@ impl Session {
         // A declared catalog's table (W1 step 3): its row-level table is its provider's; the
         // statement's own check asked `Modify` on it.
         if let Some(parts) = self.declared_write_parts(table, env)? {
-            let target = match self.load_declared_target(&parts, env).await {
+            let target = match self.declared_row_level_target(&parts, env).await {
                 Ok(target) => target,
                 Err(refusal) => return Ok(Err(refusal)),
             };
             // Asked before the statement reads anything, so a refused write reads no file.
             self.ensure_declared_writable(&target, env).await?;
-            return Ok(Ok((target.entry().0, target.quoted())));
+            let written = krishiv_common::names::quote_parts(&target.written);
+            return Ok(Ok((target.entry().0, written)));
         }
         let name = self.table_name(table, env)?;
         // `delta.`/path``: a Delta table by path (no catalog entry), read as its scans read it.
@@ -1470,6 +1477,7 @@ impl Session {
                 // path asks.
                 #[cfg(feature = "delta")]
                 {
+                    self.refuse_app(krishiv_sql::StatementClass::Write, "a write to a path")?;
                     let qualified = self.qualify_path(&path)?;
                     self.authorize_qualified_root(
                         &qualified,
@@ -1496,8 +1504,8 @@ impl Session {
     }
 
     /// [`Self::row_level_target`], then a time travel clause in the statement's subqueries: Spark
-    /// analyzes the subqueries before it finds the target cannot change, so a time travel clause in
-    /// one is the error then; a target that does not exist is reported first.
+    /// analyzes the subqueries before it finds the target cannot change, so a refused time travel clause
+    /// in one is the error then; a target that does not exist is reported first.
     pub(crate) async fn row_level_target_checked(
         &self,
         table: &DdlName,
@@ -1523,8 +1531,8 @@ impl Session {
     }
 
     /// Analyzes each subquery of a `DELETE`, `UPDATE` or `MERGE` on its own and refuses a time travel clause
-    /// in it. Any other failure (a correlated column does not resolve alone) is left to the statement's own
-    /// analysis.
+    /// in it that the table's catalog does not answer (one it resolved to a version is read as that version).
+    /// Any other failure (a correlated column does not resolve alone) is left to the statement's own analysis.
     async fn refuse_time_travel_in_subqueries(
         &self,
         changes: &RowChanges<'_>,

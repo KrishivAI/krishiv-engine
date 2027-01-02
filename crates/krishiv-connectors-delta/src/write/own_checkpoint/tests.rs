@@ -417,6 +417,30 @@ fn a_version_with_a_checkpoint_gets_no_second_one() {
     assert_eq!(env.checkpoint(3).unwrap(), None);
 }
 
+/// The checkpoint keeps the newest push-ingest mark of a stream, so its offset is still there once
+/// log cleanup removed the commits it came from.
+#[test]
+fn an_ingest_mark_outlives_the_commits_it_came_from() {
+    let env = Env::new(&log_of(&case("default")));
+    for (version, offset) in [(4, 10), (5, 25)] {
+        let mark = json!({"txn": {"appId": "krishiv.ingest/orders-1", "version": offset,
+            "lastUpdated": now_ms()}});
+        env.commit(
+            version,
+            &[json!({"commitInfo": {"operation": "WRITE"}}), mark],
+        );
+    }
+    assert!(env.checkpoint(5).unwrap().is_some());
+    for version in 0..=4 {
+        std::fs::remove_file(env.log.join(format!("{version:020}.json"))).unwrap();
+    }
+    let held = env.rt.block_on(async {
+        let table = DeltaTable::open(env.engine.clone(), None, &Config::new()).await;
+        table.unwrap().ingest_mark("orders-1").await
+    });
+    assert_eq!(held.unwrap(), Some(25));
+}
+
 /// Q7: a writer that is stopped leaves no name in the log.
 #[test]
 fn a_stopped_writer_leaves_the_log_as_it_was() {

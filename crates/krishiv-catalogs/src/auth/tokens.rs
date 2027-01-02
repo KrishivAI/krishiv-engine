@@ -276,6 +276,7 @@ impl Tokens {
                     form: Some(SecretString::new(form_body(&pairs))),
                     json: None,
                     headers: Vec::new(),
+                    named_headers: Vec::new(),
                 };
                 let mut response = http.call(request, deadline)?;
                 let result = if response.status == 200 {

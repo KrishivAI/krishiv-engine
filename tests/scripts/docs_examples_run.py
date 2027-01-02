@@ -5,6 +5,7 @@
     python tests/scripts/docs_examples_run.py --all           # every docs/**/*.md page, and the notebooks
     python tests/scripts/docs_examples_run.py --page PATH     # one page
     python tests/scripts/docs_examples_run.py --list          # what would run
+    python tests/scripts/docs_examples_run.py --new --base REF  # blocks added since REF with no marker or line
 
 - Every ```python (or ```py) block runs, top to bottom, in one namespace per page.
 - Every ```sql block runs statement by statement with `spark.sql(...).collect()` in the same page session
@@ -35,6 +36,7 @@ import re
 import subprocess
 import sys
 import traceback
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -139,6 +141,43 @@ def exceptions() -> dict[tuple[str, str], str]:
         page, block, reason = (f.strip() for f in line.split("|", 2))
         table[(page, block)] = reason
     return table
+
+
+def new_blocks(page: str, head: str, base: str, table: dict[tuple[str, str], str]) -> list[tuple[str, int, str]]:
+    """The runnable blocks of `head` that are not in `base`, with neither an inline marker nor an exception."""
+    # A skipped block never ran: it does not stand for a copy of itself that will.
+    seen = Counter((kind, body) for kind, body, inline, _ in steps(base) if inline is None)
+    out: list[tuple[str, int, str]] = []
+    for n, (kind, body, inline, _) in enumerate(steps(head), 1):
+        if inline is not None:
+            continue
+        if seen[(kind, body)]:
+            seen[(kind, body)] -= 1
+        elif (page, "*") not in table and (page, str(n)) not in table:
+            out.append((page, n, kind))
+    return out
+
+
+def list_new(base: str) -> int:
+    """Print the new blocks under docs/ since `base`: only a run can tell whether they work. Never a failure."""
+
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["git", *args], capture_output=True, encoding="utf-8", check=False)
+
+    # -z: git quotes a non-ASCII name otherwise, and it would not end in ".md".
+    changed = git("diff", "-z", "--name-only", "--no-renames", "--diff-filter=AM", base, "--", str(DOCS))
+    if changed.returncode != 0:
+        print(changed.stderr, file=sys.stderr)
+        return 1
+    table = exceptions()
+    for page in changed.stdout.split("\0"):
+        if not page.endswith(".md"):
+            continue
+        before = git("show", f"{base}:{page}")  # fails for an added page: every block is new
+        head = pathlib.Path(page).read_text(encoding="utf-8")
+        for name, n, kind in new_blocks(page, head, before.stdout if before.returncode == 0 else "", table):
+            print(f"{name} | {n} | new {kind} block; it first runs in the merge queue")
+    return 0
 
 
 def _session():
@@ -265,6 +304,8 @@ def run_child(path: pathlib.Path) -> tuple[dict[str, Any], int, list[str], str]:
 
 def main() -> int:
     args = sys.argv[1:]
+    if "--new" in args:
+        return list_new(args[args.index("--base") + 1])
     if "--child" in args:  # one page in this process; prints a RESULT line for the parent
         path = pathlib.Path(args[args.index("--child") + 1])
         result = run_one(path)

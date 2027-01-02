@@ -217,6 +217,7 @@ pub const FLIGHT_SQL_COMMAND_LABEL: LabelDef = LabelDef {
         "prepared_update",
         "prepared_close",
         "ingest",
+        "ingest_stream",
         "catalogs",
         "db_schemas",
         "tables",
@@ -475,6 +476,16 @@ pub const CATALOGUE: &[MetricDef] = &[
         source: MetricSource::Scrape,
     },
     MetricDef {
+        name: "krishiv.python.workers.resident",
+        kind: MetricKind::Gauge,
+        unit: "By",
+        labels: &[],
+        description: "Memory the server's Python UDF workers use now, idle ones included, in \
+                      bytes; absent when the server has no worker pool.",
+        since: "0.4.0",
+        source: MetricSource::Scrape,
+    },
+    MetricDef {
         name: "krishiv.memory.arbitration.spills",
         kind: MetricKind::Counter,
         unit: "1",
@@ -585,6 +596,17 @@ pub const CATALOGUE: &[MetricDef] = &[
                       drivers.",
         since: "0.1.0",
         source: MetricSource::QueryFold,
+    },
+    MetricDef {
+        name: "krishiv.iceberg.signer.calls",
+        kind: MetricKind::Gauge,
+        unit: "1",
+        labels: &[],
+        description: "Requests sent to an Iceberg REST catalog's signer (remote signing), since \
+                      the process started (a running total); a signature reused for a read is \
+                      not a request.",
+        since: "0.4.0",
+        source: MetricSource::Scrape,
     },
     MetricDef {
         name: "krishiv.delta.log_pool.wait_ms",

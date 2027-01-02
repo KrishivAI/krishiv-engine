@@ -1,16 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! [`ServerIdentity`]: a catalog that knows no caller, served to every caller as the server.
+//! [`ServerIdentity`]: a catalog that answers every caller as the server.
 
-use std::fmt;
-use std::sync::Arc;
-
-use krishiv_common::error::KrishivError;
-use krishiv_plan::TableVersion;
-use krishiv_plan::analyzer::{
-    BoxFuture, Catalog, DroppedKind, DroppedObject, NameForm, TableIdent, TableMeta,
-};
-
-use super::{CallerCatalog, CallerSoftDelete, CallerViews, CatalogCaller};
+use super::*;
 
 /// A catalog that answers every caller as the server: any analyzer `Catalog` as a
 /// [`CallerCatalog`] (a factory of a mode without delegation, a test).
@@ -64,8 +55,20 @@ impl CallerSoftDelete for ServerIdentity {
 }
 
 impl CallerCatalog for ServerIdentity {
+    fn as_sql_views(&self) -> Option<&dyn CallerSqlViews> {
+        self.0.as_sql_views().map(|_| self as &dyn CallerSqlViews)
+    }
+
+    fn writes_views(&self) -> bool {
+        self.0.as_write().is_some()
+    }
+
     fn epoch(&self) -> u64 {
         self.0.epoch()
+    }
+
+    fn base_table(&self, id: &TableIdent) -> Option<TableIdent> {
+        self.0.base_table(id)
     }
 
     fn as_soft_delete(&self) -> Option<&dyn CallerSoftDelete> {
@@ -82,9 +85,9 @@ impl CallerCatalog for ServerIdentity {
         &'a self,
         _caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
-        self.0.load_table(id, version, form)
+        self.0.load_table(id, read, form)
     }
 }

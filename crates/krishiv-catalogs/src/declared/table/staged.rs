@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 
 use krishiv_common::error::KrishivError;
 use krishiv_connectors_iceberg::plan::VersionSpec;
-use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{FileMetadata, TableColumn, TableIdent, TableKind, TableMeta};
+use krishiv_plan::{Canonical, Pin, TableVersion};
 use krishiv_session::catalog_registry::{CatalogCaller, LoadedDeclared};
 use serde_json::{Value, json};
 
@@ -137,7 +137,8 @@ impl RestCatalog {
         commit: StagedCommit,
     ) -> Result<LoadedDeclared, KrishivError> {
         let found = located(found);
-        let loaded = Arc::new(self.keep(namespace, name, found, server, self.vended.drops())?);
+        let loaded =
+            Arc::new(self.keep(namespace, name, found, server, self.vended.drops(), false)?);
         let mut columns = Vec::new();
         let mut column_comments = std::collections::BTreeMap::new();
         for f in loaded
@@ -162,7 +163,8 @@ impl RestCatalog {
                 name: name.to_owned(),
             },
             columns,
-            version: commit.version(),
+            pin: commit.version().map(Pin::from),
+            canonical: Canonical::Current,
             kind: TableKind::Table,
             file_metadata: FileMetadata::None,
             column_comments,
@@ -189,12 +191,14 @@ impl RestCatalog {
         };
         let table = RestTable {
             relation,
+            planner: None,
             vended: access(VendedOp::Read),
             vended_write: access(VendedOp::ReadWrite),
             namespace: namespace.to_vec(),
             name: name.to_owned(),
             loaded,
             spec: VersionSpec::Current,
+            branch: None,
             committer: Some(Arc::new(committer)),
             // A staged table is written, and a signing table is refused for a write.
             signer: None,

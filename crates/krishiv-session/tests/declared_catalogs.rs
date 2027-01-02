@@ -12,10 +12,10 @@ use arrow_array::Array;
 use arrow_array::cast::AsArray;
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
-use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, NameForm, PolicyVersion, TableColumn, TableIdent, TableKind, TableMeta,
 };
+use krishiv_plan::{Canonical, TableRead, TableVersion};
 use krishiv_session::auth::{Role, RolePolicy};
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{
@@ -29,6 +29,8 @@ use krishiv_types::DataType;
 struct Shape {
     epoch: AtomicU64,
     string: AtomicBool,
+    /// The table has a snapshot: a current read carries its pin, a pinned read names it.
+    snapshot: AtomicBool,
 }
 
 /// A catalog holding `db.t (x INT)` (`x STRING` once its [`Shape`] says so).
@@ -47,7 +49,7 @@ impl Catalog for OneTable {
     fn load_table<'a>(
         &'a self,
         id: &'a TableIdent,
-        _version: Option<TableVersion>,
+        read: TableRead,
         _form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         let ty = if self.1.string.load(Ordering::SeqCst) {
@@ -55,6 +57,10 @@ impl Catalog for OneTable {
         } else {
             DataType::Integer
         };
+        let pin = self.1.snapshot.load(Ordering::SeqCst).then(|| match read {
+            TableRead::Pinned(pin) => (pin, Canonical::Snapshot(1)),
+            _ => (TableVersion(1).into(), Canonical::Current),
+        });
         Box::pin(async move {
             Ok(((id.namespace == ["db"] && id.name == "t")
                 || (id.namespace == ["default"] && id.name == "bare")
@@ -63,7 +69,8 @@ impl Catalog for OneTable {
                 .then(|| TableMeta {
                     ident: id.clone(),
                     columns: vec![TableColumn::new("x", ty, true)],
-                    version: None,
+                    pin: pin.as_ref().map(|(pin, _)| *pin),
+                    canonical: pin.map_or(Canonical::Current, |(_, canonical)| canonical),
                     kind: TableKind::Table,
                     file_metadata: Default::default(),
                     column_comments: Default::default(),
@@ -222,6 +229,21 @@ fn a_temporary_view_binds_the_declared_catalog_it_was_created_in() {
     assert_eq!(schema_of(&s, "SELECT * FROM lv").unwrap(), ["x", "u"]);
 }
 
+/// Analysing a temporary view again loads the snapshot its scan was pinned to; the scan still
+/// reads the table by the selector it was written with.
+#[test]
+fn a_temporary_view_over_a_table_with_a_snapshot_can_be_read() {
+    let fake = Arc::<Fake>::default();
+    fake.shape.snapshot.store(true, Ordering::SeqCst);
+    let rt = EngineRuntime::builder()
+        .catalogs(setup(DeclMode::Server, &LAKE, fake))
+        .build()
+        .unwrap();
+    let s = session_as(&rt, None, Role::Admin);
+    run(&s, "CREATE TEMPORARY VIEW lv AS SELECT x FROM lake.db.t").unwrap();
+    assert_eq!(schema_of(&s, "SELECT * FROM lv").unwrap(), ["x"]);
+}
+
 /// A two-part name in a temporary view's text is a namespace of the catalog the view was created
 /// in (Spark's `expandIdentifier`), whatever catalog the reader uses.
 #[test]
@@ -307,6 +329,35 @@ fn a_declared_catalog_without_procedures_refuses_call() {
     assert!(
         e.to_string()
             .contains("Catalog lake does not support procedures"),
+        "{e}"
+    );
+}
+
+/// Iceberg's `migrate` is for the session catalog, which has no procedures: the refusal says what to use instead. Any
+/// other procedure there keeps Spark's class.
+#[test]
+fn migrate_on_the_session_catalog_names_the_alternatives() {
+    let rt = runtime(DeclMode::Server, &LAKE);
+    let s = session_as(&rt, None, Role::Admin);
+    run(&s, "USE spark_catalog").unwrap();
+    for sql in [
+        "CALL spark_catalog.system.migrate('db.t')",
+        "CALL system.MIGRATE(table => 'db.t')",
+    ] {
+        let e = run(&s, sql).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            krishiv_common::error::ErrorClass::KrishivIcebergProcedureArgument,
+            "{sql}: {e}"
+        );
+        let text = e.to_string();
+        assert!(text.contains("CREATE TABLE ... AS SELECT"), "{sql}: {e}");
+        assert!(text.contains("`snapshot`"), "{sql}: {e}");
+    }
+    let e = run(&s, "CALL spark_catalog.system.expire_snapshots('db.t')").unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        krishiv_common::error::ErrorClass::MissingCatalogAbilityProcedures,
         "{e}"
     );
 }
@@ -941,7 +992,7 @@ impl CallerCatalog for Recording {
         &'a self,
         caller: &'a krishiv_session::catalog_registry::CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         self.1.lock().unwrap().push((
@@ -952,7 +1003,7 @@ impl CallerCatalog for Recording {
                 .as_ref()
                 .map(|c| c.token().expose_secret().to_owned()),
         ));
-        self.0.load_table(caller, id, version, form)
+        self.0.load_table(caller, id, read, form)
     }
 }
 
@@ -1053,6 +1104,79 @@ fn delegated_catalog_calls_carry_the_sessions_caller() {
         s.conf().entries()
     );
     assert!(!all.contains("fresher-jwt"), "{all}");
+}
+
+/// ADR 0077 §5, test 2 of the design: a check asks a catalog of the server's own identity as the server, and
+/// a catalog that answers for the user nothing at all, whatever credential the session holds. The answer
+/// then says that the user's identity is missing.
+#[test]
+fn a_statement_check_asks_a_delegated_catalog_nothing() {
+    use krishiv_session::auth::{CredentialKind, ExchangeClaims, InboundCredential, Method};
+    let factory = Arc::new(RecordingFactory::default());
+    let calls = Arc::clone(&factory.0);
+    let mut setup = CatalogSetup::new(DeclMode::Server).factory(factory);
+    for (k, v) in [
+        ("krishiv.catalog.lake.type", "memory"),
+        ("krishiv.catalog.lake.auth", "delegated"),
+        ("krishiv.catalog.lake.delegation", "forward"),
+        ("krishiv.catalog.lake.audience", "lake"),
+        ("krishiv.catalog.plain.type", "memory"),
+    ] {
+        setup = setup.setting(k, v);
+    }
+    let rt = EngineRuntime::builder().catalogs(setup).build().unwrap();
+    let s = session_as(&rt, None, Role::Operator);
+    s.set_inbound_credential(
+        Method::Oidc,
+        Some(InboundCredential::new(
+            CredentialKind::Oidc,
+            krishiv_common::secret::SecretString::new("users-jwt"),
+            ExchangeClaims::with_audiences(vec!["lake".to_owned()]),
+            std::time::SystemTime::now() + std::time::Duration::from_secs(60),
+        )),
+    );
+    let check = |sql: &str| {
+        let request = krishiv_session::StatementCheck {
+            sql: sql.to_owned(),
+            catalog: "spark_catalog".to_owned(),
+            namespace: "default".to_owned(),
+            profile: None,
+            settings: std::collections::BTreeMap::new(),
+        };
+        let service = Principal::new("statements", PrincipalKind::Service);
+        block_on(s.check_statement(service, request, ())).unwrap_or_else(|e| panic!("{sql}: {e:?}"))
+    };
+    let codes = |a: &krishiv_session::StatementCheckAnswer| -> Vec<&'static str> {
+        a.incomplete.iter().map(|r| r.code()).collect()
+    };
+
+    let plain = check("SELECT * FROM plain.db.t");
+    assert!(plain.complete(), "{:?}", codes(&plain));
+    let seen = std::mem::take(&mut *calls.lock().unwrap());
+    assert!(!seen.is_empty());
+    assert!(
+        seen.iter().all(|c| *c == (None, None, None)),
+        "the server's identity only: {seen:?}"
+    );
+
+    // Test 4: what the check loaded is not kept for a user's read.
+    schema_of(&s, "SELECT * FROM plain.db.t").unwrap();
+    assert!(!std::mem::take(&mut *calls.lock().unwrap()).is_empty());
+
+    for sql in [
+        "SELECT * FROM lake.db.t",
+        "SELECT * FROM plain.db.t JOIN lake.db.t USING (x)",
+        "INSERT INTO lake.db.t SELECT * FROM plain.db.t",
+    ] {
+        let a = check(sql);
+        assert!(codes(&a).contains(&"CATALOG_IDENTITY"), "{sql}: {a:?}");
+        // Both catalogs record into one list; the one of the delegated catalog would carry the caller.
+        let seen = std::mem::take(&mut *calls.lock().unwrap());
+        assert!(
+            seen.iter().all(|c| *c == (None, None, None)),
+            "{sql}: {seen:?}"
+        );
+    }
 }
 
 /// Review 58b1-r1 m6: a statement uses the token of the request that started it

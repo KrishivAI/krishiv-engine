@@ -78,7 +78,8 @@ use krishiv_plan::analyzer::TableColumn;
 use krishiv_types::DataType;
 
 use super::row_level::{
-    ALIAS_OPTION, Assignment, CONDITION_OPTION, SCAN_MS_OPTION, Target, ident, logical_scan,
+    ALIAS_OPTION, Assignment, CONDITION_OPTION, SCAN_MS_OPTION, Target, hidden_columns, ident,
+    logical_scan,
 };
 use crate::Column;
 use crate::dataframe::{DataFrame, JoinType};
@@ -348,12 +349,21 @@ fn first_of(branches: Vec<(Column, Column)>, otherwise: Column) -> Column {
 
 impl Session {
     /// Runs `m` if its target's provider offers a row-level table for `MERGE`; `None` leaves the
-    /// statement to the caller's refusal.
+    /// statement to the caller's refusal. Its queries (find, rewrite) share one query start.
+    pub(crate) async fn run_merge(
+        &self,
+        m: &MergeStatement,
+    ) -> Result<Option<DataFrame>, KrishivError> {
+        let done = Box::pin(self.at_one_start().run_merge_queries(m)).await?;
+        Ok(done.map(|frame| self.hand_back(frame)))
+    }
+
+    /// [`Self::run_merge`] on a session whose query start is fixed.
     #[expect(
         clippy::too_many_lines,
         reason = "the statement's steps in order: analysis, source, find, check, rewrite"
     )]
-    pub(crate) async fn run_merge(
+    async fn run_merge_queries(
         &self,
         m: &MergeStatement,
     ) -> Result<Option<DataFrame>, KrishivError> {
@@ -410,8 +420,16 @@ impl Session {
             }
             .into());
         }
-        let evolve =
-            m.with_schema_evolution || (!spark_rule && flag(AUTO_MERGE_CONF) == Some(true));
+        // An app session changes no schema (DP-E2): a statement that asks for it is refused, and a
+        // server-wide default does not apply to it.
+        if m.with_schema_evolution {
+            self.refuse_app(
+                krishiv_sql::StatementClass::Write,
+                "a write that changes the table's schema",
+            )?;
+        }
+        let evolve = m.with_schema_evolution
+            || (!spark_rule && flag(AUTO_MERGE_CONF) == Some(true) && !self.is_app());
         let columns: Vec<TableColumn> = probe
             .analyzed
             .output
@@ -424,24 +442,17 @@ impl Session {
                 char_varchar: declared.clone(),
             })
             .collect();
-        let mut with_row_id = columns.clone();
-        with_row_id.push(TableColumn {
-            name: ROW_FILE_COLUMN.to_owned(),
-            data_type: DataType::Binary,
-            nullable: false,
-            char_varchar: None,
-        });
-        with_row_id.push(TableColumn {
-            name: ROW_POSITION_COLUMN.to_owned(),
-            data_type: DataType::Long,
-            nullable: false,
-            char_varchar: None,
-        });
+        let with_row_id = hidden_columns::with_row_id(&columns, &*table);
         // The source is a query of the statement: inside a script it reads the script's locals
         // (only the target probe above runs without them).
         let source = match &m.source {
             MergeSourceFrame::Query(query) => self.nested_frame(query).await?,
-            MergeSourceFrame::Frame(frame) => frame.as_ref().clone(),
+            // A frame plans on its own session: it reads the statement's clock too.
+            MergeSourceFrame::Frame(frame) => {
+                let mut source = frame.as_ref().clone();
+                source.session.query_start = self.query_start;
+                source
+            }
         };
         let source_schema = source.schema().await?;
         let source_columns: Vec<String> = source_schema
@@ -502,6 +513,7 @@ impl Session {
             source_alias: &m.source_alias,
             target_alias: &m.target_alias,
             columns: &columns,
+            target_columns: &with_row_id,
             evolved: &evolved,
             source_columns: &source_columns,
             table: &table,
@@ -728,32 +740,40 @@ impl Session {
                 JoinType::LeftOuter
             };
             let rows = touched.join(&s, on, how);
+            // The rows an `UPDATE` or `INSERT` clause writes; the rest are moved as they are.
+            let changed = first_of(
+                resolved
+                    .iter()
+                    .zip(&guards)
+                    .map(|(c, g)| (g.clone(), lit(!c.delete)))
+                    .collect(),
+                lit(false),
+            );
+            // Merge-on-read writes no row that only matches, so it repeats none.
+            let mut extra = hidden_columns::carried(
+                caps.row_lineage,
+                &m.target_alias,
+                Some(changed.clone()),
+                found.multiple > 0 && !merge_on_read,
+            )?;
             if merge_on_read {
                 let fires = first_of(
                     guards.iter().map(|g| (g.clone(), lit(true))).collect(),
                     lit(false),
                 );
-                let written = first_of(
-                    resolved
-                        .iter()
-                        .zip(&guards)
-                        .map(|(c, g)| (g.clone(), lit(!c.delete)))
-                        .collect(),
-                    lit(false),
-                );
-                let row_id = vec![
+                extra.extend([
                     expr(&qualified(&m.target_alias, ROW_FILE_COLUMN))?.alias(ROW_FILE_COLUMN),
                     expr(&qualified(&m.target_alias, ROW_POSITION_COLUMN))?
                         .alias(ROW_POSITION_COLUMN),
-                    written.alias(ROW_WRITE_COLUMN),
-                ];
+                    changed.alias(ROW_WRITE_COLUMN),
+                ]);
                 let project = merge_project(
                     &rows.filter(fires),
                     &resolved,
                     &guards,
                     (&columns, &evolved),
                     Some(&m.target_alias),
-                    row_id,
+                    extra,
                 )?;
                 (name, project)
             } else {
@@ -773,7 +793,7 @@ impl Session {
                         &guards,
                         (&columns, &evolved),
                         Some(&m.target_alias),
-                        Vec::new(),
+                        extra,
                     )?,
                 )
             }
@@ -1230,13 +1250,9 @@ impl Session {
             .into());
         }
         // The target's columns and defaults as its log has them now (a path target has no entry).
+        let declared = self.declared_write_parts(&m.target, &env)?;
         let target_columns = self
-            .target_columns(
-                &name,
-                &quoted,
-                self.declared_write_parts(&m.target, &env)?,
-                &env,
-            )
+            .target_columns(&name, &quoted, declared.clone(), &env)
             .await?;
         let slice = |span: krishiv_sql::ast::Span| {
             original
@@ -1244,10 +1260,15 @@ impl Session {
                 .unwrap_or_default()
                 .to_owned()
         };
-        let target_alias = m
-            .target_alias
-            .as_ref()
-            .map_or_else(|| name.name.clone(), |a| a.value.clone());
+        // A declared target is known by its name as written: `t.branch_b` is `branch_b`.
+        let written = declared.filter(|_| m.target_alias.is_none());
+        let target_alias = m.target_alias.as_ref().map_or_else(
+            || {
+                let last = written.as_ref().and_then(|w| w.last());
+                last.unwrap_or(&name.name).clone()
+            },
+            |a| a.value.clone(),
+        );
         let (source, source_alias) = match &m.source {
             MergeSource::Table {
                 name,
@@ -1289,6 +1310,13 @@ impl Session {
         // stays, so it is a nested field or, naming no target column, an unresolved name.
         let explicit_alias = m.target_alias.is_some();
         let target_key = |parts: &[&str]| -> (String, Vec<String>) {
+            if let Some(written) = &written {
+                let rest = super::declared_writes::unqualified(parts, written);
+                return (
+                    rest.join("."),
+                    rest.iter().map(|p| (*p).to_owned()).collect(),
+                );
+            }
             let qualifiers: Vec<Vec<&str>> = if explicit_alias {
                 vec![vec![target_alias.as_str()]]
             } else {

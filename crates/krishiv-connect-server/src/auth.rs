@@ -34,8 +34,10 @@
 //!   `PathPrefixPolicy(RolePolicy(role))` (design §3.6).
 
 mod act_as;
+pub(crate) mod app;
 mod layer;
 pub(crate) mod read_only;
+mod session_grant;
 pub mod session_open;
 
 use std::net::SocketAddr;
@@ -63,7 +65,7 @@ use tonic::{Request, Status};
 
 pub use act_as::{ACT_AS_GROUPS, ACT_AS_TENANT, ACT_AS_TOKEN, ACT_AS_USER};
 pub use layer::{AuthLayer, AuthService, surface_of_path};
-pub use session_open::{SessionOpenCheck, SessionOpenGate};
+pub use session_open::{Admitted, SessionOpenCheck, SessionOpenGate};
 
 use crate::manager::SessionFactory;
 use crate::status::status_of;
@@ -599,6 +601,9 @@ pub struct SessionOwner {
     no_paths: bool,
     /// The agent a confirmed program acts for: two agents of one person never share a session.
     actor: Option<String>,
+    /// The app the session acts for (DP-E1): two apps of one person, or an app and the person,
+    /// never share a session.
+    acting_app: Option<String>,
     /// The id of the token a confirmed program checked: a new token is a new session, and a new
     /// check with the platform.
     token_id: Option<String>,
@@ -627,6 +632,7 @@ impl SessionOwner {
             read_only: caller.read_only,
             no_paths: caller.no_paths,
             actor: caller.principal.actor.clone(),
+            acting_app: caller.principal.acting_app.clone(),
             // Other callers have a token id too, which changes at each refresh of one session.
             token_id: caller.program.as_ref().and(caller.token_id.clone()),
             data_only: caller.data_only,
@@ -635,7 +641,8 @@ impl SessionOwner {
 
     /// The owner a statement of the statement API belongs to: every part but the token id, which
     /// changes while a program polls one statement. Another front end's groups, another agent and
-    /// a caller with other modes (read-only, no paths) are other owners.
+    /// a caller with other modes (read-only, no paths) are other owners. So is the app: it never reads or
+    /// replays the person's own statements, nor another app's, and the person never replays an app's.
     #[must_use]
     pub(crate) fn statement_key(&self) -> Self {
         Self {
@@ -662,6 +669,7 @@ impl SessionOwner {
             no_paths,
             data_only,
             actor,
+            acting_app,
             token_id: _,
         } = self;
         let method = format!("{method:?}");
@@ -696,6 +704,10 @@ impl SessionOwner {
         for group in act_as_groups {
             part(&mut hash, Some(group));
         }
+        // Only when there is one, so a digest kept before there were apps still matches.
+        if let Some(app) = acting_app {
+            part(&mut hash, Some(app));
+        }
         hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
     }
 
@@ -703,7 +715,8 @@ impl SessionOwner {
     /// act-as groups, which are the front end's own claim (review m1), so one front end acting
     /// for one user has one cap whatever groups it sends. Flight SQL's per-principal handle caps
     /// count under it too (P3-T101 §2 H6, §4.1). The read-only flag is dropped too: a caller's
-    /// read-only and writable sessions count under one cap.
+    /// read-only and writable sessions count under one cap. So is the app: its own, smaller share
+    /// of that cap is counted beside it ([`Self::acting_app`]).
     #[must_use]
     pub fn cap_key(&self) -> Self {
         Self {
@@ -711,10 +724,28 @@ impl SessionOwner {
             read_only: false,
             no_paths: false,
             actor: None,
+            acting_app: None,
             token_id: None,
             data_only: false,
             ..self.clone()
         }
+    }
+
+    /// Whose slot an idempotency key of `/api/sql/v1` takes: [`Self::cap_key`] with the app, so one
+    /// person's callers share a key (and are answered with a conflict when they differ, by
+    /// [`Self::statement_key`]) while an app's keys are its own.
+    #[must_use]
+    pub(crate) fn key_owner(&self) -> Self {
+        Self {
+            acting_app: self.acting_app.clone(),
+            ..self.cap_key()
+        }
+    }
+
+    /// The app the owner's sessions act for, if any.
+    #[must_use]
+    pub fn acting_app(&self) -> Option<&str> {
+        self.acting_app.as_deref()
     }
 }
 
@@ -874,6 +905,14 @@ pub fn check_command(command: &pb::Command) -> Check {
             Check::Unsupported("create_resource_profile_command")
         }
         CommandType::ExecuteExternalCommand(_) => Check::Unsupported("execute_external_command"),
+        // A query writes to its sink; the session checks what it reads and where it writes.
+        #[cfg(feature = "streaming")]
+        CommandType::WriteStreamOperationStart(_) => Check::Write,
+        // The session's own queries.
+        #[cfg(feature = "streaming")]
+        CommandType::StreamingQueryCommand(_) | CommandType::StreamingQueryManagerCommand(_) => {
+            Check::OwnSession
+        }
         // Defining a graph only changes the session; running one writes its datasets, whose own
         // privileges the deploy and the run check.
         CommandType::PipelineCommand(c) => match &c.command_type {
@@ -887,10 +926,11 @@ pub fn check_command(command: &pb::Command) -> Check {
             Some(PipelineCommandType::StartRun(_)) => Check::PipelineRun,
             _ => Check::Unsupported("pipeline_command"),
         },
+        #[cfg(not(feature = "streaming"))]
         CommandType::WriteStreamOperationStart(_)
         | CommandType::StreamingQueryCommand(_)
-        | CommandType::StreamingQueryManagerCommand(_)
-        | CommandType::StreamingQueryListenerBusCommand(_) => {
+        | CommandType::StreamingQueryManagerCommand(_) => Check::Unsupported("streaming commands"),
+        CommandType::StreamingQueryListenerBusCommand(_) => {
             Check::Unsupported("streaming commands")
         }
         // `PersistPythonFunction` keeps client code another session will run: the class of `register_function`.

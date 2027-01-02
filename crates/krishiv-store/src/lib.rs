@@ -35,6 +35,7 @@
 #![forbid(unsafe_code)]
 
 mod credentials;
+mod directory;
 pub mod egress;
 mod error;
 #[cfg(feature = "cloud")]
@@ -47,8 +48,10 @@ mod policy;
 mod refreshing;
 mod scope;
 mod settings;
+pub mod signer_calls;
 mod staged;
 mod stores;
+mod transient;
 
 /// Whether this build has the cloud store builders (the `cloud` feature). Another crate in the
 /// build can turn the feature on, so a dependent's own `cloud` feature does not decide it.
@@ -59,6 +62,7 @@ pub use credentials::{
     CredentialScope, CredentialSource, DEFAULT_REFRESH_SKEW, RefreshingProvider, ScopedCredential,
     effective_skew,
 };
+pub use directory::IsDirectory;
 pub use error::Result;
 #[cfg(feature = "cloud")]
 pub use http_clients::DataOnlyClients;
@@ -90,3 +94,4 @@ pub use stores::{
 pub use stores::{AwsCredentialChain, AwsKeys};
 #[cfg(feature = "remote-signing")]
 pub use stores::{RemoteSigner, SignRequest, SignedRequest};
+pub use transient::TransientError;

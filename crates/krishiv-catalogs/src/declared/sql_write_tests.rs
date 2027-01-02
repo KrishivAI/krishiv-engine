@@ -11,7 +11,7 @@ use futures::executor::block_on;
 use krishiv_common::config::Config;
 use krishiv_connectors_iceberg::testing::{LocalIo, WrittenTable, append, write_table};
 use krishiv_exec::planner::TableProvider;
-use krishiv_plan::TableVersion;
+use krishiv_plan::{TableRead, TableVersion, TableVersionSpec};
 use krishiv_session::Session;
 use krishiv_session::catalog_decl::DeclMode;
 use krishiv_session::catalog_registry::{CallerCatalog, CatalogCaller, ScanInputs, ScopedStores};
@@ -61,7 +61,9 @@ fn open(
     let loaded = block_on(catalog.load_declared(
         &CatalogCaller::server("lake"),
         &ident(&["db"], "t"),
-        version,
+        version.map_or(TableRead::Current, |v| {
+            TableRead::Spec(TableVersionSpec::Version(v.0.to_string()))
+        }),
         FORM,
     ))
     .unwrap()
@@ -369,7 +371,7 @@ fn a_table_on_an_object_store_is_read_and_written() {
     let catalog = writing(dir.path());
     let caller = CatalogCaller::server("lake");
     let id = ident(&["db"], "t");
-    let e = block_on(catalog.load_table(&caller, &id, None, FORM)).unwrap_err();
+    let e = block_on(catalog.load_table(&caller, &id, TableRead::Current, FORM)).unwrap_err();
     assert_eq!(class(&e), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
     assert!(block_on(catalog.refresh(&caller, &id)).unwrap());
 }

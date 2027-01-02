@@ -87,3 +87,18 @@ fn the_streaming_words_stay_names_and_aliases() {
         }
     }
 }
+
+/// A pipeline statement is not refused for the clause itself; it must still not run without it.
+#[test]
+fn changes_in_a_pipeline_definition_is_an_error() {
+    let sql = "CREATE STREAMING TABLE st AS SELECT * FROM STREAM t CHANGES FROM VERSION 1";
+    let error = match parse_statement(sql, &ParserOptions::default()) {
+        Ok(statement) => panic!("{sql} parsed: {statement:?}"),
+        Err(e) => e.error,
+    };
+    assert_eq!(
+        error.error_class().name(),
+        "PARSE_SYNTAX_ERROR",
+        "{sql}: {error}"
+    );
+}

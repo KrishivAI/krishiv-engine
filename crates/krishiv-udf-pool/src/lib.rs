@@ -24,9 +24,13 @@ mod artifacts;
 #[cfg(target_os = "linux")]
 mod calls;
 #[cfg(target_os = "linux")]
+mod foreach;
+#[cfg(target_os = "linux")]
 mod inspection;
 #[cfg(target_os = "linux")]
 mod interpreter;
+#[cfg(target_os = "linux")]
+mod memory;
 #[cfg(target_os = "linux")]
 mod package;
 #[cfg(target_os = "linux")]
@@ -58,6 +62,8 @@ mod worker;
 
 #[cfg(target_os = "linux")]
 pub use artifacts::PythonArchive;
+#[cfg(target_os = "linux")]
+pub use foreach::{ForeachFunction, ForeachRpc, RemoteBatch, RpcFailure};
 #[cfg(target_os = "linux")]
 pub use interpreter::{Interpreter, choose};
 #[cfg(target_os = "linux")]
