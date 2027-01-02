@@ -1090,3 +1090,36 @@ async fn describe_function_of_a_udtf_follows_the_profile() {
         );
     }
 }
+
+/// Found by UAT-RW-5: over several input partitions, `WITH SINGLE PARTITION` ran the function once for each.
+#[tokio::test]
+async fn a_single_partition_table_argument_of_many_partitions_is_one_call() {
+    let (session, _) = session();
+    session
+        .register_python_udtf(udtf("rows", PythonEvalType::TableUdf, &["n", "first"]))
+        .unwrap();
+    session
+        .sql(
+            "CREATE OR REPLACE TEMP VIEW many AS SELECT CAST(id AS INT) AS id FROM range(0, 1000, 1, 8)",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        rows(
+            &session,
+            "SELECT * FROM rows(TABLE(many) WITH SINGLE PARTITION ORDER BY id)"
+        )
+        .await
+        .unwrap(),
+        ["1000|0"]
+    );
+    assert_eq!(
+        rows(
+            &session,
+            "SELECT count(*) FROM rows(TABLE(many) WITH SINGLE PARTITION)"
+        )
+        .await
+        .unwrap(),
+        ["1"]
+    );
+}

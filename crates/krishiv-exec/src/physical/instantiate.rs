@@ -82,6 +82,7 @@ use crate::values::{
 mod detached;
 mod distributed;
 mod expand;
+mod one_partition;
 mod order;
 mod python_eval;
 mod python_relation;
@@ -1351,7 +1352,7 @@ impl Instantiation<'_> {
                 seed,
             } => {
                 sampled_scans(input, &mut self.partition_ordered);
-                let input = self.node(input)?;
+                let input = one_partition::gathered(input, self.node(input)?);
                 let op = Sample::new(Arc::clone(&input.schema), *lower, *upper, *seed);
                 Ok(operator(input, op))
             }
@@ -1777,7 +1778,7 @@ impl Instantiation<'_> {
         subqueries: &[SubqueryPlan],
         op: impl FnOnce(&SchemaRef, &Values<'_>) -> Result<Arc<dyn Operator>>,
     ) -> Result<Built> {
-        let input = self.node(input)?;
+        let input = one_partition::gathered(input, self.node(input)?);
         let mut plans = Vec::with_capacity(subqueries.len());
         let mut values = Vec::with_capacity(subqueries.len());
         for s in subqueries {

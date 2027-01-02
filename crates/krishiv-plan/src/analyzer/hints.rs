@@ -12,8 +12,9 @@
 //! removed; what Spark only logs comes back as warnings. A partitioning
 //! hint (`COALESCE`, `REPARTITION`, ...), its parameters checked by the
 //! resolver, is dropped with a warning: a single-node plan has no
-//! partitions to set. The exception is one partition ([`single_partition`]):
-//! a write of such a plan is one task, so one file.
+//! partitions to set. The exception is one partition: the hint becomes a
+//! [`PlanNode::Repartition`] without expressions, and a write of such a plan
+//! ([`single_partition`]) is one task, so one file.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -171,10 +172,23 @@ impl Hints {
         );
         if super::setops::PARTITIONING_HINTS.contains(&name.to_ascii_uppercase().as_str()) {
             // Checked by the resolver; one node has no partitions to set, except
-            // that one partition shapes a write ([`single_partition`]).
-            if !asks_one(params) {
-                self.warnings
-                    .push(format!("Hint {shown} has no effect in a single-node plan."));
+            // one: code that runs once per partition must then run once, and a
+            // write is one file ([`single_partition`]).
+            if asks_one(params) {
+                return Ok(gathered(input, root));
+            }
+            self.warnings
+                .push(format!("Hint {shown} has no effect in a single-node plan."));
+            // `REPARTITION(3)` directly over one partition makes several again, as
+            // Spark's `CollapseRepartition` does; `COALESCE` never adds any.
+            if let PlanNode::Repartition {
+                input: below,
+                exprs,
+            } = &input.node
+                && exprs.is_empty()
+                && !name.eq_ignore_ascii_case("COALESCE")
+            {
+                return Ok(Arc::clone(below));
             }
             return Ok(Arc::clone(input));
         }
@@ -311,6 +325,17 @@ fn hinted(input: &Arc<LogicalPlan>, strategy: JoinStrategy) -> Arc<LogicalPlan> 
             strategy,
         })
         .with_origin(input.origin),
+    )
+}
+
+/// `input` brought to one partition: a `DISTRIBUTE BY` without expressions.
+fn gathered(input: &Arc<LogicalPlan>, hint: &Arc<LogicalPlan>) -> Arc<LogicalPlan> {
+    Arc::new(
+        LogicalPlan::new(PlanNode::Repartition {
+            input: Arc::clone(input),
+            exprs: Vec::new(),
+        })
+        .with_origin(hint.origin),
     )
 }
 

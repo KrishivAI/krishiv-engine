@@ -392,6 +392,9 @@ impl Planner<'_> {
         exprs: &[Arc<Expr>],
     ) -> Result<Planned> {
         let input = self.plan(input)?;
+        if exprs.is_empty() {
+            return self.require(input, Distribution::Single);
+        }
         let width = input.layout.len();
         let (keyed, keys) = self.with_columns(input, exprs)?;
         let attrs = keys

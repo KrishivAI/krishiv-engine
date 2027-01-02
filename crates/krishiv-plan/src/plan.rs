@@ -409,7 +409,8 @@ pub enum PlanNode {
     /// projection below dropped resolves) and keeps the node with them
     /// bound: rows pass through, placed in partitions by a hash of the
     /// expressions' values, which are evaluated (and may raise) as Spark's
-    /// shuffle evaluates them.
+    /// shuffle evaluates them. Without expressions, one partition
+    /// (`repartition(1)`, `coalesce(1)`).
     Repartition {
         /// Input.
         input: Arc<LogicalPlan>,
