@@ -51,23 +51,52 @@ fn meta_bytes() {
         buckets: Buckets::Width(1_000),
         evicted_us: -2,
         matched: MatchedRows::Marked,
+        gone: Vec::new(),
     };
     let mut want = vec![1, 0, 0, 0, 0, 0, 0, 0x03, 0xe8];
-    want.extend([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe, 1]);
+    want.extend([
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe, 1, 0, 0, 0, 0,
+    ]);
     assert_eq!(meta.encode(), want);
     assert_eq!(JoinMeta::decode(&want), Some(meta));
     let window = JoinMeta {
         buckets: Buckets::WindowEnd,
         evicted_us: 7,
         matched: MatchedRows::Dropped,
+        gone: Vec::new(),
     };
-    assert_eq!(JoinMeta::decode(&window.encode()), Some(window));
+    assert_eq!(JoinMeta::decode(&window.encode()), Some(window.clone()));
     let unmarked = JoinMeta {
         matched: MatchedRows::Unmarked,
         ..window
     };
     assert_eq!(JoinMeta::decode(&unmarked.encode()), Some(unmarked));
     assert_eq!(JoinMeta::decode(&want[..17]), None);
+    let restarted = JoinMeta {
+        gone: vec![
+            Gone {
+                before_epoch: 3,
+                up_to_us: 9,
+            },
+            Gone {
+                before_epoch: 258,
+                up_to_us: -1,
+            },
+        ],
+        ..JoinMeta::decode(&want).expect("a record")
+    };
+    let mut long = want.clone();
+    long[21] = 2;
+    long.extend([0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 9]);
+    long.extend([0, 0, 0, 0, 0, 0, 1, 2]);
+    long.extend([0xff; 8]);
+    assert_eq!(restarted.encode(), long);
+    assert_eq!(JoinMeta::decode(&long), Some(restarted));
+    assert_eq!(JoinMeta::decode(&long[..long.len() - 1]), None);
+    assert_eq!(JoinMeta::decode(&long[..long.len() - 8]), None);
+    assert_eq!(JoinMeta::decode(&long[..long.len() - 16]), None);
+    long.push(0);
+    assert_eq!(JoinMeta::decode(&long), None);
     want[0] = 2;
     assert_eq!(JoinMeta::decode(&want), None);
     assert_eq!(JoinMeta::decode(&[]), None);
@@ -162,4 +191,42 @@ fn a_key_first_record_reads_back_and_is_no_other_record() {
         KeyFirstMeta::decode(&[2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
         None
     );
+}
+
+#[test]
+fn restarts_with_wider_intervals_keep_what_was_evicted() {
+    let row = |epoch, event_us| RowKey {
+        group: group(1),
+        slot: SLOT,
+        bucket_end_us: 1_000,
+        join_key: &[],
+        event_us,
+        epoch,
+        counter: 0,
+    };
+    let mut meta = JoinMeta {
+        buckets: Buckets::Width(1_000),
+        evicted_us: i64::MIN,
+        matched: MatchedRows::Unmarked,
+        gone: Vec::new(),
+    };
+    assert!(!meta.restart(1, i64::MIN));
+    assert!(meta.gone.is_empty());
+    assert!(meta.evict(500));
+    // The bound of the first run stands for its rows, and the second has its own.
+    assert!(meta.restart(5, 300));
+    assert!(meta.is_gone(&row(4, 500)) && !meta.is_gone(&row(4, 501)));
+    assert!(!meta.is_gone(&row(5, 400)) && !meta.is_gone(&row(4, NULL_TIME)));
+    assert!(!meta.evict(300) && meta.evict(350));
+    assert!(meta.restart(9, 100));
+    assert_eq!((meta.evicted_us, meta.gone.len()), (100, 2));
+    assert!(meta.is_gone(&row(4, 500)) && meta.is_gone(&row(8, 350)));
+    assert!(!meta.is_gone(&row(8, 400)) && !meta.is_gone(&row(9, 200)));
+    // A restart that keeps the interval changes no record, and a bound that caught up needs no note.
+    assert!(meta.evict(400));
+    assert_eq!(meta.gone.len(), 1);
+    assert!(!meta.restart(12, 450));
+    assert_eq!((meta.evicted_us, meta.gone.len()), (400, 2));
+    assert!(meta.evict(500));
+    assert!(meta.gone.is_empty());
 }

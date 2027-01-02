@@ -6,8 +6,9 @@
 //! row     (key group u16 BE) (slot u16 BE) (bucket end i64) (join key, norm v1) (event time i64) (epoch u64 BE)
 //!         (counter u32 BE)
 //! marker  row key ++ 0x01, with an empty value
-//! meta    (key group u16 BE) (slot u16 BE) (side u8) -> 0x01 (bucket width i64 BE) (evicted up to i64 BE) (matched rows u8)
-//!                                      or 0x02 (expires u8) (expiry offset i64 BE) (matched rows u8), key first
+//! meta    (key group u16 BE) (slot u16 BE) (side u8) -> 0x01 (bucket width i64 BE) (evicted up to i64 BE)
+//!         (matched rows u8) (gone count u32 BE) { (gone before epoch u64 BE) (gone up to i64 BE) }*
+//!         or 0x02 (expires u8) (expiry offset i64 BE) (matched rows u8), key first
 //! ```
 //!
 //! Each side's rows and the meta records have a slot of their own ([`crate::state_layout`]). `i64` fields of a key are
@@ -210,19 +211,67 @@ impl MatchedRows {
     }
 }
 
-/// What a key group's state was written with, per side.
+/// Rows that an earlier run evicted and that the state may still hold: those stored before an epoch, up to a time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Gone {
+    /// The first epoch of the run after it, whose own rows are not meant.
+    pub before_epoch: u64,
+    /// The last event time that was evicted.
+    pub up_to_us: i64,
+}
+
+/// What a key group's state was written with, per side.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JoinMeta {
     /// The buckets of the side's keys, fixed when the query first started.
     pub buckets: Buckets,
     /// The state watermark up to which rows were evicted: the state's rows at or below it are gone, though the bucket
-    /// it falls into can still hold them. A later run that keeps rows longer deletes those and stores its lower one.
+    /// it falls into can still hold them. A later run that keeps rows longer stores its own lower one, and the old one
+    /// in [`Self::gone`].
     pub evicted_us: i64,
     /// How the side's matched rows are kept.
     pub matched: MatchedRows,
+    /// What earlier runs evicted above `evicted_us`, by rising epoch and falling time. Empty but after a restart that
+    /// keeps rows longer, until `evicted_us` has caught up.
+    pub gone: Vec<Gone>,
 }
 
 impl JoinMeta {
+    /// Whether an earlier run evicted `row`, which the state still holds.
+    #[must_use]
+    pub fn is_gone(&self, row: &RowKey<'_>) -> bool {
+        row.event_us != NULL_TIME
+            && (self.gone.iter())
+                .any(|gone| row.epoch < gone.before_epoch && row.event_us <= gone.up_to_us)
+    }
+
+    /// Goes on in a new run whose first epoch is `epoch` and whose own bound is `bound_us`: what was evicted so far
+    /// stays gone, and rows from `epoch` on follow the new bound. Returns whether the record changed by more than what
+    /// its `evicted_us` says already.
+    pub fn restart(&mut self, epoch: u64, bound_us: i64) -> bool {
+        let up_to_us = self.evicted_us;
+        if up_to_us == i64::MIN {
+            return false;
+        }
+        self.gone.retain(|gone| gone.up_to_us > up_to_us);
+        self.gone.push(Gone {
+            before_epoch: epoch,
+            up_to_us,
+        });
+        self.evicted_us = up_to_us.min(bound_us);
+        self.evicted_us < up_to_us
+    }
+
+    /// Raises the bound to `bound_us`; whether it moved.
+    pub fn evict(&mut self, bound_us: i64) -> bool {
+        let moved = bound_us > self.evicted_us;
+        if moved {
+            self.evicted_us = bound_us;
+            self.gone.retain(|gone| gone.up_to_us > bound_us);
+        }
+        moved
+    }
+
     /// The record's key.
     #[must_use]
     pub fn key(group: KeyGroup, slot: StateSlot, side: JoinSide) -> Bytes {
@@ -243,11 +292,18 @@ impl JoinMeta {
             Buckets::WindowEnd => 0,
             Buckets::Width(width) => width,
         };
-        let mut value = Vec::with_capacity(18);
+        let mut value = Vec::with_capacity(22 + 16 * self.gone.len());
         value.push(META_V1);
         value.extend_from_slice(&width.to_be_bytes());
         value.extend_from_slice(&self.evicted_us.to_be_bytes());
         value.push(self.matched.byte());
+        // One per restart that kept rows longer: never near the limit.
+        let count = u32::try_from(self.gone.len()).unwrap_or(u32::MAX);
+        value.extend_from_slice(&count.to_be_bytes());
+        for gone in &self.gone {
+            value.extend_from_slice(&gone.before_epoch.to_be_bytes());
+            value.extend_from_slice(&gone.up_to_us.to_be_bytes());
+        }
         Bytes::from(value)
     }
 
@@ -264,10 +320,26 @@ impl JoinMeta {
             _ => return None,
         };
         let (evicted_us, rest) = rest.split_first_chunk::<8>()?;
+        let (matched, rest) = rest.split_first()?;
+        let (count, mut rest) = rest.split_first_chunk::<4>()?;
+        let mut gone = Vec::new();
+        for _ in 0..u32::from_be_bytes(*count) {
+            let (before_epoch, tail) = rest.split_first_chunk::<8>()?;
+            let (up_to_us, tail) = tail.split_first_chunk::<8>()?;
+            gone.push(Gone {
+                before_epoch: u64::from_be_bytes(*before_epoch),
+                up_to_us: i64::from_be_bytes(*up_to_us),
+            });
+            rest = tail;
+        }
+        if !rest.is_empty() {
+            return None;
+        }
         Some(Self {
             buckets,
             evicted_us: i64::from_be_bytes(*evicted_us),
-            matched: MatchedRows::read(rest)?,
+            matched: MatchedRows::read(&[matched])?,
+            gone,
         })
     }
 }
