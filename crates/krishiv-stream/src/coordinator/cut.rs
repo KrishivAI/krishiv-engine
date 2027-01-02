@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_types::stream::{NoDataEpoch, SourceOffset, SourceSplit, TaskId};
+use krishiv_types::stream::{NoDataEpoch, SourceId, SourceOffset, SourceSplit, TaskId};
 
 use crate::ack::BarrierAck;
 use crate::source::ReadUnit;
@@ -34,6 +34,8 @@ fn internal(message: String) -> KrishivError {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Assignment {
     tasks: BTreeMap<TaskId, BTreeSet<SourceSplit>>,
+    /// The source a task reads; one without an entry takes a split of any source.
+    sources: BTreeMap<TaskId, SourceId>,
 }
 
 impl Assignment {
@@ -42,7 +44,15 @@ impl Assignment {
     pub fn new(tasks: impl IntoIterator<Item = TaskId>) -> Self {
         Self {
             tasks: tasks.into_iter().map(|t| (t, BTreeSet::new())).collect(),
+            sources: BTreeMap::new(),
         }
+    }
+
+    /// The same tasks, each in `sources` taking only splits of that source.
+    #[must_use]
+    pub fn reading(mut self, sources: BTreeMap<TaskId, SourceId>) -> Self {
+        self.sources = sources;
+        self
     }
 
     /// The live source tasks, in task order (every one gets a `StartEpoch` every epoch, R3).
@@ -64,11 +74,11 @@ impl Assignment {
             .map(|(t, _)| *t)
     }
 
-    /// Gives `split` to the task with the fewest splits (the lowest task id on a tie) and returns
-    /// it; a split already held stays with its task.
+    /// Gives `split` to the task with the fewest splits among those that read its source (the lowest
+    /// task id on a tie) and returns it; a split already held stays with its task.
     ///
     /// # Errors
-    /// `INTERNAL_ERROR` when there is no live source task.
+    /// `INTERNAL_ERROR` when no live task reads the split's source.
     pub fn assign(&mut self, split: SourceSplit) -> Result<TaskId, KrishivError> {
         if let Some(owner) = self.owner(&split) {
             return Ok(owner);
@@ -76,6 +86,7 @@ impl Assignment {
         let (task, splits) = self
             .tasks
             .iter_mut()
+            .filter(|(t, _)| self.sources.get(t).is_none_or(|s| *s == split.source))
             .min_by_key(|(t, s)| (s.len(), **t))
             .ok_or_else(|| internal(format!("split {split:?} has no live source task to go to")))?;
         splits.insert(split);

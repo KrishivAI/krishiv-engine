@@ -195,9 +195,14 @@ impl Session {
 
     /// Drops the table's column statistics: its data changed (`updateTableStats`).
     pub(crate) fn forget_column_stats(&self, name: &TableName) {
+        self.table_data_changed(&name.namespace, &name.name);
+    }
+
+    /// The same for the table `namespace.name`.
+    pub(crate) fn table_data_changed(&self, namespace: &str, name: &str) {
         let store = &self.state.catalog.store;
         loop {
-            let Some(current) = store.table(&name.namespace, &name.name) else {
+            let Some(current) = store.table(namespace, name) else {
                 return;
             };
             // The version moves even with no statistics stored, so an ANALYZE running now does not publish.
