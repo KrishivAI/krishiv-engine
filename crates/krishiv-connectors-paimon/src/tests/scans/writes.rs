@@ -707,3 +707,32 @@ async fn the_first_row_of_a_key_stays() {
         assert_eq!(with_text(&table, text).await, rows, "{text}");
     }
 }
+
+/// A long decimal beside a BOOLEAN keeps all its digits in a table that stores JSON files.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_decimal_in_a_json_file_keeps_its_digits() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("json");
+    std::fs::create_dir_all(folder.join("schema")).unwrap();
+    std::fs::write(
+        folder.join("schema/schema-0"),
+        r#"{"version": 3, "id": 0, "fields": [{"id": 0, "name": "d", "type": "DECIMAL(38, 4)"},
+        {"id": 1, "name": "b", "type": "BOOLEAN"}], "highestFieldId": 1, "partitionKeys": [],
+        "primaryKeys": [], "options": {"bucket": "-1", "file.format": "json", "file.compression": "none"},
+        "timeMillis": 1797953539266}"#,
+    )
+    .unwrap();
+    let unscaled = 12_345_678_901_234_567_890_123_456_789_012_345_678_i128;
+    let d = Decimal128Array::from(vec![unscaled])
+        .with_precision_and_scale(38, 4)
+        .unwrap();
+    let rows = batch(vec![
+        ("d", Arc::new(d)),
+        ("b", Arc::new(arrow_array::BooleanArray::from(vec![true]))),
+    ]);
+    store(&folder, WriteMode::Append, vec![rows]).await.unwrap();
+    let read = run(&latest(&folder).await, Some(&["d"])).await.unwrap();
+    let column = read[0].data().column(0);
+    let d = column.as_any().downcast_ref::<Decimal128Array>().unwrap();
+    assert_eq!(d.value(0), unscaled);
+}
