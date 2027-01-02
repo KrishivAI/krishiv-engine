@@ -26,6 +26,7 @@ mod query;
 mod result_cache;
 mod runtime_filter;
 mod runtime_filter_bloom;
+mod secrets;
 mod server;
 mod spill;
 mod sql;
@@ -55,6 +56,7 @@ pub use query::*;
 pub use result_cache::*;
 pub use runtime_filter::*;
 pub use runtime_filter_bloom::*;
+pub use secrets::*;
 pub use server::*;
 pub use spill::*;
 pub use sql::*;
@@ -88,6 +90,7 @@ const TOPICS: &[&[&ConfigEntry]] = &[
     result_cache::ENTRIES,
     runtime_filter::ENTRIES,
     runtime_filter_bloom::ENTRIES,
+    secrets::ENTRIES,
     server::ENTRIES,
     spill::ENTRIES,
     sql::ENTRIES,
