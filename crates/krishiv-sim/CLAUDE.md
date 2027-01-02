@@ -23,11 +23,19 @@ Paths are relative to this crate.
 - `tests/stream_backpressure.rs` (0.4 S3) a `krishiv_stream::task::StreamTask` source sending to a slow sink host: the source runs at the sink's pace and its time is backpressured, the rows held between the tasks stay within the receiver's credit plus one frame, the source's unsent batch is charged to its in-flight reservation, cancelling a stalled source ends it and the sink frees its memory
 - `tests/state_crash_sweep.rs` (0.4 DS-1) SlateDB state killed at every await and before and after every object-store
   request: a new process restores every published epoch and nothing later; each process is one paused tokio runtime; the seed is `STATE_CRASH_SEED` (nightly: the date)
+- `tests/native_crash_sweep.rs` the same for the shared store `native` (own store, T2): several operators, one an epoch
+  ahead of the seal, one ended, small buffers that spill, merges, releases and a sweep, every restart a rescale; at the
+  end every file left is one the last checkpoint needs. `tests/crash/mod.rs` is the process that dies, for both
+- `tests/native_two_writers.rs` (+ `two_writers/{gate,query}.rs`; own store, T3) two processes of one query over the store `native`: the old one
+  sleeps at every object-store request, a new one takes over or falls back, then the old one wakes, writes, commits, releases and sweeps; every
+  checkpoint kept stays whole and a third process finds the right rows. Also: both asleep in turn, a sweep asleep through a fall-back, a late
+  full check that finds damage, listings that leave out what changed
 - `tests/stream_kill.rs` (+ `stream_kill/{kill,sink,store,query,child,syncs}.rs`; CHAOS-1, Unix only) a streaming query in
   a real child process (this test binary again), stopped at a named point of its epoch or restart, killed with SIGKILL
   and restarted on the same directory; the sink's committed files must equal the output computed without the engine;
   two controls (a sink that appends, a sink that skips recovered epochs) must fail; a checkpoint damaged after
-  the kill makes the next start fall back past it, also with a second kill during the fall-back;
+  the kill makes the next start fall back past it, also with a second kill during the fall-back. Also killed at the first
+  state write, while it restores its state, during a compaction, and nine times in a row.
   `syncs.rs`: on a local location as a session opens it, one sync to disk fails: the process must end with an error that
   names it, never wait or go on, and the next one continues with exact output. `STREAM_KILL_SEED` /
   `STREAM_KILL_COUNT`: the random plans (nightly: 1,000)

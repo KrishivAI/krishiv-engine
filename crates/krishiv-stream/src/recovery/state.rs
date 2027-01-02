@@ -24,6 +24,8 @@ use krishiv_common::error::{
 };
 use krishiv_kernels::hash::routing::{KEY_GROUPS, key_group_range};
 use krishiv_memory::{ConsumerHandle, MemoryPool, Reservation};
+#[cfg(feature = "native")]
+use krishiv_state::native::NativeBackend;
 use krishiv_state::{
     InstanceBudget, InstanceReservation, MemoryBackend, Restore, StateBackend, StateCache,
     StateCacheClaim, StateHandle, StateNamespace, StateOperatorId, StateSlots, StateSnapshot,
@@ -132,6 +134,8 @@ enum Inner {
     Memory(Arc<MemoryBackend>),
     #[cfg(feature = "slatedb")]
     Slate(SlateDbBackend),
+    #[cfg(feature = "native")]
+    Native(Arc<NativeBackend>),
 }
 
 impl fmt::Debug for QueryState {
@@ -141,6 +145,8 @@ impl fmt::Debug for QueryState {
             Inner::Memory(_) => "QueryState::Memory",
             #[cfg(feature = "slatedb")]
             Inner::Slate(_) => "QueryState::SlateDb",
+            #[cfg(feature = "native")]
+            Inner::Native(_) => "QueryState::Native",
         })
     }
 }
@@ -249,6 +255,15 @@ impl QueryState {
         }
     }
 
+    /// State in the shared store `backend`, which no setting chooses yet.
+    #[cfg(feature = "native")]
+    #[must_use]
+    pub fn native(backend: Arc<NativeBackend>) -> Self {
+        Self {
+            inner: Inner::Native(backend),
+        }
+    }
+
     /// The backend, or `None` for a stateless query.
     #[must_use]
     pub fn backend(&self) -> Option<Arc<dyn StateBackend>> {
@@ -257,6 +272,8 @@ impl QueryState {
             Inner::Memory(memory) => Some(Arc::clone(memory) as _),
             #[cfg(feature = "slatedb")]
             Inner::Slate(slate) => Some(Arc::new(slate.clone())),
+            #[cfg(feature = "native")]
+            Inner::Native(native) => Some(Arc::clone(native) as _),
         }
     }
 
@@ -289,6 +306,8 @@ impl QueryState {
             Inner::Memory(_) => vec!["memory".to_owned()],
             #[cfg(feature = "slatedb")]
             Inner::Slate(_) => vec![SLATEDB.to_owned()],
+            #[cfg(feature = "native")]
+            Inner::Native(_) => vec![krishiv_state::native::NATIVE_BACKEND.to_owned()],
         }
     }
 
@@ -299,6 +318,8 @@ impl QueryState {
         match &self.inner {
             Inner::Slate(slate) => Some(slate),
             Inner::Stateless | Inner::Memory(_) => None,
+            #[cfg(feature = "native")]
+            Inner::Native(_) => None,
         }
     }
 
@@ -309,6 +330,9 @@ impl QueryState {
             Inner::Stateless | Inner::Memory(_) => None,
             #[cfg(feature = "slatedb")]
             Inner::Slate(slate) => Some(slate.max_unflushed_bytes()),
+            // One store for all handles, which takes its memory from the pool itself.
+            #[cfg(feature = "native")]
+            Inner::Native(_) => None,
         }
     }
 
@@ -318,6 +342,9 @@ impl QueryState {
             Inner::Stateless | Inner::Memory(_) => None,
             #[cfg(feature = "slatedb")]
             Inner::Slate(slate) => Some(slate.cache()),
+            // Its blocks are kept by the store itself.
+            #[cfg(feature = "native")]
+            Inner::Native(_) => None,
         }
     }
 }
@@ -801,6 +828,9 @@ impl StartChecks for StateStart {
                     .try_collect()
                     .await
             }
+            // `verify` reports a newer format as an error of the store, which no start falls back from.
+            #[cfg(feature = "native")]
+            Inner::Native(_) => Ok(()),
         }
     }
 
@@ -851,6 +881,8 @@ impl StartChecks for StateStart {
             }
             #[cfg(feature = "slatedb")]
             Inner::Slate(_) => SlateDbBackend::ancestry_depth(snapshot),
+            #[cfg(feature = "native")]
+            Inner::Native(_) => None,
         }
     }
 

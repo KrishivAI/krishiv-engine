@@ -259,3 +259,6 @@ fn clip(cut: &Cut, region: &ValidSlots) -> Vec<Cut> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests;

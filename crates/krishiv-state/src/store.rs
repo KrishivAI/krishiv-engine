@@ -17,7 +17,7 @@ use object_store::ObjectStore;
 use object_store::local::LocalFileSystem;
 use object_store::path::Path;
 
-use crate::backend::{Result, load_err};
+use crate::backend::{Causes, Result, load_err};
 #[cfg(feature = "slatedb")]
 use crate::confined::{Confined, SyncFile};
 
@@ -25,11 +25,11 @@ use crate::confined::{Confined, SyncFile};
 #[derive(Clone)]
 pub struct StateStore {
     store: Arc<dyn ObjectStore>,
-    /// Where the backend's names start in `store`.
-    prefix: Path,
     /// A directory of this machine, where a failed create may not be repeated.
     #[cfg(feature = "native")]
     local: bool,
+    /// Where the backend's names start in `store`.
+    prefix: Path,
     /// Syncs a file on local disk that another write left, before it is read.
     #[cfg(feature = "slatedb")]
     sync: Option<Arc<dyn SyncFile>>,
@@ -48,13 +48,13 @@ impl StateStore {
     /// `CANNOT_LOAD_STATE_STORE` if the directory does not exist or cannot be opened.
     pub fn local(dir: &FsPath) -> Result<Self> {
         let store = LocalFileSystem::new_with_prefix(dir)
-            .map_err(|e| load_err(&format!("state directory {}", dir.display()), &e))?
+            .map_err(|e| load_err(&format!("state directory {}", dir.display()), &Causes(&e)))?
             .with_fsync(true);
         Ok(Self {
             store: Arc::new(store),
-            prefix: Path::default(),
             #[cfg(feature = "native")]
             local: true,
+            prefix: Path::default(),
             #[cfg(feature = "slatedb")]
             sync: None,
         })
@@ -68,9 +68,9 @@ impl StateStore {
     pub fn anchored(store: Arc<dyn ObjectStore>, dir: Path) -> Self {
         Self {
             store,
-            prefix: dir,
             #[cfg(feature = "native")]
             local: true,
+            prefix: dir,
             #[cfg(feature = "slatedb")]
             sync: None,
         }
@@ -97,9 +97,9 @@ impl StateStore {
         match url.scheme {
             ObjectScheme::S3 | ObjectScheme::Gcs | ObjectScheme::Azure => Ok(Self {
                 store: registry.store(url)?,
-                prefix: Path::default(),
                 #[cfg(feature = "native")]
                 local: false,
+                prefix: Path::default(),
                 #[cfg(feature = "slatedb")]
                 sync: None,
             }),
@@ -127,9 +127,9 @@ impl StateStore {
     pub fn for_tests(store: Arc<dyn ObjectStore>) -> Self {
         Self {
             store,
-            prefix: Path::default(),
             #[cfg(feature = "native")]
             local: false,
+            prefix: Path::default(),
             #[cfg(feature = "slatedb")]
             sync: None,
         }
@@ -141,7 +141,7 @@ impl StateStore {
         self.local
     }
 
-    /// The store and the directory in it where the backend's names start. Synced reads are not part of it.
+    /// The store, and where the backend's names start in it.
     #[cfg(feature = "native")]
     pub(crate) fn into_parts(self) -> (Arc<dyn ObjectStore>, Path) {
         (self.store, self.prefix)

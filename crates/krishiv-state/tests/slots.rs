@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The states of one operator share a handle, each in its own slot: every case runs over `Memory` and, with `slatedb`,
-//! `SlateDb`.
+//! The states of one operator share a handle, each in its own slot: every case runs over `Memory`, `Native` and, with
+//! `slatedb`, `SlateDb`.
 
 #![cfg(feature = "test-store")]
 #![expect(
@@ -14,12 +14,17 @@ use std::sync::Arc;
 use bytes::Bytes;
 use futures::TryStreamExt as _;
 use krishiv_kernels::hash::routing::KEY_GROUPS;
+use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use krishiv_state::key::{encode_key, slot_end, slot_start};
+use krishiv_state::native::plain::PlainFiles;
+use krishiv_state::native::{NativeBackend, NativeOptions};
 use krishiv_state::{
     KeyGroup, KeyRef, MemoryBackend, Restore, StateBackend, StateHandle, StateNamespace,
-    StateOperatorId, StateSlot, StateSlots, StateSnapshot,
+    StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore,
 };
 use krishiv_types::stream::{EpochId, QueryId};
+use object_store::memory::InMemory;
+use object_store::path::Path;
 
 /// Two neighbouring slots, so that the end of one is the start of the other.
 const A: StateSlot = StateSlot(7);
@@ -35,8 +40,17 @@ fn g(n: u32) -> KeyGroup {
 fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
     let mut all: Vec<(&'static str, Arc<dyn StateBackend>)> =
         vec![("memory", Arc::new(MemoryBackend::new()))];
+    all.push(("native", Arc::new(native())));
     all.extend(slatedb());
     all
+}
+
+fn native() -> NativeBackend {
+    let store = StateStore::for_tests(Arc::new(InMemory::new()));
+    let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    let files = Arc::new(PlainFiles::new(store, Path::from("q1")));
+    NativeBackend::new(files, pool, NativeOptions::default())
+        .unwrap_or_else(|e| panic!("native: {e}"))
 }
 
 #[cfg(not(feature = "slatedb"))]
@@ -47,8 +61,8 @@ fn slatedb() -> Option<(&'static str, Arc<dyn StateBackend>)> {
 #[cfg(feature = "slatedb")]
 fn slatedb() -> Option<(&'static str, Arc<dyn StateBackend>)> {
     let slate = krishiv_state::SlateDbBackend::new(
-        krishiv_state::StateStore::for_tests(Arc::new(object_store::memory::InMemory::new())),
-        object_store::path::Path::from("q1"),
+        StateStore::for_tests(Arc::new(InMemory::new())),
+        Path::from("q1"),
         &krishiv_state::SlateDbOptions::default(),
     );
     Some(("slatedb", Arc::new(slate)))
@@ -74,6 +88,12 @@ async fn commit(h: &mut dyn StateHandle, epoch: u64) -> StateSnapshot {
     h.commit_epoch(EpochId(epoch))
         .await
         .unwrap_or_else(|e| panic!("commit: {e}"))
+}
+
+async fn seal(be: &dyn StateBackend, epoch: u64, snaps: Vec<StateSnapshot>) -> Vec<StateSnapshot> {
+    be.seal(EpochId(epoch), snaps)
+        .await
+        .unwrap_or_else(|e| panic!("seal: {e}"))
 }
 
 /// The rows of `slot` in `groups`.
@@ -154,6 +174,7 @@ async fn a_rescale_moves_every_slot() {
                 fill(&mut *h, r);
                 snaps.push(commit(&mut *h, 1).await);
             }
+            let snaps = seal(&*be, 1, snaps).await;
             for r in split(to) {
                 let h = open(&*be, generation + 1, r.clone(), &both, &snaps).await;
                 for slot in [A, B] {
@@ -179,7 +200,8 @@ async fn a_retired_slot_is_emptied_and_a_new_one_starts_empty() {
     for (name, be) in backends() {
         let mut h = open(&*be, 1, 0..4, &both, &[]).await;
         fill(&mut *h, 0..4);
-        let first = commit(&mut *h, 1).await;
+        let given = commit(&mut *h, 1).await;
+        let first = seal(&*be, 1, vec![given]).await.remove(0);
         drop(h);
 
         // Stopped between the flush of the deletes and the commit.
@@ -194,9 +216,10 @@ async fn a_retired_slot_is_emptied_and_a_new_one_starts_empty() {
         let mut h = open(&*be, 4, 0..4, &changed, std::slice::from_ref(&first)).await;
         let k = encode_key(g(1), NEW, b"k");
         h.put(k.clone(), Bytes::from_static(b"new"));
-        let second = commit(&mut *h, 2).await;
+        let given = commit(&mut *h, 2).await;
+        let second = seal(&*be, 2, vec![given]).await;
         drop(h);
-        let h = open(&*be, 5, 0..4, &changed, &[second]).await;
+        let h = open(&*be, 5, 0..4, &changed, &second).await;
         assert_eq!(rows(&*h, A, 0..4, 2).await, [], "{name}: retired");
         assert_eq!(rows(&*h, B, 0..4, 2).await, expected(B, 0..4), "{name}");
         let new = vec![(k, Bytes::from_static(b"new"))];
@@ -217,7 +240,8 @@ async fn a_large_retired_slot_is_emptied_in_one_commit() {
             );
         }
         h.put(encode_key(g(0), B, b"k"), Bytes::from_static(b"kept"));
-        let first = commit(&mut *h, 1).await;
+        let given = commit(&mut *h, 1).await;
+        let first = seal(&*be, 1, vec![given]).await.remove(0);
         drop(h);
         let mut h = open(&*be, 2, 0..2, &StateSlots::new([B], [A]), &[first]).await;
         assert_eq!(rows(&*h, A, 0..2, 1).await.len(), ROWS as usize, "{name}");
@@ -240,7 +264,8 @@ async fn retired_slots_take_no_write_buffer() {
         let mut h = open(&*be, 1, groups.clone(), &slots, &[]).await;
         let k = encode_key(last, old[99], b"k");
         h.put(k.clone(), Bytes::from_static(b"v"));
-        let first = commit(&mut *h, 1).await;
+        let given = commit(&mut *h, 1).await;
+        let first = seal(&*be, 1, vec![given]).await.remove(0);
         drop(h);
 
         let slots = StateSlots::new([NEW], old[98..].to_vec());
@@ -252,16 +277,23 @@ async fn retired_slots_take_no_write_buffer() {
             std::slice::from_ref(&first),
         )
         .await;
-        assert_eq!(h.buffered_bytes(), 0, "{name}");
+        // The shared store buffers the deletes at the open and spills them.
+        let held_back = name != "native";
+        if held_back {
+            assert_eq!(h.buffered_bytes(), 0, "{name}");
+        }
         drop(h);
 
         // Only a few groups, so that the deletes scan little.
         let few = KEY_GROUPS - 4..KEY_GROUPS;
         let slots = StateSlots::new([NEW], old.clone());
         let mut h = open(&*be, 3, few.clone(), &slots, &[first]).await;
-        assert_eq!(h.buffered_bytes(), 0, "{name}");
+        if held_back {
+            assert_eq!(h.buffered_bytes(), 0, "{name}");
+        }
         h.flush().await.unwrap_or_else(|e| panic!("{name}: {e}"));
-        commit(&mut *h, 2).await;
+        let given = commit(&mut *h, 2).await;
+        seal(&*be, 2, vec![given]).await;
         assert_eq!(rows(&*h, old[99], few, 2).await, [], "{name}");
     }
 }

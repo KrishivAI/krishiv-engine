@@ -119,11 +119,11 @@ impl fmt::Display for Faulty {
     }
 }
 
-/// The error a full local disk gives through `object_store`.
+/// The error a full local disk gives through `object_store`: ENOSPC, in the system's own words.
 fn no_space() -> Error {
     Error::Generic {
         store: "LocalFileSystem",
-        source: Box::new(std::io::Error::from(std::io::ErrorKind::StorageFull)),
+        source: Box::new(std::io::Error::from_raw_os_error(28)),
     }
 }
 

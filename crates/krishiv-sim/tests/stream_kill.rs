@@ -176,7 +176,7 @@ fn at(point: Point, epoch: u64) -> Kill {
 /// The first epoch a process runs after it was killed at `kill`, whose epoch was the first it could be killed in.
 fn next_live(kill: Kill, live: u64) -> u64 {
     match kill.point {
-        Point::AfterStart => live,
+        Point::AfterStart | Point::BeforeFirstStatePut | Point::AfterFirstStatePut => live,
         // `recover` runs in the first live commit, whose manifest is durable.
         Point::BeforeRecover | Point::AfterRecover => live + 1,
         Point::MidEpoch
@@ -232,6 +232,71 @@ fn a_query_survives_a_kill_during_its_restart() {
             check(Kind::Count, &[at(first, 1), at(second, 1)], 3);
         }
     }
+}
+
+/// The second process dies while it restores the first one's state.
+#[test]
+fn a_query_survives_a_kill_while_it_restores_its_state() {
+    for kind in [Kind::Count, Kind::Join] {
+        for second in [Point::BeforeFirstStatePut, Point::AfterFirstStatePut] {
+            check(kind, &[at(Point::AfterMarker, 2), at(second, 0)], 4);
+        }
+    }
+}
+
+/// Nine restarts in a row, each of them after a kill at another step, and each from the state the one before left.
+#[test]
+fn a_query_survives_nine_kills_in_a_row() {
+    let kills = [
+        at(Point::AfterMarker, 1),
+        at(Point::MidEpoch, 2),
+        at(Point::AfterStatePut1, 3),
+        at(Point::AfterManifest, 4),
+        at(Point::AfterFirstStatePut, 0),
+        at(Point::BetweenRenames, 5),
+        at(Point::BeforeStatePut2, 7),
+        at(Point::BeforeRename, 8),
+        at(Point::AfterMark, 9),
+    ];
+    check(Kind::Count, &kills, 11);
+    check(Kind::Join, &kills, 11);
+}
+
+/// The epoch of the newest checkpoint in the query's log.
+fn newest_checkpoint(dir: &Path) -> u64 {
+    let root = dir.join("q");
+    let epochs = names(&root.join("log")).into_iter().filter_map(|name| {
+        let path = entry_path(entry_slot(&name)?);
+        let entry = decode_entry(&std::fs::read(root.join(path)).unwrap()).unwrap();
+        (entry.kind == EntryKind::Checkpoint).then(|| entry.header.epoch.unwrap())
+    });
+    epochs.max().unwrap()
+}
+
+/// A compaction starts when the store finds enough files, so the epoch of the kill is not fixed: the query runs on
+/// until the compaction reaches the point, and the next process goes two epochs past the newest checkpoint.
+fn kill_during_a_compaction(kind: Kind) {
+    let query = (kind, Mode::Correct);
+    for point in Point::COMPACTION {
+        let dir = new_query();
+        process(dir.path(), query, 1, u64::MAX, Some(at(point, 0)));
+        let until = newest_checkpoint(dir.path()) + 2;
+        process(dir.path(), query, 2, until, None);
+        let what = format!("{kind:?} killed at {point:?}, until {until}");
+        assert_eq!(output(dir.path()), expected_sink(kind, until), "{what}");
+        let staged = names(&dir.path().join("sink/staged"));
+        assert!(staged.is_empty(), "{what} left {staged:?}");
+    }
+}
+
+#[test]
+fn a_count_survives_a_kill_during_a_compaction() {
+    kill_during_a_compaction(Kind::Count);
+}
+
+#[test]
+fn a_join_survives_a_kill_during_a_compaction() {
+    kill_during_a_compaction(Kind::Join);
 }
 
 /// Files that a dead generation staged for epochs nothing committed go; output is not touched.

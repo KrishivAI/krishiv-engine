@@ -62,6 +62,7 @@ criterion.workspace = true
 futures = { workspace = true, features = ["executor"] }
 # This crate's own tests and bench need the test constructor of `StateStore`.
 krishiv-state = { path = ".", default-features = false, features = ["test-store", "native"] }
+# The anchored local store with its sync hook (`tests/restarts.rs`: failed syncs and power loss).
 krishiv-io = { path = "../krishiv-io", features = ["test-sync"] }
 # The live-heap peak of the wide-key test (`tests/wide.rs`), under the allocator the binaries ship.
 krishiv-alloc = { path = "../krishiv-alloc", features = ["heap-stats"] }
@@ -86,6 +87,12 @@ required-features = ["slatedb", "test-store"]
 name = "state_join"
 harness = false
 required-features = ["slatedb", "test-store"]
+
+[[bench]]
+name = "state_seal"
+harness = false
+# The shared store's commit and seal over the delay model, run by hand.
+required-features = ["native", "test-store"]
 
 [[bench]]
 name = "state_soak"

@@ -287,3 +287,6 @@ impl Rows {
         self.reader.large(&row, self.key(), self.keep).await
     }
 }
+
+#[cfg(test)]
+mod tests;
