@@ -607,23 +607,28 @@ fn a_name_in_an_identifier_clause_is_read_as_its_run_reads_it() {
     }
 }
 
-/// The run of a `MERGE` replaces the variables of its source once more: where that gives another text, the
-/// source is known only when the statement runs.
+/// The run of a `MERGE` replaces the variables of its source and of its target's name once more: where that gives
+/// another text, what it reads is known only when the statement runs.
 #[test]
-fn a_merge_source_with_a_variable_left_in_it_is_incomplete() {
+fn a_merge_with_a_variable_left_in_it_is_incomplete() {
     let s = session(Arc::new(Asked::default()));
     for sql in ["CREATE TABLE t (a INT)", "CREATE TABLE m (a INT)"] {
         block_on(s.sql(sql)).unwrap();
     }
-    let merge = |source: &str| {
+    let merge_into = |target: &str, source: &str| {
         let mut r = request(&format!(
-            "MERGE INTO m USING {source} AS s ON m.a = s.a WHEN MATCHED THEN DELETE"
+            "MERGE INTO {target} AS m USING {source} AS s ON m.a = s.a WHEN MATCHED THEN DELETE"
         ));
         for (k, v) in [("a", "$"), ("b", "t")] {
             r.settings.insert(k.to_owned(), v.to_owned());
         }
         block_on(s.check_statement(service(), r, ())).unwrap()
     };
+    let merge = |source: &str| merge_into("m", source);
+    let a = merge_into("`${a}{b}`", "t");
+    assert_eq!(codes(&a), ["DYNAMIC_SQL"], "{a:?}");
+    let a = merge_into("${b}", "t");
+    assert!(a.complete(), "{a:?}");
     let a = merge("(SELECT a FROM `${a}{b}`)");
     assert_eq!(codes(&a), ["DYNAMIC_SQL"], "{a:?}");
     let a = merge("(SELECT a FROM ${b})");

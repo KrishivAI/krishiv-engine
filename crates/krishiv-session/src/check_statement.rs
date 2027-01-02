@@ -316,12 +316,18 @@ impl Check {
         })
     }
 
-    /// Whether the run of a `MERGE` from a subquery reads another text than the one parsed: it replaces the
-    /// variables of the source's text once more.
-    fn source_changes(&self, statement: &Statement, text: &str) -> Result<bool, KrishivError> {
+    /// Whether the run of a `MERGE` reads another text than the one parsed: it replaces the variables of its
+    /// target's name and of a source that is a subquery once more.
+    fn merge_changes(&self, statement: &Statement, text: &str) -> Result<bool, KrishivError> {
         let Statement::Merge(m) = statement else {
             return Ok(false);
         };
+        let Some(target) = text.get(m.target.span().start..m.target.span().end) else {
+            return Ok(true);
+        };
+        if *self.session.substituted(target)? != *target {
+            return Ok(true);
+        }
         let MergeSource::Query { query, .. } = &m.source else {
             return Ok(false);
         };
@@ -366,8 +372,8 @@ impl Check {
         // Under a changed store setting a run asks about the cluster for every write.
         let changed_store = self.session.store_options_asked(std::iter::empty());
         let reason = reason.or(changed_store.then_some(IncompleteReason::Other));
-        // A name to compute, or a source whose text is not final, is known only when the statement runs.
-        let dynamic = computed || self.source_changes(&statement, &text)?;
+        // A name to compute, or a text that is not final, is known only when the statement runs.
+        let dynamic = computed || self.merge_changes(&statement, &text)?;
         if let Some(reason) = reason.or(dynamic.then_some(IncompleteReason::DynamicSql)) {
             return self.targets_only(&statement, &env, reason);
         }

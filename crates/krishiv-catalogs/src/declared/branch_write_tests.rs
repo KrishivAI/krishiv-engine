@@ -546,8 +546,9 @@ fn a_check_lists_both_objects_that_the_spellings_of_a_name_stand_for() {
             "{sql}"
         );
     }
-    // Two tables whose names differ in case only, both with the branch.
+    // Two tables whose names differ in case only, both with the branch, for a session that has not seen the table `branch_b`.
     t.lake.lock().unwrap().other = Some("/v1/namespaces/db/tables/T".to_owned());
+    let s = writable(&t.server);
     for sql in [
         "INSERT INTO lake.db.T.branch_b VALUES (9L, 'n')",
         "DELETE FROM lake.db.T.branch_b WHERE id = 1",
