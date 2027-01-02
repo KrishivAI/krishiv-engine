@@ -157,6 +157,8 @@ mod sql_functions;
 #[cfg(feature = "unstable-ir")]
 mod sql_over;
 mod sql_path;
+#[cfg(feature = "streaming")]
+mod state_source;
 mod store;
 mod store_catalog;
 #[cfg(feature = "streaming")]

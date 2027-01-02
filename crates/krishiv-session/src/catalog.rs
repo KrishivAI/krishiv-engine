@@ -347,6 +347,9 @@ pub(crate) struct FileScans {
     /// The query's JDBC loads: bound by the analyzer, scanned by the planner.
     #[cfg(feature = "jdbc")]
     pub(crate) jdbc: Arc<crate::jdbc_read::JdbcReads>,
+    /// The query's reads of streaming state: planned by the analyzer, scanned by the planner.
+    #[cfg(feature = "streaming")]
+    pub(crate) state: Arc<crate::state_source::StateReads>,
 }
 
 impl FileScans {
@@ -952,6 +955,10 @@ impl QueryCatalog {
                 if is_jdbc(source) {
                     return Err(unsupported("distributed JDBC scan"));
                 }
+                #[cfg(feature = "streaming")]
+                if crate::state_source::is_state(source) {
+                    return Err(unsupported("distributed scan of streaming state"));
+                }
                 let key = FilesKey::Read(source.clone());
                 let table = self.opened(&key).ok_or_else(|| InternalError {
                     message: "a scan of files that was not opened before planning".to_owned(),
@@ -1510,7 +1517,15 @@ impl TableProviderResolver for QueryCatalog {
                         if is_jdbc(&effective) {
                             return self.jdbc_provider(&effective);
                         }
-                        #[cfg(not(any(feature = "delta", feature = "jdbc")))]
+                        #[cfg(feature = "streaming")]
+                        if crate::state_source::is_state(&effective) {
+                            return self.scans.state.provider(&effective);
+                        }
+                        #[cfg(not(any(
+                            feature = "delta",
+                            feature = "jdbc",
+                            feature = "streaming"
+                        )))]
                         let _ = effective;
                         self.files_provider(&key)
                     }
@@ -1528,6 +1543,8 @@ impl TableProviderResolver for QueryCatalog {
             }
             #[cfg(feature = "jdbc")]
             source if is_jdbc(source) => self.jdbc_provider(source),
+            #[cfg(feature = "streaming")]
+            source if crate::state_source::is_state(source) => self.scans.state.provider(source),
             source @ ReadSource::Files { .. } => {
                 self.files_provider(&FilesKey::Read(source.clone()))
             }

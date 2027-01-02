@@ -12,6 +12,7 @@ pub mod cache;
 pub mod instances;
 pub mod key;
 pub mod memory;
+pub mod read;
 pub mod schema_id;
 #[cfg(feature = "slatedb")]
 pub mod slate;
@@ -24,8 +25,9 @@ pub use cache::{StateCache, StateCacheClaim, StateCacheStats};
 pub use instances::{InstanceBudget, InstanceReservation};
 pub use key::{KeyRef, MAX_KEY_BYTES, StateSlot};
 pub use memory::MemoryBackend;
+pub use read::{SnapshotRows, SnapshotSource};
 pub use schema_id::{SCHEMA_ID_BYTES, ValueSchemaId, put_schema_id, take_schema_id};
 #[cfg(feature = "slatedb")]
-pub use slate::{SLATEDB_BACKEND, SlateDbBackend, SlateDbOptions, StateStore};
+pub use slate::{SLATEDB_BACKEND, SlateDbBackend, SlateDbOptions, StateStore, snapshot_source};
 pub use snapshot::{KeyGroup, Restore, StateNamespace, StateOperatorId, StateSnapshot};
 pub use verify::{VerifyDepth, VerifyError};

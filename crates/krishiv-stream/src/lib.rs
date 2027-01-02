@@ -64,6 +64,7 @@ pub mod source_ids;
 pub mod source_log;
 pub mod sources;
 pub mod state_layout;
+pub mod state_read;
 pub mod stateful;
 mod tally;
 pub mod task;

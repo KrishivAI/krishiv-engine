@@ -1169,6 +1169,8 @@ impl Session {
             .with_confined_local(cfg!(unix) && !self.state.runtime.local_roots.is_empty()),
         );
         let declared_paths = Arc::clone(&paths);
+        #[cfg(feature = "streaming")]
+        let state = crate::state_source::StateReads::for_session(&self.state, Arc::clone(&paths));
         let delta = Arc::new(crate::delta::DeltaReads::new(crate::delta::DeltaInputs {
             io: io.clone(),
             paths,
@@ -1180,6 +1182,8 @@ impl Session {
         let scans = FileScans {
             #[cfg(feature = "jdbc")]
             jdbc: crate::jdbc_read::JdbcReads::for_session(&self.state, &config),
+            #[cfg(feature = "streaming")]
+            state,
             io: io.clone(),
             config: Arc::clone(&config),
             // File partitions are cut for this many slots. Under `krishiv.deterministicOrder` it

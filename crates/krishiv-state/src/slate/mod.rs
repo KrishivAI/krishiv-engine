@@ -31,6 +31,7 @@ mod compaction_store;
 mod handle_bytes;
 mod local_store;
 mod pending;
+mod read;
 mod retention;
 #[cfg(feature = "test-slatedb")]
 mod simulation;
@@ -71,6 +72,7 @@ use self::compaction_store::CompactionStore;
 pub use self::handle_bytes::{MIN_SLATEDB_FORMAT_VERSION, SLATEDB_FORMAT_VERSION};
 use self::handle_bytes::{SlateHandle, reads_format};
 use self::pending::{Pending, delete_ranges, delete_some, finish_at};
+pub use self::read::snapshot_source;
 pub use self::store::StateStore;
 use crate::backend::{
     InvalidWrite, Result, StateBackend, StateHandle, StateSlots, SweepReport, internal,

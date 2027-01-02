@@ -1,0 +1,4747 @@
+{
+ "format_version": 1,
+ "spark_version": "4.2.0",
+ "status": "oracle",
+ "generator": "tests/scripts/gen_streaming_state_reader_goldens.py",
+ "mode": "local[2], in-memory catalog, session time zone UTC, shuffle partitions 2",
+ "cases": [
+  {
+   "id": "rows-key",
+   "what": "The shape `key`: the state after each batch, and the metadata.",
+   "observed": {
+    "steps": [
+     [
+      [
+       "a",
+       15
+      ],
+      [
+       "a",
+       16
+      ],
+      [
+       "b",
+       17
+      ],
+      [
+       null,
+       18
+      ]
+     ],
+     [
+      [
+       "c",
+       30
+      ],
+      [
+       "a",
+       19
+      ]
+     ],
+     [
+      [
+       "d",
+       60
+      ]
+     ]
+    ],
+    "newest": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"a\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"b\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"c\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"d\"}, \"value\": {}}",
+      "{\"key\": {}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "batch-0": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"a\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"b\"}, \"value\": {}}",
+      "{\"key\": {}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "batch-1": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"a\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"b\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"c\"}, \"value\": {}}",
+      "{\"key\": {}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "batch-2": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"a\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"b\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"c\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"d\"}, \"value\": {}}",
+      "{\"key\": {}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "metadata": {
+     "rows": [
+      "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "operatorId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "stateStoreName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "numPartitions",
+       "nullable": true,
+       "type": "integer"
+      },
+      {
+       "metadata": {},
+       "name": "minBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "maxBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorProperties",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {
+        "__metadata_col": "_numColsPrefixKey",
+        "comment": "Number of columns in prefix key of the state store instance"
+       },
+       "name": "_numColsPrefixKey",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "rows-key-time",
+   "what": "The shape `key_time`: the state after each batch, and the metadata.",
+   "observed": {
+    "steps": [
+     [
+      [
+       "a",
+       15
+      ],
+      [
+       "a",
+       16
+      ],
+      [
+       "b",
+       17
+      ],
+      [
+       null,
+       18
+      ]
+     ],
+     [
+      [
+       "c",
+       30
+      ],
+      [
+       "a",
+       19
+      ]
+     ],
+     [
+      [
+       "d",
+       60
+      ]
+     ]
+    ],
+    "newest": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"c\", \"t\": \"2026-01-01T00:00:30.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"d\", \"t\": \"2026-01-01T00:01:00.000Z\"}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {
+           "spark.watermarkDelayMs": 10000
+          },
+          "name": "t",
+          "nullable": true,
+          "type": "timestamp"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "batch-0": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"a\", \"t\": \"2026-01-01T00:00:15.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"a\", \"t\": \"2026-01-01T00:00:16.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"b\", \"t\": \"2026-01-01T00:00:17.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"t\": \"2026-01-01T00:00:18.000Z\"}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {
+           "spark.watermarkDelayMs": 10000
+          },
+          "name": "t",
+          "nullable": true,
+          "type": "timestamp"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "batch-1": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"a\", \"t\": \"2026-01-01T00:00:15.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"a\", \"t\": \"2026-01-01T00:00:16.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"a\", \"t\": \"2026-01-01T00:00:19.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"b\", \"t\": \"2026-01-01T00:00:17.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"c\", \"t\": \"2026-01-01T00:00:30.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"t\": \"2026-01-01T00:00:18.000Z\"}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {
+           "spark.watermarkDelayMs": 10000
+          },
+          "name": "t",
+          "nullable": true,
+          "type": "timestamp"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "batch-2": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"c\", \"t\": \"2026-01-01T00:00:30.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"d\", \"t\": \"2026-01-01T00:01:00.000Z\"}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {
+           "spark.watermarkDelayMs": 10000
+          },
+          "name": "t",
+          "nullable": true,
+          "type": "timestamp"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "metadata": {
+     "rows": [
+      "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "operatorId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "stateStoreName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "numPartitions",
+       "nullable": true,
+       "type": "integer"
+      },
+      {
+       "metadata": {},
+       "name": "minBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "maxBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorProperties",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {
+        "__metadata_col": "_numColsPrefixKey",
+        "comment": "Number of columns in prefix key of the state store instance"
+       },
+       "name": "_numColsPrefixKey",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "rows-all",
+   "what": "The shape `all`: the state after each batch, and the metadata.",
+   "observed": {
+    "steps": [
+     [
+      [
+       "a",
+       15
+      ],
+      [
+       "a",
+       16
+      ],
+      [
+       "b",
+       17
+      ],
+      [
+       null,
+       18
+      ]
+     ],
+     [
+      [
+       "c",
+       30
+      ],
+      [
+       "a",
+       19
+      ]
+     ],
+     [
+      [
+       "d",
+       60
+      ]
+     ]
+    ],
+    "newest": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"c\", \"t\": \"2026-01-01T00:00:30.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"d\", \"t\": \"2026-01-01T00:01:00.000Z\"}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {
+           "spark.watermarkDelayMs": 10000
+          },
+          "name": "t",
+          "nullable": true,
+          "type": "timestamp"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "batch-0": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"a\", \"t\": \"2026-01-01T00:00:15.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"a\", \"t\": \"2026-01-01T00:00:16.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"b\", \"t\": \"2026-01-01T00:00:17.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"t\": \"2026-01-01T00:00:18.000Z\"}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {
+           "spark.watermarkDelayMs": 10000
+          },
+          "name": "t",
+          "nullable": true,
+          "type": "timestamp"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "batch-1": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"a\", \"t\": \"2026-01-01T00:00:15.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"a\", \"t\": \"2026-01-01T00:00:16.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"a\", \"t\": \"2026-01-01T00:00:19.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"b\", \"t\": \"2026-01-01T00:00:17.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"c\", \"t\": \"2026-01-01T00:00:30.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"t\": \"2026-01-01T00:00:18.000Z\"}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {
+           "spark.watermarkDelayMs": 10000
+          },
+          "name": "t",
+          "nullable": true,
+          "type": "timestamp"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "batch-2": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"c\", \"t\": \"2026-01-01T00:00:30.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"d\", \"t\": \"2026-01-01T00:01:00.000Z\"}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {
+           "spark.watermarkDelayMs": 10000
+          },
+          "name": "t",
+          "nullable": true,
+          "type": "timestamp"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "metadata": {
+     "rows": [
+      "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "operatorId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "stateStoreName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "numPartitions",
+       "nullable": true,
+       "type": "integer"
+      },
+      {
+       "metadata": {},
+       "name": "minBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "maxBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorProperties",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {
+        "__metadata_col": "_numColsPrefixKey",
+        "comment": "Number of columns in prefix key of the state store instance"
+       },
+       "name": "_numColsPrefixKey",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "rows-window",
+   "what": "The shape `window`: the state after each batch, and the metadata.",
+   "observed": {
+    "steps": [
+     [
+      [
+       "a",
+       15
+      ],
+      [
+       "a",
+       16
+      ],
+      [
+       "b",
+       17
+      ],
+      [
+       null,
+       18
+      ]
+     ],
+     [
+      [
+       "c",
+       30
+      ],
+      [
+       "a",
+       19
+      ]
+     ],
+     [
+      [
+       "d",
+       60
+      ]
+     ]
+    ],
+    "newest": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"c\", \"w\": {\"end\": \"2026-01-01T00:00:40.000Z\", \"start\": \"2026-01-01T00:00:30.000Z\"}}, \"value\": {}}",
+      "{\"key\": {\"k\": \"d\", \"w\": {\"end\": \"2026-01-01T00:01:10.000Z\", \"start\": \"2026-01-01T00:01:00.000Z\"}}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {
+           "spark.timeWindow": true,
+           "spark.watermarkDelayMs": 10000
+          },
+          "name": "w",
+          "nullable": false,
+          "type": {
+           "fields": [
+            {
+             "metadata": {},
+             "name": "start",
+             "nullable": true,
+             "type": "timestamp"
+            },
+            {
+             "metadata": {},
+             "name": "end",
+             "nullable": true,
+             "type": "timestamp"
+            }
+           ],
+           "type": "struct"
+          }
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "batch-0": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"a\", \"w\": {\"end\": \"2026-01-01T00:00:20.000Z\", \"start\": \"2026-01-01T00:00:10.000Z\"}}, \"value\": {}}",
+      "{\"key\": {\"k\": \"b\", \"w\": {\"end\": \"2026-01-01T00:00:20.000Z\", \"start\": \"2026-01-01T00:00:10.000Z\"}}, \"value\": {}}",
+      "{\"key\": {\"w\": {\"end\": \"2026-01-01T00:00:20.000Z\", \"start\": \"2026-01-01T00:00:10.000Z\"}}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {
+           "spark.timeWindow": true,
+           "spark.watermarkDelayMs": 10000
+          },
+          "name": "w",
+          "nullable": false,
+          "type": {
+           "fields": [
+            {
+             "metadata": {},
+             "name": "start",
+             "nullable": true,
+             "type": "timestamp"
+            },
+            {
+             "metadata": {},
+             "name": "end",
+             "nullable": true,
+             "type": "timestamp"
+            }
+           ],
+           "type": "struct"
+          }
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "batch-1": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"a\", \"w\": {\"end\": \"2026-01-01T00:00:20.000Z\", \"start\": \"2026-01-01T00:00:10.000Z\"}}, \"value\": {}}",
+      "{\"key\": {\"k\": \"b\", \"w\": {\"end\": \"2026-01-01T00:00:20.000Z\", \"start\": \"2026-01-01T00:00:10.000Z\"}}, \"value\": {}}",
+      "{\"key\": {\"k\": \"c\", \"w\": {\"end\": \"2026-01-01T00:00:40.000Z\", \"start\": \"2026-01-01T00:00:30.000Z\"}}, \"value\": {}}",
+      "{\"key\": {\"w\": {\"end\": \"2026-01-01T00:00:20.000Z\", \"start\": \"2026-01-01T00:00:10.000Z\"}}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {
+           "spark.timeWindow": true,
+           "spark.watermarkDelayMs": 10000
+          },
+          "name": "w",
+          "nullable": false,
+          "type": {
+           "fields": [
+            {
+             "metadata": {},
+             "name": "start",
+             "nullable": true,
+             "type": "timestamp"
+            },
+            {
+             "metadata": {},
+             "name": "end",
+             "nullable": true,
+             "type": "timestamp"
+            }
+           ],
+           "type": "struct"
+          }
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "batch-2": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"c\", \"w\": {\"end\": \"2026-01-01T00:00:40.000Z\", \"start\": \"2026-01-01T00:00:30.000Z\"}}, \"value\": {}}",
+      "{\"key\": {\"k\": \"d\", \"w\": {\"end\": \"2026-01-01T00:01:10.000Z\", \"start\": \"2026-01-01T00:01:00.000Z\"}}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {
+           "spark.timeWindow": true,
+           "spark.watermarkDelayMs": 10000
+          },
+          "name": "w",
+          "nullable": false,
+          "type": {
+           "fields": [
+            {
+             "metadata": {},
+             "name": "start",
+             "nullable": true,
+             "type": "timestamp"
+            },
+            {
+             "metadata": {},
+             "name": "end",
+             "nullable": true,
+             "type": "timestamp"
+            }
+           ],
+           "type": "struct"
+          }
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "metadata": {
+     "rows": [
+      "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "operatorId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "stateStoreName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "numPartitions",
+       "nullable": true,
+       "type": "integer"
+      },
+      {
+       "metadata": {},
+       "name": "minBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "maxBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorProperties",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {
+        "__metadata_col": "_numColsPrefixKey",
+        "comment": "Number of columns in prefix key of the state store instance"
+       },
+       "name": "_numColsPrefixKey",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "rows-within-key",
+   "what": "The shape `within_key`: the state after each batch, and the metadata.",
+   "observed": {
+    "steps": [
+     [
+      [
+       "a",
+       15
+      ],
+      [
+       "a",
+       16
+      ],
+      [
+       "b",
+       17
+      ],
+      [
+       null,
+       18
+      ]
+     ],
+     [
+      [
+       "c",
+       30
+      ],
+      [
+       "a",
+       19
+      ]
+     ],
+     [
+      [
+       "d",
+       60
+      ]
+     ]
+    ],
+    "newest": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"a\"}, \"value\": {\"expiresAtMicros\": 1767225625000000}}",
+      "{\"key\": {\"k\": \"b\"}, \"value\": {\"expiresAtMicros\": 1767225627000000}}",
+      "{\"key\": {\"k\": \"c\"}, \"value\": {\"expiresAtMicros\": 1767225640000000}}",
+      "{\"key\": {\"k\": \"d\"}, \"value\": {\"expiresAtMicros\": 1767225670000000}}",
+      "{\"key\": {}, \"value\": {\"expiresAtMicros\": 1767225628000000}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "expiresAtMicros",
+          "nullable": false,
+          "type": "long"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "batch-0": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"a\"}, \"value\": {\"expiresAtMicros\": 1767225625000000}}",
+      "{\"key\": {\"k\": \"b\"}, \"value\": {\"expiresAtMicros\": 1767225627000000}}",
+      "{\"key\": {}, \"value\": {\"expiresAtMicros\": 1767225628000000}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "expiresAtMicros",
+          "nullable": false,
+          "type": "long"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "batch-1": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"a\"}, \"value\": {\"expiresAtMicros\": 1767225625000000}}",
+      "{\"key\": {\"k\": \"b\"}, \"value\": {\"expiresAtMicros\": 1767225627000000}}",
+      "{\"key\": {\"k\": \"c\"}, \"value\": {\"expiresAtMicros\": 1767225640000000}}",
+      "{\"key\": {}, \"value\": {\"expiresAtMicros\": 1767225628000000}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "expiresAtMicros",
+          "nullable": false,
+          "type": "long"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "batch-2": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"a\"}, \"value\": {\"expiresAtMicros\": 1767225625000000}}",
+      "{\"key\": {\"k\": \"b\"}, \"value\": {\"expiresAtMicros\": 1767225627000000}}",
+      "{\"key\": {\"k\": \"c\"}, \"value\": {\"expiresAtMicros\": 1767225640000000}}",
+      "{\"key\": {\"k\": \"d\"}, \"value\": {\"expiresAtMicros\": 1767225670000000}}",
+      "{\"key\": {}, \"value\": {\"expiresAtMicros\": 1767225628000000}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "expiresAtMicros",
+          "nullable": false,
+          "type": "long"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "metadata": {
+     "rows": [
+      "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"dedupeWithinWatermark\", \"stateStoreName\": \"default\"}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "operatorId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "stateStoreName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "numPartitions",
+       "nullable": true,
+       "type": "integer"
+      },
+      {
+       "metadata": {},
+       "name": "minBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "maxBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorProperties",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {
+        "__metadata_col": "_numColsPrefixKey",
+        "comment": "Number of columns in prefix key of the state store instance"
+       },
+       "name": "_numColsPrefixKey",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "rows-within-all",
+   "what": "The shape `within_all`: the state after each batch, and the metadata.",
+   "observed": {
+    "steps": [
+     [
+      [
+       "a",
+       15
+      ],
+      [
+       "a",
+       16
+      ],
+      [
+       "b",
+       17
+      ],
+      [
+       null,
+       18
+      ]
+     ],
+     [
+      [
+       "c",
+       30
+      ],
+      [
+       "a",
+       19
+      ]
+     ],
+     [
+      [
+       "d",
+       60
+      ]
+     ]
+    ],
+    "newest": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"a\", \"t\": \"2026-01-01T00:00:15.000Z\"}, \"value\": {\"expiresAtMicros\": 1767225625000000}}",
+      "{\"key\": {\"k\": \"a\", \"t\": \"2026-01-01T00:00:16.000Z\"}, \"value\": {\"expiresAtMicros\": 1767225626000000}}",
+      "{\"key\": {\"k\": \"a\", \"t\": \"2026-01-01T00:00:19.000Z\"}, \"value\": {\"expiresAtMicros\": 1767225629000000}}",
+      "{\"key\": {\"k\": \"b\", \"t\": \"2026-01-01T00:00:17.000Z\"}, \"value\": {\"expiresAtMicros\": 1767225627000000}}",
+      "{\"key\": {\"k\": \"c\", \"t\": \"2026-01-01T00:00:30.000Z\"}, \"value\": {\"expiresAtMicros\": 1767225640000000}}",
+      "{\"key\": {\"k\": \"d\", \"t\": \"2026-01-01T00:01:00.000Z\"}, \"value\": {\"expiresAtMicros\": 1767225670000000}}",
+      "{\"key\": {\"t\": \"2026-01-01T00:00:18.000Z\"}, \"value\": {\"expiresAtMicros\": 1767225628000000}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {
+           "spark.watermarkDelayMs": 10000
+          },
+          "name": "t",
+          "nullable": true,
+          "type": "timestamp"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "expiresAtMicros",
+          "nullable": false,
+          "type": "long"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "batch-0": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"a\", \"t\": \"2026-01-01T00:00:15.000Z\"}, \"value\": {\"expiresAtMicros\": 1767225625000000}}",
+      "{\"key\": {\"k\": \"a\", \"t\": \"2026-01-01T00:00:16.000Z\"}, \"value\": {\"expiresAtMicros\": 1767225626000000}}",
+      "{\"key\": {\"k\": \"b\", \"t\": \"2026-01-01T00:00:17.000Z\"}, \"value\": {\"expiresAtMicros\": 1767225627000000}}",
+      "{\"key\": {\"t\": \"2026-01-01T00:00:18.000Z\"}, \"value\": {\"expiresAtMicros\": 1767225628000000}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {
+           "spark.watermarkDelayMs": 10000
+          },
+          "name": "t",
+          "nullable": true,
+          "type": "timestamp"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "expiresAtMicros",
+          "nullable": false,
+          "type": "long"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "batch-1": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"a\", \"t\": \"2026-01-01T00:00:15.000Z\"}, \"value\": {\"expiresAtMicros\": 1767225625000000}}",
+      "{\"key\": {\"k\": \"a\", \"t\": \"2026-01-01T00:00:16.000Z\"}, \"value\": {\"expiresAtMicros\": 1767225626000000}}",
+      "{\"key\": {\"k\": \"a\", \"t\": \"2026-01-01T00:00:19.000Z\"}, \"value\": {\"expiresAtMicros\": 1767225629000000}}",
+      "{\"key\": {\"k\": \"b\", \"t\": \"2026-01-01T00:00:17.000Z\"}, \"value\": {\"expiresAtMicros\": 1767225627000000}}",
+      "{\"key\": {\"k\": \"c\", \"t\": \"2026-01-01T00:00:30.000Z\"}, \"value\": {\"expiresAtMicros\": 1767225640000000}}",
+      "{\"key\": {\"t\": \"2026-01-01T00:00:18.000Z\"}, \"value\": {\"expiresAtMicros\": 1767225628000000}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {
+           "spark.watermarkDelayMs": 10000
+          },
+          "name": "t",
+          "nullable": true,
+          "type": "timestamp"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "expiresAtMicros",
+          "nullable": false,
+          "type": "long"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "batch-2": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"a\", \"t\": \"2026-01-01T00:00:15.000Z\"}, \"value\": {\"expiresAtMicros\": 1767225625000000}}",
+      "{\"key\": {\"k\": \"a\", \"t\": \"2026-01-01T00:00:16.000Z\"}, \"value\": {\"expiresAtMicros\": 1767225626000000}}",
+      "{\"key\": {\"k\": \"a\", \"t\": \"2026-01-01T00:00:19.000Z\"}, \"value\": {\"expiresAtMicros\": 1767225629000000}}",
+      "{\"key\": {\"k\": \"b\", \"t\": \"2026-01-01T00:00:17.000Z\"}, \"value\": {\"expiresAtMicros\": 1767225627000000}}",
+      "{\"key\": {\"k\": \"c\", \"t\": \"2026-01-01T00:00:30.000Z\"}, \"value\": {\"expiresAtMicros\": 1767225640000000}}",
+      "{\"key\": {\"k\": \"d\", \"t\": \"2026-01-01T00:01:00.000Z\"}, \"value\": {\"expiresAtMicros\": 1767225670000000}}",
+      "{\"key\": {\"t\": \"2026-01-01T00:00:18.000Z\"}, \"value\": {\"expiresAtMicros\": 1767225628000000}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {
+           "spark.watermarkDelayMs": 10000
+          },
+          "name": "t",
+          "nullable": true,
+          "type": "timestamp"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "expiresAtMicros",
+          "nullable": false,
+          "type": "long"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "metadata": {
+     "rows": [
+      "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"dedupeWithinWatermark\", \"stateStoreName\": \"default\"}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "operatorId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "stateStoreName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "numPartitions",
+       "nullable": true,
+       "type": "integer"
+      },
+      {
+       "metadata": {},
+       "name": "minBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "maxBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorProperties",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {
+        "__metadata_col": "_numColsPrefixKey",
+        "comment": "Number of columns in prefix key of the state store instance"
+       },
+       "name": "_numColsPrefixKey",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "rows-two",
+   "what": "The shape `two`: the state after each batch, and the metadata.",
+   "observed": {
+    "steps": [
+     [
+      [
+       "a",
+       15
+      ],
+      [
+       "a",
+       16
+      ],
+      [
+       "b",
+       17
+      ],
+      [
+       null,
+       18
+      ]
+     ],
+     [
+      [
+       "c",
+       30
+      ],
+      [
+       "a",
+       19
+      ]
+     ],
+     [
+      [
+       "d",
+       60
+      ]
+     ]
+    ],
+    "newest": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"t\": \"2026-01-01T00:00:30.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"t\": \"2026-01-01T00:01:00.000Z\"}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {
+           "spark.watermarkDelayMs": 10000
+          },
+          "name": "t",
+          "nullable": true,
+          "type": "timestamp"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "batch-0": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"t\": \"2026-01-01T00:00:15.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"t\": \"2026-01-01T00:00:16.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"t\": \"2026-01-01T00:00:17.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"t\": \"2026-01-01T00:00:18.000Z\"}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {
+           "spark.watermarkDelayMs": 10000
+          },
+          "name": "t",
+          "nullable": true,
+          "type": "timestamp"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "batch-1": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"t\": \"2026-01-01T00:00:15.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"t\": \"2026-01-01T00:00:16.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"t\": \"2026-01-01T00:00:17.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"t\": \"2026-01-01T00:00:18.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"t\": \"2026-01-01T00:00:19.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"t\": \"2026-01-01T00:00:30.000Z\"}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {
+           "spark.watermarkDelayMs": 10000
+          },
+          "name": "t",
+          "nullable": true,
+          "type": "timestamp"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "batch-2": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"t\": \"2026-01-01T00:00:30.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"t\": \"2026-01-01T00:01:00.000Z\"}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {
+           "spark.watermarkDelayMs": 10000
+          },
+          "name": "t",
+          "nullable": true,
+          "type": "timestamp"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "metadata": {
+     "rows": [
+      "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}",
+      "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 1, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "operatorId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "stateStoreName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "numPartitions",
+       "nullable": true,
+       "type": "integer"
+      },
+      {
+       "metadata": {},
+       "name": "minBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "maxBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorProperties",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {
+        "__metadata_col": "_numColsPrefixKey",
+        "comment": "Number of columns in prefix key of the state store instance"
+       },
+       "name": "_numColsPrefixKey",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "second-operator",
+   "what": "The operators of a chain by their id, the nearest to the sink first.",
+   "observed": {
+    "operator-0": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"t\": \"2026-01-01T00:00:30.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"t\": \"2026-01-01T00:01:00.000Z\"}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {
+           "spark.watermarkDelayMs": 10000
+          },
+          "name": "t",
+          "nullable": true,
+          "type": "timestamp"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "operator-1": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"c\", \"t\": \"2026-01-01T00:00:30.000Z\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"d\", \"t\": \"2026-01-01T00:01:00.000Z\"}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {
+           "spark.watermarkDelayMs": 10000
+          },
+          "name": "t",
+          "nullable": true,
+          "type": "timestamp"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "operator-2": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_FAILED_TO_READ_STATE_SCHEMA",
+      "sqlstate": "42K03",
+      "parameters": {
+       "sourceOptions": "StateSourceOptions(checkpointLocation=file://<dir>/ckpt, batchId=2, operatorId=2, storeName=default, joinSide=none, stateVarName=None, flattenCollectionTypes=true)"
+      },
+      "message": "[STDS_FAILED_TO_READ_STATE_SCHEMA] Failed to read the state schema. Either the file does not exist, or the file is corrupted. options: StateSourceOptions(checkpointLocation=file://<dir>/ckpt, batchId=2, operatorId=2, storeName=default, joinSide=none, stateVarName=None, flattenCollectionTypes=true)."
+     }
+    }
+   }
+  },
+  {
+   "id": "options",
+   "what": "Each option check over one readable checkpoint of three batches.",
+   "observed": {
+    "{\"batchId\": \"-1\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_INVALID_OPTION_VALUE.IS_NEGATIVE",
+      "sqlstate": "42616",
+      "parameters": {
+       "optionName": "batchId"
+      },
+      "message": "[STDS_INVALID_OPTION_VALUE.IS_NEGATIVE] Invalid value for source option 'batchId': cannot be negative. SQLSTATE: 42616"
+     }
+    },
+    "{\"batchId\": \"3\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_COMMITTED_BATCH_UNAVAILABLE",
+      "sqlstate": "KD006",
+      "parameters": {
+       "checkpointLocation": "file://<dir>/ckpt"
+      },
+      "message": "[STDS_COMMITTED_BATCH_UNAVAILABLE] No committed batch found, checkpoint location: file://<dir>/ckpt. Ensure that the query has run and committed any microbatch before stopping. SQLSTATE: KD006"
+     }
+    },
+    "{\"batchId\": \"99\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_COMMITTED_BATCH_UNAVAILABLE",
+      "sqlstate": "KD006",
+      "parameters": {
+       "checkpointLocation": "file://<dir>/ckpt"
+      },
+      "message": "[STDS_COMMITTED_BATCH_UNAVAILABLE] No committed batch found, checkpoint location: file://<dir>/ckpt. Ensure that the query has run and committed any microbatch before stopping. SQLSTATE: KD006"
+     }
+    },
+    "{\"batchId\": \"x\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "NumberFormatException",
+      "condition": null,
+      "sqlstate": null,
+      "parameters": null,
+      "message": "For input string: \"x\""
+     }
+    },
+    "{\"batchId\": \" 1 \"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "NumberFormatException",
+      "condition": null,
+      "sqlstate": null,
+      "parameters": null,
+      "message": "For input string: \" 1 \""
+     }
+    },
+    "{\"batchId\": \"+1\"}": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"a\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"b\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"c\"}, \"value\": {}}",
+      "{\"key\": {}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "{\"batchId\": \"\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "NumberFormatException",
+      "condition": null,
+      "sqlstate": null,
+      "parameters": null,
+      "message": "For input string: \"\""
+     }
+    },
+    "{\"operatorId\": \"-1\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_INVALID_OPTION_VALUE.IS_NEGATIVE",
+      "sqlstate": "42616",
+      "parameters": {
+       "optionName": "operatorId"
+      },
+      "message": "[STDS_INVALID_OPTION_VALUE.IS_NEGATIVE] Invalid value for source option 'operatorId': cannot be negative. SQLSTATE: 42616"
+     }
+    },
+    "{\"operatorId\": \"x\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "NumberFormatException",
+      "condition": null,
+      "sqlstate": null,
+      "parameters": null,
+      "message": "For input string: \"x\""
+     }
+    },
+    "{\"operatorId\": \"7\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_FAILED_TO_READ_STATE_SCHEMA",
+      "sqlstate": "42K03",
+      "parameters": {
+       "sourceOptions": "StateSourceOptions(checkpointLocation=file://<dir>/ckpt, batchId=2, operatorId=7, storeName=default, joinSide=none, stateVarName=None, flattenCollectionTypes=true)"
+      },
+      "message": "[STDS_FAILED_TO_READ_STATE_SCHEMA] Failed to read the state schema. Either the file does not exist, or the file is corrupted. options: StateSourceOptions(checkpointLocation=file://<dir>/ckpt, batchId=2, operatorId=7, storeName=default, joinSide=none, stateVarName=None, flattenCollectionTypes=true)."
+     }
+    },
+    "{\"storeName\": \" \"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_INVALID_OPTION_VALUE.IS_EMPTY",
+      "sqlstate": "42616",
+      "parameters": {
+       "optionName": "storeName"
+      },
+      "message": "[STDS_INVALID_OPTION_VALUE.IS_EMPTY] Invalid value for source option 'storeName': cannot be empty. SQLSTATE: 42616"
+     }
+    },
+    "{\"storeName\": \" default \"}": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"a\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"b\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"c\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"d\"}, \"value\": {}}",
+      "{\"key\": {}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "{\"storeName\": \"nope\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_INVALID_OPTION_VALUE.WITH_MESSAGE",
+      "sqlstate": "42616",
+      "parameters": {
+       "message": "Providing state variable names is only supported with the transformWithState operator. Found operator=dedupe. Please remove this option and re-run the query.",
+       "optionName": "stateVarName"
+      },
+      "message": "[STDS_INVALID_OPTION_VALUE.WITH_MESSAGE] Invalid value for source option 'stateVarName': Providing state variable names is only supported with the transformWithState operator. Found operator=dedupe. Please remove this option and re-run the query. SQLSTATE: 42616"
+     }
+    },
+    "{\"joinSide\": \"left\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_FAILED_TO_READ_STATE_SCHEMA",
+      "sqlstate": "42K03",
+      "parameters": {
+       "sourceOptions": "StateSourceOptions(checkpointLocation=file://<dir>/ckpt, batchId=2, operatorId=0, storeName=default, joinSide=left, stateVarName=None, flattenCollectionTypes=true)"
+      },
+      "message": "[STDS_FAILED_TO_READ_STATE_SCHEMA] Failed to read the state schema. Either the file does not exist, or the file is corrupted. options: StateSourceOptions(checkpointLocation=file://<dir>/ckpt, batchId=2, operatorId=0, storeName=default, joinSide=left, stateVarName=None, flattenCollectionTypes=true)."
+     }
+    },
+    "{\"joinSide\": \"LEFT\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_INVALID_OPTION_VALUE.WITH_MESSAGE",
+      "sqlstate": "42616",
+      "parameters": {
+       "message": "Valid values are left,right,none",
+       "optionName": "joinSide"
+      },
+      "message": "[STDS_INVALID_OPTION_VALUE.WITH_MESSAGE] Invalid value for source option 'joinSide': Valid values are left,right,none SQLSTATE: 42616"
+     }
+    },
+    "{\"joinSide\": \"both\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_INVALID_OPTION_VALUE.WITH_MESSAGE",
+      "sqlstate": "42616",
+      "parameters": {
+       "message": "Valid values are left,right,none",
+       "optionName": "joinSide"
+      },
+      "message": "[STDS_INVALID_OPTION_VALUE.WITH_MESSAGE] Invalid value for source option 'joinSide': Valid values are left,right,none SQLSTATE: 42616"
+     }
+    },
+    "{\"joinSide\": \"left\", \"storeName\": \"x\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_CONFLICT_OPTIONS",
+      "sqlstate": "42613",
+      "parameters": {
+       "options": "['joinSide', 'storeName']"
+      },
+      "message": "[STDS_CONFLICT_OPTIONS] The options ['joinSide', 'storeName'] cannot be specified together. Please specify the one. SQLSTATE: 42613"
+     }
+    },
+    "{\"stateVarName\": \"v\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_INVALID_OPTION_VALUE.WITH_MESSAGE",
+      "sqlstate": "42616",
+      "parameters": {
+       "message": "Providing state variable names is only supported with the transformWithState operator. Found operator=dedupe. Please remove this option and re-run the query.",
+       "optionName": "stateVarName"
+      },
+      "message": "[STDS_INVALID_OPTION_VALUE.WITH_MESSAGE] Invalid value for source option 'stateVarName': Providing state variable names is only supported with the transformWithState operator. Found operator=dedupe. Please remove this option and re-run the query. SQLSTATE: 42616"
+     }
+    },
+    "{\"readRegisteredTimers\": \"true\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_INVALID_OPTION_VALUE.WITH_MESSAGE",
+      "sqlstate": "42616",
+      "parameters": {
+       "message": "Providing readRegisteredTimers=true is only supported with the transformWithState operator. Found operator=dedupe. Please remove this option and re-run the query.",
+       "optionName": "readRegisteredTimers"
+      },
+      "message": "[STDS_INVALID_OPTION_VALUE.WITH_MESSAGE] Invalid value for source option 'readRegisteredTimers': Providing readRegisteredTimers=true is only supported with the transformWithState operator. Found operator=dedupe. Please remove this option and re-run the query. SQLSTATE: 42616"
+     }
+    },
+    "{\"readRegisteredTimers\": \"true\", \"stateVarName\": \"v\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_CONFLICT_OPTIONS",
+      "sqlstate": "42613",
+      "parameters": {
+       "options": "['readRegisteredTimers', 'stateVarName']"
+      },
+      "message": "[STDS_CONFLICT_OPTIONS] The options ['readRegisteredTimers', 'stateVarName'] cannot be specified together. Please specify the one. SQLSTATE: 42613"
+     }
+    },
+    "{\"readRegisteredTimers\": \"x\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_INVALID_OPTION_VALUE.WITH_MESSAGE",
+      "sqlstate": "42616",
+      "parameters": {
+       "message": "Boolean value is expected",
+       "optionName": "readRegisteredTimers"
+      },
+      "message": "[STDS_INVALID_OPTION_VALUE.WITH_MESSAGE] Invalid value for source option 'readRegisteredTimers': Boolean value is expected SQLSTATE: 42616"
+     }
+    },
+    "{\"flattenCollectionTypes\": \"x\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_INVALID_OPTION_VALUE.WITH_MESSAGE",
+      "sqlstate": "42616",
+      "parameters": {
+       "message": "Boolean value is expected",
+       "optionName": "flattenCollectionTypes"
+      },
+      "message": "[STDS_INVALID_OPTION_VALUE.WITH_MESSAGE] Invalid value for source option 'flattenCollectionTypes': Boolean value is expected SQLSTATE: 42616"
+     }
+    },
+    "{\"flattenCollectionTypes\": \"false\"}": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"a\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"b\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"c\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"d\"}, \"value\": {}}",
+      "{\"key\": {}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "{\"readChangeFeed\": \"x\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "IllegalArgumentException",
+      "condition": null,
+      "sqlstate": null,
+      "parameters": null,
+      "message": "For input string: \"x\""
+     }
+    },
+    "{\"readChangeFeed\": \"true\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_REQUIRED_OPTION_UNSPECIFIED",
+      "sqlstate": "42601",
+      "parameters": {
+       "optionName": "changeStartBatchId"
+      },
+      "message": "[STDS_REQUIRED_OPTION_UNSPECIFIED] 'changeStartBatchId' must be specified. SQLSTATE: 42601"
+     }
+    },
+    "{\"batchId\": \"1\", \"readChangeFeed\": \"true\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_CONFLICT_OPTIONS",
+      "sqlstate": "42613",
+      "parameters": {
+       "options": "['batchId', 'readChangeFeed']"
+      },
+      "message": "[STDS_CONFLICT_OPTIONS] The options ['batchId', 'readChangeFeed'] cannot be specified together. Please specify the one. SQLSTATE: 42613"
+     }
+    },
+    "{\"joinSide\": \"left\", \"readChangeFeed\": \"true\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_CONFLICT_OPTIONS",
+      "sqlstate": "42613",
+      "parameters": {
+       "options": "['joinSide', 'readChangeFeed']"
+      },
+      "message": "[STDS_CONFLICT_OPTIONS] The options ['joinSide', 'readChangeFeed'] cannot be specified together. Please specify the one. SQLSTATE: 42613"
+     }
+    },
+    "{\"changeStartBatchId\": \"-1\", \"readChangeFeed\": \"true\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_INVALID_OPTION_VALUE.IS_NEGATIVE",
+      "sqlstate": "42616",
+      "parameters": {
+       "optionName": "changeStartBatchId"
+      },
+      "message": "[STDS_INVALID_OPTION_VALUE.IS_NEGATIVE] Invalid value for source option 'changeStartBatchId': cannot be negative. SQLSTATE: 42616"
+     }
+    },
+    "{\"changeEndBatchId\": \"1\", \"changeStartBatchId\": \"2\", \"readChangeFeed\": \"true\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_INVALID_OPTION_VALUE.WITH_MESSAGE",
+      "sqlstate": "42616",
+      "parameters": {
+       "message": "changeEndBatchId cannot be smaller than changeStartBatchId. Please check the input to changeEndBatchId, or if you are using its default value, make sure that changeStartBatchId is less than 1.",
+       "optionName": "changeEndBatchId"
+      },
+      "message": "[STDS_INVALID_OPTION_VALUE.WITH_MESSAGE] Invalid value for source option 'changeEndBatchId': changeEndBatchId cannot be smaller than changeStartBatchId. Please check the input to changeEndBatchId, or if you are using its default value, make sure that changeStartBatchId is less than 1. SQLSTATE: 42616"
+     }
+    },
+    "{\"changeStartBatchId\": \"9\", \"readChangeFeed\": \"true\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_INVALID_OPTION_VALUE.WITH_MESSAGE",
+      "sqlstate": "42616",
+      "parameters": {
+       "message": "changeEndBatchId cannot be smaller than changeStartBatchId. Please check the input to changeEndBatchId, or if you are using its default value, make sure that changeStartBatchId is less than 2.",
+       "optionName": "changeEndBatchId"
+      },
+      "message": "[STDS_INVALID_OPTION_VALUE.WITH_MESSAGE] Invalid value for source option 'changeEndBatchId': changeEndBatchId cannot be smaller than changeStartBatchId. Please check the input to changeEndBatchId, or if you are using its default value, make sure that changeStartBatchId is less than 2. SQLSTATE: 42616"
+     }
+    },
+    "{\"changeStartBatchId\": \"0\", \"readChangeFeed\": \"true\"}": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"batch_id\": 0, \"change_type\": \"update\", \"key\": {\"k\": \"a\"}, \"value\": {}}",
+      "{\"batch_id\": 0, \"change_type\": \"update\", \"key\": {\"k\": \"b\"}, \"value\": {}}",
+      "{\"batch_id\": 0, \"change_type\": \"update\", \"key\": {}, \"value\": {}}",
+      "{\"batch_id\": 1, \"change_type\": \"update\", \"key\": {\"k\": \"c\"}, \"value\": {}}",
+      "{\"batch_id\": 2, \"change_type\": \"update\", \"key\": {\"k\": \"d\"}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "batch_id",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "change_type",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "{\"changeStartBatchId\": \"0\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_INVALID_OPTION_VALUE.WITH_MESSAGE",
+      "sqlstate": "42616",
+      "parameters": {
+       "message": "Only specify this option when readChangeFeed is set to true.",
+       "optionName": "changeStartBatchId"
+      },
+      "message": "[STDS_INVALID_OPTION_VALUE.WITH_MESSAGE] Invalid value for source option 'changeStartBatchId': Only specify this option when readChangeFeed is set to true. SQLSTATE: 42616"
+     }
+    },
+    "{\"changeEndBatchId\": \"0\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_INVALID_OPTION_VALUE.WITH_MESSAGE",
+      "sqlstate": "42616",
+      "parameters": {
+       "message": "Only specify this option when readChangeFeed is set to true.",
+       "optionName": "changeEndBatchId"
+      },
+      "message": "[STDS_INVALID_OPTION_VALUE.WITH_MESSAGE] Invalid value for source option 'changeEndBatchId': Only specify this option when readChangeFeed is set to true. SQLSTATE: 42616"
+     }
+    },
+    "{\"snapshotStartBatchId\": \"0\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_REQUIRED_OPTION_UNSPECIFIED",
+      "sqlstate": "42601",
+      "parameters": {
+       "optionName": "snapshotPartitionId"
+      },
+      "message": "[STDS_REQUIRED_OPTION_UNSPECIFIED] 'snapshotPartitionId' must be specified. SQLSTATE: 42601"
+     }
+    },
+    "{\"snapshotPartitionId\": \"0\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_REQUIRED_OPTION_UNSPECIFIED",
+      "sqlstate": "42601",
+      "parameters": {
+       "optionName": "snapshotStartBatchId"
+      },
+      "message": "[STDS_REQUIRED_OPTION_UNSPECIFIED] 'snapshotStartBatchId' must be specified. SQLSTATE: 42601"
+     }
+    },
+    "{\"snapshotPartitionId\": \"0\", \"snapshotStartBatchId\": \"-1\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_INVALID_OPTION_VALUE.IS_NEGATIVE",
+      "sqlstate": "42616",
+      "parameters": {
+       "optionName": "snapshotStartBatchId"
+      },
+      "message": "[STDS_INVALID_OPTION_VALUE.IS_NEGATIVE] Invalid value for source option 'snapshotStartBatchId': cannot be negative. SQLSTATE: 42616"
+     }
+    },
+    "{\"snapshotPartitionId\": \"0\", \"snapshotStartBatchId\": \"9\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_INVALID_OPTION_VALUE.WITH_MESSAGE",
+      "sqlstate": "42616",
+      "parameters": {
+       "message": "value should be less than or equal to 2",
+       "optionName": "snapshotStartBatchId"
+      },
+      "message": "[STDS_INVALID_OPTION_VALUE.WITH_MESSAGE] Invalid value for source option 'snapshotStartBatchId': value should be less than or equal to 2 SQLSTATE: 42616"
+     }
+    },
+    "{\"snapshotPartitionId\": \"-1\", \"snapshotStartBatchId\": \"0\"}": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_INVALID_OPTION_VALUE.IS_NEGATIVE",
+      "sqlstate": "42616",
+      "parameters": {
+       "optionName": "snapshotPartitionId"
+      },
+      "message": "[STDS_INVALID_OPTION_VALUE.IS_NEGATIVE] Invalid value for source option 'snapshotPartitionId': cannot be negative. SQLSTATE: 42616"
+     }
+    },
+    "{\"unknownOption\": \"x\"}": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"a\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"b\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"c\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"d\"}, \"value\": {}}",
+      "{\"key\": {}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "{\"BATCHID\": \"0\"}": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"a\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"b\"}, \"value\": {}}",
+      "{\"key\": {}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "paths",
+   "what": "A missing path, two paths, and folders that hold no query.",
+   "observed": {
+    "missing-folder": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_COMMITTED_BATCH_UNAVAILABLE",
+      "sqlstate": "KD006",
+      "parameters": {
+       "checkpointLocation": "file://<dir>/none"
+      },
+      "message": "[STDS_COMMITTED_BATCH_UNAVAILABLE] No committed batch found, checkpoint location: file://<dir>/none. Ensure that the query has run and committed any microbatch before stopping. SQLSTATE: KD006"
+     }
+    },
+    "empty-folder": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_COMMITTED_BATCH_UNAVAILABLE",
+      "sqlstate": "KD006",
+      "parameters": {
+       "checkpointLocation": "file://<dir>/empty"
+      },
+      "message": "[STDS_COMMITTED_BATCH_UNAVAILABLE] No committed batch found, checkpoint location: file://<dir>/empty. Ensure that the query has run and committed any microbatch before stopping. SQLSTATE: KD006"
+     }
+    },
+    "empty-folder-stays-empty": true,
+    "statestore-no-path": {
+     "kind": "error",
+     "python_type": "SparkRuntimeException",
+     "condition": "STDS_REQUIRED_OPTION_UNSPECIFIED",
+     "sqlstate": "42601",
+     "parameters": {
+      "optionName": "path"
+     },
+     "message": "[STDS_REQUIRED_OPTION_UNSPECIFIED] 'path' must be specified. SQLSTATE: 42601"
+    },
+    "statestore-two-paths": {
+     "kind": "error",
+     "python_type": "SparkRuntimeException",
+     "condition": "STDS_REQUIRED_OPTION_UNSPECIFIED",
+     "sqlstate": "42601",
+     "parameters": {
+      "optionName": "path"
+     },
+     "message": "[STDS_REQUIRED_OPTION_UNSPECIFIED] 'path' must be specified. SQLSTATE: 42601"
+    },
+    "statestore-schema-given": {
+     "kind": "error",
+     "python_type": "UnsupportedOperationException",
+     "condition": "_LEGACY_ERROR_TEMP_2242",
+     "sqlstate": null,
+     "parameters": {
+      "provider": "StateDataSource"
+     },
+     "message": "StateDataSource source does not support user-specified schema."
+    },
+    "statestore-format-in-capitals": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_COMMITTED_BATCH_UNAVAILABLE",
+      "sqlstate": "KD006",
+      "parameters": {
+       "checkpointLocation": "file://<dir>/empty"
+      },
+      "message": "[STDS_COMMITTED_BATCH_UNAVAILABLE] No committed batch found, checkpoint location: file://<dir>/empty. Ensure that the query has run and committed any microbatch before stopping. SQLSTATE: KD006"
+     }
+    },
+    "state-metadata-no-path": {
+     "schema": [
+      {
+       "metadata": {},
+       "name": "operatorId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "stateStoreName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "numPartitions",
+       "nullable": true,
+       "type": "integer"
+      },
+      {
+       "metadata": {},
+       "name": "minBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "maxBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorProperties",
+       "nullable": true,
+       "type": "string"
+      }
+     ]
+    },
+    "state-metadata-two-paths": {
+     "schema": [
+      {
+       "metadata": {},
+       "name": "operatorId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "stateStoreName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "numPartitions",
+       "nullable": true,
+       "type": "integer"
+      },
+      {
+       "metadata": {},
+       "name": "minBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "maxBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorProperties",
+       "nullable": true,
+       "type": "string"
+      }
+     ]
+    },
+    "state-metadata-schema-given": {
+     "kind": "error",
+     "python_type": "UnsupportedOperationException",
+     "condition": "_LEGACY_ERROR_TEMP_2242",
+     "sqlstate": null,
+     "parameters": {
+      "provider": "StateMetadataSource"
+     },
+     "message": "StateMetadataSource source does not support user-specified schema."
+    },
+    "state-metadata-format-in-capitals": {
+     "rows": [],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "operatorId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "stateStoreName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "numPartitions",
+       "nullable": true,
+       "type": "integer"
+      },
+      {
+       "metadata": {},
+       "name": "minBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "maxBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorProperties",
+       "nullable": true,
+       "type": "string"
+      }
+     ]
+    },
+    "metadata-missing-folder": {
+     "rows": [],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "operatorId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "stateStoreName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "numPartitions",
+       "nullable": true,
+       "type": "integer"
+      },
+      {
+       "metadata": {},
+       "name": "minBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "maxBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorProperties",
+       "nullable": true,
+       "type": "string"
+      }
+     ]
+    },
+    "metadata-empty-folder": {
+     "rows": [],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "operatorId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "stateStoreName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "numPartitions",
+       "nullable": true,
+       "type": "integer"
+      },
+      {
+       "metadata": {},
+       "name": "minBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "maxBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorProperties",
+       "nullable": true,
+       "type": "string"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "retention",
+   "what": "Two batches are kept of five: the newest, a kept one and a removed one.",
+   "observed": {
+    "batch-0": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_COMMITTED_BATCH_UNAVAILABLE",
+      "sqlstate": "KD006",
+      "parameters": {
+       "checkpointLocation": "file://<dir>/ckpt"
+      },
+      "message": "[STDS_COMMITTED_BATCH_UNAVAILABLE] No committed batch found, checkpoint location: file://<dir>/ckpt. Ensure that the query has run and committed any microbatch before stopping. SQLSTATE: KD006"
+     }
+    },
+    "batch-1": {
+     "at": "load",
+     "error": {
+      "kind": "error",
+      "python_type": "SparkRuntimeException",
+      "condition": "STDS_COMMITTED_BATCH_UNAVAILABLE",
+      "sqlstate": "KD006",
+      "parameters": {
+       "checkpointLocation": "file://<dir>/ckpt"
+      },
+      "message": "[STDS_COMMITTED_BATCH_UNAVAILABLE] No committed batch found, checkpoint location: file://<dir>/ckpt. Ensure that the query has run and committed any microbatch before stopping. SQLSTATE: KD006"
+     }
+    },
+    "batch-2": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"a\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"b\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"c\"}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "batch-3": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"a\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"b\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"c\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"d\"}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "batch-4": {
+     "partitions_within_range": true,
+     "rows": [
+      "{\"key\": {\"k\": \"a\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"b\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"c\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"d\"}, \"value\": {}}",
+      "{\"key\": {\"k\": \"e\"}, \"value\": {}}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "key",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "string"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "value",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "__dummy__",
+          "nullable": true,
+          "type": "void"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "partition_id",
+       "nullable": true,
+       "type": "integer"
+      }
+     ]
+    },
+    "metadata": {
+     "rows": [
+      "{\"maxBatchId\": 4, \"minBatchId\": 2, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "operatorId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "stateStoreName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "numPartitions",
+       "nullable": true,
+       "type": "integer"
+      },
+      {
+       "metadata": {},
+       "name": "minBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "maxBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorProperties",
+       "nullable": true,
+       "type": "string"
+      }
+     ]
+    },
+    "commits": [
+     "2",
+     "3",
+     "4"
+    ]
+   }
+  },
+  {
+   "id": "columns-and-filters",
+   "what": "A projection without the key, a filter on a key field and on the partition, and a count.",
+   "observed": {
+    "expiry": [
+     1767225625000000,
+     1767225627000000,
+     1767225628000000,
+     1767225640000000,
+     1767225670000000
+    ],
+    "one-key": [
+     {
+      "key": {
+       "k": "c"
+      },
+      "value": {
+       "expiresAtMicros": 1767225640000000
+      }
+     }
+    ],
+    "count": 5,
+    "no-partition-9": 0
+   }
+  },
+  {
+   "id": "metadata-options",
+   "what": "What `state-metadata` makes of its options, and a query over it.",
+   "observed": {
+    "{\"batchId\": \"0\"}": {
+     "rows": [
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}",
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 1, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "operatorId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "stateStoreName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "numPartitions",
+       "nullable": true,
+       "type": "integer"
+      },
+      {
+       "metadata": {},
+       "name": "minBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "maxBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorProperties",
+       "nullable": true,
+       "type": "string"
+      }
+     ]
+    },
+    "{\"batchId\": \"2\"}": {
+     "rows": [
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}",
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 1, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "operatorId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "stateStoreName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "numPartitions",
+       "nullable": true,
+       "type": "integer"
+      },
+      {
+       "metadata": {},
+       "name": "minBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "maxBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorProperties",
+       "nullable": true,
+       "type": "string"
+      }
+     ]
+    },
+    "{\"batchId\": \"99\"}": {
+     "rows": [
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}",
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 1, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "operatorId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "stateStoreName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "numPartitions",
+       "nullable": true,
+       "type": "integer"
+      },
+      {
+       "metadata": {},
+       "name": "minBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "maxBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorProperties",
+       "nullable": true,
+       "type": "string"
+      }
+     ]
+    },
+    "{\"batchId\": \"-1\"}": {
+     "rows": [
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}",
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 1, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "operatorId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "stateStoreName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "numPartitions",
+       "nullable": true,
+       "type": "integer"
+      },
+      {
+       "metadata": {},
+       "name": "minBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "maxBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorProperties",
+       "nullable": true,
+       "type": "string"
+      }
+     ]
+    },
+    "{\"batchId\": \"x\"}": {
+     "at": "collect",
+     "error": {
+      "kind": "error",
+      "python_type": "NumberFormatException",
+      "condition": null,
+      "sqlstate": null,
+      "parameters": null,
+      "message": "For input string: \"x\""
+     }
+    },
+    "{\"batchId\": \"\"}": {
+     "at": "collect",
+     "error": {
+      "kind": "error",
+      "python_type": "NumberFormatException",
+      "condition": null,
+      "sqlstate": null,
+      "parameters": null,
+      "message": "For input string: \"\""
+     }
+    },
+    "{\"batchId\": \"+1\"}": {
+     "rows": [
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}",
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 1, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "operatorId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "stateStoreName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "numPartitions",
+       "nullable": true,
+       "type": "integer"
+      },
+      {
+       "metadata": {},
+       "name": "minBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "maxBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorProperties",
+       "nullable": true,
+       "type": "string"
+      }
+     ]
+    },
+    "{\"batchId\": \" 1 \"}": {
+     "at": "collect",
+     "error": {
+      "kind": "error",
+      "python_type": "NumberFormatException",
+      "condition": null,
+      "sqlstate": null,
+      "parameters": null,
+      "message": "For input string: \" 1 \""
+     }
+    },
+    "{\"BATCHID\": \"x\"}": {
+     "at": "collect",
+     "error": {
+      "kind": "error",
+      "python_type": "NumberFormatException",
+      "condition": null,
+      "sqlstate": null,
+      "parameters": null,
+      "message": "For input string: \"x\""
+     }
+    },
+    "{\"unknownOption\": \"x\"}": {
+     "rows": [
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}",
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 1, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "operatorId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "stateStoreName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "numPartitions",
+       "nullable": true,
+       "type": "integer"
+      },
+      {
+       "metadata": {},
+       "name": "minBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "maxBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorProperties",
+       "nullable": true,
+       "type": "string"
+      }
+     ]
+    },
+    "{\"operatorId\": \"x\"}": {
+     "rows": [
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}",
+      "{\"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 1, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}"
+     ],
+     "schema": [
+      {
+       "metadata": {},
+       "name": "operatorId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "stateStoreName",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "metadata": {},
+       "name": "numPartitions",
+       "nullable": true,
+       "type": "integer"
+      },
+      {
+       "metadata": {},
+       "name": "minBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "maxBatchId",
+       "nullable": true,
+       "type": "long"
+      },
+      {
+       "metadata": {},
+       "name": "operatorProperties",
+       "nullable": true,
+       "type": "string"
+      }
+     ]
+    },
+    "one-operator": [
+     "dedupe"
+    ],
+    "count": 2,
+    "collect-no-path": {
+     "kind": "error",
+     "python_type": "SparkRuntimeException",
+     "condition": "STDS_REQUIRED_OPTION_UNSPECIFIED",
+     "sqlstate": "42601",
+     "parameters": {
+      "optionName": "path"
+     },
+     "message": "[STDS_REQUIRED_OPTION_UNSPECIFIED] 'path' must be specified. SQLSTATE: 42601"
+    },
+    "collect-two-paths": {
+     "kind": "error",
+     "python_type": "SparkRuntimeException",
+     "condition": "STDS_REQUIRED_OPTION_UNSPECIFIED",
+     "sqlstate": "42601",
+     "parameters": {
+      "optionName": "path"
+     },
+     "message": "[STDS_REQUIRED_OPTION_UNSPECIFIED] 'path' must be specified. SQLSTATE: 42601"
+    }
+   }
+  },
+  {
+   "id": "metadata-stateless",
+   "what": "The metadata of the query `stateless`.",
+   "observed": {
+    "rows": [],
+    "schema": [
+     {
+      "metadata": {},
+      "name": "operatorId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "stateStoreName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "numPartitions",
+      "nullable": true,
+      "type": "integer"
+     },
+     {
+      "metadata": {},
+      "name": "minBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "maxBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorProperties",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {
+       "__metadata_col": "_numColsPrefixKey",
+       "comment": "Number of columns in prefix key of the state store instance"
+      },
+      "name": "_numColsPrefixKey",
+      "nullable": true,
+      "type": "integer"
+     }
+    ]
+   }
+  },
+  {
+   "id": "metadata-aggregate",
+   "what": "The metadata of the query `aggregate`.",
+   "observed": {
+    "rows": [
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"stateStoreSave\", \"stateStoreName\": \"default\"}"
+    ],
+    "schema": [
+     {
+      "metadata": {},
+      "name": "operatorId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "stateStoreName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "numPartitions",
+      "nullable": true,
+      "type": "integer"
+     },
+     {
+      "metadata": {},
+      "name": "minBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "maxBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorProperties",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {
+       "__metadata_col": "_numColsPrefixKey",
+       "comment": "Number of columns in prefix key of the state store instance"
+      },
+      "name": "_numColsPrefixKey",
+      "nullable": true,
+      "type": "integer"
+     }
+    ]
+   }
+  },
+  {
+   "id": "metadata-aggregate-no-key",
+   "what": "The metadata of the query `aggregate-no-key`.",
+   "observed": {
+    "rows": [
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"stateStoreSave\", \"stateStoreName\": \"default\"}"
+    ],
+    "schema": [
+     {
+      "metadata": {},
+      "name": "operatorId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "stateStoreName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "numPartitions",
+      "nullable": true,
+      "type": "integer"
+     },
+     {
+      "metadata": {},
+      "name": "minBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "maxBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorProperties",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {
+       "__metadata_col": "_numColsPrefixKey",
+       "comment": "Number of columns in prefix key of the state store instance"
+      },
+      "name": "_numColsPrefixKey",
+      "nullable": true,
+      "type": "integer"
+     }
+    ]
+   }
+  },
+  {
+   "id": "metadata-window-aggregate",
+   "what": "The metadata of the query `window-aggregate`.",
+   "observed": {
+    "rows": [
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"stateStoreSave\", \"stateStoreName\": \"default\"}"
+    ],
+    "schema": [
+     {
+      "metadata": {},
+      "name": "operatorId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "stateStoreName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "numPartitions",
+      "nullable": true,
+      "type": "integer"
+     },
+     {
+      "metadata": {},
+      "name": "minBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "maxBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorProperties",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {
+       "__metadata_col": "_numColsPrefixKey",
+       "comment": "Number of columns in prefix key of the state store instance"
+      },
+      "name": "_numColsPrefixKey",
+      "nullable": true,
+      "type": "integer"
+     }
+    ]
+   }
+  },
+  {
+   "id": "metadata-session-window",
+   "what": "The metadata of the query `session-window`.",
+   "observed": {
+    "rows": [
+     "{\"_numColsPrefixKey\": 1, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"sessionWindowStateStoreSaveExec\", \"stateStoreName\": \"default\"}"
+    ],
+    "schema": [
+     {
+      "metadata": {},
+      "name": "operatorId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "stateStoreName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "numPartitions",
+      "nullable": true,
+      "type": "integer"
+     },
+     {
+      "metadata": {},
+      "name": "minBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "maxBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorProperties",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {
+       "__metadata_col": "_numColsPrefixKey",
+       "comment": "Number of columns in prefix key of the state store instance"
+      },
+      "name": "_numColsPrefixKey",
+      "nullable": true,
+      "type": "integer"
+     }
+    ]
+   }
+  },
+  {
+   "id": "metadata-session-window-no-key",
+   "what": "The metadata of the query `session-window-no-key`.",
+   "observed": {
+    "kind": "error",
+    "python_type": "StreamingQueryException",
+    "condition": "STREAM_FAILED",
+    "sqlstate": "XXKST",
+    "parameters": {
+     "id": "<uuid>",
+     "message": "Global aggregation with session window in streaming query is not supported.",
+     "runId": "<uuid>"
+    },
+    "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: Global aggregation with session window in streaming query is not supported. SQLSTATE: XXKST"
+   }
+  },
+  {
+   "id": "metadata-inner-join",
+   "what": "The metadata of the query `inner-join`.",
+   "observed": {
+    "rows": [
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"symmetricHashJoin\", \"stateStoreName\": \"left-keyToNumValues\"}",
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"symmetricHashJoin\", \"stateStoreName\": \"left-keyWithIndexToValue\"}",
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"symmetricHashJoin\", \"stateStoreName\": \"right-keyToNumValues\"}",
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"symmetricHashJoin\", \"stateStoreName\": \"right-keyWithIndexToValue\"}"
+    ],
+    "schema": [
+     {
+      "metadata": {},
+      "name": "operatorId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "stateStoreName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "numPartitions",
+      "nullable": true,
+      "type": "integer"
+     },
+     {
+      "metadata": {},
+      "name": "minBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "maxBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorProperties",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {
+       "__metadata_col": "_numColsPrefixKey",
+       "comment": "Number of columns in prefix key of the state store instance"
+      },
+      "name": "_numColsPrefixKey",
+      "nullable": true,
+      "type": "integer"
+     }
+    ]
+   }
+  },
+  {
+   "id": "metadata-left-join",
+   "what": "The metadata of the query `left-join`.",
+   "observed": {
+    "rows": [
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"symmetricHashJoin\", \"stateStoreName\": \"left-keyToNumValues\"}",
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"symmetricHashJoin\", \"stateStoreName\": \"left-keyWithIndexToValue\"}",
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"symmetricHashJoin\", \"stateStoreName\": \"right-keyToNumValues\"}",
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"symmetricHashJoin\", \"stateStoreName\": \"right-keyWithIndexToValue\"}"
+    ],
+    "schema": [
+     {
+      "metadata": {},
+      "name": "operatorId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "stateStoreName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "numPartitions",
+      "nullable": true,
+      "type": "integer"
+     },
+     {
+      "metadata": {},
+      "name": "minBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "maxBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorProperties",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {
+       "__metadata_col": "_numColsPrefixKey",
+       "comment": "Number of columns in prefix key of the state store instance"
+      },
+      "name": "_numColsPrefixKey",
+      "nullable": true,
+      "type": "integer"
+     }
+    ]
+   }
+  },
+  {
+   "id": "metadata-limit",
+   "what": "The metadata of the query `limit`.",
+   "observed": {
+    "rows": [
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"globalLimit\", \"stateStoreName\": \"default\"}"
+    ],
+    "schema": [
+     {
+      "metadata": {},
+      "name": "operatorId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "stateStoreName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "numPartitions",
+      "nullable": true,
+      "type": "integer"
+     },
+     {
+      "metadata": {},
+      "name": "minBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "maxBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorProperties",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {
+       "__metadata_col": "_numColsPrefixKey",
+       "comment": "Number of columns in prefix key of the state store instance"
+      },
+      "name": "_numColsPrefixKey",
+      "nullable": true,
+      "type": "integer"
+     }
+    ]
+   }
+  },
+  {
+   "id": "metadata-aggregate-after-dedup",
+   "what": "The metadata of the query `aggregate-after-dedup`.",
+   "observed": {
+    "rows": [
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 0, \"operatorName\": \"stateStoreSave\", \"stateStoreName\": \"default\"}",
+     "{\"_numColsPrefixKey\": 0, \"maxBatchId\": 2, \"minBatchId\": 0, \"numPartitions\": 2, \"operatorId\": 1, \"operatorName\": \"dedupe\", \"stateStoreName\": \"default\"}"
+    ],
+    "schema": [
+     {
+      "metadata": {},
+      "name": "operatorId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "stateStoreName",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {},
+      "name": "numPartitions",
+      "nullable": true,
+      "type": "integer"
+     },
+     {
+      "metadata": {},
+      "name": "minBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "maxBatchId",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "operatorProperties",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {
+       "__metadata_col": "_numColsPrefixKey",
+       "comment": "Number of columns in prefix key of the state store instance"
+      },
+      "name": "_numColsPrefixKey",
+      "nullable": true,
+      "type": "integer"
+     }
+    ]
+   }
+  }
+ ]
+}

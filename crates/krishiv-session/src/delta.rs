@@ -119,13 +119,18 @@ pub(crate) struct SessionFiles {
     pub(crate) delta: Arc<DeltaReads>,
     #[cfg(feature = "jdbc")]
     jdbc: Arc<crate::jdbc_read::JdbcReads>,
+    #[cfg(feature = "streaming")]
+    state: Arc<crate::state_source::StateReads>,
 }
 
 impl SessionFiles {
     /// The reads of one query, sharing the loads its planner scans.
     #[cfg_attr(
-        not(feature = "jdbc"),
-        expect(unused_variables, reason = "read by the `jdbc` feature only")
+        not(any(feature = "jdbc", feature = "streaming")),
+        expect(
+            unused_variables,
+            reason = "read by the `jdbc` and `streaming` features only"
+        )
     )]
     pub(crate) fn new(
         files: Arc<FileReads>,
@@ -137,12 +142,18 @@ impl SessionFiles {
             delta,
             #[cfg(feature = "jdbc")]
             jdbc: Arc::clone(&catalog.scans.jdbc),
+            #[cfg(feature = "streaming")]
+            state: Arc::clone(&catalog.scans.state),
         })
     }
 }
 
 impl FileSchemaResolver for SessionFiles {
     fn source_kind(&self, name: &str) -> SourceKind {
+        #[cfg(feature = "streaming")]
+        if crate::state_source::handles(name) {
+            return SourceKind::File;
+        }
         if handles(name) {
             SourceKind::File
         } else {
@@ -183,6 +194,10 @@ impl FileSchemaResolver for SessionFiles {
         if crate::jdbc_write::handles(format) {
             return Box::pin(self.jdbc.columns(options));
         }
+        #[cfg(feature = "streaming")]
+        if crate::state_source::handles(format) {
+            return Box::pin(self.state.columns(format, paths, options));
+        }
         self.files.infer(format, paths, options)
     }
 
@@ -212,6 +227,10 @@ impl FileSchemaResolver for SessionFiles {
                 .into())
             });
         }
+        #[cfg(feature = "streaming")]
+        if crate::state_source::handles(format) {
+            return Box::pin(async move { Err(crate::state_source::schema_given(format)) });
+        }
         self.files.with_schema(format, paths, options, schema)
     }
 
@@ -233,6 +252,10 @@ impl FileSchemaResolver for SessionFiles {
         // Spark's JDBC relation keeps the nullability the server reports.
         #[cfg(feature = "jdbc")]
         if crate::jdbc_write::handles(format) {
+            return true;
+        }
+        #[cfg(feature = "streaming")]
+        if crate::state_source::handles(format) {
             return true;
         }
         self.files.keeps_nullability(format)

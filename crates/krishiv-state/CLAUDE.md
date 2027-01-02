@@ -49,6 +49,10 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   a quarter of its limit), the last gives it back and empties the cache, which
   with a pool then keeps nothing until the next claim (databases may still be closing). `stats()` counts hits and misses.
 - `verify.rs`: `VerifyDepth` and `VerifyError`, what `StateBackend::verify` checks before a restore and why it refuses.
+- `read.rs` (+ `memory/read.rs`, `slate/read.rs`, `tests/read.rs`): `SnapshotSource::rows`, the rows of one snapshot by
+  key-group range and slot, without opening the state for writing: no clone, no new file, no lock. It
+  does not hold the files either: when retention removes the snapshot during a read, the read fails. A field added to
+  `SlateDbBackend` needs its line in `snapshot_source(store, root, pool)`, the durable one for a caller that runs no query.
 - `StateHandle::close` waits until the handle's background work has stopped; a drop closes without waiting.
 - `slate/` (feature `slatedb`, default on; dependents take it off until a binary needs durable state):
   `SlateDbBackend` over SlateDB 0.18.1, WAL off (ADR 0019 update 2026-12-10). One instance per open handle at a new
