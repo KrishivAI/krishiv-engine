@@ -7,7 +7,7 @@ use std::fmt;
 use std::sync::Mutex;
 
 use futures::FutureExt as _;
-use futures::stream::BoxStream;
+use futures::stream::{self, BoxStream, StreamExt as _};
 use krishiv_common::error::ErrorClass;
 use object_store::memory::InMemory;
 use object_store::{
@@ -43,16 +43,20 @@ struct Faults {
     unlisted: Option<&'static str>,
     /// After this many more listings another run writes [`WRITTEN`].
     write_after: Option<usize>,
+    /// The next listing that has a name ending so leaves out the files of these ends: they were written
+    /// while it ran, and it had passed their places.
+    passed: Option<(&'static str, Vec<&'static str>)>,
     /// In each of so many more listings of `log/` another run adds the next entry after it.
     grows: usize,
 }
 
 /// What a run writes for a checkpoint, in its order: each file speaks of those before it.
-const WRITTEN: [&str; 5] = [
+const WRITTEN: [&str; 6] = [
+    "generations/7",
+    "generations/7.restore",
     "sources/0/7",
     "epochs/7.json",
     "log/00000000000000000007",
-    "generations/7",
     "commits/7",
 ];
 
@@ -153,7 +157,27 @@ impl ObjectStore for FaultStore {
                 }
             }
         }
-        listed
+        let passed = self.faults.lock().ok().and_then(|f| f.passed.clone());
+        let Some((name, passed)) = passed else {
+            return listed;
+        };
+        let all: Vec<_> = listed
+            .collect::<Vec<_>>()
+            .now_or_never()
+            .unwrap_or_default();
+        let ends = |m: &object_store::Result<ObjectMeta>, end: &str| {
+            m.as_ref().is_ok_and(|m| m.location.as_ref().ends_with(end))
+        };
+        if !all.iter().any(|m| ends(m, name)) {
+            return stream::iter(all).boxed();
+        }
+        if let Ok(mut f) = self.faults.lock() {
+            f.passed = None;
+        }
+        let left = all
+            .into_iter()
+            .filter(move |m| !passed.iter().any(|end| ends(m, end)));
+        stream::iter(left.collect::<Vec<_>>()).boxed()
     }
 
     async fn list_with_delimiter(&self, prefix: Option<&Path>) -> object_store::Result<ListResult> {
@@ -484,7 +508,8 @@ impl SyncFound for Disk {
 /// them is found without those it speaks of, and those come first.
 #[tokio::test]
 async fn a_found_file_comes_after_those_it_speaks_of() {
-    for lists in 1..=DIRS.len() {
+    // Each directory is listed twice.
+    for lists in 1..=2 * DIRS.len() {
         let (store, root) = root();
         let root = root.with_sync(Arc::new(Disk::default()));
         let f = Faults {
@@ -521,13 +546,75 @@ async fn a_file_that_is_read_is_synced_after_those_it_speaks_of() {
         assert!(root.get(rel).await.unwrap().is_some());
         let mut want = vec!["metadata"];
         want.extend(&WRITTEN[..=at]);
-        if at > 1 {
-            want.insert(3, "epochs/10.json");
+        if at > 3 {
+            want.insert(5, "epochs/10.json");
         }
         let want: Vec<String> = want.iter().map(|rel| format!("ckpt/q1/{rel}")).collect();
         assert_eq!(*disk.0.lock().unwrap(), want, "{rel}");
         // Known from now on.
         assert!(root.get(rel).await.unwrap().is_some());
         assert_eq!(disk.0.lock().unwrap().len(), want.len(), "{rel}");
+    }
+}
+
+/// A listing that has a file but not one written before it, which came into a place it had passed: the
+/// file is not found, and so not synced, without the other one.
+#[tokio::test]
+async fn a_listing_that_passed_an_earlier_file_does_not_leave_it_out() {
+    for (later, earlier) in [
+        ("epochs/8.json", "epochs/7.json"),
+        ("epochs/10.json", "epochs/9.cut.json"),
+        ("sources/0/10", "sources/0/9"),
+        ("generations/7.restore", "generations/7"),
+        ("generations/7.end", "generations/7.restore"),
+        (
+            "log/00000000000000000008.json",
+            "log/00000000000000000007.json",
+        ),
+    ] {
+        for synced in [false, true] {
+            let (store, root) = root();
+            let disk = Arc::new(Disk::default());
+            let root = root.with_sync(Arc::clone(&disk) as _);
+            if synced {
+                root.sync_all_found(Vec::new(), false).await.unwrap();
+            }
+            let other = CheckpointRoot::new(Arc::clone(&root.store), root.root.clone());
+            for rel in [earlier, later] {
+                other.create(rel, b"x".to_vec()).await.unwrap();
+            }
+            let f = Faults {
+                passed: Some((later, vec![earlier])),
+                ..Faults::default()
+            };
+            set(&store, f);
+            let found = root.found().await.unwrap();
+            let names: Vec<&str> = found.iter().map(|f| f.rel.as_str()).collect();
+            assert_eq!(names, [earlier, later], "synced {synced}");
+        }
+    }
+}
+
+/// A file that only the second listing has is left out when none of the first comes after it in its own
+/// directory: what was written before it may be missing in that listing too.
+#[tokio::test]
+async fn a_file_that_comes_after_the_first_listing_is_left_for_the_next() {
+    let (store, root) = root();
+    let root = root.with_sync(Arc::new(Disk::default()));
+    for rel in ["sources/0/9", "sources/1/7", "sources/1/8"] {
+        root.create(rel, b"x".to_vec()).await.unwrap();
+    }
+    let f = Faults {
+        passed: Some(("sources/0/9", vec!["sources/1/7", "sources/1/8"])),
+        ..Faults::default()
+    };
+    set(&store, f);
+    for want in [
+        &["sources/0/9"][..],
+        &["sources/0/9", "sources/1/7", "sources/1/8"],
+    ] {
+        let found = root.found().await.unwrap();
+        let names: Vec<&str> = found.iter().map(|f| f.rel.as_str()).collect();
+        assert_eq!(names, want);
     }
 }

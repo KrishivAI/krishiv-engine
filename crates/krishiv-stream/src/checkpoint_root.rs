@@ -27,14 +27,17 @@ use crate::metadata::METADATA_PATH;
 
 /// The directories of a checkpoint root whose files a run reads. The state store syncs its own, and
 /// a name that is not ours (`lost+found`) is left alone. Synced in this order, so a file comes after
-/// those it speaks of: an epoch record after its sources' entries, a log entry after both. Listed in
-/// the opposite order, so that those a listed file speaks of, which were written before it, are in the
-/// lists too, also when a run writes both between two of them. The metadata comes before them all.
+/// those it speaks of: a source's entries after the `.restore` that gave the source its id, an epoch
+/// record after both, a log entry after them all. Listed in the opposite order, so that those a listed
+/// file speaks of, which were written before it, are in the lists too, also when a run writes both
+/// between two of them. The metadata comes before them all. Only a generation's files come before
+/// something they follow, the run's `start` entry: a start takes a number above every generation that
+/// left a file, so one without its entry is passed over.
 const DIRS: [&str; 6] = [
+    "generations",
     "sources",
     "epochs",
     LOG_DIR,
-    "generations",
     HINT_DIR,
     "commits",
 ];
@@ -86,7 +89,7 @@ impl SyncFound for krishiv_io::BeneathStore {
 
 /// A file in a checkpoint root, by path below it, with the store's tag of what is there now: a file that
 /// was deleted and written again under its name has another one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FoundFile {
     rel: String,
     tag: Option<String>,
@@ -174,10 +177,7 @@ impl CheckpointRoot {
         }
         let mut lists = Vec::with_capacity(dirs.len() + 1);
         for dir in dirs.iter().rev() {
-            let mut list = self.list_below(&format!("{dir}/")).await?;
-            // By number, `9` before `10`: a record speaks of the epoch before its own.
-            list.sort_by(|a, b| (a.rel.len(), &a.rel).cmp(&(b.rel.len(), &b.rel)));
-            lists.push(list);
+            lists.push(self.found_below(&format!("{dir}/")).await?);
         }
         match self.store.head(&self.path(METADATA_PATH)).await {
             Ok(meta) => lists.push(vec![FoundFile {
@@ -188,6 +188,37 @@ impl CheckpointRoot {
             Err(e) => return Err(store_error("read", METADATA_PATH, &e)),
         }
         Ok(lists.into_iter().rev().flatten().collect())
+    }
+
+    /// The files below `dir`, each after those of its own directory that it speaks of. One listing is
+    /// no picture of one moment: of two files written while it runs, it may have the later one only. So
+    /// it is made twice, and the second one has every file that was there before those of the first. A
+    /// file that only the second has, and that is not before one of the first, came later: it is left
+    /// out, since the second may lack what came before it.
+    async fn found_below(&self, dir: &str) -> Result<Vec<FoundFile>, KrishivError> {
+        let first = self.list_below(dir).await?;
+        // Nothing is synced of files that are all known to be durable.
+        let synced = self.durable().is_some();
+        if first.is_empty() || (synced && !first.iter().any(|f| self.needs_sync(f))) {
+            return Ok(first);
+        }
+        let first: HashSet<FoundFile> = first.into_iter().collect();
+        let mut list = self.list_below(dir).await?;
+        list.sort_by(|a, b| place(&a.rel).cmp(&place(&b.rel)));
+        let mut within = None;
+        let mut found: Vec<FoundFile> = list
+            .into_iter()
+            .rev()
+            .filter(|f| {
+                let folder = place(&f.rel).0;
+                if first.contains(f) {
+                    within = Some(folder.to_owned());
+                }
+                within.as_deref() == Some(folder)
+            })
+            .collect();
+        found.reverse();
+        Ok(found)
     }
 
     /// Makes durable what came before `rel`, a file that is not known to be: it may speak of any of
@@ -574,6 +605,16 @@ impl CheckpointStore for CheckpointRoot {
     fn delete<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<(), KrishivError>> {
         Box::pin(Self::delete(self, path))
     }
+}
+
+/// Where a file stands among those of its directory, which comes first: by number, `9` before `10`, since
+/// a record speaks of the epoch before its own, and a source's entry of the one before it; of one number
+/// a record before its cut, and the `.end` of a generation last, since one without the `.restore` reads
+/// as a run that took over no state.
+fn place(rel: &str) -> (&str, usize, &str, bool, usize) {
+    let (folder, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+    let (number, kind) = name.split_at(name.find('.').unwrap_or(name.len()));
+    (folder, number.len(), number, kind == ".end", kind.len())
 }
 
 /// Whether `file` is in `durable` as it is now. One without a tag never is.

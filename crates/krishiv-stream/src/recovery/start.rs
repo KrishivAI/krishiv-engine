@@ -58,7 +58,7 @@ use crate::generation::{
     OnCorruptCheckpoint, SkippedManifest, VerifyDepth, VerifyOutcome,
 };
 use crate::log_entry::{EntryBody, EntryHeader, StartBody, entry_path};
-use crate::log_view::LogView;
+use crate::log_view::{LogHeadError, LogView};
 use crate::manifest::Manifest;
 use crate::record::record_path;
 use crate::source_ids::{PlanSources, SourceEntry, SourceMatch, match_sources};
@@ -492,13 +492,23 @@ async fn look<C: StartChecks + Sync>(
         })
         .into());
     }
-    let (slot, generation) = view.next_start().map_err(KrishivError::from)?;
+    let (slot, mut generation) = view.next_start().map_err(KrishivError::from)?;
+    // A power failure can leave a run's generation files without its log entry: its number is taken.
+    let previous = log.newest_generation().await?;
+    if let Some(previous) = previous.filter(|g| *g >= generation) {
+        let next = previous.checked_add(1);
+        generation = next.ok_or_else(|| {
+            KrishivError::from(LogHeadError::Exhausted {
+                path: GenerationStart::path(previous),
+            })
+        })?;
+    }
     config.claim.check_head(&view)?;
     let head = view.head().map_err(KrishivError::from)?;
     let header = EntryHeader::start(head, config.claim.token, generation);
     let header = config.claim.named(log, &mut view, header, slot).await?;
 
-    let full_due = match log.newest_generation().await? {
+    let full_due = match previous {
         None => false,
         Some(previous) => full_due_after(log.end(previous).await?.as_ref()),
     };

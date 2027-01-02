@@ -385,3 +385,21 @@ async fn before_a_start_and_on_an_object_store_a_read_syncs_nothing() {
     assert!(found.is_empty());
     assert!(!root.sync_all_found(found, true).await.unwrap());
 }
+
+/// A power failure left the files of generation 1 without its log entry: the start takes the next number
+/// and does not take the run's own for a second one.
+#[tokio::test]
+async fn a_generation_without_its_log_entry_is_passed_over() {
+    for restored in [false, true] {
+        let store = ran_at(CHECKPOINT_LEVEL).await;
+        let (_, log) = on_disk(&store);
+        log.create_start(1, &gen_start(1)).await.unwrap();
+        if restored {
+            log.create_restore(1, &fresh_restore()).await.unwrap();
+        }
+        let s = start(&log, &config(), &Fake::default()).await.unwrap();
+        assert_eq!((s.generation, s.start_slot), (2, 2), "restored {restored}");
+        assert_eq!(s.start_header.max_generation, Some(2));
+        assert_eq!(s.restored.map(|m| m.epoch), Some(EpochId(1)));
+    }
+}
