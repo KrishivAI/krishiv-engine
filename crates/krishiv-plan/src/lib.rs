@@ -271,10 +271,11 @@ pub fn generate_qualifier_listed(index: usize, aliased: bool, listed: bool) -> S
 
 pub use order::{Repeatability, order_insensitive};
 pub use plan::{
-    ALIAS_PART_SEP, AsOfDirection, AsOfMatch, Canonical, ColumnNamesOp, Cte, CteRef, GeneratorKind,
-    Grouping, IR_VERSION, JoinCondition, JoinKind, JoinStrategy, LogicalPlan, MetricColumn, Pin,
-    PivotValue, Plan, PlanNode, ReadSource, SampleBounds, Scan, SetOperation, SqlArgs, StreamScan,
-    TABLE_FUNCTION_NAME_SEP, TableArg, TableRead, TableVersion, TableVersionSpec, TimeTravel,
+    ALIAS_PART_SEP, AsOfDirection, AsOfMatch, Canonical, ColumnNamesOp, ConnectorVersion, Cte,
+    CteRef, GeneratorKind, Grouping, IR_VERSION, JoinCondition, JoinKind, JoinStrategy,
+    LogicalPlan, MetricColumn, Pin, PivotValue, Plan, PlanNode, ReadSource, SampleBounds, Scan,
+    SetOperation, SqlArgs, StreamScan, TABLE_FUNCTION_NAME_SEP, TableArg, TableFormatIdentity,
+    TableIdentity, TableRead, TableStorage, TableVersion, TableVersionSpec, TimeTravel,
     TimeTravelOption, UnpivotColumnSet, VersionClause, WriteBranchRequest, generator_arg,
     without_generated_marker,
 };

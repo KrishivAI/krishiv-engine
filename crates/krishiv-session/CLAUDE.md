@@ -56,6 +56,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/stream/start.rs` `start`: from the writer's request to a running query, its source and its sink
 - `src/stream_sources.rs` `StreamSourceFactory` and the stream sources registered on the runtime
 - `src/catalog.rs` session catalog
+- `src/catalog/connectors.rs` the SDK connector tables of a query's scans
 - `src/read_files_call.rs` `read_files(path, format => 'excel')` rewritten into the file read
 - `src/diagnostics.rs` what a query's diagnostic bundle reads, with no statement value in it
 - `src/catalog/frozen_reads.rs` a DataFrame keeps the temporary views it was made from
@@ -128,6 +129,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/table_commands/merge.rs` copy-on-write `MERGE INTO` over the same `RowLevelTable`, generic over the table
 - `src/table_commands/delta_optimize.rs` (feature `delta`) `OPTIMIZE [FULL] [ZORDER BY]` and `REORG TABLE .. APPLY (PURGE)` on a Delta table; tests `tests/delta_optimize.rs`; `optimize_off.rs` refuses both without the feature
 - `src/table_commands/ingest.rs` `Session::ingest`
+- `src/table_commands/connector_writes.rs` `write_connector`, `save` into an SDK connector
 - `src/table_commands/declared_writes.rs` writes into a declared catalog's table: `INSERT`, and the target of a row-level statement, a branch included
 - `src/table_commands/push_ingest.rs` `Session::open_push` and `PushIngest`; `push_group.rs` the commits push ingest streams share
 - `src/table_commands/files.rs` a managed table's directory
@@ -142,6 +144,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/dataframe/relist.rs` runs an action again when a listed file is gone before the first row
 - `src/explain.rs` EXPLAIN and `DataFrame::estimate`
 - `src/cache.rs` the session relation cache; `cache/tier.rs` where an entry lives and `CacheSpill`, the `relation_cache` consumer's `Spillable`
+- `src/cache/tests.rs` unit tests of the relation cache.
 - `src/system.rs` the reserved `system` catalog
 - `src/system/capabilities.rs` the rows of `system.capabilities`: build, stored formats, surfaces, cargo features
 - `src/config_defaults.rs` `EngineRuntime::set_config_defaults` / `config_defaults` and `config_listing`

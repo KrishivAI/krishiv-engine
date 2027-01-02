@@ -88,6 +88,7 @@ impl Catalog for Lake {
                     kind: TableKind::Table,
                     file_metadata: Default::default(),
                     column_comments: Default::default(),
+                    identity: None,
                 }),
             )
         })

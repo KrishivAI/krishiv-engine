@@ -842,7 +842,9 @@ impl Session {
             (!(spark_rule && insert_only))
                 .then(|| ReadContext::new(read_filter, ReadFiles::Unknown)),
         );
-        request = conflict.on(request, by_source || rereads_target);
+        // An older worker does not read the filter: the commit then takes every row as read.
+        let unread = !self.every_worker_reads(krishiv_plan_codec::Feature::TableWriteConflict);
+        request = conflict.on(request, by_source || rereads_target || unread);
         #[cfg(test)]
         super::row_level::tests::READ_FILTERS
             .lock()
