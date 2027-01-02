@@ -6157,7 +6157,6 @@ dependencies = [
  "bitflags 2.13.2",
  "block-buffer 0.12.1",
  "bumpalo",
- "bytemuck",
  "bytes",
  "cbc",
  "cc",
