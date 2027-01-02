@@ -225,7 +225,7 @@ impl KafkaSource {
         loop {
             let (current, latest) = self
                 .with_retries(|| async {
-                    let current: BTreeSet<Tp> = self.describe().await?.into_iter().collect();
+                    let current: BTreeSet<Tp> = self.describe(false).await?.into_iter().collect();
                     let known = from.keys().filter(|tp| current.contains(*tp)).cloned();
                     let mut latest = BTreeMap::new();
                     for (tp, offset) in self.list(known, || OffsetSpec::Latest).await? {
