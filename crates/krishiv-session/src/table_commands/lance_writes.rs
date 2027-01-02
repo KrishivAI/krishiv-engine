@@ -15,12 +15,12 @@
 
 use std::collections::BTreeMap;
 #[cfg(feature = "streaming")]
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use futures::StreamExt;
 use krishiv_common::error::{
-    KrishivError, KrishivInvalidFormatOptionValue, TableOrViewAlreadyExists, TableOrViewNotFound,
+    KrishivConcurrentCommit, KrishivError, KrishivInvalidFormatOptionValue,
+    TableOrViewAlreadyExists, TableOrViewNotFound,
 };
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::physical::TableWriteRequest;
@@ -28,7 +28,6 @@ use krishiv_exec::planner::{TableProvider, WriteMode, WriteRequest};
 use krishiv_io::SaveMode;
 use krishiv_plan::analyzer::{Privilege, TableColumn};
 #[cfg(feature = "streaming")]
-use krishiv_plan::analyzer::{Securable, SecurableUse, TableIdent};
 use krishiv_plan::{BoundColumn, ReadSource, Scan};
 use krishiv_sql::StatementClass;
 
@@ -72,12 +71,52 @@ pub(super) fn refuse_read_only(
 }
 
 /// The options a write request carries: a secret one reaches the store through the table's
-/// location, never the request.
-fn plain(options: &BTreeMap<String, OptionValue>) -> BTreeMap<String, String> {
-    options
-        .iter()
-        .filter_map(|(k, v)| Some((k.clone(), v.as_plain()?.to_owned())))
-        .collect()
+/// location, never the request. The idempotency key must be recorded, so one that cannot be
+/// (a URL with credentials) is refused rather than dropped.
+fn plain(
+    options: &BTreeMap<String, OptionValue>,
+) -> Result<BTreeMap<String, String>, KrishivError> {
+    let mut plain = BTreeMap::new();
+    for (k, v) in options {
+        match v.as_plain() {
+            Some(text) => {
+                plain.insert(k.clone(), text.to_owned());
+            }
+            None if k.eq_ignore_ascii_case(krishiv_exec::planner::IDEMPOTENCY_KEY_OPTION) => {
+                return Err(KrishivInvalidFormatOptionValue {
+                    value: "<redacted>".to_owned(),
+                    option: k.clone(),
+                    format: LANCE.to_owned(),
+                    reason: "an idempotency key must not be a URL with credentials".to_owned(),
+                }
+                .into());
+            }
+            None => {}
+        }
+    }
+    Ok(plain)
+}
+
+/// Refuses a write whose rows were assigned to `table`'s columns when the table, opened again
+/// for the commit, has others: an overwrite would undo the concurrent schema change.
+fn same_table_columns(
+    columns: &[TableColumn],
+    table: &CatalogTable,
+    shown: &str,
+) -> Result<(), KrishivError> {
+    let same = columns.len() == table.columns.len()
+        && columns
+            .iter()
+            .zip(&table.columns)
+            .all(|(now, then)| now.name == then.name && now.data_type == then.data_type);
+    if same {
+        return Ok(());
+    }
+    Err(KrishivConcurrentCommit {
+        root: shown.to_owned(),
+        version: "unknown".to_owned(),
+    }
+    .into())
 }
 
 /// The folder and the last part of the qualified `path`, as Spark names a table by path: the
@@ -154,15 +193,6 @@ fn entry(path: &str, columns: &[TableColumn]) -> CatalogTable {
     }
 }
 
-/// What a streaming query names as the Lance table it appends to.
-#[cfg(feature = "streaming")]
-pub(crate) enum LanceStreamTarget<'a> {
-    /// A catalog table, as written.
-    Table(&'a str),
-    /// A table's folder, with the writer's options.
-    Path(&'a str, &'a BTreeMap<String, OptionValue>),
-}
-
 impl Session {
     /// `df.write.format("lance").mode(mode).options(options).save(path)`.
     ///
@@ -208,7 +238,7 @@ impl Session {
         );
         let relation = crate::call::quote_all(&[folder, name]);
         let shown = format!("`{LANCE}`.{relation}");
-        let plain = plain(options);
+        let plain = plain(options)?;
         let Some(columns) = env.catalog.lance().existing_columns(&source).await? else {
             return match mode {
                 SaveMode::ErrorIfExists | SaveMode::Ignore => {
@@ -324,12 +354,13 @@ impl Session {
     ) -> Result<(), KrishivError> {
         refuse_read_only(options)?;
         let source = crate::catalog::table_source(table);
-        let options = plain(options);
+        let options = plain(options)?;
         let a = df.action_analysis().await?;
         if self.already_written(&a.env, &source, &options).await? {
             return Ok(());
         }
         let columns = a.env.catalog.lance().columns(&source).await?;
+        same_table_columns(&columns, table, shown)?;
         let mode = if overwrite {
             WriteMode::Truncate
         } else {
@@ -353,78 +384,6 @@ impl Session {
             Some(key) => env.catalog.lance().has_idempotency_key(source, key).await,
             None => Ok(false),
         }
-    }
-
-    /// The Lance table a streaming query appends `df` to: the frame with the table's columns,
-    /// the source that names the table, and the right the query needs for as long as it runs.
-    /// The right is asked for before the table is read.
-    #[cfg(feature = "streaming")]
-    pub(crate) async fn lance_stream_target(
-        &self,
-        df: &DataFrame,
-        target: LanceStreamTarget<'_>,
-    ) -> Result<(DataFrame, ReadSource, SecurableUse), KrishivError> {
-        let env = self.query_env();
-        let (source, table, shown, securable) = match target {
-            LanceStreamTarget::Table(written) => {
-                let name = self.writer_table_name(written, &env)?;
-                self.authorize_equivalent(&name, "INSERT INTO {} SELECT 1", &env)
-                    .await?;
-                let table = self.table_for_write(&name, "INSERT INTO", &env).ok();
-                let Some(table) = table.filter(|table| is_lance_table(table)) else {
-                    return Err(crate::streaming::unsupported(format!(
-                        "running a streaming query into the table `{written}`"
-                    )));
-                };
-                let securable = Securable::Table(TableIdent {
-                    catalog: crate::catalog::CATALOG.into(),
-                    namespace: vec![name.namespace.clone()],
-                    name: name.name.clone(),
-                });
-                let source = crate::catalog::table_source(&table);
-                (
-                    source,
-                    (*table).clone(),
-                    format!("`{}`", written),
-                    securable,
-                )
-            }
-            LanceStreamTarget::Path(path, options) => {
-                refuse_read_only(options)?;
-                let qualified = self.qualify_path(path)?;
-                let source = lance_source(&qualified, options);
-                self.authorize_qualified_root(
-                    &qualified,
-                    &[Privilege::Modify],
-                    krishiv_sql::StatementClass::Write,
-                )
-                .await?;
-                let (folder, name) = path_name(&qualified);
-                let search_path = format!(
-                    "[{}]",
-                    crate::call::quote_all(std::slice::from_ref(&folder))
-                );
-                let relation = crate::call::quote_all(&[folder, name]);
-                let shown = format!("`{LANCE}`.{relation}");
-                let Some(columns) = env.catalog.lance().existing_columns(&source).await? else {
-                    return Err(TableOrViewNotFound {
-                        relation_name: relation,
-                        search_path,
-                    }
-                    .into());
-                };
-                let securable = Securable::Path(OptionValue::from_user("path", qualified.as_str()));
-                (source, entry(&qualified, &columns), shown, securable)
-            }
-        };
-        let a = df.analysis().await?;
-        let (stored, _, _) = self.stored_columns(df, &a, &table, &shown)?;
-        let used = SecurableUse {
-            securable,
-            privilege: Privilege::Modify,
-            columns: BTreeSet::new(),
-        };
-        Ok((stored, source, used))
     }
 
     /// The rows of `df` as the columns of `table`, matched by position and cast as an
@@ -513,6 +472,7 @@ impl Session {
         let a = stored.action_analysis().await?;
 
         let columns = a.env.catalog.lance().columns(&source).await?;
+        same_table_columns(&columns, table, shown)?;
         let scan = target_scan(source, &columns);
         self.run_lance_write(&a, scan, mode, options, shown)
             .await

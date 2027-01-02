@@ -194,6 +194,24 @@ async fn a_delete_of_nothing_makes_a_version_and_a_delete_of_all_drops_the_fragm
 }
 
 #[tokio::test]
+async fn an_update_of_a_table_with_nanosecond_timestamps_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("t");
+    let a: a59::ArrayRef = Arc::new(a59::Int64Array::from(vec![1]));
+    let at: a59::ArrayRef = Arc::new(a59::TimestampNanosecondArray::from(vec![1_234]));
+    let stored = a59::RecordBatch::try_from_iter([("a", a), ("at", at)]).unwrap();
+    super::super::write_as(&folder, stored, LanceFileVersion::Stable).await;
+    let table = latest(&folder).await;
+    let op = RowLevelOperation::Update;
+    let all = placed_with(row_level(&table, op).scan().unwrap(), &["a", "at"]).await;
+    let error = change(&table, op, all.schema(), vec![all], None, End::Done)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("nanosecond"), "{error}");
+    assert_eq!(latest(&folder).await.version(), 1);
+}
+
+#[tokio::test]
 async fn an_update_moves_rows_to_a_new_fragment() {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("t");

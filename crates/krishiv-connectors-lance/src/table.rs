@@ -340,6 +340,7 @@ pub struct LanceTable {
     pub(crate) inner: Arc<Inner>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Inner {
     pub(crate) opener: LanceLocation,
     /// The opened table when it is the newest version of the main branch: what writes start from.
@@ -414,6 +415,16 @@ impl LanceTable {
                 opener,
             }),
         })
+    }
+
+    /// The same version, read in batches of `batch_size` rows: two reads of one query share a
+    /// version and may ask for different batches.
+    #[must_use]
+    pub fn with_batch_size(mut self, batch_size: Option<u32>) -> Self {
+        if self.inner.batch_size != batch_size {
+            Arc::make_mut(&mut self.inner).batch_size = batch_size;
+        }
+        self
     }
 
     /// The table's columns, as Spark sees them.

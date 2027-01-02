@@ -79,7 +79,7 @@ pub(crate) fn to_engine(
 }
 
 /// Whether `arrow` is or holds a timestamp in nanoseconds.
-fn has_nanoseconds(arrow: &ArrowType) -> bool {
+pub(crate) fn has_nanoseconds(arrow: &ArrowType) -> bool {
     match arrow {
         ArrowType::Timestamp(TimeUnit::Nanosecond, _) => true,
         ArrowType::Dictionary(_, values) => has_nanoseconds(values),

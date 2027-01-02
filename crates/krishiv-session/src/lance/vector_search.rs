@@ -277,25 +277,30 @@ impl Search {
                 ],
             )
         };
-        let (key, distance) = match self.metric {
-            // The key gives the order and checks the dimensions.
-            Metric::L2 => l2(&self.column, &self.query),
-            Metric::Cosine => (
-                one_minus("vector_cosine_similarity"),
-                one_minus("vector_cosine_similarity"),
-            ),
-            Metric::Dot => (
-                one_minus("vector_inner_product"),
-                one_minus("vector_inner_product"),
-            ),
+        let (keys, distance) = match self.metric {
+            // Ordered by the square that is returned: two rows can differ in it and not in the
+            // rounded root. The root, ordered on last, checks the dimensions.
+            Metric::L2 => {
+                let (root, square) = l2(&self.column, &self.query);
+                (vec![square.clone(), root], square)
+            }
+            Metric::Cosine => {
+                let distance = one_minus("vector_cosine_similarity");
+                (vec![distance.clone()], distance)
+            }
+            Metric::Dot => {
+                let distance = one_minus("vector_inner_product");
+                (vec![distance.clone()], distance)
+            }
         };
+        let order = keys.into_iter().map(|key| SortOrder {
+            expr: Arc::new(key),
+            direction: SortDirection::Ascending,
+            nulls: NullOrdering::NullsLast,
+        });
         let sorted = node(PlanNode::Sort {
             input: present,
-            order: vec![SortOrder {
-                expr: Arc::new(key),
-                direction: SortDirection::Ascending,
-                nulls: NullOrdering::NullsLast,
-            }],
+            order: order.collect(),
             global: true,
         });
         let nearest = node(PlanNode::Limit {

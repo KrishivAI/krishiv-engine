@@ -1890,8 +1890,6 @@ mod lance_index;
 mod lance_writes;
 #[cfg(feature = "delta")]
 pub(crate) use delta_writes::{DeltaTarget, create_local_root, delta_source};
-#[cfg(all(feature = "lance", feature = "streaming"))]
-pub(crate) use lance_writes::LanceStreamTarget;
 
 pub(crate) mod ingest;
 mod merge;

@@ -23,7 +23,7 @@ use arrow_schema::Schema;
 use arrow_select::filter::filter_record_batch;
 use futures::{StreamExt, TryStreamExt};
 use krishiv_arrow_bridge::schema_59_to_60;
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{KrishivError, KrishivInvalidArrowData};
 use krishiv_exec::planner::{
     CardinalityRule, ROW_WRITE_COLUMN, RowIdScan, RowLevelCapabilities, RowLevelOperation,
     RowLevelTable, RowLevelWrite,
@@ -47,6 +47,7 @@ use crate::scan::LanceScan;
 use crate::sink::{Job, LanceWrite, Target};
 use crate::stored::existing_schema;
 use crate::table::LanceTable;
+use crate::types::has_nanoseconds;
 
 /// Deletion files written at once.
 const DELETION_FILES: usize = 8;
@@ -137,6 +138,17 @@ pub(crate) fn check_rewritten(batch: &RecordBatch, stored: &Schema) -> Result<()
         .collect();
     let columns = batch.columns().iter().take(layout.columns);
     for (column, field) in columns.zip(stored.fields()) {
+        // The rows were read with these rounded down to microseconds.
+        if has_nanoseconds(field.data_type()) && rewritten.contains(&true) {
+            return Err(KrishivInvalidArrowData {
+                reason: format!(
+                    "the column `{}` holds nanosecond timestamps, which a row that is read and \
+                     written again would lose",
+                    field.name()
+                ),
+            }
+            .into());
+        }
         extension::check_rewritten(column, field, &rewritten)?;
     }
     Ok(())

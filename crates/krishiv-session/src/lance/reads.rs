@@ -20,7 +20,6 @@ use krishiv_connectors_lance::{
     NewLanceTable,
 };
 #[cfg(feature = "streaming")]
-use krishiv_connectors_lance::{LanceStreamSink, LanceWriteOptions};
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::analyzer::{
     AccessPolicy, AllowAll, Principal, Privilege, Securable, SessionZone, TableColumn, allowed,
@@ -28,7 +27,6 @@ use krishiv_plan::analyzer::{
 };
 use krishiv_plan::{ReadSource, TableVersionSpec, TimeTravel, TimeTravelOption};
 #[cfg(feature = "streaming")]
-use krishiv_types::stream::SinkId;
 use krishiv_types::{DataType, StructField};
 use url::Url;
 
@@ -126,11 +124,12 @@ impl LanceReads {
         self.opened.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn find(&self, key: &str) -> Option<LanceTable> {
+    fn find(&self, wanted: &Wanted) -> Option<LanceTable> {
+        let batch_size = wanted.read.batch_size;
         self.lock()
             .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, t)| t.clone())
+            .find(|(k, _)| *k == wanted.key)
+            .map(|(_, t)| t.clone().with_batch_size(batch_size))
     }
 
     /// The version the read's clause or its `versionAsOf` / `timestampAsOf` option names.
@@ -206,7 +205,8 @@ impl LanceReads {
             read.at = at;
         }
         let (store, root) = located(self.inputs.paths.as_ref(), paths, options, "Lance")?;
-        let key = format!("{}\u{0}{read:?}", table_key(&store, &root));
+        // Not the batch size: every read of one version in a query shares the table opened first.
+        let key = format!("{}\u{0}{:?}", table_key(&store, &root), read.at);
         Ok(Wanted { root, read, key })
     }
 
@@ -216,13 +216,14 @@ impl LanceReads {
     /// A read this build refuses, or a table that cannot be opened.
     async fn open(&self, source: &ReadSource) -> Result<LanceTable, KrishivError> {
         let wanted = self.wanted(source)?;
-        if let Some(table) = self.find(&wanted.key) {
+        if let Some(table) = self.find(&wanted) {
             return Ok(table);
         }
         let ReadSource::Files { options, .. } = source else {
             return Err(internal("a Lance read that is not a read of files"));
         };
         let Wanted { root, read, key } = wanted;
+        let batch_size = read.batch_size;
         let location = self.location(options, root)?;
         // Lance starts tasks of its own while it opens a table, so this runs on the I/O runtime.
         // Boxed: its type is nested too deeply for the compiler to prove `Send` from the query's
@@ -233,7 +234,7 @@ impl LanceReads {
         // Another scan may have opened it meanwhile; the first one stays, so that every scan of
         // the query reads the same version.
         if let Some((_, first)) = opened.iter().find(|(k, _)| *k == key) {
-            return Ok(first.clone());
+            return Ok(first.clone().with_batch_size(batch_size));
         }
         opened.push((key, table.clone()));
         Ok(table)
@@ -276,27 +277,6 @@ impl LanceReads {
             self.inputs.cache.0.clone(),
             root,
             elsewhere(&self.inputs)?,
-        ))
-    }
-
-    /// The sink that appends a streaming query's batches to the table `source` names.
-    #[cfg(feature = "streaming")]
-    pub(crate) fn stream_sink(
-        &self,
-        source: &ReadSource,
-        options: LanceWriteOptions,
-        sink_id: SinkId,
-    ) -> Result<LanceStreamSink, KrishivError> {
-        let root = self.wanted(source)?.root;
-        let ReadSource::Files { options: reach, .. } = source else {
-            return Err(internal("a Lance table is named by a folder"));
-        };
-        let location = self.location(reach, root)?;
-        Ok(LanceStreamSink::new(
-            location,
-            options,
-            sink_id,
-            self.inputs.runtime.clone(),
         ))
     }
 
@@ -529,7 +509,7 @@ impl LanceReads {
         &self,
         source: &ReadSource,
     ) -> Result<Arc<dyn TableProvider>, KrishivError> {
-        self.find(&self.wanted(source)?.key)
+        self.find(&self.wanted(source)?)
             .map(|t| Arc::new(t.writable(self.inputs.runtime.clone())) as Arc<dyn TableProvider>)
             .ok_or_else(|| internal("a Lance scan whose table was not opened before planning"))
     }

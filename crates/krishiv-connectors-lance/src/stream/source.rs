@@ -398,10 +398,11 @@ impl Inner {
         }
     }
 
-    async fn latest(&self, from: Offset, limit: &ReadLimit) -> Result<Offset> {
+    /// The newest version, when the table at this location is still the one `at` was read from.
+    async fn unreplaced(&self, at: Offset) -> Result<u64> {
         let table = open(&self.location, &LanceRef::Latest).await?;
         let latest = table.version_id();
-        let read = from.read();
+        let read = at.read();
         let replaced = |found: String| {
             let operation = format!(
                 "streaming on from version {read}, as {found}: the table was replaced; start \
@@ -412,12 +413,17 @@ impl Inner {
         if latest < read {
             return Err(replaced(format!("its newest version is {latest}")));
         }
-        if from.table != 0 && read > 0 {
+        if at.table != 0 && read > 0 {
             let written = self.written_if_kept(read).await?;
-            if written != 0 && written != from.table {
+            if written != 0 && written != at.table {
                 return Err(replaced("another table wrote that version".to_owned()));
             }
         }
+        Ok(latest)
+    }
+
+    async fn latest(&self, from: Offset, limit: &ReadLimit) -> Result<Offset> {
+        let latest = self.unreplaced(from).await?;
         let mut budget = Budget::new(limit);
         let mut at = from;
         let mut versions = self.walk(from, latest);
@@ -432,7 +438,7 @@ impl Inner {
             at = Offset::before(offset.version + 1);
         }
         if at != from && at.read() > 0 {
-            at.table = if at.read() == read && from.table != 0 {
+            at.table = if at.read() == from.read() && from.table != 0 {
                 from.table
             } else {
                 self.written(at.read()).await?
@@ -442,6 +448,8 @@ impl Inner {
     }
 
     async fn units(&self, split: &SplitId, from: Offset, to: Offset) -> Result<Vec<ReadUnit>> {
+        // A replayed epoch names its versions by number: check that they are still this table's.
+        self.unreplaced(to).await?;
         // An offset before a version's first fragment ends with the version before.
         let end = if to.snapshot || to.fragments > 0 {
             to.version
