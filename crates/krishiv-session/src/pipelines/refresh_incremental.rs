@@ -88,10 +88,10 @@ async fn refresh_from_changes(job: RefreshJob<'_>) -> Result<MemberRefresh, Kris
     let mut stored = home.load();
     if stored.entry.table_id.as_ref() != Some(&target.table_id) {
         // Its commit, if it made one, is not in this table. The recorded version stays: that the table does not have
-        // it is why the view is computed again.
-        stored.entry.state.pending_root = None;
+        // it is why the view is computed again. The folder is remembered, so that the cleanup finds it.
+        stored.entry.state.abandon_pending(started_us);
     }
-    let pins = pins(job.upstream);
+    let pins = pins(job.upstream, prepared.case_sensitive);
     let query = EntryQuery::of_member(df, analysis, started_us, &pins);
     let mode = match job.kind {
         RefreshKind::Full => RefreshMode::Full,

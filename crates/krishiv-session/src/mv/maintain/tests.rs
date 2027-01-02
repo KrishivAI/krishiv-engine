@@ -442,6 +442,83 @@ fn a_source_read_with_options_is_recomputed() {
     }
 }
 
+/// The version of a table does not say which of its files were there.
+#[test]
+fn a_file_that_was_missing_is_read_when_it_is_back() {
+    const KEY: &str = "spark.sql.files.ignoreMissingFiles";
+    for strict_again in [false, true] {
+        let w = World::new();
+        w.ok(&format!("SET {KEY} = true"));
+        let folder = w.dir.path().join("wh/s/k=2");
+        let away = w.dir.path().join("away");
+        std::fs::rename(&folder, &away).unwrap();
+        w.create("INCREMENTAL AUTO", GROUPED);
+        assert_eq!(texts(&w.ok("SELECT k FROM v")), [["1"]]);
+        std::fs::rename(&away, &folder).unwrap();
+        if strict_again {
+            w.ok(&format!("SET {KEY} = false"));
+        }
+        w.ok("REFRESH MATERIALIZED VIEW v");
+        let held = texts(&w.ok("SELECT k, total FROM v ORDER BY k"));
+        assert_eq!(held, [["1", "21"], ["2", "20"]], "{strict_again}");
+    }
+}
+
+/// Each table keeps its id and its versions, but the query means the other one by each name.
+#[test]
+fn a_view_over_two_tables_that_changed_names_is_recomputed() {
+    for new_row in [false, true] {
+        for join in ["JOIN", "LEFT JOIN"] {
+            let w = World::new();
+            w.ok(NO_COST_RULE);
+            let named = |name: &str, folder: &str, columns: &str, properties: &str| {
+                let at = w.dir.path().join(folder);
+                let at = at.to_str().unwrap();
+                w.ok(&format!(
+                    "CREATE TABLE {name} {columns} USING delta LOCATION '{at}' {properties}"
+                ));
+            };
+            named("a", "x", "(k INT, v INT)", FEED);
+            named("b", "y", "(k INT, v INT)", FEED);
+            w.ok("INSERT INTO a VALUES (1, 10), (2, 20)");
+            w.ok("INSERT INTO b VALUES (1, 100), (3, 300)");
+            let query = format!("SELECT a.k, a.v, b.v AS w FROM a {join} b ON a.k = b.k");
+            w.create("INCREMENTAL AUTO", &query);
+            w.assert_holds(&query);
+            w.ok("DROP TABLE a");
+            w.ok("DROP TABLE b");
+            named("a", "y", "", "");
+            named("b", "x", "", "");
+            if new_row {
+                w.ok("INSERT INTO a VALUES (2, 200)");
+            }
+            let reasons = w.refresh(&query);
+            assert!(
+                !reasons.is_empty() && !reasons.contains(&"no_source_change".to_owned()),
+                "{join}: {reasons:?}"
+            );
+        }
+    }
+}
+
+/// An entry of a release that did not record which table each name is.
+#[test]
+fn an_entry_without_the_tables_of_its_names_goes_on() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    let full = w.state().plan_fp.unwrap();
+    let (plan, _) = full.split_once('/').expect("the places are recorded");
+    for changed in [false, true] {
+        w.edit(|entry| entry.state.plan_fp = Some(plan.to_owned()));
+        if changed {
+            w.ok("INSERT INTO s VALUES (2, 21)");
+        }
+        let expected: &[&str] = if changed { &[] } else { &["no_source_change"] };
+        assert_eq!(w.refresh(GROUPED), expected);
+        assert_eq!(w.state().plan_fp.as_ref(), Some(&full));
+    }
+}
+
 /// The process ended after an incremental commit.
 #[test]
 fn an_incremental_commit_that_was_not_recorded_is_not_applied_twice() {

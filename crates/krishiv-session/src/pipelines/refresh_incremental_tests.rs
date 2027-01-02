@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::*;
+use crate::catalog::declared_pins::Pins;
 use crate::mv::store::RootRef;
 use crate::pipelines::record::tests::{name, sample, view};
 use crate::pipelines::store::{DeployWrite, Retention};
@@ -193,11 +194,10 @@ fn only_snapshots_of_this_run_are_pinned() {
         ref_name: "main".to_owned(),
         snapshot_id,
     };
-    let one = |version| pins(&BTreeMap::from([(name("c.s.a"), version)]));
-    assert_eq!(
-        one(iceberg(Some(-4))),
-        BTreeMap::from([("t".to_owned(), -4)])
-    );
+    let one = |version| pins(&BTreeMap::from([(name("c.s.a"), version)]), false);
+    let mut expected = Pins::new(false);
+    expected.pin(&name("c.s.a"), "t", -4);
+    assert_eq!(one(iceberg(Some(-4))), expected);
     assert!(one(iceberg(None)).is_empty());
     assert!(one(TableVersion::Delta { version: 4 }).is_empty());
 }

@@ -295,8 +295,15 @@ impl Session {
         // committed before.
         view.home.changed();
         let ran = ran?;
-        let committed = newest(table.as_ref(), query_id).await?;
-        let committed = (committed.map(|commit| recorded_version(&commit.version))).transpose()?;
+        // The commit's own answer: another writer may have taken the table back to an older version since, and the
+        // state holds the changes all the same. Only a later commit of this query, by another process, is newer.
+        let found = newest(table.as_ref(), query_id).await?;
+        let committed = match (&ran.committed, &found) {
+            (Some(_), Some(found)) if Some(found.epoch) > ran.epoch => Some(&found.version),
+            (Some(made), _) => Some(made),
+            (None, found) => found.as_ref().map(|commit| &commit.version),
+        };
+        let committed = committed.map(recorded_version).transpose()?;
         let newer = committed.filter(|found| is_newer(entry, *found, entry.state.table_version));
 
         let query = entry.definition.query.clone();

@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use krishiv_common::error::KrishivError;
 
+use crate::mv::choose::same_plan;
 use crate::mv::home::is_newer;
 use crate::mv::refresh::internal;
 use crate::mv::store::{AbandonedRoot, MvEntry, MvState, PendingRoot, RootRef, SourceMark};
@@ -51,7 +52,7 @@ pub(super) async fn resolve(
     let Some(pending) = &state.pending_root else {
         return Ok(Pending::Nothing);
     };
-    if pending.def_fp != plan_fp {
+    if !same_plan(&pending.def_fp, plan_fp) {
         return Ok(Pending::Abandon);
     }
     if let Some(table_version) = newest_commit(pending).await?
@@ -109,7 +110,7 @@ impl MvState {
     }
 
     /// Gives up the pending root. Its refresher may still run elsewhere, so its query id is remembered.
-    pub(super) fn abandon_pending(&mut self, now_us: i64) {
+    pub(crate) fn abandon_pending(&mut self, now_us: i64) {
         if let Some(pending) = self.pending_root.take() {
             self.remember(pending.query_id, now_us);
         }

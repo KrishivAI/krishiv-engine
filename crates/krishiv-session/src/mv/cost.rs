@@ -20,6 +20,7 @@ use krishiv_optimizer::{Statistics, TableStats};
 use krishiv_plan::ivm::reason::{IncrementalMode, RefreshReason, RefreshReasons};
 use krishiv_plan::{Scan, TableVersion};
 
+use crate::catalog::declared_pins::Pins;
 use crate::dataframe::Analysis;
 use crate::mv::choose::mode_of;
 use crate::mv::home::Told;
@@ -45,8 +46,8 @@ pub(super) struct Asked<'a> {
     pub(super) versions: &'a BTreeMap<String, String>,
     pub(super) entry: &'a MvEntry,
     pub(super) mode: RefreshMode,
-    /// The versions to read sources at that the same pipeline run refreshed, by table id.
-    pub(super) pins: &'a BTreeMap<String, i64>,
+    /// The versions to read sources at that the same pipeline run refreshed.
+    pub(super) pins: &'a Pins,
 }
 
 impl Session {

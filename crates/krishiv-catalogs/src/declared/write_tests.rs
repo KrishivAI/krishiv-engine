@@ -56,6 +56,10 @@ pub(super) enum Fault {
     RefusedWithClass,
     /// Applied and answered; then another writer rewrites the table: a newer snapshot with the same rows.
     FollowedByAnother,
+    /// Applied and answered; then another writer rolls the table back to the snapshot before this commit.
+    FollowedByRollback,
+    /// Applied and answered; then the table is dropped and made again: another id, the same rows.
+    FollowedByRecreation,
 }
 
 /// The class of a [`Fault::RefusedWithClass`] answer.
@@ -155,6 +159,16 @@ impl Lake {
         );
     }
 
+    /// The parent of the current snapshot is the current one.
+    fn roll_back(&mut self) {
+        let current = &self.metadata["current-snapshot-id"];
+        let snapshots = self.metadata["snapshots"].as_array().unwrap();
+        let newest = snapshots.iter().find(|s| s["snapshot-id"] == *current);
+        let parent = newest.unwrap()["parent-snapshot-id"].clone();
+        self.metadata["current-snapshot-id"] = parent.clone();
+        self.metadata["refs"]["main"]["snapshot-id"] = parent;
+    }
+
     fn commit(&mut self, body: &[u8]) -> Reply {
         if let Some((metadata, location)) = self.overtaking.take() {
             self.metadata = metadata;
@@ -190,6 +204,16 @@ impl Lake {
                     Fault::FollowedByAnother => {
                         let answer = self.load_body();
                         self.rewrite();
+                        Reply::Json(200, answer)
+                    }
+                    Fault::FollowedByRollback => {
+                        let answer = self.load_body();
+                        self.roll_back();
+                        Reply::Json(200, answer)
+                    }
+                    Fault::FollowedByRecreation => {
+                        let answer = self.load_body();
+                        self.metadata["table-uuid"] = "00000000-0000-4000-8000-0000000000ee".into();
                         Reply::Json(200, answer)
                     }
                     // The other two returned above.

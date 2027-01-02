@@ -6,7 +6,7 @@ use krishiv_plan::ivm::reason::{IncrementalMode, ModeAction, RefreshReason, Refr
 
 use crate::mv::refresh::{SinkState, quoted};
 use crate::mv::refresher::RefreshMode;
-use crate::mv::store::{MvDefinition, MvEntry};
+use crate::mv::store::{MvDefinition, MvEntry, MvState};
 use crate::mv::upkeep::planning_failed;
 
 /// What a refresh does.
@@ -60,13 +60,18 @@ pub(super) fn choose(
         .refreshed_def
         .as_ref()
         .is_some_and(|q| *q != found.entry.definition.query);
-    let another_plan = state.plan_fp.as_ref().is_some_and(|p| p != found.plan_fp);
+    let recorded = state.plan_fp.as_deref();
+    let another_plan = recorded.is_some_and(|p| plan_part(p) != plan_part(found.plan_fp));
     if another_query || (state.refreshed_def.is_some() && another_plan) {
         reasons.push(RefreshReason::DefinitionChanged);
     }
     // The reasons so far recompute the view whatever state there is, so its lack is not one.
     if reasons.is_empty() && state.root.is_none() {
         reasons.push(RefreshReason::MissingOperatorState);
+    }
+    // A name in the query is another table now: its changes are not those of the table the state was built from.
+    if reasons.is_empty() && recorded.is_some_and(|p| !same_plan(p, found.plan_fp)) {
+        reasons.push(RefreshReason::ExpiredSourceSnapshot);
     }
     reasons.extend(found.sink.reason());
     reasons.retain(|r| r.action(mode) != ModeAction::NotApplicable);
@@ -75,6 +80,45 @@ pub(super) fn choose(
     } else {
         Choice::Full(RefreshReasons::new(reasons))
     })
+}
+
+/// Between the two parts of a recorded fingerprint: the plan's, and the hash of which table each name in it is.
+const PLACES: char = '/';
+
+/// The fingerprint a refresh records: that of its plan, and which table each name in it is, when that is known.
+pub(super) fn with_places(plan: String, places: Option<u128>) -> String {
+    match places {
+        Some(places) => format!("{plan}{PLACES}{places:032x}"),
+        None => plan,
+    }
+}
+
+fn plan_part(fingerprint: &str) -> &str {
+    fingerprint.split_once(PLACES).map_or(fingerprint, |p| p.0)
+}
+
+fn places_part(fingerprint: &str) -> Option<&str> {
+    fingerprint.split_once(PLACES).map(|p| p.1)
+}
+
+/// Whether two recorded fingerprints are of one plan over the same tables. One without the tables, as releases before
+/// this part wrote it, says nothing about them.
+pub(super) fn same_plan(a: &str, b: &str) -> bool {
+    plan_part(a) == plan_part(b)
+        && match (places_part(a), places_part(b)) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        }
+}
+
+/// Adds the tables to a fingerprint of the same plan that was recorded without them.
+pub(super) fn record_places(state: &mut MvState, plan_fp: &str) {
+    if let Some(recorded) = &mut state.plan_fp
+        && places_part(recorded).is_none()
+        && plan_part(recorded) == plan_part(plan_fp)
+    {
+        plan_fp.clone_into(recorded);
+    }
 }
 
 /// The reasons that hold whatever the refresh finds: a first refresh, and one asked for with `FULL`.

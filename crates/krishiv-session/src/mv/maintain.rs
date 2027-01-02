@@ -16,7 +16,7 @@ use krishiv_common::config::{
 };
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_exec::change_source::ChangeSource;
-use krishiv_exec::mv_table::{MvSink, MvTarget, TableVersion};
+use krishiv_exec::mv_table::{MvSink, MvTarget, SinkCommit, TableVersion};
 use krishiv_exec::physical::{PhysNode, PhysicalPlan, stream_aggregate_rules};
 use krishiv_exec::planner::{PlanningContext, TableProviderResolver, plan_incremental};
 use krishiv_exec::{ExecConfig, QueryContext, QueryId, WorkloadClass};
@@ -49,6 +49,7 @@ use super::pending::REMEMBER_US;
 use super::refresh::{internal, quoted};
 use super::store::{MvEntry, MvState, PendingRoot, PlanError, SourceMark};
 use super::upkeep::planning_failed;
+use crate::catalog::declared_pins::Pins;
 use crate::dataframe::Analysis;
 use crate::session::Session;
 
@@ -96,11 +97,11 @@ pub(super) struct Maintained {
 }
 
 impl Maintained {
-    /// Reads the tables that `pins` names, by table id, at its versions: those a refresh of the same run committed.
-    pub(super) fn pin(&mut self, pins: &BTreeMap<String, i64>) {
+    /// Reads the tables that `pins` names, by table id, at its snapshots: those a refresh of the same run committed.
+    pub(super) fn pin(&mut self, pins: &Pins) {
         for source in &mut self.sources {
-            if let Some(version) = pins.get(&source.table_id) {
-                source.version = *version;
+            if let Some(version) = pins.snapshot(&source.table_id) {
+                source.version = version;
             }
         }
     }
@@ -183,6 +184,8 @@ pub(super) struct Ran {
     pub(super) epoch: Option<u64>,
     /// The rows it wrote.
     pub(super) rows: u64,
+    /// The version its last commit made; `None` when it wrote nothing.
+    pub(super) committed: Option<TableVersion>,
     /// What the checkpoint has read each source at, by its root.
     pub(super) reads: BTreeMap<String, SourceMark>,
     /// It finished a refresh that another run had begun, so newer versions may be left to read.
@@ -381,9 +384,17 @@ impl Session {
         let end = end?;
         // A refresh that found nothing new stands at the versions it was asked for.
         let reads = lock(&reads).take().unwrap_or_else(|| maintained.reads());
+        let (rows, committed) = match end.commit {
+            Some(report) => match report.commit {
+                SinkCommit::Committed { version } => (report.rows, Some(version)),
+                _ => (report.rows, None),
+            },
+            None => (0, None),
+        };
         Ok(Ran {
             epoch: end.epoch.map(|epoch| epoch.0),
-            rows: end.commit.map_or(0, |commit| commit.rows),
+            rows,
+            committed,
             reads,
             finished_open: end.finished_open,
         })

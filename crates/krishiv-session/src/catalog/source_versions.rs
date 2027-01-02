@@ -2,13 +2,18 @@
 //! Which version of each table a materialized view's query reads, for Delta tables and for the
 //! Iceberg tables of a declared catalog.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use krishiv_common::config::Config;
 use krishiv_common::error::KrishivError;
+use krishiv_common::secret::OptionValue;
 use krishiv_exec::planner::TableIdentity;
-use krishiv_plan::{LogicalPlan, Scan};
+use krishiv_io::ScanOptions;
+use krishiv_plan::{LogicalPlan, ReadSource, Scan};
+use twox_hash::XxHash3_128;
 
 use super::QueryCatalog;
+use super::declared_pins::Pins;
 use super::file_tables::is_pinned;
 use super::scans::collect_scans;
 use crate::catalog_registry::DeclaredKey;
@@ -16,34 +21,100 @@ use crate::catalog_registry::DeclaredKey;
 /// A table as a view's state records it: where it is, and `<table id>@<version>`.
 type Recorded = (String, String);
 
+/// The read options and the configuration under which a scan passes over files it cannot read.
+const IGNORE_OPTIONS: [&str; 2] = ["ignoreMissingFiles", "ignoreCorruptFiles"];
+
+/// What a query reads.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct SourcesRead {
+    /// `<table id>@<version>` by where the table is.
+    pub(crate) versions: BTreeMap<String, String>,
+    /// Which table each name in the query is: the name's parts, and where the table is.
+    places: BTreeSet<(Vec<String>, String)>,
+}
+
+impl SourcesRead {
+    /// A hash of which table each name is.
+    pub(crate) fn places_hash(&self) -> u128 {
+        // Every part with its length, so that two different lists never give the same bytes.
+        let mut bytes = Vec::new();
+        for (name, place) in &self.places {
+            bytes.extend((name.len() as u64).to_le_bytes());
+            for part in name.iter().chain([place]) {
+                bytes.extend((part.len() as u64).to_le_bytes());
+                bytes.extend(part.as_bytes());
+            }
+        }
+        XxHash3_128::oneshot(&bytes)
+    }
+}
+
 impl QueryCatalog {
     /// The version this query reads of every table `plan` scans, by where the table is; `None` when one of
-    /// them has no version that says whether it changed: another kind of source, time travel, or an Iceberg
-    /// table without a snapshot. Opens the declared tables that are not open yet.
+    /// them has no version that says whether it changed: another kind of source, time travel, an Iceberg table
+    /// without a snapshot, or a read that passes over files that are missing or corrupt. Opens the declared tables that are not open yet.
     ///
     /// # Errors
     /// As opening the tables.
     pub(crate) async fn source_versions(
         &self,
         plan: &LogicalPlan,
-    ) -> Result<Option<BTreeMap<String, String>>, KrishivError> {
+        config: &Config,
+    ) -> Result<Option<SourcesRead>, KrishivError> {
         Box::pin(self.open_declared(plan)).await?;
         let mut scans = Vec::new();
         collect_scans(plan, &mut scans);
-        let mut versions = BTreeMap::new();
+        let mut read = SourcesRead::default();
         for scan in scans {
-            let Some((table, at)) = self.scan_version(scan).await? else {
+            let Some((table, at)) = self.scan_version(scan, config).await? else {
                 return Ok(None);
             };
+            if let ReadSource::Table { name, .. } = &scan.source {
+                read.places.insert((name.clone(), table.clone()));
+            }
             // Two names of one table can have been opened at two versions: one record cannot hold both.
-            if versions.insert(table, at.clone()).is_some_and(|v| v != at) {
+            let before = read.versions.insert(table, at.clone());
+            if before.is_some_and(|v| v != at) {
                 return Ok(None);
             }
         }
-        Ok(Some(versions))
+        Ok(Some(read))
     }
 
-    async fn scan_version(&self, scan: &Scan) -> Result<Option<Recorded>, KrishivError> {
+    /// Checks that every declared table `plan` reads under a name in `pins` is the table pinned under it. The tables
+    /// are open.
+    ///
+    /// # Errors
+    /// As [`Pins::check_name`].
+    pub(crate) fn check_pinned_names(
+        &self,
+        plan: &LogicalPlan,
+        pins: &Pins,
+    ) -> Result<(), KrishivError> {
+        if pins.is_empty() {
+            return Ok(());
+        }
+        let mut scans = Vec::new();
+        collect_scans(plan, &mut scans);
+        for key in scans.into_iter().filter_map(DeclaredKey::of_scan) {
+            if key.reads_current() {
+                let identity = self.declared_provider(&key).and_then(|p| p.identity());
+                pins.check_name(identity.as_ref(), key.name())?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn scan_version(
+        &self,
+        scan: &Scan,
+        config: &Config,
+    ) -> Result<Option<Recorded>, KrishivError> {
+        // What such a scan reads depends on the files that are there, which no version says.
+        let session = ScanOptions::from_config(config);
+        if session.ignore_missing_files || session.ignore_corrupt_files || ignores(&scan.source) {
+            return Ok(None);
+        }
         if is_pinned(scan) {
             return Ok(None);
         }
@@ -53,7 +124,7 @@ impl QueryCatalog {
         let Some((key, source, ..)) = self.file_scan(scan) else {
             return Ok(None);
         };
-        if !crate::delta::is_delta(&source) {
+        if !crate::delta::is_delta(&source) || ignores(&source) {
             return Ok(None);
         }
         let name = self.delta_name(&key);
@@ -94,6 +165,17 @@ impl QueryCatalog {
         self.declared_provider(&DeclaredKey::of_scan(scan)?)?
             .identity()
     }
+}
+
+/// Whether an option of the read makes it pass over files it cannot read.
+fn ignores(source: &ReadSource) -> bool {
+    let (ReadSource::Table { options, .. } | ReadSource::Files { options, .. }) = source else {
+        return false;
+    };
+    options.iter().any(|(key, value)| {
+        IGNORE_OPTIONS.iter().any(|o| key.eq_ignore_ascii_case(o))
+            && OptionValue::as_plain(value).is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+    })
 }
 
 /// How the state records an Iceberg table. A branch or tag is a table of its own there: it has its own newest
@@ -153,5 +235,36 @@ mod tests {
         let mut other = table(Some("7"), None);
         other.format = Some("delta".to_owned());
         assert_eq!(iceberg_version(&other), None);
+    }
+
+    #[test]
+    fn a_read_that_passes_over_files_is_known_by_its_option() {
+        let read = |key: &str, value: &str| {
+            let value = OptionValue::from_user(key, value);
+            ignores(&ReadSource::Table {
+                name: vec!["t".to_owned()],
+                options: BTreeMap::from([(key.to_owned(), value)]),
+                time_travel: None,
+            })
+        };
+        assert!(read("ignoreMissingFiles", "true") && read("ignorecorruptfiles", "TRUE"));
+        assert!(!read("ignoreMissingFiles", "false") && !read("mergeSchema", "true"));
+    }
+
+    #[test]
+    fn the_hash_of_the_places_tells_which_name_is_which() {
+        let hash = |places: &[(&str, &str)]| {
+            let of = |(name, place): &(&str, &str)| (vec![(*name).to_owned()], (*place).to_owned());
+            let places = places.iter().map(of).collect();
+            SourcesRead {
+                places,
+                ..SourcesRead::default()
+            }
+            .places_hash()
+        };
+        let one = hash(&[("a", "x"), ("b", "y")]);
+        assert_eq!(one, hash(&[("b", "y"), ("a", "x")]));
+        assert_ne!(one, hash(&[("a", "y"), ("b", "x")]));
+        assert_ne!(hash(&[("ab", "c")]), hash(&[("a", "bc")]));
     }
 }

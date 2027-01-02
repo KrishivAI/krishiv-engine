@@ -7,7 +7,6 @@
 //! A view of a pipeline has a home of its own in `pipelines`, over the pipeline catalog and an Iceberg table. What a
 //! refresh decides, and in which order it saves and commits, is the same for both and knows neither.
 
-use std::collections::BTreeMap;
 #[cfg(feature = "streaming-state")]
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -25,6 +24,7 @@ use super::data_time::Before;
 use super::refresh::{RETENTION, Refreshed, SINK, internal, quoted};
 use super::refresher::{Ran, RefreshMode};
 use super::store::{MvEntry, MvFormat, MvStorage, PlanError, RefreshCost, StoredMv};
+use crate::catalog::declared_pins::Pins;
 use crate::dataframe::{Analysis, DataFrame};
 use crate::session::{QueryEnv, Session};
 
@@ -72,8 +72,8 @@ pub(crate) struct EntryQuery<'a> {
     pub(super) analysis: Arc<Analysis>,
     /// Taken before the analysis, so the view's data time is never newer than its rows.
     pub(super) before: Before,
-    /// The snapshot to read a source at, by table id, for the sources that the same pipeline run refreshed.
-    pub(super) pins: &'a BTreeMap<String, i64>,
+    /// The snapshots to read the sources at that the same pipeline run refreshed.
+    pub(super) pins: &'a Pins,
 }
 
 impl<'a> EntryQuery<'a> {
@@ -82,7 +82,7 @@ impl<'a> EntryQuery<'a> {
         df: DataFrame,
         analysis: Arc<Analysis>,
         started_us: i64,
-        pins: &'a BTreeMap<String, i64>,
+        pins: &'a Pins,
     ) -> Self {
         Self {
             df,

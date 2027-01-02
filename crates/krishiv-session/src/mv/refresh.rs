@@ -28,8 +28,10 @@ use krishiv_plan::{FINGERPRINT_VERSION, plan_fingerprint};
 use krishiv_sql::StatementClass;
 use krishiv_sql::ast::Statement;
 
+use crate::catalog::SourcesRead;
+use crate::catalog::declared_pins::{self, Pins};
 use crate::dataframe::{Analysis, DataFrame};
-use crate::mv::choose::{Choice, Found, choose, mode_of};
+use crate::mv::choose::{Choice, Found, choose, mode_of, record_places, same_plan, with_places};
 use crate::mv::data_time::{Before, now_us};
 use crate::mv::home::{
     EntryQuery, MvHome, StoreHome, Told, newest, recorded_version, table_version,
@@ -81,6 +83,7 @@ pub(super) enum Refreshed {
 /// What a refresh reads, taken before its query runs, so a source that changes during the run is
 /// seen by the next refresh.
 pub(super) struct Inputs {
+    /// Of the plan and of which table each name in it is ([`with_places`]).
     pub(super) plan_fp: String,
     /// `None` when the query's result can change while these do not: it is never skipped.
     pub(super) source_versions: Option<BTreeMap<String, String>>,
@@ -277,7 +280,7 @@ impl Session {
             df,
             analysis,
             before,
-            pins: &BTreeMap::new(),
+            pins: &Pins::default(),
         };
         // Boxed: its future is large, and every caller's would hold it.
         Box::pin(self.refresh_entry(&home, stored, query, mode, told)).await
@@ -304,6 +307,11 @@ impl Session {
             pins,
         } = query;
         let inputs = inputs_of(&analysis).await?;
+        // Here for every way to refresh: one that reads through the saved state's plan asks for no pin by name.
+        let plan = analysis.analyzed.plan.root();
+        analysis.env.catalog.check_pinned_names(plan, pins)?;
+        // The versions of today are not what this run reads when a pinned table has moved on.
+        let at_pins = (inputs.source_versions.as_ref()).is_some_and(|read| pins.hold_for(read));
         #[cfg(feature = "streaming-state")]
         self.settle_pending(&mut entry, &mut revision, mode, &inputs, home)
             .await?;
@@ -318,7 +326,7 @@ impl Session {
             entry: &entry,
             mode,
             plan_fp: &inputs.plan_fp,
-            sources_unchanged: unchanged(&entry, &inputs).is_some(),
+            sources_unchanged: at_pins && unchanged(&entry, &inputs).is_some(),
             sink,
         };
         #[cfg(feature = "streaming-state")]
@@ -333,6 +341,9 @@ impl Session {
             }
             Ok(plan.reasons)
         })?;
+        if !matches!(choice, Choice::Full(_)) {
+            record_places(&mut entry.state, &inputs.plan_fp);
+        }
         told.reasons = match choice {
             Choice::Skip => {
                 // Nothing new is also news: the view is now known to be complete up to a later time.
@@ -392,7 +403,7 @@ impl Session {
         // the view and not to the client, so no result cap applies.
         let rows = mv_rows(df.internal(), &self.state.memory);
         let (schema, rows, reservation) =
-            crate::catalog::declared_pins::scope(Arc::new(pins.clone()), rows).await?;
+            declared_pins::scope(Arc::new(pins.clone()), rows).await?;
         let count = rows.iter().map(|b| b.num_rows() as u64).sum();
 
         revision = home.writable(&mut entry, revision, &schema).await?;
@@ -661,7 +672,7 @@ async fn sink_state(entry: &MvEntry, home: &dyn MvHome) -> Result<SinkState, Kri
 fn unchanged(entry: &MvEntry, inputs: &Inputs) -> Option<BTreeMap<String, String>> {
     let state = &entry.state;
     (state.refreshed_def.as_ref() == Some(&entry.definition.query)
-        && state.plan_fp.as_ref() == Some(&inputs.plan_fp)
+        && (state.plan_fp.as_deref()).is_some_and(|p| same_plan(p, &inputs.plan_fp))
         && inputs.source_versions.as_ref() == Some(&state.source_versions))
     .then(|| state.source_versions.clone())
 }
@@ -690,19 +701,24 @@ async fn inputs_of(analysis: &Analysis) -> Result<Inputs, KrishivError> {
     let env = &analysis.env;
     let plan = &analysis.analyzed.plan;
     let found = survey(plan.root());
-    let source_versions = if found.nondeterministic || found.session_udf || found.observed {
+    let read = if found.nondeterministic || found.session_udf || found.observed {
         None
     } else {
-        env.catalog.source_versions(plan.root()).await?
+        env.catalog
+            .source_versions(plan.root(), &env.config)
+            .await?
     };
     Ok(Inputs {
         // The version is part of the value: a fingerprint of another version never compares
         // equal, so a release that changes the walk reads as a changed definition.
-        plan_fp: format!(
-            "{FINGERPRINT_VERSION}:{:032x}",
-            plan_fingerprint(plan, env.analysis.profile, &env.analysis.conf).as_u128()
+        plan_fp: with_places(
+            format!(
+                "{FINGERPRINT_VERSION}:{:032x}",
+                plan_fingerprint(plan, env.analysis.profile, &env.analysis.conf).as_u128()
+            ),
+            read.as_ref().map(SourcesRead::places_hash),
         ),
-        source_versions,
+        source_versions: read.map(|read| read.versions),
         sources: env.catalog.source_times(plan.root()).await?,
     })
 }

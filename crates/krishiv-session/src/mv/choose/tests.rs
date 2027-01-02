@@ -168,3 +168,43 @@ fn a_plan_that_cannot_be_built_is_a_recompute_only_where_the_mode_allows_it() {
         assert_eq!(e.error_class().name(), "OPERATION_CANCELED");
     }
 }
+
+/// Plan `p` with the tables that `places` stands for.
+fn of(places: u128) -> String {
+    with_places("p".to_owned(), Some(places))
+}
+
+#[test]
+fn a_name_that_is_another_table_now_recomputes_the_view() {
+    let (one, other) = (of(1), of(2));
+    let mut entry = refreshed("AUTO");
+    entry.state.plan_fp = Some(one.clone());
+    let with = |plan_fp| Found {
+        plan_fp,
+        ..found(&entry)
+    };
+    assert_eq!(full(&with(&other), &[]), ["expired_source_snapshot"]);
+    for same in [&*one, "p"] {
+        let choice = choose(&with(same), || Ok(Vec::new())).unwrap();
+        assert_eq!(choice, Choice::Incremental, "{same}");
+    }
+    let another_plan = with_places("q".to_owned(), Some(1));
+    assert_eq!(full(&with(&another_plan), &[]), ["definition_changed"]);
+}
+
+#[test]
+fn the_tables_are_added_to_an_entry_of_the_same_plan_without_them() {
+    for (recorded, expected) in [
+        (Some("p"), Some(of(2))),
+        (Some("q"), Some("q".to_owned())),
+        (Some(&*of(1)), Some(of(1))),
+        (None, None),
+    ] {
+        let mut state = MvState {
+            plan_fp: recorded.map(str::to_owned),
+            ..MvState::default()
+        };
+        record_places(&mut state, &of(2));
+        assert_eq!(state.plan_fp, expected);
+    }
+}

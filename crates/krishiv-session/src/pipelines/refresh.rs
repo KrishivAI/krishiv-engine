@@ -38,7 +38,7 @@ use super::record::{Member, StoredDefinition, StoredFormat, StoredKind};
 use super::run::{
     MemberRefresh, RefreshJob, RefreshKind, Refresher, case_sensitive, stored_request,
 };
-use crate::catalog::declared_pins;
+use crate::catalog::declared_pins::{self, Pins};
 use crate::dataframe::{Analysis, DataFrame};
 use crate::partitions::quote_identifier;
 use crate::rows_reservation::RowsReservation;
@@ -169,19 +169,20 @@ pub(super) async fn checked_analysis(
     Ok(analysis)
 }
 
-/// The snapshot that an earlier member of the run committed to each table, by table id.
-pub(super) fn pins(upstream: &BTreeMap<DatasetName, TableVersion>) -> BTreeMap<String, i64> {
-    upstream
-        .values()
-        .filter_map(|version| match version {
-            TableVersion::Iceberg {
-                table_uuid,
-                snapshot_id: Some(snapshot),
-                ..
-            } => Some((table_uuid.clone(), *snapshot)),
-            _ => None,
-        })
-        .collect()
+/// The snapshot that an earlier member of the run committed to each table.
+pub(super) fn pins(upstream: &BTreeMap<DatasetName, TableVersion>, case_sensitive: bool) -> Pins {
+    let mut pins = Pins::new(case_sensitive);
+    for (name, version) in upstream {
+        if let TableVersion::Iceberg {
+            table_uuid,
+            snapshot_id: Some(snapshot),
+            ..
+        } = version
+        {
+            pins.pin(name, table_uuid, *snapshot);
+        }
+    }
+    pins
 }
 
 /// Computes the member again and replaces its table.
@@ -212,7 +213,7 @@ pub(super) async fn refresh(
         &session.state.memory,
     );
     let (schema, rows, _reservation) =
-        declared_pins::scope(Arc::new(pins(job.upstream)), rows).await?;
+        declared_pins::scope(Arc::new(pins(job.upstream, prepared.case_sensitive)), rows).await?;
     let commit = MvCommit::new(mark, epoch, BTreeMap::new());
     let sink = target.sink.as_ref();
     let done = commit_overwrite(sink, &commit, &target.table_id, schema, rows).await;

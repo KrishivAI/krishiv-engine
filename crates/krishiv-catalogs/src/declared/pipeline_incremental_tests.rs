@@ -396,6 +396,119 @@ fn a_write_between_two_views_of_a_run_is_not_read_as_the_runs_own() {
     }
 }
 
+/// `t` is back at the snapshot that `u` read last time when `u` is refreshed: that is not what this run committed, so
+/// `u` may not be skipped as if nothing had changed.
+#[test]
+fn a_rollback_between_two_views_of_a_run_is_no_reason_to_skip() {
+    let maintained = "SELECT id, concat(name, '!') AS name FROM lake.db.t WHERE id > 1";
+    let recomputed = "SELECT id, name FROM lake.db.t ORDER BY id DESC LIMIT 2";
+    for second in [maintained, recomputed] {
+        let w = World::new(&[("t", QUERY), ("u", second)]);
+        w.run("u");
+        let (read, before) = (head(&w.t), head(&w.u));
+        w.sql("INSERT INTO lake.db.src VALUES (4, 'd')");
+        w.t.lock().unwrap().then(&[Fault::FollowedByRollback]);
+        let ran = w.try_run("u", false);
+        assert_eq!(head(&w.t), read, "the table was not rolled back");
+        if second == maintained {
+            assert_eq!(ran.unwrap(), incremental());
+            let held = rows(&w.session, "SELECT id, name FROM lake.db.u");
+            assert_eq!(held, pairs(&[(3, "C!"), (4, "D!")]));
+            assert!(!read_by(&w.u).contains(&format!("@{read}\"")));
+        } else {
+            let refused = ran.unwrap_err().to_string();
+            assert!(refused.contains("run the pipeline again"), "{refused}");
+            assert_eq!(head(&w.u), before, "nothing was committed to u");
+        }
+        w.run("u");
+        w.check("t", QUERY);
+        w.check("u", second);
+    }
+}
+
+/// `t` is another table when `u` is refreshed: its id has no pin, but its name is that of a table this run committed.
+#[test]
+fn a_table_made_again_between_two_views_of_a_run_is_refused() {
+    let maintained = "SELECT id, concat(name, '!') AS name FROM lake.db.t WHERE id > 1";
+    let recomputed = "SELECT id, name FROM lake.db.t ORDER BY id DESC LIMIT 2";
+    for (second, first_run) in [
+        (maintained, true),
+        (maintained, false),
+        (recomputed, true),
+        (recomputed, false),
+    ] {
+        let w = World::new(&[("t", QUERY), ("u", second)]);
+        if !first_run {
+            w.run("u");
+            w.sql("INSERT INTO lake.db.src VALUES (4, 'd')");
+        }
+        let before = head(&w.u);
+        w.t.lock().unwrap().then(&[Fault::FollowedByRecreation]);
+        let refused = w.try_run("u", false).unwrap_err().to_string();
+        assert!(refused.contains("run the pipeline again"), "{refused}");
+        assert_eq!(head(&w.u), before, "nothing was committed to u");
+        w.run("u");
+        w.check("t", QUERY);
+        w.check("u", second);
+    }
+}
+
+/// Each table keeps its id and its versions, but the query means the other one by each name.
+#[test]
+fn a_view_over_two_tables_that_changed_names_is_computed_again() {
+    for new_row in [false, true] {
+        for join in ["JOIN", "LEFT JOIN"] {
+            let query = format!(
+                "SELECT a.id, coalesce(b.name, '-') AS name FROM lake.db.src a {join} lake.db.t b ON a.id = b.id"
+            );
+            let w = World::new(&[("u", &query)]);
+            w.sql("DELETE FROM lake.db.src WHERE id = 1");
+            w.sql("UPDATE lake.db.t SET name = 'other' WHERE id = 2");
+            w.run("u");
+            w.check("u", &query);
+            std::mem::swap(&mut *w.src.lock().unwrap(), &mut *w.t.lock().unwrap());
+            // Another client did this: the session may keep what it loaded for a while.
+            w.sql("REFRESH TABLE lake.db.src");
+            w.sql("REFRESH TABLE lake.db.t");
+            if new_row {
+                w.sql("INSERT INTO lake.db.src VALUES (4, 'd')");
+            }
+            let (kind, reasons) = w.run("u");
+            assert_eq!(kind, RefreshKind::Full, "{join} {reasons:?}");
+            w.check("u", &query);
+        }
+    }
+}
+
+/// The first refresh committed, was not recorded, and the table was then made again: what it saved is of no use, but
+/// its folder is not forgotten.
+#[test]
+fn the_state_files_of_a_refresh_into_a_dropped_table_are_found_again() {
+    let second = "SELECT id, name FROM lake.db.src WHERE id > 1";
+    let w = World::new(&[("t", QUERY), ("u", second)]);
+    w.t.lock().unwrap().then(&[Fault::UnknownAfterApply]);
+    w.try_run("t", false).unwrap_err();
+    {
+        let mut t = w.t.lock().unwrap();
+        t.unreadable = false;
+        t.metadata["table-uuid"] = "00000000-0000-4000-8000-0000000000ff".into();
+    }
+    w.run("t");
+    w.check("t", QUERY);
+    let folders = || {
+        let states = w.warehouse.path().join("pipeline/_krishiv_state");
+        let views = std::fs::read_dir(states).unwrap();
+        let of_view = |view: std::io::Result<std::fs::DirEntry>| {
+            std::fs::read_dir(view.unwrap().path()).unwrap().count()
+        };
+        views.map(of_view).sum::<usize>()
+    };
+    assert_eq!(folders(), 3, "one of u, and two of t");
+    w.deploy(&[("u", second)]);
+    w.run("u");
+    assert_eq!(folders(), 1);
+}
+
 /// A view removed from the pipeline leaves no state files behind once the pipeline ran again.
 #[test]
 fn the_state_files_of_a_removed_view_are_deleted_by_the_next_run() {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The snapshots that a pipeline's refresh may read of declared catalogs' tables. A table that an earlier dataset of
 //! the run committed has to be read at that commit: inside [`scope`], opening the current version of such a table
-//! fails when another write moved it on.
+//! fails when another write moved it on, and when its name now means another table.
 //!
 //! The pins are a task-local, as in `delta/pins.rs`; a query's run on the session's executor gets them through
 //! [`carried`].
@@ -14,9 +14,98 @@ use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::planner::TableIdentity;
 
 use super::declared::relation_id;
+use crate::pipelines::folded;
 
-/// The snapshot id of each pinned table, by the table's own id.
-type Pins = BTreeMap<String, i64>;
+/// The tables that a pipeline run committed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Pins {
+    /// The snapshot id of each, by the table's own id.
+    by_id: BTreeMap<String, i64>,
+    /// The id of each, by its folded name.
+    by_name: BTreeMap<Vec<String>, String>,
+    case_sensitive: bool,
+}
+
+impl Pins {
+    /// No pins, for names that compare as `case_sensitive` says.
+    pub(crate) fn new(case_sensitive: bool) -> Self {
+        Self {
+            case_sensitive,
+            ..Self::default()
+        }
+    }
+
+    /// Pins the table `name`, whose own id is `table_id`, to `snapshot`.
+    pub(crate) fn pin(&mut self, name: &[String], table_id: &str, snapshot: i64) {
+        self.by_name.insert(self.fold(name), table_id.to_owned());
+        self.by_id.insert(table_id.to_owned(), snapshot);
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.by_id.is_empty()
+    }
+
+    /// The snapshot that the table with this id has to be read at.
+    pub(crate) fn snapshot(&self, table_id: &str) -> Option<i64> {
+        self.by_id.get(table_id).copied()
+    }
+
+    /// Whether `versions`, `<table id>@<version>` by root, has every pinned table in it at its pin.
+    pub(crate) fn hold_for(&self, versions: &BTreeMap<String, String>) -> bool {
+        versions.values().all(|read| {
+            read.rsplit_once('@').is_none_or(|(id, version)| {
+                self.snapshot(id)
+                    .is_none_or(|pin| version.parse() == Ok(pin))
+            })
+        })
+    }
+
+    /// Checks that `name`, which opened as `identity`, is still the table this run committed under it.
+    ///
+    /// # Errors
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for another table, or one without an id.
+    pub(crate) fn check_name(
+        &self,
+        identity: Option<&TableIdentity>,
+        name: &[String],
+    ) -> Result<(), KrishivError> {
+        let opened = identity.and_then(|found| found.table_uuid.as_ref());
+        match self.by_name.get(&self.fold(name)) {
+            Some(committed) if opened != Some(committed) => Err(moved_on(name)),
+            _ => Ok(()),
+        }
+    }
+
+    fn check(&self, identity: Option<&TableIdentity>, name: &[String]) -> Result<(), KrishivError> {
+        self.check_name(identity, name)?;
+        let id = identity.and_then(|found| found.table_uuid.as_ref());
+        let Some(pin) = id.and_then(|id| self.snapshot(id)) else {
+            return Ok(());
+        };
+        let opened = identity.and_then(|found| found.snapshot_id.as_deref());
+        if opened.and_then(|id| id.parse().ok()) == Some(pin) {
+            return Ok(());
+        }
+        Err(moved_on(name))
+    }
+
+    fn fold(&self, name: &[String]) -> Vec<String> {
+        name.iter()
+            .map(|part| folded(part, self.case_sensitive))
+            .collect()
+    }
+}
+
+fn moved_on(name: &[String]) -> KrishivError {
+    KrishivUnsupportedFeature {
+        feature: format!(
+            "reading {} at the snapshot this pipeline run committed, after another write changed the table (run the \
+             pipeline again)",
+            relation_id(name)
+        ),
+    }
+    .into()
+}
 
 tokio::task_local! {
     static CURRENT: Arc<Pins>;
@@ -35,29 +124,16 @@ pub(crate) fn carried<F: Future>(work: F) -> impl Future<Output = F::Output> {
     }
 }
 
-/// Checks that `identity`, what the current read of the table `name` opened, is at the table's pin, if it has one.
+/// Checks that `identity`, what the current read of the table `name` opened, is the table this run committed under
+/// that name, and is at its pin, if it has one.
 ///
 /// # Errors
-/// `KRISHIV_UNSUPPORTED_FEATURE` for another snapshot.
+/// `KRISHIV_UNSUPPORTED_FEATURE` for another table or snapshot.
 pub(super) fn check(identity: Option<&TableIdentity>, name: &[String]) -> Result<(), KrishivError> {
-    let pin = identity
-        .and_then(|found| found.table_uuid.as_ref())
-        .and_then(|id| CURRENT.try_with(|pins| pins.get(id).copied()).ok()?);
-    let Some(pin) = pin else {
-        return Ok(());
-    };
-    let opened = identity.and_then(|found| found.snapshot_id.as_deref());
-    if opened.and_then(|id| id.parse().ok()) == Some(pin) {
-        return Ok(());
-    }
-    Err(KrishivUnsupportedFeature {
-        feature: format!(
-            "reading {} at the snapshot this pipeline run committed, after another write changed the table (run the \
-             pipeline again)",
-            relation_id(name)
-        ),
-    }
-    .into())
+    // Outside a scope nothing is pinned.
+    CURRENT
+        .try_with(|pins| pins.check(identity, name))
+        .unwrap_or(Ok(()))
 }
 
 #[cfg(test)]
@@ -66,27 +142,67 @@ mod tests {
 
     use super::*;
 
-    fn opened(id: &str, snapshot: Option<&str>) -> Result<(), KrishivError> {
+    fn read(name: &str, id: &str, snapshot: Option<&str>) -> Result<(), KrishivError> {
         let mut identity = TableIdentity::default();
         identity.table_uuid = Some(id.to_owned());
         identity.snapshot_id = snapshot.map(str::to_owned);
-        check(Some(&identity), &["c".to_owned(), "t".to_owned()])
+        check(Some(&identity), &parts(name))
+    }
+
+    fn parts(name: &str) -> Vec<String> {
+        vec!["c".to_owned(), name.to_owned()]
+    }
+
+    /// `c.T`, whose id is `a`, at snapshot -4.
+    fn pinned(case_sensitive: bool) -> Arc<Pins> {
+        let mut pins = Pins::new(case_sensitive);
+        pins.pin(&parts("T"), "a", -4);
+        Arc::new(pins)
     }
 
     #[test]
     fn a_pinned_table_opens_at_its_snapshot_only() {
-        let pins = Arc::new(BTreeMap::from([("a".to_owned(), -4)]));
-        block_on(scope(pins, async {
-            opened("a", Some("-4")).unwrap();
-            let refused = opened("a", Some("5")).unwrap_err().to_string();
-            assert!(refused.contains("run the pipeline again"), "{refused}");
-            opened("a", None).unwrap_err();
-            opened("b", Some("5")).unwrap();
+        block_on(scope(pinned(false), async {
+            // By its id, whatever it is called.
+            for name in ["t", "other"] {
+                read(name, "a", Some("-4")).unwrap();
+                let refused = read(name, "a", Some("5")).unwrap_err().to_string();
+                assert!(refused.contains("run the pipeline again"), "{refused}");
+                read(name, "a", None).unwrap_err();
+            }
+            read("other", "b", Some("5")).unwrap();
             check(None, &[]).unwrap();
             // As on a task of the executor.
-            let spawned = carried(async { opened("a", Some("5")) });
+            let spawned = carried(async { read("t", "a", Some("5")) });
             spawned.await.unwrap_err();
         }));
-        opened("a", Some("5")).unwrap();
+        read("t", "a", Some("5")).unwrap();
+    }
+
+    #[test]
+    fn a_pinned_name_opens_the_table_that_was_committed_only() {
+        block_on(scope(pinned(false), async {
+            let refused = read("t", "b", Some("-4")).unwrap_err().to_string();
+            assert!(refused.contains("run the pipeline again"), "{refused}");
+            check(None, &parts("t")).unwrap_err();
+            check(Some(&TableIdentity::default()), &parts("T")).unwrap_err();
+        }));
+        block_on(scope(pinned(true), async {
+            read("T", "b", Some("-4")).unwrap_err();
+            read("t", "b", Some("-4")).unwrap();
+        }));
+    }
+
+    #[test]
+    fn versions_hold_when_every_pinned_table_is_at_its_pin() {
+        let mut pins = Pins::new(false);
+        pins.pin(&parts("t"), "a", 4);
+        let hold = |read: &[&str]| {
+            let versions = read.iter().map(|at| ((*at).to_owned(), (*at).to_owned()));
+            pins.hold_for(&versions.collect())
+        };
+        assert!(hold(&["a@4", "b@5"]));
+        assert!(!hold(&["a@5", "b@5"]));
+        assert!(hold(&["b@5"]));
     }
 }
