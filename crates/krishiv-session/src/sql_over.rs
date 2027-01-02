@@ -72,6 +72,7 @@ impl Session {
             // statement the query was made from (its text and class in `system.queries`).
             let options = QueryOptions {
                 request_tags: self.request_tags.to_vec(),
+                platform_tags: self.platform_tags.clone(),
                 ..QueryOptions::default()
             };
             let over = self.from_plan_over(&plan, options, &frames).await?;

@@ -89,8 +89,10 @@ impl Loopback {
                 let request: Decoded<pb::AnalyzePlanRequest> = decode(&entry, bytes)?;
                 same_session(&entry, &request.session_id)?;
                 let mut options = krishiv_session::QueryOptions::new();
-                if let Some((method, credential)) = &self.inbound.credential {
-                    options = options.inbound_credential(*method, credential.clone());
+                if let Some(caller) = &self.inbound.caller {
+                    options = options
+                        .inbound_credential(caller.method, caller.credential.clone())
+                        .platform_tags(caller.platform_tags.clone());
                 }
                 let response = Box::pin(crate::analyze::analyze_plan(
                     &entry,

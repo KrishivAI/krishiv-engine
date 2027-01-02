@@ -26,6 +26,9 @@
 //!   (requirement 6), so the end user's role is the capped one.
 //! - `x-krishiv-act-as-actor` and `x-krishiv-token-id` are a confirmed program's metadata
 //!   (MCP-E3): any other caller that sends one is refused.
+//! - `x-krishiv-platform-tag` (ADR 0075 part C) names the platform space the request's statements
+//!   are booked under. It is read here on every RPC, needs act-as beside it and is part of the
+//!   same decision; one that cannot be used is refused, never dropped.
 //! - A name, group or tenant with leading or trailing whitespace is unreadable (` eng` after a
 //!   comma is not `eng`), and so is a `%` escape that is not two hex digits.
 
@@ -34,7 +37,8 @@ use std::net::SocketAddr;
 use krishiv_common::error::KrishivError;
 use krishiv_common::principal::{Principal, PrincipalKind};
 use krishiv_session::auth::{
-    ActAs, ActAsHint, Authenticated, Denial, ServerAuth, Surface, is_name,
+    ActAs, ActAsHint, Authenticated, Denial, PLATFORM_TAG_HEADER, PlatformTagRequest, ServerAuth,
+    Surface, is_name,
 };
 use tonic::codegen::http::HeaderMap;
 
@@ -62,9 +66,20 @@ const HEADERS: [&str; 6] = [
     TOKEN_ID,
 ];
 
-/// Whether `headers` carry any act-as metadata.
+/// Whether `headers` carry any act-as metadata, or a platform tag: a tag goes only with act-as
+/// (ADR 0075 part C), so a request with one is decided here too and never passes unnoticed.
 pub(super) fn asks(headers: &HeaderMap) -> bool {
-    HEADERS.iter().any(|h| headers.contains_key(*h))
+    headers.contains_key(PLATFORM_TAG_HEADER) || HEADERS.iter().any(|h| headers.contains_key(*h))
+}
+
+/// The platform tag `headers` ask for.
+pub(super) fn platform_tag(headers: &HeaderMap) -> PlatformTagRequest {
+    let values = headers.get_all(PLATFORM_TAG_HEADER);
+    PlatformTagRequest::from_headers(
+        values
+            .iter()
+            .map(tonic::codegen::http::HeaderValue::as_bytes),
+    )
 }
 
 /// The act-as metadata of one request, decoded.
@@ -185,28 +200,33 @@ pub(super) async fn resolve(
     if !asks(headers) {
         return Ok(caller);
     }
+    let tag = platform_tag(headers);
+    if !HEADERS.iter().any(|h| headers.contains_key(*h)) {
+        let denial = Denial::NoImpersonation;
+        return Err(server.refuse_impersonation(&caller, surface, peer, denial, &tag));
+    }
     let Some(metadata) = Metadata::read(headers) else {
-        return Err(server.refuse_impersonation(&caller, surface, peer, Denial::Malformed));
+        return Err(server.refuse_impersonation(&caller, surface, peer, Denial::Malformed, &tag));
     };
     // Only a confirmed program names an actor or a token id: refused here, never dropped.
     if metadata.actor.is_some() || metadata.token_id.is_some() {
-        return Err(server.refuse_impersonation(&caller, surface, peer, Denial::Malformed));
+        return Err(server.refuse_impersonation(&caller, surface, peer, Denial::Malformed, &tag));
     }
     if let Some(token) = &metadata.token {
         let (_, end_user) = server
-            .impersonate_signed(&caller, surface, peer, token, &metadata.hint())
+            .impersonate_signed(&caller, surface, peer, token, &metadata.hint(), &tag)
             .await?;
         return Ok(end_user);
     }
     // Groups or a tenant name no one without a user.
     let Some(user) = metadata.user else {
-        return Err(server.refuse_impersonation(&caller, surface, peer, Denial::Malformed));
+        return Err(server.refuse_impersonation(&caller, surface, peer, Denial::Malformed, &tag));
     };
     let mut act_as = ActAs::new(user).with_groups(metadata.groups.unwrap_or_default());
     if let Some(tenant) = metadata.tenant {
         act_as = act_as.with_tenant(tenant);
     }
-    server.impersonate(&caller, surface, peer, &act_as)
+    server.impersonate(&caller, surface, peer, &act_as, &tag)
 }
 
 /// The person and agent a confirmed program names (design F4): user, actor and token id are all
@@ -221,6 +241,12 @@ pub(super) fn named(
     caller: Authenticated,
     surface: Surface,
 ) -> Result<Authenticated, KrishivError> {
+    // A program's request is allowed by the platform's check, not by the act-as rules: no tag.
+    let tag = platform_tag(headers);
+    if tag.is_some() {
+        let denial = Denial::NoImpersonation;
+        return Err(server.refuse_impersonation(&caller, surface, peer, denial, &tag));
+    }
     let requested = Metadata::read(headers).and_then(|metadata| match metadata {
         Metadata {
             user: Some(user),
@@ -235,7 +261,7 @@ pub(super) fn named(
         _ => None,
     });
     let Some((user, actor, token_id)) = requested else {
-        return Err(server.refuse_impersonation(&caller, surface, peer, Denial::Malformed));
+        return Err(server.refuse_impersonation(&caller, surface, peer, Denial::Malformed, &tag));
     };
     let mut principal = Principal::new(user, PrincipalKind::User).with_actor(actor);
     principal.delegated_by = Some(caller.principal.name.clone());

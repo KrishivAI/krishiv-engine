@@ -176,6 +176,7 @@ fn query(kind: QueryEventKind) -> QueryEvent {
             client_trace_id: None,
             client_span_id: None,
             tags: Vec::new(),
+            platform_tags: Default::default(),
             stage_id: None,
             task_id: None,
             attempt: None,

@@ -51,6 +51,7 @@ mod mtls;
 #[cfg(feature = "oidc")]
 mod oidc;
 mod oidc_config;
+mod platform_tag;
 mod principals;
 mod program;
 mod revocations;
@@ -115,6 +116,9 @@ pub use mcp_auth::{McpAuth, McpHttpConfig, McpIssuerConfig, McpLimits, McpUnauth
 pub use mcp_issuer::{MintError, MintedToken, create_key_file};
 pub use mtls::{ClientCertificates, MtlsConfig, PrincipalFrom};
 pub use oidc_config::OidcConfig;
+pub use platform_tag::{
+    PLATFORM_TAG_HEADER, PlatformTagRequest, PlatformTags, is_platform_reserved, refuse_other_tag,
+};
 pub use principals::{ImpersonationTarget, PrincipalPrivilege, PrincipalRights, PrincipalTable};
 pub use program::{ConfirmedProgram, ProgramRoles};
 pub use revocations::{Revoke, RevokeError, RevokedEntry, RevokedKind};
@@ -389,6 +393,9 @@ pub struct Authenticated {
     /// (`krishiv.auth.principals.<name>.impersonationDataOnly` of the service acting for it): its session
     /// refuses client code and the `Monitor`, `Operate` and `Manage` privileges, whatever its role.
     pub data_only: bool,
+    /// What the request's statements are booked under: the tag a service set for the end user it
+    /// acts for (ADR 0075 part C), empty otherwise. It belongs to the request, never the session.
+    pub platform_tags: PlatformTags,
 }
 
 impl Authenticated {
@@ -405,7 +412,15 @@ impl Authenticated {
             no_paths: false,
             program: None,
             data_only: false,
+            platform_tags: PlatformTags::default(),
         }
+    }
+
+    /// This result booking its statements under `tags`.
+    #[must_use]
+    pub fn with_platform_tags(mut self, tags: PlatformTags) -> Self {
+        self.platform_tags = tags;
+        self
     }
 
     /// The same caller, as the confirmed program `program`.

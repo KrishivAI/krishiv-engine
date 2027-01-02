@@ -48,6 +48,8 @@ mod ingest;
 mod ingest_client;
 #[path = "service/metadata.rs"]
 mod metadata;
+#[path = "service/platform_tags.rs"]
+mod platform_tags;
 #[path = "service/prepared.rs"]
 mod prepared;
 #[path = "service/push_ingest.rs"]
@@ -109,6 +111,7 @@ fn server_auth(dir: &Path, extra: &[(&str, &str)]) -> Arc<ServerAuth> {
             "krishiv.auth.principals.portal.impersonates",
             "alice, group:analysts",
         ),
+        ("krishiv.auth.principals.portal.platformTags", "space_id"),
         ("krishiv.auth.impersonation.roles.operator", "analysts"),
     ];
     let config = AuthConfig::from_settings(base.into_iter().chain(extra.iter().copied()))
@@ -162,6 +165,8 @@ struct Setup {
     auth: &'static [(&'static str, &'static str)],
     /// Who a request's credentials are; `server_auth` when `None`.
     authenticator: Option<Arc<dyn Authenticator>>,
+    /// The server accepts no act-as headers.
+    without_impersonation: bool,
 }
 
 async fn start_with(config: FlightSqlConfig, setup: Setup) -> Harness {
@@ -174,6 +179,7 @@ async fn start_with(config: FlightSqlConfig, setup: Setup) -> Harness {
         gate,
         auth: auth_settings,
         authenticator,
+        without_impersonation,
     } = setup;
     let dir = tempfile::tempdir().expect("tempdir");
     let auth = server_auth(dir.path(), auth_settings);
@@ -192,9 +198,13 @@ async fn start_with(config: FlightSqlConfig, setup: Setup) -> Harness {
     let authenticator =
         authenticator.unwrap_or_else(|| Arc::clone(&auth) as Arc<dyn Authenticator>);
     let connect_auth = || {
-        ConnectAuth::new(Arc::clone(&authenticator))
-            .with_denials(Arc::clone(&denials))
-            .with_impersonation(Arc::clone(&auth))
+        let connect =
+            ConnectAuth::new(Arc::clone(&authenticator)).with_denials(Arc::clone(&denials));
+        if without_impersonation {
+            connect
+        } else {
+            connect.with_impersonation(Arc::clone(&auth))
+        }
     };
     let server = ConnectServer::new(Arc::clone(&manager), server_config).with_auth(connect_auth());
     let flight = FlightSqlServer::new(

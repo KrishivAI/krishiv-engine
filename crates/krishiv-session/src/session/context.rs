@@ -110,6 +110,9 @@ impl Session {
         if key.is_empty() || key.chars().count() > MAX_TAG_KEY {
             return refuse("a key has 1 to 128 characters");
         }
+        if crate::auth::is_platform_reserved(key) {
+            return refuse("names under krishiv.platform. are the platform's");
+        }
         if value.chars().count() > MAX_TAG_VALUE {
             return refuse("a value has at most 256 characters");
         }

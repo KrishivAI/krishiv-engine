@@ -242,8 +242,7 @@ fn a_replayed_query_is_a_finished_row() {
         TextPolicy::default(),
         Some("SELECT 1"),
         Some("READ"),
-        None,
-        None,
+        Asked::default(),
         None,
         crate::events::RowUses::default(),
     );
@@ -277,8 +276,7 @@ fn a_file_write_that_fails_after_its_query_is_no_longer_pending() {
             TextPolicy::default(),
             None,
             Some("WRITE"),
-            None,
-            None,
+            Asked::default(),
             None,
             used,
         )
@@ -306,10 +304,15 @@ fn an_error_is_masked_by_the_policy_the_query_started_under() {
         ..TextPolicy::default()
     };
     let id = log
-        .begin_as(mask, Some("SELECT 'a'"), None, None, None)
+        .begin_as(mask, Some("SELECT 'a'"), None, Asked::default())
         .unwrap();
     // Another statement of the session runs under `keep` before this one fails.
-    let _ = log.begin_as(TextPolicy::default(), Some("SELECT 'b'"), None, None, None);
+    let _ = log.begin_as(
+        TextPolicy::default(),
+        Some("SELECT 'b'"),
+        None,
+        Asked::default(),
+    );
     log.note_error(
         &id,
         &KrishivError::from(InternalError {

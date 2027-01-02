@@ -533,6 +533,8 @@ mod pivot_unpivot;
 mod plan_round_trip;
 #[path = "plan_timing.rs"]
 mod plan_timing;
+#[path = "platform_tags.rs"]
+mod platform_tags;
 #[path = "procedure_path.rs"]
 mod procedure_path;
 #[path = "procedure_source.rs"]
