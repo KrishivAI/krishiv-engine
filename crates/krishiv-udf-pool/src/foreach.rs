@@ -7,7 +7,7 @@
 //! same sandbox as every UDF, so it cannot open a network socket.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, mpsc};
 
 use arrow_array::RecordBatch;
@@ -159,7 +159,6 @@ impl ForeachFunction {
         let registered = self.registered.clone();
         let call = Arc::new(Mutex::new(CallState::default()));
         let (done, result) = mpsc::channel();
-        let started = Arc::new(AtomicBool::new(false));
         // A callback's own queries make scalar calls on this pool, so its task holds a slot: the threads
         // keep one for them, and an owner with one call is refused them instead of waiting for itself.
         let _slot = match rpc {
@@ -176,42 +175,39 @@ impl ForeachFunction {
             },
         };
         let has_slot = rpc.is_some();
-        let job = {
-            let started = Arc::clone(&started);
-            Box::new(move || {
-                started.store(true, Ordering::Release);
-                let answer = with_worker(
-                    &pool,
-                    &owner,
-                    &registered,
-                    &artifacts,
-                    &call,
-                    // The sink hands over no memory pool, so this worker is charged to none.
-                    None,
-                    |worker| {
-                        drive(
-                            worker,
-                            &registered,
-                            &conf,
-                            &batches,
-                            rpc.as_ref(),
-                            pool.max_result_bytes(),
-                        )
-                    },
-                );
-                let _ = done.send(answer);
-            })
-        };
-        if has_slot {
+        let job = Box::new(move || {
+            let answer = with_worker(
+                &pool,
+                &owner,
+                &registered,
+                &artifacts,
+                &call,
+                // The sink hands over no memory pool, so this worker is charged to none.
+                None,
+                |worker| {
+                    drive(
+                        worker,
+                        &registered,
+                        &conf,
+                        &batches,
+                        rpc.as_ref(),
+                        pool.max_result_bytes(),
+                    )
+                },
+            );
+            let _ = done.send(answer);
+        });
+        let refused = if has_slot {
             self.pool.submit_task(&self.owner, job)?;
+            None
         } else {
             // Without a slot it takes any free call, but it never waits for a streaming query to end: that may be
             // the query that runs this function.
-            self.pool.submit_waited(&self.owner, job)?;
-        }
+            Some(self.pool.submit_waited(&self.owner, job)?)
+        };
         result.recv().unwrap_or_else(|_| {
-            if !has_slot && !started.load(Ordering::Acquire) {
-                return Err(self.pool.refused(Refused::Lasting, &self.owner));
+            if let Some(&bound) = refused.as_ref().and_then(|refused| refused.get()) {
+                return Err(self.pool.refused(Refused::Lasting(bound), &self.owner));
             }
             Err(InternalError {
                 message: "a foreach function's task ended without a result".to_owned(),

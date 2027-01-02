@@ -121,6 +121,10 @@ In the `EventTime` mode a time to live is refused, as in Spark, unless the sessi
 replay removes the same values. A value written before the first watermark counts from the first one. If the watermark
 moves on by more than the time to live in one step, every value written before that step is gone.
 
+Between two starts from one checkpoint you can change the function and the expressions that its values are computed
+from: the query goes on with its state, so old state and new values meet in the function. The number and types of the
+keys, the time mode, the output mode and the kind and type of a state variable must stay; another one is refused.
+
 ## Go on after a restart
 
 Name a folder for the query's checkpoint, and start the same query with the same folder after a restart:

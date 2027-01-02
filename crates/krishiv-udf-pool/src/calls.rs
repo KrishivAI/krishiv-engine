@@ -36,7 +36,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::panic::AssertUnwindSafe;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::Waker;
 use std::time::Duration;
 
@@ -99,8 +99,20 @@ struct Queued {
     job: Job,
     /// Its arrival, in the sequence of slot tickets ([`Queue::next_ticket`]).
     seq: u64,
-    /// A thread waits for it ([`CallThreads::submit_waited`]), so it does not stay behind a streaming query.
-    waited: bool,
+    /// A thread waits for it ([`CallThreads::submit_waited`]), so it does not stay behind a streaming query:
+    /// dropped unrun, it leaves here the limit that kept it from running.
+    waited: Option<Arc<OnceLock<Bound>>>,
+}
+
+/// The limit that leaves a call no room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Bound {
+    /// The calls of one owner (`max_per_session`).
+    Session,
+    /// The calls of one tenant's owners (`max_per_tenant`).
+    Tenant,
+    /// The call threads (`max_total`).
+    Threads,
 }
 
 /// Why a call was not submitted.
@@ -110,8 +122,9 @@ pub(crate) enum Refused {
     NoThread(String),
     /// A scalar call of an owner whose one call (`max_per_session` 1) a relation task holds.
     Reserve,
-    /// A call that could run only once a streaming query gives up its worker ([`CallThreads::submit_waited`]).
-    Lasting,
+    /// A call that could run only once a streaming query gives up its worker ([`CallThreads::submit_waited`]):
+    /// those of now hold all that this limit allows.
+    Lasting(Bound),
 }
 
 /// What [`CallThreads::take_slots`] did.
@@ -324,7 +337,7 @@ impl CallThreads {
             drop(job);
             return Err(Refused::Reserve);
         }
-        self.push(queue, owner, job, false, false)
+        self.push(queue, owner, job, false, None)
     }
 
     /// Runs `job`, a relation task of `owner` holding one of its slots, on a call thread: ahead of every
@@ -334,7 +347,7 @@ impl CallThreads {
     /// As [`Self::submit`], without the reserve.
     pub(crate) fn submit_task(&self, owner: Owner, job: Job) -> Result<(), Refused> {
         let queue = self.shared.lock();
-        self.push(queue, owner, job, true, false)
+        self.push(queue, owner, job, true, None)
     }
 
     /// [`Self::submit_task`] for a job without a slot whose caller waits for it on its thread (`foreach`). It never
@@ -342,15 +355,22 @@ impl CallThreads {
     ///
     /// # Errors
     /// As [`Self::submit_task`], and [`Refused::Lasting`] when the streaming queries of now leave no call for it.
-    /// When a later one takes the last call, the queued `job` is dropped unrun.
-    pub(crate) fn submit_waited(&self, owner: Owner, job: Job) -> Result<(), Refused> {
+    /// When a later one takes the last call, the queued `job` is dropped unrun, and the limit it met is then in the
+    /// returned cell.
+    pub(crate) fn submit_waited(
+        &self,
+        owner: Owner,
+        job: Job,
+    ) -> Result<Arc<OnceLock<Bound>>, Refused> {
         let queue = self.shared.lock();
-        if !self.call_served_by_waiting(&queue, &owner) {
+        if let Some(bound) = self.held_by_streams(&queue, &owner) {
             drop(queue);
             drop(job);
-            return Err(Refused::Lasting);
+            return Err(Refused::Lasting(bound));
         }
-        self.push(queue, owner, job, true, true)
+        let refused = Arc::default();
+        self.push(queue, owner, job, true, Some(Arc::clone(&refused)))?;
+        Ok(refused)
     }
 
     /// Whether something waits for the pool that a running call of `owner` may hold back: a call for a thread, or
@@ -382,7 +402,7 @@ impl CallThreads {
         owner: Owner,
         job: Job,
         first: bool,
-        waited: bool,
+        waited: Option<Arc<OnceLock<Bound>>>,
     ) -> Result<(), Refused> {
         let shared = &self.shared;
         let seq = queue.next_ticket;
@@ -639,7 +659,12 @@ impl CallThreads {
         let (stuck, calls) = std::mem::take(&mut queue.calls)
             .into_iter()
             .partition::<VecDeque<_>, _>(|c| {
-                c.waited && !self.call_served_by_waiting(&queue, &c.owner)
+                let Some(refused) = &c.waited else {
+                    return false;
+                };
+                let bound = self.held_by_streams(&queue, &c.owner);
+                // Before the job goes: its caller reads the limit once the job is gone.
+                bound.is_some_and(|bound| refused.set(bound).is_ok())
             });
         queue.calls = calls;
         let wakers = queue.slot_wakers();
@@ -663,13 +688,21 @@ impl CallThreads {
                     <= self.tenant_slot_limit())
     }
 
-    /// Whether a call of `owner` without a slot can run while the streaming queries of now keep theirs. It may use the
-    /// call that the slots leave free.
-    fn call_served_by_waiting(&self, queue: &Queue, owner: &Owner) -> bool {
-        queue.pinned_slots(false, |o| o == owner) < self.owner_calls()
-            && queue.pinned_slots(false, |_| true) < self.shared.max_threads
-            && (owner.group().is_none()
-                || queue.pinned_slots(false, |o| o.same_group(owner)) < self.shared.max_per_tenant)
+    /// The limit that keeps a call of `owner` without a slot from running while the streaming queries of now keep
+    /// theirs; `None` when it can run. It may use the call that the slots leave free. Of several limits it is the one
+    /// of the fewest callers.
+    fn held_by_streams(&self, queue: &Queue, owner: &Owner) -> Option<Bound> {
+        if queue.pinned_slots(false, |o| o == owner) >= self.shared.max_per_owner {
+            Some(Bound::Session)
+        } else if owner.group().is_some()
+            && queue.pinned_slots(false, |o| o.same_group(owner)) >= self.shared.max_per_tenant
+        {
+            Some(Bound::Tenant)
+        } else if queue.pinned_slots(false, |_| true) >= self.shared.max_threads {
+            Some(Bound::Threads)
+        } else {
+            None
+        }
     }
 
     /// Whether `n` slots can go to `owner`, behind the first `ahead` waiters, for a request that arrived as
@@ -1087,10 +1120,10 @@ mod tests {
         let (s1, s2) = (tenant_owner("t", "s1"), tenant_owner("t", "s2"));
         let idle = Duration::from_secs(60);
         // The threads, one owner's calls and one tenant's, `n` of each in turn.
-        for (bounded, holder, asker) in [
-            ("threads", owner("b"), owner("a")),
-            ("owner", owner("a"), owner("a")),
-            ("tenant", s1, s2),
+        for (bounded, bound, holder, asker) in [
+            ("threads", Bound::Threads, owner("b"), owner("a")),
+            ("owner", Bound::Session, owner("a"), owner("a")),
+            ("tenant", Bound::Tenant, s1, s2),
         ] {
             for n in [1, 2] {
                 let calls = match bounded {
@@ -1108,7 +1141,10 @@ mod tests {
                 };
                 let (submitted, finished) = run();
                 if n == 1 {
-                    assert!(matches!(submitted, Err(Refused::Lasting)), "{bounded}");
+                    assert!(
+                        matches!(submitted, Err(Refused::Lasting(by)) if by == bound),
+                        "{bounded}: {submitted:?}"
+                    );
                 } else {
                     submitted.expect(bounded);
                     assert_eq!(finished.recv_timeout(idle), Ok(()), "{bounded} {n}");
@@ -1142,7 +1178,7 @@ mod tests {
         let job = Box::new(move || {
             let _ = done.send(());
         });
-        calls.submit_waited(owner("a"), job).expect("queued");
+        let refused = calls.submit_waited(owner("a"), job).expect("queued");
         assert_eq!(finished.try_recv(), Err(mpsc::TryRecvError::Empty));
         let query = calls.try_take_now(&owner("a"));
         assert!(query.is_some());
@@ -1150,6 +1186,7 @@ mod tests {
             finished.recv_timeout(Duration::from_secs(10)),
             Err(mpsc::RecvTimeoutError::Disconnected)
         );
+        assert_eq!(refused.get(), Some(&Bound::Session));
         go.send(()).expect("the first call ends");
     }
 

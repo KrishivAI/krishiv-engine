@@ -10,7 +10,8 @@
 //! the variable was first written with, 0 for none: a restart may change its length, but not add or remove it.
 //!
 //! Next to them are the modes of `transformWithState`, `[version 0x01][time mode][output mode]`, which a restart may
-//! not change.
+//! not change. Every checkpoint of `transformWithState` has them where its tasks' groups begin. One without them is of
+//! a build before the release of 0.4.0, whose timers are in another order, so it is refused.
 
 use std::ops::Range;
 
@@ -278,6 +279,11 @@ impl KeyedStateServer {
                     return Err(corrupt("two tasks stored different modes"));
                 }
                 self.restored_modes = Some(modes);
+            } else if matches!(self.kind, ProcessorKind::TransformWithState(_)) {
+                return Err(corrupt(
+                    "the checkpoint was written by a development build before 0.4.0, which kept the timers of \
+                     transformWithState in another order; start the query with a new checkpoint location",
+                ));
             }
             let prefix = self.layout.definitions(group)?;
             let to = prefix_end(&prefix)?;

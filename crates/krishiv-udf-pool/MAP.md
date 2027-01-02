@@ -140,7 +140,8 @@ Paths are relative to this crate.
   `try_take_now` wakes the waiters it may have blocked, which then refuse themselves (the check and the
   waiter's place in the queue are under one lock). A `foreach` call holds no slot but its caller waits for it on a
   thread (`submit_waited`): it is refused when the streaming queries' slots leave it no call, and dropped from the
-  queue when a later query takes the last one (`foreach.rs` reports both as `KRISHIV_PYTHON_WORKER_LIMIT`). A task with
+  queue when a later query takes the last one (`foreach.rs` reports both as `KRISHIV_PYTHON_WORKER_LIMIT`,
+  with the setting that refused the call: `calls.rs` `Bound`). A task with
   its slot is submitted ahead of the queue (`submit_task`); with
   `maxPerSession` 1 a scalar call beside an open task is `KRISHIV_PYTHON_WORKER_LIMIT`
 - `src/artifacts.rs` (PR-26c-3) a session's pyfiles and archives (`SessionUdfs::set_artifacts`, `PythonArchive`
@@ -189,7 +190,8 @@ Paths are relative to this crate.
   cases of `tests/spark-golden/streaming/stateful-python` run through a session and a real worker, compared with what
   Spark gave: rows per batch, error class, end of the query. `tests/stateful_cases.py` records each case's calls and
   input files with the generator's own code; `stateful_goldens/recorded.rs` reads one file per batch, as the
-  generator did. `KRISHIV_TEST_CASE=<id>` runs one case
+  generator did. `KRISHIV_TEST_CASE=<id>` runs one case. One test restarts a recorded query with other values (goes on)
+  and with another key type (refused)
 - `tests/udtf.rs` the UDTFs through the pool: `eval`/`terminate` per kind, a partitioned `TABLE` argument, the
   `UDTF_*` errors, `analyze` and its result reaching `__init__`, large and oversize `analyze` data, constants of
   each type; `python/krishiv/_udf/udtf.py` is the Python side (a port of pyspark 4.2.0's `read_udtf` and

@@ -1320,6 +1320,33 @@ async fn a_restart_refuses_another_time_or_output_mode() {
     }
 }
 
+/// Builds before the release of 0.4.0 kept timers in another order, and no modes.
+#[tokio::test]
+async fn a_checkpoint_without_modes_is_refused_by_name() {
+    let query = Query::new(PROCESSING, Script::default());
+    let open = async |kind, restore: &[StateSnapshot]| {
+        let mut spec = checks_spec(&query);
+        spec.processor.kind = kind;
+        spec.restore = RestoreFrom::for_tests(restore);
+        spec.callers = Arc::new(|| Ok(Box::new(Defines(vec![])) as Box<dyn ProcessorCaller>));
+        let operator = StatefulOperator::new(spec).unwrap();
+        TaskRun::opened(operator, 0..KEY_GROUPS).await
+    };
+    // Group state has no modes either, so its checkpoint looks like one of such a build.
+    let groups = ProcessorKind::GroupState(GroupStateTimeout::None);
+    let mut task = open(groups, &[]).await.unwrap();
+    let (_, without) = task.epoch(0, at_ms(1), &[(1, 1, None)]).await;
+    assert!(open(groups, &without).await.is_ok());
+
+    let error = open(PROCESSING, &without).await.err().unwrap();
+    assert_eq!(
+        error.error_class().name(),
+        "CANNOT_LOAD_STATE_STORE.UNCATEGORIZED"
+    );
+    let cause = format!("{error:?}");
+    assert!(cause.contains("development build before 0.4.0"), "{cause}");
+}
+
 fn checks_spec(query: &Query) -> StatefulOperatorSpec {
     StatefulOperatorSpec {
         operator: StateOperatorId(3),

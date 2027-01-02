@@ -151,6 +151,35 @@ async fn a_small_slice_does_not_keep_its_batch() {
     assert_eq!(epoch.held.size(), kept);
 }
 
+/// The rows of a slice are charged before they are copied: the refusal asks for the rows' bytes, not for those of a
+/// copy, which has larger buffers.
+#[tokio::test]
+async fn a_slice_is_charged_before_it_is_copied() {
+    let rows = 1 << 12;
+    let text = "x".repeat(101);
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(Int64Array::from(vec![1; rows])),
+        Arc::new(StringArray::from(vec![text.as_str(); rows])),
+    ];
+    let slice = (RecordBatch::try_new(schema(), columns).unwrap()).slice(7, 1001);
+    let own = frame_bytes(&slice);
+    let copied = joined_frames(std::slice::from_ref(&slice)).unwrap();
+    assert!(own < copied.get_array_memory_size());
+
+    let mut epoch = epoch(64 << 10);
+    let error = epoch.take(0, slice).await.unwrap_err();
+    assert_eq!(
+        error.error_class(),
+        krishiv_common::error::ErrorClass::UnableToAcquireMemory,
+        "{error}"
+    );
+    assert!(
+        error.to_string().contains(&own.to_string()),
+        "{own}: {error}"
+    );
+    assert_eq!(epoch.held.size(), 0);
+}
+
 #[test]
 fn rows_without_a_column_keep_their_count() {
     let none: SchemaRef = Arc::new(Schema::empty());
