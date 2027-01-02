@@ -15,6 +15,8 @@ mod reader;
 mod writer;
 
 pub use reader::DataStreamReader;
+#[cfg(feature = "streaming")]
+pub(crate) use reader::{TableStream, stream_plan, table_stream};
 pub use writer::DataStreamWriter;
 
 /// Set by the first streaming read of the process. A stream enters a plan only through

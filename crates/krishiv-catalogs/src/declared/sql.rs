@@ -705,6 +705,10 @@ impl std::fmt::Debug for SqlTable {
 }
 
 impl DeclaredTable for SqlTable {
+    fn properties(&self) -> std::collections::BTreeMap<String, String> {
+        self.found.metadata.properties()
+    }
+
     fn open(
         self: Arc<Self>,
         inputs: ScanInputs,

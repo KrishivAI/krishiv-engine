@@ -2,6 +2,7 @@
 //! Runs and lifecycle changes end to end, over deployed pipelines and a refresher that only records its jobs.
 
 use std::pin::pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,17 +11,21 @@ use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_plan::analyzer::{Principal, PrincipalKind, Privilege};
 use tokio::sync::Semaphore;
 
+#[path = "run_continuous_tests.rs"]
+mod continuous;
 #[path = "run_durable_tests.rs"]
 mod durable;
 
 use super::{
-    Events, Found, RefreshJob, RefreshKind, Refresher, Taken, execute, find, queue, run_with, take,
+    Events, Found, RefreshJob, RefreshKind, Refresher, Streams, Taken, execute, find, queue,
+    run_with, take,
 };
 use crate::Session;
 use crate::pipelines::deploy::tests::{Fixture, dataset, deploy, mv, table, view};
 use crate::pipelines::lifecycle::{self, Target};
 use crate::pipelines::record::{Member, PipelineDeployment};
 use crate::pipelines::refresh;
+use crate::pipelines::run_record::RunRecord;
 use crate::pipelines::store::runs::StateChange;
 use crate::pipelines::store::{DeployNames, PipelineState, runs::tests as runs};
 use crate::pipelines::{
@@ -38,6 +43,42 @@ struct Recorder {
     gate: Option<Gate>,
     /// Computes every member in full, as the engine's refresher does.
     full_only: bool,
+    /// Members whose flows end with an error once they run.
+    breaks: Mutex<Vec<&'static str>>,
+    /// How many members' flows were started and how many were stopped.
+    started: AtomicUsize,
+    stopped: Arc<AtomicUsize>,
+}
+
+/// The flows of one member, which run as long as the run may go on.
+struct FakeStreams {
+    breaks: bool,
+    stopped: Arc<AtomicUsize>,
+}
+
+impl Streams for FakeStreams {
+    fn keep<'a>(
+        &'a mut self,
+        session: &'a Session,
+        run: &'a RunRecord,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            if self.breaks {
+                return Err(crate::pipelines::unsupported("this flow"));
+            }
+            let store = &session.state.runtime.catalog_store;
+            while store.pipelines(|catalog| catalog.run_may_continue(run)) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            Ok(())
+        })
+    }
+
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {
+            self.stopped.fetch_add(1, Ordering::SeqCst);
+        })
+    }
 }
 
 struct Gate {
@@ -112,6 +153,21 @@ impl Refresher for Recorder {
                 return Err(crate::pipelines::unsupported("this refresh"));
             }
             Ok(format!("refresh-{name}"))
+        })
+    }
+
+    fn start_streams<'a>(
+        &'a self,
+        job: RefreshJob<'a>,
+    ) -> BoxFuture<'a, Result<Box<dyn Streams>, KrishivError>> {
+        Box::pin(async move {
+            let name = job.member.ident.last().unwrap().clone();
+            self.refresh(job).await?;
+            self.started.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(FakeStreams {
+                breaks: self.breaks.lock().unwrap().contains(&name.as_str()),
+                stopped: Arc::clone(&self.stopped),
+            }) as Box<dyn Streams>)
         })
     }
 }
@@ -336,7 +392,7 @@ async fn a_table_with_two_flows_runs_before_its_readers_and_selects_them_all() {
     let flow = |name: &str| {
         FlowSpec::new(
             dataset(name),
-            Definition::Sql("SELECT k FROM src".to_owned()),
+            Definition::Sql("SELECT k FROM STREAM src".to_owned()),
         )
     };
     let mut table = MemberSpec::new(dataset("t"), MemberKind::StreamingTable);
@@ -1084,9 +1140,12 @@ async fn a_right_that_a_transfer_took_is_checked_again_in_the_write() {
     heir.pipelines().resume(&key).await.unwrap();
 
     let class = "KRISHIV_PIPELINE_NOT_FOUND";
-    let queued = queue(&owner, &request, &target, &deployment).await;
+    let queued = queue(&owner, &request, &target, &deployment, false).await;
     fails_with(queued.map(|_| ()), class);
-    fails_with(take(&owner, &request, &target).await.map(|_| ()), class);
+    fails_with(
+        take(&owner, &request, &target, false).await.map(|_| ()),
+        class,
+    );
     let stopped = lifecycle::apply(&owner, &target, StateChange::Stop).await;
     let error = stopped.unwrap_err();
     assert_eq!(error.error_class().name(), class);
@@ -1099,7 +1158,7 @@ async fn a_right_that_a_transfer_took_is_checked_again_in_the_write() {
     target.owned = true;
     let admin = f.as_user("owner", &[]);
     assert!(target.manages_instead(&admin, &error).await);
-    let Taken::Waiting(waiter) = take(&admin, &request, &target).await.unwrap() else {
+    let Taken::Waiting(waiter) = take(&admin, &request, &target, false).await.unwrap() else {
         panic!("the request is new");
     };
     let store = &f.session.state.runtime.catalog_store;
@@ -1467,14 +1526,14 @@ async fn a_run_refused_when_it_is_queued_does_not_accept_a_transfer() {
         panic!("a new request of the awaited owner");
     };
     store.change_pipelines(|catalog| runs::deploy(catalog, 3));
-    let refused = queue(&f.session, &request, &target, &deployment).await;
+    let refused = queue(&f.session, &request, &target, &deployment, false).await;
     fails_with(refused.map(|_| ()), "KRISHIV_PIPELINE_CONCURRENT_DEPLOY");
     let waits = || store.pipelines(|catalog| catalog.row("p").unwrap().awaiting_owner.is_some());
     assert!(waits());
 
     // A request without a graph of its own runs the current one, and accepts the transfer.
     request.writer = runs::written("none", 1, "q2").writer;
-    queue(&f.session, &request, &target, &deployment)
+    queue(&f.session, &request, &target, &deployment, false)
         .await
         .unwrap();
     assert!(!waits());
@@ -1518,7 +1577,7 @@ async fn a_former_owners_run_is_not_queued_under_the_next_owner() {
                 .change_state("p", &eve, StateChange::Resume, none, 7)
                 .unwrap();
         });
-        let queued = queue(&f.session, &request, &target, &deployment).await;
+        let queued = queue(&f.session, &request, &target, &deployment, false).await;
         let error = queued.err().unwrap();
         assert_eq!(error.error_class(), ErrorClass::KrishivPipelineNotFound);
         store.pipelines(|catalog| assert!(catalog.runs_of("p").is_empty()));
@@ -1556,7 +1615,7 @@ async fn a_run_does_not_undo_a_pause_or_stop_that_followed_the_transfer() {
                 catalog.change_state("p", &bob, change, none, 6).unwrap();
             }
         });
-        let queued = queue(&f.session, &request, &target, &deployment).await;
+        let queued = queue(&f.session, &request, &target, &deployment, false).await;
         fails_with(queued.map(|_| ()), "KRISHIV_PIPELINE_PAUSED");
         store.pipelines(|catalog| {
             assert_eq!(catalog.row("p").unwrap().state, state);

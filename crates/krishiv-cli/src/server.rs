@@ -785,6 +785,33 @@ fn duration(
         .unwrap_or(default)
 }
 
+/// Starts the continuous pipeline runs again that the end of the last server cut off. A failure is printed: the server
+/// serves without them.
+#[expect(
+    clippy::print_stderr,
+    reason = "CLI binary: what the server could not start goes to its log"
+)]
+async fn resume_pipelines(runtime: Arc<EngineRuntime>, profiles: ProfileChoice) {
+    let session = profiled(Session::builder().runtime(runtime), profiles).build();
+    let resumed = match &session {
+        Ok(session) => session.pipelines().resume_continuous().await,
+        Err(error) => {
+            eprintln!("krishiv server: continuous pipelines are not started again: {error}");
+            return;
+        }
+    };
+    match resumed {
+        Ok(runs) if runs.is_empty() => {}
+        Ok(runs) => eprintln!(
+            "krishiv server: {} continuous pipeline runs started again",
+            runs.len()
+        ),
+        Err(error) => {
+            eprintln!("krishiv server: continuous pipelines are not started again: {error}");
+        }
+    }
+}
+
 /// Where the two listeners bind.
 struct ListenAddrs {
     connect: SocketAddr,
@@ -820,6 +847,8 @@ async fn run_listeners(
     // Every client's session is built from this one and none runs in it: the console does not list it.
     let template = base.id().to_owned();
     let authenticated = auth.is_enabled();
+    // With authentication no session of the server itself may run pipelines: their owners or an orchestrator do.
+    let resuming = (!authenticated).then(|| (Arc::clone(&runtime), profiles));
     // Sign-ins and impersonation decisions go to the runtime's event sinks as audit events (SN3).
     auth.send_events_to(Arc::clone(runtime.events()));
     let auth = Arc::new(auth);
@@ -1113,6 +1142,9 @@ async fn run_listeners(
     }
     // A SIGTERM during start-up may already have started a drain: do not undo its readiness.
     drainer.mark_serving_unless_draining(&ready);
+    if let Some((runtime, profiles)) = resuming {
+        tokio::spawn(resume_pipelines(runtime, profiles));
+    }
     let served = connect
         .serve(connect_listener, stopped(stop_rx))
         .await

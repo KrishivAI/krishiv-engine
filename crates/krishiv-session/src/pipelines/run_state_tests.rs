@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tests of what a stored run says about its writer and its work.
 
+use super::super::RunStatus;
+use super::super::record::tests::sample;
 use super::super::run_record::tests::finished;
 use super::*;
 
@@ -48,7 +50,7 @@ fn the_state_has_the_writer_and_every_flow() {
         ended_by: Some(EndedBy::Run),
         ..started_for("req-1")
     };
-    let state = RunState::of(&run, AtWork::No);
+    let state = RunState::of(&run, None, AtWork::No);
     assert_eq!(state.writer, run.writer);
     assert_eq!(state.instance, "i-1");
     assert_eq!(state.ended_by, Some(EndedBy::Run));
@@ -56,5 +58,34 @@ fn the_state_has_the_writer_and_every_flow() {
     let enforced: Vec<bool> = state.flows.iter().map(|flow| flow.enforced).collect();
     assert_eq!(enforced, [true, false]);
     assert!(!state.enforced, "one flow is not");
-    assert!(!RunState::of(&finished(), AtWork::No).enforced, "no flow");
+    let without = RunState::of(&finished(), None, AtWork::No);
+    assert!(!without.enforced, "no flow");
+}
+
+#[test]
+fn an_open_run_is_enforced_once_every_flow_of_its_version_started() {
+    let mut deployment = sample();
+    let first = flow_names(&deployment);
+    assert_eq!(first, ["`spark_catalog`.`sales`.`raw`"]);
+    let mut run = StoredRun {
+        status: RunStatus::Running,
+        flows: vec![FlowRun {
+            flow: first[0].clone(),
+            ..flow(&[("delta", true)])
+        }],
+        ..started_for("req-1")
+    };
+    let enforced = |run: &StoredRun, deployment: Option<&PipelineDeployment>| {
+        RunState::of(run, deployment, AtWork::Yes).enforced
+    };
+    assert!(enforced(&run, Some(&deployment)));
+    assert!(!enforced(&run, None), "its flows are not known");
+
+    let member = deployment.members.last_mut().unwrap();
+    let mut second = member.flows[0].clone();
+    second.name = vec!["later".to_owned()];
+    member.flows.push(second);
+    assert!(!enforced(&run, Some(&deployment)), "one has not started");
+    run.status = RunStatus::Succeeded;
+    assert!(enforced(&run, Some(&deployment)), "it ended without it");
 }

@@ -264,7 +264,7 @@ async fn a_first_deploy_records_every_member_and_the_same_graph_again_is_a_noop(
         vec![
             mv("totals", "SELECT k, count(*) AS n FROM cleaned GROUP BY k"),
             view("cleaned", "SELECT k, v FROM src WHERE k > 0"),
-            table("events", "SELECT * FROM src"),
+            table("events", "SELECT * FROM STREAM src"),
         ]
     };
     let first = deploy(&f.session, f.request("p", graph())).await;
@@ -363,7 +363,7 @@ async fn a_dry_run_names_each_members_kind_reads_and_what_it_was_compared_with()
         vec![vec!["cleaned".to_owned()], src.clone()]
     );
 
-    let graph = vec![table("events", "SELECT * FROM src")];
+    let graph = vec![table("events", "SELECT * FROM STREAM src")];
     let first = deploy(&f.session, f.request("p", graph.clone())).await;
     let mut dry = f.request("p", vec![mv("m", "SELECT k FROM src")]);
     dry.dry_run = true;
@@ -1445,4 +1445,116 @@ async fn a_malformed_deploy_key_is_refused() {
     refused(&f.session, keyed(&f, 0, Some(""), None), class).await;
     refused(&f.session, keyed(&f, 0, None, Some("-1")), class).await;
     refused(&f.session, keyed(&f, 0, None, Some("one")), class).await;
+}
+
+/// A streaming table that the changes in `src` are applied to, by `key` in the order of `sequence`.
+#[cfg(feature = "streaming")]
+fn applied(name: &str, key: &str, sequence: &str) -> MemberSpec {
+    use crate::pipeline_graph::{AutoCdcSpec, CdcExpr, ScdType};
+
+    let spec = AutoCdcSpec {
+        source: "STREAM src".to_owned(),
+        keys: vec![key.to_owned()],
+        sequence_by: CdcExpr::Sql(sequence.to_owned()),
+        delete_when: Some(CdcExpr::Sql("v = 'gone'".to_owned())),
+        columns: None,
+        scd_type: ScdType::Type1,
+        track_history: None,
+        case_sensitive: false,
+    };
+    let mut member = MemberSpec::new(dataset(name), MemberKind::StreamingTable);
+    member.flows = vec![FlowSpec::new(
+        dataset(name),
+        Definition::AutoCdc(Box::new(spec)),
+    )];
+    member
+}
+
+#[cfg(feature = "streaming")]
+#[tokio::test]
+async fn an_auto_cdc_flow_deploys_a_table_with_its_metadata_column() {
+    let f = Fixture::new().await;
+    let graph = vec![applied("customers", "k", "k")];
+    let first = deploy(&f.session, f.request("p", graph.clone())).await;
+    let customers = member(&first, "customers");
+    assert!(customers.auto_cdc);
+    let flow = first.to_json()["members"][0]["auto_cdc_flow"].clone();
+    let helper = format!("{CATALOG}.default.__spark_autocdc_aux_state_customers");
+    let told = |key: &str| {
+        serde_json::json!({
+            "scd_type": 1, "helper_table": helper, "keys": [key], "sequence_by": "k",
+        })
+    };
+    assert_eq!(flow, told("k"));
+    assert_eq!(customers.reads, vec![dataset("src")]);
+    let schema = customers.schema.clone().unwrap();
+    let names = schema.fields().iter().map(krishiv_types::StructField::name);
+    assert_eq!(
+        names.collect::<Vec<_>>(),
+        ["k", "v", "__spark_autocdc_metadata"]
+    );
+
+    let again = deploy(&f.session, f.request("p", graph)).await;
+    assert_eq!(again.graph_fingerprint, first.graph_fingerprint);
+    // The source and its columns are the same; only the key is another.
+    let mut dry = f.request("p", vec![applied("customers", "v", "k")]);
+    dry.dry_run = true;
+    let changed = deploy(&f.session, dry).await;
+    assert_ne!(changed.graph_fingerprint, first.graph_fingerprint);
+    assert_eq!(changed.to_json()["members"][0]["auto_cdc_flow"], told("v"));
+
+    // A removed member keeps saying what was deployed.
+    let removed = deploy(
+        &f.session,
+        f.request("p", vec![mv("other", "SELECT k FROM src")]),
+    )
+    .await;
+    let customers = member(&removed, "customers");
+    assert_eq!(customers.class, MemberClass::Removed);
+    assert_eq!(customers.auto_cdc_flow.as_ref().unwrap().keys, ["k"]);
+    assert_eq!(member(&removed, "other").auto_cdc_flow, None);
+}
+
+/// A replay after a failure must give the same sequence and the same deletes.
+#[cfg(feature = "streaming")]
+#[tokio::test]
+async fn an_auto_cdc_flow_with_a_nondeterministic_expression_is_refused() {
+    use crate::pipeline_graph::CdcExpr;
+
+    let f = Fixture::new().await;
+    let mut deletes = applied("customers", "k", "k");
+    if let Definition::AutoCdc(spec) = &mut deletes.flows[0].source {
+        spec.delete_when = Some(CdcExpr::Sql("rand() > 0.5".to_owned()));
+    }
+    for member in [applied("customers", "k", "k + rand()"), deletes] {
+        let request = f.request("p", vec![member]);
+        let text = refused(&f.session, request, "KRISHIV_UNSUPPORTED_FEATURE").await;
+        assert!(text.contains("nondeterministic"), "{text}");
+    }
+}
+
+#[cfg(feature = "streaming")]
+#[tokio::test]
+async fn an_auto_cdc_flow_shares_its_table_with_no_other_flow_and_reads_only_its_source() {
+    let f = Fixture::new().await;
+    let mut shared = applied("customers", "k", "k");
+    shared.flows.push(FlowSpec::new(
+        dataset("more"),
+        Definition::Sql("SELECT * FROM STREAM src".to_owned()),
+    ));
+    let text = refused(
+        &f.session,
+        f.request("p", vec![shared]),
+        "AUTOCDC_MULTIPLE_FLOWS_TO_TARGET",
+    )
+    .await;
+    assert!(text.contains("more"), "{text}");
+
+    let reading = applied("customers", "k", "(SELECT max(k) FROM src)");
+    refused(
+        &f.session,
+        f.request("p", vec![reading]),
+        "KRISHIV_UNSUPPORTED_FEATURE",
+    )
+    .await;
 }

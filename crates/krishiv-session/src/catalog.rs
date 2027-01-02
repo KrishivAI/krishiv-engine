@@ -1761,7 +1761,7 @@ pub(crate) fn render_search_path(path: &[Vec<String>]) -> String {
     format!("[{}]", entries.join(", "))
 }
 
-fn quote_parts(parts: &[String]) -> String {
+pub(crate) fn quote_parts(parts: &[String]) -> String {
     parts.iter().map(|p| quote(p)).collect::<Vec<_>>().join(".")
 }
 

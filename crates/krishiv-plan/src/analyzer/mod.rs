@@ -200,7 +200,7 @@ pub use catalog_views::{
 };
 pub use catalog_write::{CatalogWrite, CreateMode, NamespaceInfo, TableInfo};
 pub use char_varchar::DeclaredType;
-pub use coerce::{cast_always_refused, cast_may_yield_null};
+pub use coerce::{cast_always_refused, cast_may_yield_null, orderable};
 pub use field_transform::{FieldTransform, TransformArg, WriteOrderField};
 pub use input_file::bind_input_files;
 pub use krishiv_common::access_control::{self, Privilege};

@@ -54,7 +54,7 @@ The `memory` table grows for as long as the query runs, so use it for tests and 
 |---|---|---|
 | Source | `rate`, `rate-micro-batch`, `socket` (for tests only: its lines cannot be read again); `kafka` with the `kafka` feature, once [registered](../connectors/kafka.md) | every other source, and tables; `socket` where an egress policy is enforced (`krishiv.io.egress.privateAddresses` = `deny`, the server's default) |
 | Between them | projections and filters | every other operator (aggregations, joins, deduplication); subqueries; functions such as `rand()` whose result changes on each call |
-| Sink | `memory`, `console`, `noop`, `foreach`, `foreach_batch` | files, `to_table`, and any sink with `partition_by` |
+| Sink | `memory`, `console`, `noop`, `foreach`, `foreach_batch`; `to_table` into [an Iceberg table](#write-an-iceberg-table); with the feature `jdbc` also [`postgresql`](../connectors/postgresql-streaming-sink.md) | files, every other table, and any sink with `partition_by` |
 | Trigger | processing time, once, available now | continuous |
 | Checkpoint | a temporary one, or a folder you name | a location with credentials in its URL; a `memory` query started again from its location, unless its output mode is complete |
 
@@ -114,6 +114,46 @@ and the same rows, so the sink still has to accept a repeated batch.
   the start and again while the query runs.
 
 Krishiv never deletes a folder you named. To begin again from the start of the source, use a new one.
+
+## Write an Iceberg table
+
+`to_table` appends to a table of a [declared Iceberg catalog](../connectors/iceberg-rest-catalog.md) that has
+`option.write` set to `true`. It needs a `checkpointLocation`:
+
+```rust
+// Not compiled as a doc test: it needs the `streaming` feature.
+let query = events
+    .select_expr(["id", "name"])?
+    .write_stream()
+    .option("checkpointLocation", "/data/checkpoints/events")
+    .to_table("lake.db.events")
+    .await?;
+```
+
+Each row is in the table once, also after a crash or a lost answer from the catalog: every commit carries a mark of the
+query and its batch, and a batch whose mark is in the table is not written again. Each batch with rows is one snapshot,
+so a short trigger makes many small files.
+
+- The table must exist. Spark creates a missing one; Krishiv answers `TABLE_OR_VIEW_NOT_FOUND`.
+- Columns are matched by name, in any order. Each table column needs one of the query, with exactly its type: nothing is
+  cast, so write the cast in the query. A column that may be null does not go into a `NOT NULL` one; use `coalesce`.
+  `CHAR` and `VARCHAR` columns cannot be written yet.
+- A restart commits only files that this query wrote into the table's folder or its `write.data.path`. Change
+  `write.data.path` while the query is stopped and has nothing left to commit; otherwise the restart fails until the old
+  value is back.
+- Only the table's `main` branch is written. `to_table("lake.db.events.branch_b")`, the option `branch`, and
+  `spark.wap.branch` on a table with `write.wap.enabled` are refused.
+- The user needs the right to insert into the table. It is checked at the start and again while the query runs.
+- An Iceberg table whose metadata has no `table-uuid`, which format version 1 allows, is refused. Copy it into
+  a new table and write there.
+- `krishiv.stream.writerToken` orders deployments of a query: the table refuses a commit with a lower token than it has
+  seen, and the query ends with `STREAM_FAILED`, which names both tokens. Give deployments with different checkpoint locations the same
+  `krishiv.stream.writerScope`.
+
+| Option | Values | Meaning |
+|---|---|---|
+| `onLostCommitMark` | `fail` (default), `commit`, `skip` | A commit does not find the mark of the query's last commit in the table, for example after a rollback of the table: fail, write the batch again, or leave it out. The query also fails when it has nothing to write again, because rows of earlier batches are missing. Only when `expire_snapshots` may have removed the snapshot with the mark does a new batch go on and write the mark again. This is checked again when another writer changes the table during the commit |
+| `onIncompatibleGroup` | `fail` (default), `skip` | The table's schema or partitioning changed so that files already written do not fit: fail, or leave them out |
 
 ## Watch and stop a query
 

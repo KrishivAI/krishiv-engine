@@ -135,6 +135,12 @@ fn writer_token_and_format_upgrade_are_unset_and_checked() {
             .and_then(ConfigValue::as_str),
         Some("allow")
     );
+    assert_eq!(c.get(&STREAM_WRITER_SCOPE), None);
+    c.set("krishiv.stream.writerScope", "pipeline-7").unwrap();
+    assert_eq!(
+        c.get(&STREAM_WRITER_SCOPE).and_then(ConfigValue::as_str),
+        Some("pipeline-7")
+    );
     for bad in ["0", "-1", "x"] {
         assert!(c.set("krishiv.stream.writerToken", bad).is_err(), "{bad}");
     }

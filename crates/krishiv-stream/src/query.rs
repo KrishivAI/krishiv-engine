@@ -11,12 +11,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivStreamSinkChanged, KrishivUnsupportedFeature,
+};
 use krishiv_exec::{Executor, QueryContext};
 use krishiv_state::StateSnapshot;
 use krishiv_types::stream::{EpochId, EpochRecord, SinkId, SourceEntry, SourceSplit};
 
-use crate::checkpoint_file::WriterId;
+use crate::checkpoint_file::{WriterId, concurrent_update};
 use crate::checkpoint_log::CheckpointLog;
 use crate::checkpoint_root::CheckpointRoot;
 use crate::coordinator::cadence::{self, Cadence};
@@ -26,25 +28,28 @@ use crate::coordinator::retention::{Checkpoint, ManifestState, Retention, min_ep
 use crate::coordinator::run::{EpochBatchedLoop, LoopConfig, Resume};
 use crate::coordinator::store::CheckpointStore;
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
-use crate::generation::{EndReason, GenerationEnd, VerifyDepth};
-use crate::local::{LocalCancel, LocalIo, LocalQuery, LocalStart, ManifestFacts};
+use crate::generation::{EndReason, GenerationEnd, GenerationStart, VerifyDepth};
+use crate::local::{LocalCancel, LocalIo, LocalQuery, LocalStart, ManifestFacts, commits_staged};
 use crate::lower::{LoweredQuery, TaskRun};
 use crate::manifest::Manifest;
+use crate::marked::{MarkStart, manifest_mark, open_marks};
 use crate::marker::{decode_marker, marker_path};
 use crate::metadata::CheckpointMetadata;
 use crate::plan_check::{Matching, OnDefinitionChange, check_manifest_operators};
 use crate::record::{decode_record, pinned_conf};
 use crate::recovery::{
-    self, Replay, StartChecks, StartConfig, StartObserver, StartOutcome, Started, Unobserved,
-    VerifyError, check_sources, left_staged_warning, source_warning, start_with_entry,
+    self, MarkReplay, Replay, ReplayOf, StartChecks, StartConfig, StartObserver, StartOutcome,
+    Started, Unobserved, VerifyError, check_replay, check_sources, left_staged_warning,
+    source_warning, start_with_entry,
 };
 use crate::released::ReleasedThrough;
-use crate::sink::{StagedCleanup, StreamSink};
+use crate::sink::{PreparedTxn, StagedCleanup, StreamSink};
 use crate::source::ReadLimit;
 use crate::trigger::{Profile, StreamTrigger, TriggeredKind};
+use crate::txn_mark::ProgressMark;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// The start checks of a query without state: a checkpoint that holds the state of an operator is
 /// refused, as the plan has none to give it to.
@@ -104,6 +109,9 @@ pub struct QueryRun {
     pub settings: BTreeMap<String, String>,
     /// The Spark release line (`"4.2"`), for the defaults of the pinned settings.
     pub spark_line: String,
+    /// The encoded plan with its source. A sink whose tasks commit replays a recorded epoch only
+    /// under the same one ([`StreamSink::marks`]); not read for any other sink.
+    pub plan_identity: Vec<u8>,
     /// The checkpoint folder.
     pub root: CheckpointRoot,
     /// The metadata of a new checkpoint; a stored one wins.
@@ -156,7 +164,7 @@ pub async fn run_query<C: StartChecks + Sync>(
 /// # Errors
 /// As [`run_query`], and the observer's own error, which ends the run before an epoch.
 pub async fn run_query_observed<C: StartChecks + Sync>(
-    run: QueryRun,
+    mut run: QueryRun,
     checks: &C,
     env: &dyn DriverEnv,
     observer: &dyn StartObserver,
@@ -181,6 +189,28 @@ pub async fn run_query_observed<C: StartChecks + Sync>(
     let writer = WriterId::random();
     let log = CheckpointLog::new(run.root.clone(), writer);
     let metadata = log.open_metadata(run.metadata).await?;
+    let replay = match run.sink.marks() {
+        None => None,
+        Some(sink) => {
+            if run.start.claim.expected_checkpoint.is_some() {
+                // The epochs it gives up can be committed in the output already.
+                return Err(crate::marked::refused(
+                    "the start names a checkpoint to go back to, and the output cannot be taken \
+                     back"
+                        .to_owned(),
+                ));
+            }
+            let of = ReplayOf {
+                query: metadata.query_id,
+                sink: &run.sink_id,
+                plan: &run.plan_identity,
+                parallelism: run.parallelism,
+            };
+            let replay = check_replay(&log, sink, &of).await?;
+            run.start.txn_ids.clone_from(&replay.txn_ids);
+            Some(replay)
+        }
+    };
     // A start refused or failed in here has written its own end record.
     let (entry, started) = start_with_entry(&log, &run.start, checks).await;
     let sinks = BTreeMap::from([(run.sink_id.clone(), Arc::clone(&run.sink))]);
@@ -188,7 +218,15 @@ pub async fn run_query_observed<C: StartChecks + Sync>(
     let observed = observer.start_ended(StartOutcome { entry, report }).await;
     let started = started?;
     let result = match observed {
-        Ok(()) => run_generation(&run, &log, metadata, &started, profile, env, on_started).await,
+        Ok(()) => {
+            let generation = Generation {
+                log: &log,
+                metadata,
+                started: &started,
+                replay,
+            };
+            run_generation(&run, generation, profile, env, on_started).await
+        }
         Err(e) => Err(e),
     };
     let reason = match &result {
@@ -211,16 +249,73 @@ pub async fn run_query_observed<C: StartChecks + Sync>(
     }
 }
 
+/// A generation a start took.
+struct Generation<'a> {
+    log: &'a CheckpointLog,
+    metadata: CheckpointMetadata,
+    started: &'a Started,
+    /// What the start found to replay, when the sink's tasks commit with marks.
+    replay: Option<MarkReplay>,
+}
+
+impl Generation<'_> {
+    /// Recovery steps 2 to 4 of a sink whose tasks commit: the newest mark per task.
+    async fn open_marks(
+        &self,
+        run: &QueryRun,
+    ) -> Result<Option<BTreeMap<u32, ProgressMark>>, KrishivError> {
+        let (Some(sink), Some(replay)) = (run.sink.marks(), &self.replay) else {
+            return Ok(None);
+        };
+        let restored = self.started.restored.as_ref();
+        if restored.map(|m| m.epoch) != replay.durable
+            || !self.started.replay.chain.iter().eq(replay.recorded.keys())
+        {
+            // A manifest or record came between the two reads: an older run is still going.
+            return Err(concurrent_update(&GenerationStart::path(
+                self.started.generation,
+            )));
+        }
+        let mut in_manifest = Vec::new();
+        if let Some(manifest) = restored.and_then(|m| m.sinks.get(&run.sink_id)) {
+            for txn in &manifest.open {
+                in_manifest.extend(manifest_mark(self.metadata.query_id, txn)?);
+            }
+        }
+        // The task numbers of every earlier run on this topic: `start` merged them.
+        let tasks = self
+            .started
+            .txn_ids
+            .iter()
+            .filter(|t| replay.txn_ids.iter().any(|own| own.same_topic(t)))
+            .map(|t| t.ids)
+            .max()
+            .unwrap_or(replay.parallelism);
+        let start = MarkStart {
+            query: self.metadata.query_id,
+            sink: &run.sink_id,
+            generation: self.started.generation,
+            restored: replay.durable,
+            recorded: &replay.recorded,
+            left_out: &replay.left_out,
+            in_manifest: &in_manifest,
+            tasks,
+        };
+        open_marks(sink, self.log, &start).await.map(Some)
+    }
+}
+
 /// Everything after the generation is taken: restore, close the open group, replay, new epochs.
 async fn run_generation(
     run: &QueryRun,
-    log: &CheckpointLog,
-    metadata: CheckpointMetadata,
-    started: &Started,
+    generation: Generation<'_>,
     profile: Profile,
     env: &dyn DriverEnv,
     on_started: impl FnOnce(LocalCancel),
 ) -> Result<DriveEnd, KrishivError> {
+    let started = generation.started;
+    let query_id = generation.metadata.query_id;
+    let log = generation.log;
     if started.fall_back.is_some() {
         return Err(unsupported("falling back past a damaged checkpoint"));
     }
@@ -250,6 +345,9 @@ async fn run_generation(
         ));
     }
     let stored = Stored::read(&run.root, restored.map(|m| m.epoch), &started.replay.chain).await?;
+    if let Some(replay) = &generation.replay {
+        stored.check_recorded(replay, restored)?;
+    }
     let replayed = stored.replayed(restored.map(|m| m.epoch));
     for removed in &started.removed_sources {
         env.warn(&removed_source_warning(removed, replayed));
@@ -260,20 +358,35 @@ async fn run_generation(
     let mut settings = run.settings.clone();
     settings.extend(conf.iter().map(|(k, v)| (k.clone(), v.clone())));
 
-    let start = local_start(restored, &run.sink_id);
-    // No task runs yet and no transaction of an older run is kept: this drops the rows that a
-    // failed run of the same sink object staged, before their epochs are replayed.
+    let staged = commits_staged(run.sink.as_ref());
+    // The marker of the restored group does not count then (S0 §5.4 step 4), and no surface rolls a
+    // query of this run back.
+    if staged && restored.is_some_and(|m| started.start_header.rollback_epoch == Some(m.epoch.0)) {
+        return Err(unsupported(
+            "a rolled back checkpoint with a sink that stages its rows",
+        ));
+    }
+    let named = restored.map_or_else(Vec::new, |m| staged_txns(m, &run.sink_id));
+    let keep = if staged { named.as_slice() } else { &[] };
+    let start = local_start(restored, &run.sink_id, keep, stored.committed);
+    if !staged {
+        // `start` counts no staged group here, and the marker may know more than the manifest.
+        refuse_dropped_rows(&named, start.committed_through.max(stored.committed))?;
+    }
+    // No task runs yet: this drops the rows that a failed run staged and no manifest names, before
+    // their epochs are replayed.
     let writers = log.start_writers().await?;
     let left = run
         .sink
         .recover(
-            metadata.query_id,
+            query_id,
             &run.sink_id,
             StagedCleanup {
                 generation: started.generation,
+                writer: log.writer(),
                 committed_through: start.committed_through,
                 floor: None,
-                keep: &[],
+                keep,
                 writers: &writers,
             },
         )
@@ -282,10 +395,23 @@ async fn run_generation(
         env.warn(&warning);
     }
 
+    let marks = generation.open_marks(run).await?;
+    let parallelism = generation
+        .replay
+        .as_ref()
+        .map_or(run.parallelism, |replay| replay.parallelism);
+    if parallelism != run.parallelism {
+        env.warn(&format!(
+            "the query runs with {parallelism} tasks, as the epochs it replays did; the new number \
+             of {} applies from its next start",
+            run.parallelism
+        ));
+    }
+
     let released = ReleasedThrough::default();
     let tasks = run.lowered.tasks(
         &TaskRun {
-            query_id: metadata.query_id,
+            query_id,
             generation: started.generation,
             writer: log.writer(),
             conf: Arc::new(settings.clone()),
@@ -293,7 +419,7 @@ async fn run_generation(
             executor: Arc::clone(&run.executor),
             released: released.clone(),
         },
-        run.parallelism,
+        parallelism,
     );
     let task_ids = tasks.iter().map(|t| t.ctx.task).collect();
     let mut io = LocalQuery {
@@ -306,7 +432,7 @@ async fn run_generation(
         clock: Arc::clone(&run.clock),
         store: Arc::new(run.root.clone()),
         manifest: ManifestFacts {
-            query_id: metadata.query_id,
+            query_id,
             generation: started.generation,
             key_group_hash: run.start.key_group_hash,
             key_groups: run.start.key_groups,
@@ -316,6 +442,7 @@ async fn run_generation(
             plan_features: run.plan_features.clone(),
         },
         start,
+        marks,
     }
     .start()?;
     on_started(io.canceller());
@@ -346,6 +473,10 @@ async fn run_generation(
             destructive_hold_back: true,
             released,
             cancel_grace_period: cadence.cancel_grace_period,
+            replay: generation
+                .replay
+                .as_ref()
+                .map(|replay| replay.facts.clone()),
         };
         let mut epochs = EpochBatchedLoop::new(
             &io,
@@ -516,6 +647,29 @@ impl Stored {
         conf
     }
 
+    /// A run that still writes can add or replace a record between the replay check and this
+    /// read; only the records the check passed are replayed.
+    fn check_recorded(
+        &self,
+        replay: &MarkReplay,
+        restored: Option<&Manifest>,
+    ) -> Result<(), KrishivError> {
+        let durable = restored.map(|m| m.epoch);
+        for (record, _) in &self.records {
+            let epoch = record.context.epoch;
+            if durable.is_some_and(|d| epoch <= d) {
+                continue;
+            }
+            let checked = replay.recorded.get(&epoch);
+            if checked.is_none() || checked != record.replay.as_ref().map(|r| &r.id) {
+                return Err(crate::checkpoint_file::concurrent_update(
+                    &crate::record::record_path(epoch),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// What the loop continues from. The records past the manifest are replayed, not written
     /// again, so `io` is told their end offsets here.
     async fn resume(
@@ -589,17 +743,62 @@ async fn newest_marker(
     Ok((None, damaged))
 }
 
-fn local_start(restored: Option<&Manifest>, sink_id: &SinkId) -> LocalStart {
+/// `staged` are the transactions the manifest names ([`staged_txns`]), `marked` the newest group
+/// with a marker.
+fn local_start(
+    restored: Option<&Manifest>,
+    sink_id: &SinkId,
+    staged: &[PreparedTxn],
+    marked: Option<EpochId>,
+) -> LocalStart {
     let Some(manifest) = restored else {
         return LocalStart::default();
     };
+    // A manifest is written before its group commits, so the marker may know more than it says.
+    let (done, open): (Vec<_>, Vec<_>) = staged.iter().partition(|t| Some(t.epoch) <= marked);
+    // Not the marker's epoch: a group without rows gets a marker and leaves the sink's mark alone.
+    let held = done
+        .iter()
+        .filter(|t| t.has_file_actions)
+        .map(|t| t.epoch)
+        .max();
+    let committed_through = manifest
+        .sinks
+        .get(sink_id)
+        .and_then(|sink| sink.committed_through);
     LocalStart {
         offsets: manifest.source_offsets.clone(),
-        committed_through: manifest
-            .sinks
-            .get(sink_id)
-            .and_then(|sink| sink.committed_through),
+        committed_through: committed_through.max(held),
         restored: Some(manifest.epoch),
+        open: open.into_iter().cloned().collect(),
+    }
+}
+
+/// The transactions `manifest` names for the sink: its open ones and those of the groups it lists.
+fn staged_txns(manifest: &Manifest, sink_id: &SinkId) -> Vec<PreparedTxn> {
+    let sink = manifest.sinks.get(sink_id).filter(|sink| !sink.removed);
+    sink.into_iter()
+        .flat_map(|s| s.groups.iter().flat_map(|g| &g.txns).chain(&s.open))
+        .cloned()
+        .collect()
+}
+
+/// Refuses a sink that stages no rows while the checkpoint holds staged rows of the sink before it
+/// above `through`, the newest group known to be committed: the source offsets are past them, so
+/// nothing would write them any more.
+fn refuse_dropped_rows(
+    staged: &[PreparedTxn],
+    through: Option<EpochId>,
+) -> Result<(), KrishivError> {
+    let waits = |txn: &&PreparedTxn| txn.has_file_actions && Some(txn.epoch) > through;
+    match staged.iter().filter(waits).map(|txn| txn.epoch).min() {
+        None => Ok(()),
+        Some(epoch) => Err(KrishivStreamSinkChanged {
+            epoch: epoch.0.to_string(),
+            staged: "a sink that commits them after the checkpoint".to_owned(),
+            now: "a sink that does not read them".to_owned(),
+        }
+        .into()),
     }
 }
 

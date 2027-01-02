@@ -431,6 +431,45 @@ fn another_runs_commit_in_the_window_is_refused_not_retried() {
     assert_eq!(files_settled_at(&f, files), files);
 }
 
+/// A delta stores the writer token, and one under a lower token is refused on its base and
+/// when the higher one lands in the window.
+#[test]
+fn a_delta_stores_its_token_and_a_lower_one_is_refused() {
+    use super::mv_fence_tests::{assert_fenced, fenced, stored};
+    use krishiv_common::error::ErrorClass::KrishivSinkWriterFencedLowerToken as LowerToken;
+    let f = Fixture::new(ixn_schema());
+    let sink = mv_sink(&f, "main");
+    let first = seeded(&f, &sink, &[(0, "n0"), (1, "n1")]);
+    let delta = keyed(&[(0, "n0", -1), (5, "n5", 1)]);
+    apply(&f, &sink, &fenced(own(), 2, Some(5), 1), first, &delta).unwrap();
+    let text = stored(&f).unwrap();
+    assert!(text.starts_with("v1:5/"), "{text}");
+    let rows = rendered(&[(1, "n1"), (5, "n5")]);
+    assert_eq!(read_back(&f.env, &f.catalog), rows);
+
+    let delta = keyed(&[(1, "n1", -1)]);
+    let old = fenced(own(), 3, Some(4), 9);
+    let err = apply(&f, &sink, &old, f.head("main"), &delta).unwrap_err();
+    assert_fenced(&err, LowerToken);
+
+    let other = f.sink("main");
+    let head = f.head("main");
+    let landed = super::mv_race_tests::staged(&f, || {
+        let newer = fenced(own(), 3, Some(6), 1);
+        f.append(&other, &newer, vec![named(&[(10, "n10")])])
+            .unwrap();
+    });
+    let theirs = landed.0.current_snapshot_id();
+    let files = parquet_files(&f.env, false).len();
+    let fired = super::mv_race_tests::in_the_window(&f.catalog, landed);
+    let mine = fenced(own(), 3, Some(5), 1);
+    let err = apply(&f, &sink, &mine, head, &delta).unwrap_err();
+    assert_fenced(&err, LowerToken);
+    assert!(fired.load(Ordering::SeqCst), "it landed in the window");
+    assert_eq!(f.catalog.metadata().current_snapshot_id(), theirs);
+    assert_eq!(files_settled_at(&f, files), files);
+}
+
 #[test]
 fn a_foreign_append_in_the_window_loses_the_race_and_the_next_check_reports_it() {
     let f = Fixture::new(ixn_schema());
@@ -909,4 +948,57 @@ fn the_resolved_positions_stay_charged_until_the_commit() {
     // The resolution alone (one candidate: its file reference and `ENTRY_BYTES`, twice with the
     // retraction's key) fits long before the writer's first charge does.
     assert!(fits > 3 * 64, "the commit fits in {fits} bytes");
+}
+
+/// Two runs of one pipeline: the second starts with a higher token while the first is paused
+/// between its sink commit and its checkpoint. Each epoch is in the table once, and every kind
+/// of commit of the first run is refused from the second run's first commit on.
+#[test]
+fn a_replaced_run_cannot_write_and_each_epoch_is_there_once() {
+    use super::mv_fence_tests::{assert_fenced, fenced};
+    use krishiv_common::error::ErrorClass::KrishivSinkWriterFencedLowerToken as LowerToken;
+    use krishiv_exec::mv_table::commit_overwrite;
+
+    let f = Fixture::new(ixn_schema());
+    let sink = mv_sink(&f, "main");
+    let old = |epoch| fenced(own(), epoch, Some(5), 1);
+    let new = |epoch| fenced(own(), epoch, Some(6), 1);
+    let overwrite = |c: &MvCommit, rows: &[(i64, &str)]| {
+        let (uuid, rows) = (f.uuid(), vec![named(rows)]);
+        let done = commit_overwrite(&sink, c, &uuid, input_schema(), rows);
+        f.env.rt.block_on(done)
+    };
+    let old_run_is_out = |epoch| {
+        let (id, live) = (f.head("main"), read_back(&f.env, &f.catalog));
+        let late = old(epoch);
+        let insert = keyed(&[(92, "n92", 1)]);
+        let err = f.append(&sink, &late, vec![named(&[(90, "n90")])]);
+        assert_fenced(&err.unwrap_err(), LowerToken);
+        assert_fenced(&overwrite(&late, &[(91, "n91")]).unwrap_err(), LowerToken);
+        let err = apply(&f, &sink, &late, f.head("main"), &insert);
+        assert_fenced(&err.unwrap_err(), LowerToken);
+        assert_eq!(f.head("main"), id);
+        assert_eq!(read_back(&f.env, &f.catalog), live);
+    };
+
+    f.append(&sink, &old(1), vec![named(&[(0, "n0")])]).unwrap();
+    f.append(&sink, &old(2), vec![named(&[(1, "n1")])]).unwrap();
+    // Epoch 2 landed, its checkpoint did not: the new run writes it again.
+    let replay = f.commit_append(&sink, &new(2), f.head("main"), vec![named(&[(1, "n1")])]);
+    assert!(matches!(replay, SinkCommit::NoOp { .. }), "{replay:?}");
+    let live = rendered(&[(0, "n0"), (1, "n1")]);
+    assert_eq!(read_back(&f.env, &f.catalog), live);
+
+    f.append(&sink, &new(3), vec![named(&[(2, "n2")])]).unwrap();
+    old_run_is_out(4);
+
+    let change = keyed(&[(0, "n0", -1), (5, "n5", 1)]);
+    apply(&f, &sink, &new(4), f.head("main"), &change).unwrap();
+    let live = rendered(&[(1, "n1"), (2, "n2"), (5, "n5")]);
+    assert_eq!(read_back(&f.env, &f.catalog), live);
+    old_run_is_out(5);
+
+    overwrite(&new(5), &[(7, "n7")]).unwrap();
+    assert_eq!(read_back(&f.env, &f.catalog), rendered(&[(7, "n7")]));
+    old_run_is_out(6);
 }

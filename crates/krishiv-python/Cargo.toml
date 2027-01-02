@@ -51,7 +51,7 @@ catalog-unity = ["dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
 # every Delta statement fails with DATA_SOURCE_NOT_FOUND. A wheel smoke test pins it.
 delta = ["krishiv-session/delta"]
 # Structured streaming (`readStream`, `writeStream`, `krishiv.sql.streaming`). In every wheel.
-streaming = ["krishiv-session/streaming"]
+streaming = ["krishiv-session/streaming", "krishiv-catalogs?/streaming"]
 # Vortex files (`format("vortex")`, `USING vortex`). In no published wheel yet: on Linux it needs a C++17 compiler and
 # libclang at build time.
 vortex = ["krishiv-session/vortex"]

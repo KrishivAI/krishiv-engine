@@ -8,6 +8,7 @@ use crate::generation::{EndReason, GenerationEnd, GenerationFiles};
 
 mod background;
 mod entry;
+mod marks;
 mod operator;
 mod replay;
 mod sinks;
@@ -22,6 +23,7 @@ pub use background::{
     BackgroundCheck, BackgroundOutcome, FullCheckFiles, StateFile, VerifiedFiles,
 };
 pub use entry::{StartEntry, StartObserver, StartOutcome, Unobserved};
+pub(crate) use marks::{MarkReplay, ReplayOf, check_replay};
 pub use operator::{
     DamagedHead, Fenced, LoggedHeader, NamedStart, RootSink, fence, fence_damaged, headers, seal,
 };

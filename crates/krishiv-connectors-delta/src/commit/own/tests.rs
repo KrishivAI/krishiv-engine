@@ -22,7 +22,7 @@ use delta_kernel::{
     Engine, FilteredEngineData, KernelResult, KernelResultIterator, Snapshot, SnapshotRef,
 };
 use krishiv_exec::CancellationToken;
-use krishiv_exec::mv_table::{MvCommit, SinkLineage, SinkMark, SinkWriter};
+use krishiv_exec::mv_table::{MvCommit, SinkFence, SinkLineage, SinkMark, SinkWriter};
 use krishiv_exec::planner::{IngestMark, IngestMarks};
 use krishiv_io::{IoConfig, IoScheduler, StoreId};
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
@@ -32,6 +32,7 @@ use url::Url;
 
 use super::{Stamp, build};
 use crate::commit::actions::{CdcFile, ProtocolChange, TableActions};
+use crate::commit::fence::FenceTxn;
 use crate::commit::run::{Prepared, transaction};
 use crate::commit::writer::WriterTxn;
 use crate::commit::{CommitOperation, ReadSet, SinkTxn, StagedCommit, StagedRemoves};
@@ -508,8 +509,13 @@ fn append_with_every_commit_info_field_is_the_kernels() {
     let env = Env::of("partitioned");
     let mark = SinkMark::from_delta_app_id("00000000-0000-0000-0000-000000000001/s").unwrap();
     let lineage = SinkLineage::new(SinkWriter::new(None, 7, 2).unwrap());
-    let writer = WriterTxn::of(&MvCommit::new(mark, 4, BTreeMap::new()).with_writer(lineage));
-    let writer = writer.unwrap();
+    let fence = SinkFence::new(mark.clone(), Some("pipeline"), Some(9), 2).unwrap();
+    let commit = MvCommit::new(mark, 4, BTreeMap::new())
+        .with_writer(lineage)
+        .with_fence(fence);
+    let writer = WriterTxn::of(&commit).unwrap();
+    let token = FenceTxn::of(&commit).unwrap().unwrap();
+    let token_txns = token.txns().to_vec();
     let (writer_app, writer_stamp) = (writer.app_id(), writer.stamp());
     let staged = StagedCommit {
         adds: vec![partitioned_adds()],
@@ -521,12 +527,19 @@ fn append_with_every_commit_info_field_is_the_kernels() {
             version: 4,
             tags: vec![("krishiv.sink".to_owned(), "s".to_owned())],
             writer: Some(writer),
+            fence: Some(token),
         }),
         ..staged()
     };
     let own = assert_parity(env.both(staged));
-    // The key's, the sink's and the one that fences other writers of the sink.
-    assert_eq!(count(&own, "txn"), 3);
+    // The key's, the sink's, the one that fences other writers of the sink, and the writer
+    // token's two.
+    assert_eq!(count(&own, "txn"), 5);
+    assert_eq!(token_txns.len(), 2);
+    for (app, version) in token_txns {
+        let txn = own.iter().find(|a| a["txn"]["appId"] == json!(app));
+        assert_eq!(txn.unwrap()["txn"]["version"], json!(version));
+    }
     let fence = own.iter().find(|a| a["txn"]["appId"] == json!(writer_app));
     assert_eq!(fence.unwrap()["txn"]["version"], json!(writer_stamp));
     // A streaming sink's append is blind, as delta-spark's is.
@@ -713,6 +726,7 @@ fn refusals_of_the_kernel_are_kept() {
             version: 1,
             tags: Vec::new(),
             writer: None,
+            fence: None,
         }),
         ..staged()
     };

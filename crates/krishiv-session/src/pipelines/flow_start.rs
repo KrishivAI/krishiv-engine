@@ -4,7 +4,8 @@
 //!
 //! The flow is recorded as [`EntryWrite::Unknown`] before the start and with what the start answered after it, so a
 //! process that dies between the two never leaves a record that denies an entry. A run without a record of a flow has
-//! not come to that flow's start.
+//! not come to that flow's start; a record without a query id says that the flow was to start from nothing at the
+//! checkpoint it names, and has not (`flows.rs`).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -35,10 +36,6 @@ impl FlowStart {
     ///
     /// # Errors
     /// `OPERATION_CANCELED` when the run has ended.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "called once a pipeline runs its streaming flows")
-    )]
     pub(crate) fn new(
         session: &Session,
         run: &RunRecord,
@@ -53,6 +50,12 @@ impl FlowStart {
             flow,
             writer: run.writer.clone(),
         })
+    }
+
+    /// What a lake table orders the flow's writer token under: the pipeline, so that a full refresh, which starts a new
+    /// query, still shuts out the query before it.
+    pub(crate) fn scope(&self) -> &str {
+        &self.pipeline
     }
 
     /// The claim the flow's query starts with: the run's token, for the run's request. What does

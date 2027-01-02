@@ -6,9 +6,12 @@
 //! for as long as the catalog keeps the record.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
 
+use super::diff::quoted;
+use super::record::{PipelineDeployment, StoredKind};
 use super::run_record::{EndedBy, EntryWrite, FlowRun, RunRecord as StoredRun};
 use super::{PipelineKey, RunRecord, RunWriter, lifecycle};
 use crate::Session;
@@ -126,7 +129,8 @@ pub struct RunState {
     pub writer: Option<RunWriter>,
     /// The streaming flows that recorded their start.
     pub flows: Vec<FlowState>,
-    /// Whether the writer token holds for the whole run: it has flows, and each one is enforced.
+    /// Whether the writer token holds for the whole run: it has flows, and each one is enforced. While the run is open,
+    /// also a flow of its version that has not started yet counts, as one that is not.
     pub enforced: bool,
     /// What closed the run; none while it is open.
     pub ended_by: Option<EndedBy>,
@@ -137,17 +141,34 @@ pub struct RunState {
 }
 
 impl RunState {
-    fn of(run: &StoredRun, at_work: AtWork) -> Self {
+    /// The state of `run`, whose version is `deployment` while the catalog keeps it.
+    fn of(run: &StoredRun, deployment: Option<&PipelineDeployment>, at_work: AtWork) -> Self {
+        let flows = deployment.map(flow_names);
+        // Without its version nobody knows which flows an open run has yet to start.
+        let known = flows.is_some() || !run.is_open();
         Self {
             run: RunRecord::from(run),
             writer: run.writer.clone(),
             flows: run.flows.iter().map(FlowState::from).collect(),
-            enforced: run.is_enforced(),
+            enforced: known && run.is_enforced(flows.iter().flatten().map(String::as_str)),
             ended_by: run.ended_by,
             instance: run.instance.clone(),
             at_work,
         }
     }
+}
+
+/// The names of the streaming flows of a version, as its runs record them.
+fn flow_names(deployment: &PipelineDeployment) -> Vec<String> {
+    let streams = deployment
+        .members
+        .iter()
+        .filter(|member| matches!(member.kind, StoredKind::StreamingTable | StoredKind::Sink));
+    let flows = streams.flat_map(|member| {
+        let own = member.source.iter().map(|_| &member.ident);
+        own.chain(member.flows.iter().map(|flow| &flow.name))
+    });
+    flows.map(quoted).collect()
 }
 
 /// The run `run` names, or `None` when the catalog does not know it.
@@ -165,7 +186,9 @@ pub(super) async fn run_state(
             .find(|stored| run.names(stored))
             .map(|stored| {
                 let runs = &runtime.pipeline_runs;
-                RunState::of(stored, runs.work.of(stored, runs.instance()))
+                let deployment = catalog.deployment(&target.id, stored.version);
+                let at_work = runs.work.of(stored, runs.instance());
+                RunState::of(stored, deployment.map(Arc::as_ref), at_work)
             })
     }))
 }

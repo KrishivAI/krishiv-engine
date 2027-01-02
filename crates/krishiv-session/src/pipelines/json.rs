@@ -6,9 +6,14 @@ use krishiv_common::names::{NameRule, quote_if_needed};
 use krishiv_types::{DataType, StructType};
 use serde_json::{Value, json};
 
-use super::{Decision, DeployPlan, MemberPlan, MemberRun, PipelineStatus, RefreshKind, RunRecord};
+use super::{
+    AutoCdcPlan, Decision, DeployPlan, MemberPlan, MemberRun, PipelineStatus, RefreshKind,
+    RunRecord,
+};
+use crate::pipeline_graph::{CdcExpr, ScdType};
 
-fn dotted(parts: &[String]) -> String {
+/// A name as every surface shows it: dotted, its parts quoted as Spark quotes them.
+pub(super) fn dotted(parts: &[String]) -> String {
     let quoted = parts.iter().map(|p| quote_if_needed(p, NameRule::Spark4));
     quoted.collect::<Vec<_>>().join(".")
 }
@@ -30,6 +35,7 @@ fn member_plan_json(m: &MemberPlan) -> Value {
         "downstream": m.downstream,
         "user_code": m.user_code,
         "auto_cdc": m.auto_cdc,
+        "auto_cdc_flow": m.auto_cdc_flow.as_ref().map(AutoCdcPlan::to_json),
         "check_actions": m.check_actions,
         "connections": m.connections,
     })
@@ -45,6 +51,26 @@ fn member_run_json(m: &MemberRun) -> Value {
         "error_class": m.error_class,
         "downstream": m.downstream,
     })
+}
+
+impl AutoCdcPlan {
+    /// `scd_type` is 1 or 2; `sequence_by` is null when a client sent it as an expression and not as SQL text.
+    pub(crate) fn to_json(&self) -> Value {
+        let scd_type = match self.scd_type {
+            ScdType::Type1 => 1,
+            ScdType::Type2 => 2,
+        };
+        let sequence_by = match &self.sequence_by {
+            CdcExpr::Sql(text) => Some(text),
+            CdcExpr::Connect { .. } => None,
+        };
+        json!({
+            "scd_type": scd_type,
+            "helper_table": dotted(&self.helper_table),
+            "keys": self.keys,
+            "sequence_by": sequence_by,
+        })
+    }
 }
 
 impl DeployPlan {
@@ -95,6 +121,7 @@ impl RunRecord {
             "started_at": self.started_at,
             "ended_at": self.ended_at,
             "status": self.status.as_str(),
+            "continuous": self.continuous,
             "error_class": self.error_class,
             "sqlstate": self.sqlstate,
             "epoch": self.epoch,

@@ -15,10 +15,13 @@ use krishiv_common::error::{KrishivError, KrishivPipelineRecordUnreadable};
 use krishiv_plan::PlanFingerprint;
 use serde::{Deserialize, Serialize};
 
+use self::auto_cdc::StoredAutoCdc;
 use super::{
     AnalysisInputs, DatasetName, Decision, Definition, Keys, MemberKind, RunWriter, Surface,
 };
 use crate::{Principal, PrincipalKind};
+
+mod auto_cdc;
 
 /// The version [`PipelineDeployment::encode`] writes. A build reads this one and the one before.
 pub(crate) const ENTRY_FORMAT_VERSION: u32 = 1;
@@ -156,6 +159,7 @@ pub(crate) enum StoredDefinition {
         relation: Vec<u8>,
         spark_version: String,
     },
+    AutoCdc(Box<StoredAutoCdc>),
 }
 
 impl fmt::Debug for StoredDefinition {
@@ -175,6 +179,7 @@ impl From<Definition> for StoredDefinition {
                 relation,
                 spark_version,
             },
+            Definition::AutoCdc(spec) => Self::AutoCdc(Box::new((*spec).into())),
         }
     }
 }
@@ -190,6 +195,7 @@ impl From<StoredDefinition> for Definition {
                 relation,
                 spark_version,
             },
+            StoredDefinition::AutoCdc(spec) => Self::AutoCdc(Box::new((*spec).into())),
         }
     }
 }

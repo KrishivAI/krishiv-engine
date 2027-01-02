@@ -13,8 +13,10 @@
 //! hold of the table. The query reads its sources and never a cached result, and a resource
 //! group's result caps do not stop it.
 //!
-//! Refused as unsupported: streaming tables, sinks, definitions that came over Connect, and
-//! tables of the session catalog.
+//! Streaming tables and sinks go to the runner of streaming flows (`flows.rs`), which empties a table through
+//! [`empty`] before its flows start from nothing.
+//!
+//! Refused as unsupported: definitions that came over Connect, and tables of the session catalog.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -24,13 +26,15 @@ use arrow_schema::{DataType, Field, FieldRef, Fields, Schema, SchemaRef};
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError, KrishivMvTableMetadataUnsupported};
-use krishiv_exec::mv_table::{MvCommit, SinkCommit, SinkMark, TableCheck, commit_overwrite};
+use krishiv_exec::mv_table::{
+    MvCommit, MvTarget, SinkCommit, SinkFence, SinkMark, TableCheck, commit_overwrite,
+};
 use krishiv_memory::MemoryPool;
 use krishiv_plan::analyzer::{Privilege, Securable, TableIdent};
 use krishiv_types::StructType;
 use sha2::{Digest as _, Sha256};
 
-use super::analysis;
+use super::analysis::{self, Form};
 use super::diff::quoted;
 use super::record::{Member, StoredDefinition, StoredFormat, StoredKind};
 use super::run::{RefreshJob, RefreshKind, Refresher, case_sensitive, stored_request};
@@ -44,17 +48,27 @@ pub(super) struct FullRefresher;
 impl Refresher for FullRefresher {
     fn effective(
         &self,
-        _member: &Member,
+        member: &Member,
         planned: RefreshKind,
     ) -> (RefreshKind, Option<&'static str>) {
         match planned {
-            RefreshKind::Incremental => (RefreshKind::Full, Some("full_recompute_only")),
+            RefreshKind::Incremental if member.kind == StoredKind::MaterializedView => {
+                (RefreshKind::Full, Some("full_recompute_only"))
+            }
             other => (other, None),
         }
     }
 
+    #[cfg(feature = "streaming")]
+    fn check<'a>(&'a self, job: RefreshJob<'a>) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move { super::flows::check(&job).await })
+    }
+
     fn refresh<'a>(&'a self, job: RefreshJob<'a>) -> BoxFuture<'a, Result<String, KrishivError>> {
         Box::pin(async move {
+            if job.member.kind != StoredKind::MaterializedView {
+                return stream(job).await;
+            }
             let mut work = OpenWork::begin(&job.session.state.runtime, job.run)?;
             work.start();
             let mut unanswered = false;
@@ -65,6 +79,161 @@ impl Refresher for FullRefresher {
             refreshed
         })
     }
+
+    #[cfg(feature = "streaming")]
+    fn start_streams<'a>(
+        &'a self,
+        job: RefreshJob<'a>,
+    ) -> BoxFuture<'a, Result<Box<dyn super::run::Streams>, KrishivError>> {
+        Box::pin(async move { super::flows::start(&job).await })
+    }
+}
+
+/// Runs the flows of a streaming table or a sink over what their sources have now.
+#[cfg(feature = "streaming")]
+async fn stream(job: RefreshJob<'_>) -> Result<String, KrishivError> {
+    super::flows::refresh(&job).await
+}
+
+#[cfg(not(feature = "streaming"))]
+async fn stream(_job: RefreshJob<'_>) -> Result<String, KrishivError> {
+    Err(super::unsupported(
+        "streaming tables and sinks in a build without the streaming feature",
+    ))
+}
+
+/// A member's table, open for the commit of `epoch`.
+struct Opened {
+    target: MvTarget,
+    mark: SinkMark,
+    epoch: u64,
+}
+
+async fn open(
+    session: &crate::Session,
+    pipeline: &str,
+    member: &Member,
+) -> Result<Opened, KrishivError> {
+    let target = session.declared_mv_sink(&member.ident).await?;
+    let mark = SinkMark::new(mark_id(pipeline, &member.ident), "0".to_owned())?;
+    let newest = target.sink.newest_own_commit(&mark).await?;
+    // After the epoch is read: a server that takes over later begins above every epoch this one could have read.
+    let term = match session.state.runtime.catalog_store.pipeline_tenure() {
+        Some(tenure) => {
+            tenure.check().await?;
+            tenure.term()
+        }
+        None => 0,
+    };
+    let epoch = next_epoch(newest.map(|c| c.epoch), term)
+        .ok_or_else(|| internal("the refresh epochs of a dataset are used up".to_owned()))?;
+    Ok(Opened {
+        target,
+        mark,
+        epoch,
+    })
+}
+
+impl Opened {
+    /// Replaces the table's rows with `rows` and returns the version that holds them. `unanswered` is set while the
+    /// table may take the commit after this ended.
+    async fn commit(
+        self,
+        session: &crate::Session,
+        member: &Member,
+        fence: Option<SinkFence>,
+        schema: SchemaRef,
+        rows: Vec<RecordBatch>,
+        unanswered: &mut bool,
+    ) -> Result<String, KrishivError> {
+        let mut commit = MvCommit::new(self.mark, self.epoch, BTreeMap::new());
+        if let Some(fence) = fence {
+            commit = commit.with_fence(fence);
+        }
+        let sink = self.target.sink.as_ref();
+        *unanswered = true;
+        let done = commit_overwrite(sink, &commit, &self.target.table_id, schema, rows).await;
+        *unanswered = done.is_err();
+        // As after the other write paths. Also after an error: the catalog may have taken the commit.
+        session
+            .state
+            .cache
+            .invalidate_table(&member.ident.join("."));
+        match done? {
+            SinkCommit::Committed { version } => Ok(format!("{version:?}")),
+            SinkCommit::NotClean(TableCheck::MetadataChanged { change, .. }) => {
+                Err(KrishivMvTableMetadataUnsupported {
+                    mv_name: quoted(&member.ident),
+                    change: change.to_string(),
+                }
+                .into())
+            }
+            other => {
+                // A newer server's commit is found here too, as a replay or as a newer epoch: then this server was replaced.
+                if let Some(tenure) = session.state.runtime.catalog_store.pipeline_tenure() {
+                    tenure.check().await?;
+                }
+                Err(internal(format!(
+                    "the refresh of {} was not committed: {other:?}",
+                    quoted(&member.ident)
+                )))
+            }
+        }
+    }
+}
+
+/// Takes every row out of a streaming table whose flows start from nothing. The commit carries the run's token, so a
+/// server whose run was replaced cannot empty the table below the newer one.
+#[cfg(feature = "streaming")]
+pub(super) async fn empty(
+    session: &crate::Session,
+    run: &super::run_record::RunRecord,
+    member: &Member,
+) -> Result<(), KrishivError> {
+    let mut work = OpenWork::begin(&session.state.runtime, run)?;
+    work.start();
+    let mut unanswered = false;
+    let emptied = empty_table(session, run, member, &mut unanswered).await;
+    if !unanswered {
+        work.settle();
+    }
+    emptied
+}
+
+#[cfg(feature = "streaming")]
+async fn empty_table(
+    session: &crate::Session,
+    run: &super::run_record::RunRecord,
+    member: &Member,
+    unanswered: &mut bool,
+) -> Result<(), KrishivError> {
+    let opened = open(session, &run.pipeline_id, member).await?;
+    let fence = match &run.writer {
+        Some(writer) => Some(SinkFence::new(
+            opened.mark.clone(),
+            Some(&run.pipeline_id),
+            Some(writer.token),
+            opened.epoch,
+        )?),
+        None => None,
+    };
+    let none = session
+        .table(&crate::catalog::quote_parts(&member.ident))
+        .limit(0)
+        .refreshing()
+        .internal();
+    let (schema, rows, _reservation) = rows(&none, None, true, &session.state.memory).await?;
+    let version = opened
+        .commit(session, member, fence, schema, rows, unanswered)
+        .await?;
+    tracing::info!(
+        target: "krishiv::pipelines",
+        run = %run.run_id,
+        dataset = %quoted(&member.ident),
+        version,
+        "emptied a streaming table whose flows start from nothing"
+    );
+    Ok(())
 }
 
 /// `unanswered` is set while the table may take the commit after this ended.
@@ -75,6 +244,7 @@ async fn refresh(job: RefreshJob<'_>, unanswered: &mut bool) -> Result<String, K
         member,
         deployment,
         kind,
+        storage: _,
     } = job;
     check(member)?;
     may_modify(owner, member).await?;
@@ -101,62 +271,21 @@ async fn refresh(job: RefreshJob<'_>, unanswered: &mut bool) -> Result<String, K
         owner.state.principal.as_ref().clone(),
         Arc::clone(&owner.state.policy),
     );
+    let members = &request.graph.members;
     let df =
-        analysis::prepare_definition(&session, &request.graph.members, &graph, definition).await?;
+        analysis::prepare_definition(&session, members, &graph, definition, Form::Batch).await?;
     let df = df.refreshing().internal();
     let analysis = df.action_analysis().await?;
     crate::access::refuse_guarded_write(&session, &analysis.analyzed)?;
     // Opened before the query runs, so a table that takes no writes fails at once.
-    let target = session.declared_mv_sink(&member.ident).await?;
-    let mark = SinkMark::new(
-        mark_id(&deployment.pipeline_id, &member.ident),
-        "0".to_owned(),
-    )?;
-    let newest = target.sink.newest_own_commit(&mark).await?;
-    // After the epoch is read: a server that takes over later begins above every epoch this one could have read.
-    let tenure = owner.state.runtime.catalog_store.pipeline_tenure();
-    let term = match tenure {
-        Some(tenure) => {
-            tenure.check().await?;
-            tenure.term()
-        }
-        None => 0,
-    };
-    let epoch = next_epoch(newest.map(|c| c.epoch), term)
-        .ok_or_else(|| internal("the refresh epochs of a dataset are used up".to_owned()))?;
+    let opened = open(&session, &deployment.pipeline_id, member).await?;
+    let epoch = opened.epoch;
     // Held until the commit: the rows stay charged while they are written.
     let (schema, rows, _reservation) =
         rows(&df, spec.schema.as_ref(), sensitive, &session.state.memory).await?;
-    let commit = MvCommit::new(mark, epoch, BTreeMap::new());
-    let sink = target.sink.as_ref();
-    *unanswered = true;
-    let done = commit_overwrite(sink, &commit, &target.table_id, schema, rows).await;
-    *unanswered = done.is_err();
-    // As after the other write paths. Also after an error: the catalog may have taken the commit.
-    session
-        .state
-        .cache
-        .invalidate_table(&member.ident.join("."));
-    let version = match done? {
-        SinkCommit::Committed { version } => version,
-        SinkCommit::NotClean(TableCheck::MetadataChanged { change, .. }) => {
-            return Err(KrishivMvTableMetadataUnsupported {
-                mv_name: quoted(&member.ident),
-                change: change.to_string(),
-            }
-            .into());
-        }
-        other => {
-            // A newer server's commit is found here too, as a replay or as a newer epoch: then this server was replaced.
-            if let Some(tenure) = tenure {
-                tenure.check().await?;
-            }
-            return Err(internal(format!(
-                "the refresh of {} was not committed: {other:?}",
-                quoted(&member.ident)
-            )));
-        }
-    };
+    let version = opened
+        .commit(&session, member, None, schema, rows, unanswered)
+        .await?;
     let refresh = crate::session::job_uuid();
     tracing::info!(
         target: "krishiv::pipelines",
@@ -165,7 +294,7 @@ async fn refresh(job: RefreshJob<'_>, unanswered: &mut bool) -> Result<String, K
         refresh = %refresh,
         epoch,
         ?kind,
-        ?version,
+        version,
         "refreshed a pipeline dataset in full"
     );
     Ok(refresh)
@@ -179,7 +308,10 @@ fn next_epoch(newest: Option<u64>, term: u64) -> Option<u64> {
 }
 
 /// Asks again what the deploy asked: the right may be revoked since, or the owner another.
-async fn may_modify(owner: &crate::Session, member: &Member) -> Result<(), KrishivError> {
+pub(super) async fn may_modify(
+    owner: &crate::Session,
+    member: &Member,
+) -> Result<(), KrishivError> {
     let [catalog, namespace, name] = member.ident.as_slice() else {
         return Err(internal(format!(
             "{} is not a table of a catalog",
@@ -194,18 +326,18 @@ async fn may_modify(owner: &crate::Session, member: &Member) -> Result<(), Krish
     super::deploy::require(owner, &table, Privilege::Modify).await
 }
 
-/// Refuses a member this refresher does not compute.
+/// Refuses a materialized view this refresher does not compute.
 fn check(member: &Member) -> Result<(), KrishivError> {
-    if member.kind != StoredKind::MaterializedView {
-        return Err(super::unsupported(
-            "refreshing a pipeline's streaming tables and sinks",
-        ));
-    }
     if !matches!(member.source, Some(StoredDefinition::Sql(_))) {
         return Err(super::unsupported(
             "refreshing a pipeline dataset whose query is not SQL text",
         ));
     }
+    check_table(member)
+}
+
+/// Refuses a dataset whose table takes no commits with a mark.
+pub(super) fn check_table(member: &Member) -> Result<(), KrishivError> {
     let stored = member
         .ident
         .first()
@@ -219,8 +351,9 @@ fn check(member: &Member) -> Result<(), KrishivError> {
 }
 
 /// The query id of a member's commits: the same in every run and version of its pipeline, and
-/// another one for each member. A UUID in form, as the mark needs.
-fn mark_id(pipeline: &str, member: &[String]) -> String {
+/// another one for each member. A UUID in form, as the mark needs. The runner of flows names a flow's checkpoint
+/// folder the same way, with the flow's name after the member's.
+pub(super) fn mark_id(pipeline: &str, member: &[String]) -> String {
     let mut hash = Sha256::new();
     for part in std::iter::once(pipeline).chain(member.iter().map(String::as_str)) {
         hash.update(part.len().to_le_bytes());

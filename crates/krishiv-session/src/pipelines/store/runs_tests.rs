@@ -562,6 +562,75 @@ fn a_flow_replaces_what_its_run_said_of_it_before() {
     assert!(!catalog.record_flow("p", "unknown", flow("a", None)));
 }
 
+/// A continuous run ends only when it is told to, so a newer writer's run would wait for it for ever.
+#[test]
+fn a_continuous_run_makes_way_for_a_waiting_run_with_a_newer_writer_only() {
+    let mut catalog = PipelineCatalog::default();
+    deploy(&mut catalog, 1);
+    let old = RunRecord {
+        continuous: true,
+        ..written("r1", 2, "q1")
+    };
+    catalog.queue_run(old, 100, |_| false).unwrap();
+    let old = catalog.start_run("p", "r1", 5).unwrap().unwrap();
+    let triggered = RunRecord {
+        continuous: false,
+        ..old.clone()
+    };
+    for (waiting, goes_on) in [
+        (request("r2", &[]), true),
+        (written("r3", 1, "q3"), true),
+        (written("r4", 3, "q4"), false),
+    ] {
+        catalog.queue_run(waiting, 100, |_| false).unwrap();
+        assert_eq!(catalog.run_may_continue(&old), goes_on);
+        assert!(catalog.run_may_continue(&triggered), "it ends by itself");
+    }
+}
+
+#[test]
+fn a_continuous_request_does_not_join_a_waiting_triggered_run() {
+    let mut catalog = PipelineCatalog::default();
+    deploy(&mut catalog, 1);
+    let mut queue = |id: &str, continuous| {
+        let run = RunRecord {
+            continuous,
+            ..request(id, &[])
+        };
+        catalog.queue_run(run, 100, |_| false).unwrap()
+    };
+    assert_eq!(queue("r1", false), "r1");
+    assert_eq!(queue("r2", true), "r2");
+    assert_eq!(queue("r3", true), "r2");
+}
+
+#[test]
+fn the_newest_record_of_a_flow_is_the_one_of_the_newest_run_that_came_to_it() {
+    let mut catalog = PipelineCatalog::default();
+    deploy(&mut catalog, 1);
+    let flow = |name: &str, root: &str| FlowRun {
+        flow: name.to_owned(),
+        query_id: "q".to_owned(),
+        checkpoint_root: root.to_owned(),
+        start_slot: None,
+        entry: EntryWrite::NotWritten,
+        checkpoint_enforced: false,
+        sinks: BTreeMap::new(),
+    };
+    for (id, names) in [("r1", vec!["f", "g"]), ("r2", vec!["f"])] {
+        catalog.queue_run(request(id, &[]), 100, |_| false).unwrap();
+        catalog.start_run("p", id, 5).unwrap().unwrap();
+        for name in names {
+            assert!(catalog.record_flow("p", id, flow(name, id)));
+        }
+        catalog.finish_run("p", id, end(RunStatus::Succeeded));
+    }
+    let root = |name: &str| Some(catalog.newest_flow("p", name)?.checkpoint_root.clone());
+    assert_eq!(root("f").as_deref(), Some("r2"));
+    assert_eq!(root("g").as_deref(), Some("r1"));
+    assert_eq!(root("h"), None);
+}
+
 #[test]
 fn a_queued_run_keeps_the_graph_its_request_deployed() {
     let mut catalog = deployed();

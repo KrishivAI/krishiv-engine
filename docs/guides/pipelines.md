@@ -14,15 +14,18 @@ The project layout, the SQL statements and the Python decorators are those of Sp
 - `dry_run`: every check and the full plan, without writing anything.
 - Deployment, status, run history, stop, pause and resume.
 
+- Runs that refresh materialized views kept as Iceberg tables of a declared catalog. Other materialized views fail with
+  `KRISHIV_UNSUPPORTED_FEATURE`.
+
 Three limits apply:
 
-- **A run cannot refresh datasets yet.** `run` records the deployment, then fails with
-  `KRISHIV_UNSUPPORTED_FEATURE` when a dataset has to be refreshed.
+- **Streaming tables deploy, but a run cannot read a table as a stream yet.** `STREAM t` in a flow is checked at the
+  deploy; the run then fails with `KRISHIV_UNSUPPORTED_FEATURE`. A flow may only project and filter one stream;
+  aggregates, joins and `DISTINCT` are refused at the deploy.
 - **Members defined by Python functions are refused.** The decorators exist with PySpark's signatures and register
   the definition, but the engine does not run the function.
-- **Auto CDC flows are checked, not run.** With Spark 4.3 selected, `CREATE STREAMING TABLE ... FLOW AUTO CDC` and
-  `CREATE FLOW ... AS AUTO CDC INTO` are parsed and validated, then refused with `KRISHIV_UNSUPPORTED_FEATURE`.
-  Python's `create_auto_cdc_flow` is refused too.
+- **Auto CDC flows deploy as SCD type 1 only**, and a run fails like that of any flow over `STREAM t`. `STORED AS SCD
+  TYPE 2` is refused with `KRISHIV_UNSUPPORTED_FEATURE`. See [Apply a change feed](#apply-a-change-feed).
 
 ## A project
 
@@ -90,6 +93,7 @@ The plan also says what a dataset runs and uses, so that a tool can decide on a 
 |---|---|
 | `user_code` | It runs a function or a data source a user wrote, directly or in a view it reads |
 | `auto_cdc` | An AUTO CDC flow writes it |
+| `auto_cdc_flow` | That flow: `scd_type` (1 or 2), `helper_table`, `keys` and the SQL text of `sequence_by` if it was given as text |
 | `check_actions` | The actions of the checks it declares: `warn`, `drop`, `fail`, `quarantine` |
 | `connections` | What it uses outside the catalog: the format of files read by path, the format of a sink, the scopes of secrets |
 
@@ -121,6 +125,61 @@ agree with each other. Those have `downstream` set in the plan of `dry_run` and 
 plan = pipeline.dry_run(refresh=["counts"])
 [member.name for member in plan.members if member.downstream]
 ```
+
+## Keep a pipeline running
+
+A run normally reads what its sources have and ends. A continuous run starts the flows of the streaming tables and sinks
+and keeps them running. It is a property of the run, not of the pipeline: in Rust, set `continuous` on the
+`RunRequest`. The other APIs do not have it yet.
+
+- It needs `krishiv.pipeline.catalogLocation`, and the run may not select a materialized view. Both are refused with
+  `KRISHIV_UNSUPPORTED_FEATURE`.
+- Each flow has a checkpoint below the pipeline's storage, and every later run goes on from it, continuous or not. A full
+  refresh empties the streaming table and starts a new checkpoint.
+- An option `checkpointLocation` of a sink has no effect. Spark would use it in place of the pipeline's checkpoint.
+- A flow that fails is started again after 1 second, then after twice as long each time, at most five times in a row.
+  The next failure fails the run.
+- `stop` ends the run as `cancelled`. Other runs of the pipeline wait until then; only a run with a newer writer token
+  takes over at once.
+- After a restart, a server without authentication starts the runs again that its end cut off. It leaves alone a
+  pipeline that is stopped or paused, and a run that an orchestrator started with a writer token. **A server with
+  authentication starts none itself**: the owner has to start the run again.
+
+## Apply a change feed
+
+With Spark 4.3 selected, an AUTO CDC flow keeps one row per key in a streaming table: the newest by `SEQUENCE BY`.
+
+<!-- no-run: a run cannot read a table as a stream yet -->
+```sql
+CREATE STREAMING TABLE customers;
+CREATE FLOW customers_cdc AS AUTO CDC INTO customers
+FROM STREAM customer_changes
+KEYS (id)
+APPLY AS DELETE WHEN op = 'DELETE'
+SEQUENCE BY changed_at
+COLUMNS * EXCEPT (op)
+STORED AS SCD TYPE 1;
+```
+
+- Changes may arrive late or twice. A change older than the stored one is dropped; so is one older than the key's
+  last delete.
+- A null key or a null sequence fails the run. The sequence needs a type that has an order.
+- The target must be an Iceberg table of a declared catalog. It gets the column `__spark_autocdc_metadata`, as in
+  Spark, and `SELECT *` shows it.
+- The deletes are kept in a second table, `__spark_autocdc_aux_state_<target>`, in the same namespace. The pipeline's
+  owner needs the right to create, read and modify it. Its table properties `krishiv.pipeline.id` and
+  `krishiv.pipeline.member` name the pipeline and the target. It has no retention: it holds one row for each deleted key until
+  the key is written again. Dropping the pipeline leaves it; a full refresh makes it anew. If it is missing, run a full
+  refresh.
+- Every batch merges into both tables and rewrites the data files it touches, so a longer trigger interval costs less.
+- The source must be able to send the same rows again after a failure. Other sources are refused.
+- A writer token is checked before each batch, not inside the two merges, so a batch that a replaced run already started
+  can still be written.
+- An AUTO CDC flow is written in SQL. `create_auto_cdc_flow` in Python is refused for now. So are subqueries and
+  case-sensitive names, and a sequence or a delete condition that is not deterministic, such as `rand()`.
+- A table that already has the name of the second table but is not this flow's is never replaced: the deploy and the run
+  fail with `KRISHIV_PIPELINE_TARGET_EXISTS`. This is also the case when a new pipeline takes over the target of a
+  dropped one: drop the old second table first.
 
 ## Manage a pipeline
 

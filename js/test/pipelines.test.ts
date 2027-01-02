@@ -27,7 +27,8 @@ const PLAN = {
   pipeline_id: "p1", version: 3,
   members: [{
     name: "a.b.c", change: "added", decision: null, effect: "full", refresh_reasons: ["new"], lints: [],
-    schema: { type: "struct", fields: [] }, downstream: false, user_code: true, auto_cdc: false,
+    schema: { type: "struct", fields: [] }, downstream: false, user_code: true, auto_cdc: true,
+    auto_cdc_flow: { scd_type: 1, helper_table: "a.b.h", keys: ["id"], sequence_by: "seq" },
     check_actions: ["warn"], connections: ["parquet"],
   }],
 };
@@ -98,7 +99,8 @@ describe("pipelines", () => {
     expect(got).toMatchObject({ runId: "r1", status: "COMPLETED", plan: { pipelineId: "p1", version: 3 } });
     expect(got.plan.members[0]).toMatchObject({ name: "a.b.c", refreshReasons: ["new"], downstream: false });
     expect(got.plan.members[0]).toMatchObject({
-      userCode: true, autoCdc: false, checkActions: ["warn"], connections: ["parquet"],
+      userCode: true, autoCdc: true,
+      autoCdcFlow: { scdType: 1, helperTable: "a.b.h", keys: ["id"], sequenceBy: "seq" }, checkActions: ["warn"], connections: ["parquet"],
     });
     expect(log.requests).toEqual([{ path: "shop/" }, { path: "shop/", refresh: ["c"], force: true, dryRun: false }]);
     expect(log.cancels).toBe(0);

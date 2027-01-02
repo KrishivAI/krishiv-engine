@@ -17,7 +17,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Paths are relative to this crate
 - `src/lib.rs` public entry and re-exports; `public-api.txt` the reviewed public surface
 - `src/session.rs` `Session` and the query pipeline entry
-- `src/pipelines.rs` declarative pipelines: `Session::pipelines`, `deploy`, `run` (`pipelines/run.rs`, the refresher `pipelines/refresh.rs`) and the lifecycle calls (`pipelines/lifecycle.rs`); `pipelines/writer.rs` `RunWriter`, the token, scope and request id of a run an orchestrator starts; `pipelines/flow_start.rs` a streaming flow started with the run's token; `pipelines/work.rs` the work of a run that can still write; `pipelines/marker.rs` the marker at a pipeline's storage; `pipelines/run_state.rs` `Pipelines::run_state`, one run with its writer, flows and whether it may still write; `pipelines/roots.rs` `Pipelines::roots`, the checkpoint of each streaming flow and the head of its log
+- `src/pipelines.rs` declarative pipelines: `Session::pipelines`, `deploy`, `run` (`pipelines/run.rs`, the refresher `pipelines/refresh.rs`) and the lifecycle calls (`pipelines/lifecycle.rs`); `pipelines/writer.rs` `RunWriter`, the token, scope and request id of a run an orchestrator starts; `pipelines/flow_start.rs` a streaming flow started with the run's token; `pipelines/flow_plan.rs` a flow's query as a stream; `pipelines/flows.rs` runs, keeps and stops the flows; `pipelines/resume.rs` continuous runs again after a restart; `pipelines/auto_cdc.rs` applies a microbatch of an AUTO CDC flow (SCD type 1); `pipelines/auto_cdc/tables.rs` its target and auxiliary table; `pipelines/work.rs` the work of a run that can still write; `pipelines/marker.rs` the marker at a pipeline's storage; `pipelines/run_state.rs` `Pipelines::run_state`, one run with its writer, flows and whether it may still write; `pipelines/roots.rs` `Pipelines::roots`, the checkpoint of each streaming flow and the head of its log
 - `src/pipelines/catalog_file.rs` `CatalogFile`, the pipeline catalog in files (`catalog_file/{files,format,clean}.rs`, `store/image.rs`); `pipelines/durable.rs` its one writer and the start of a server on it; `access/pipeline_catalog.rs` keeps every session away from its files
 - `src/pipeline_graph.rs` the dataflow graph a Pipelines client defines before it runs: `PipelineGraphBuilder`
 - `src/mv.rs` materialized views (design `0.4-M3-lake-mvs.md`): `mv/store.rs` `MvStore`, `MemoryMvStore`; `mv/refresh.rs` full refresh into Delta, skipped when nothing changed; `mv/data_time.rs` up to when a view is complete; `mv/refresh/drift.rs` the drift check and repair; `mv/checks.rs` `system.materialized_view_checks`
@@ -54,7 +54,10 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/function_commands.rs` `DROP [TEMPORARY] FUNCTION` and `REFRESH FUNCTION` with Spark's refusals
 - `src/streaming.rs`, `src/streaming/{reader,writer}.rs` (feature `streaming`, DS-2) `Session::read_stream` / `DataFrame::{is_streaming,write_stream}`: `DataStreamReader` and `DataStreamWriter` with Spark's refusals
 - `src/stream/start.rs` `start`: from the writer's request to a running query, its source and its sink
+- `src/stream/table_target.rs` the table `toTable` writes: access, column matching, the opened `StreamTarget`
+- `src/stream/cdc_sink.rs` the sink of an AUTO CDC flow: epochs kept until the commit, applied strictly in order
 - `src/stream_sources.rs` `StreamSourceFactory` and the stream sources registered on the runtime
+- `src/stream_sinks.rs` `StreamSinkFactory` and the stream sinks registered on the runtime
 - `src/catalog.rs` session catalog
 - `src/read_files_call.rs` `read_files(path, format => 'excel')` rewritten into the file read
 - `src/diagnostics.rs` what a query's diagnostic bundle reads, with no statement value in it
@@ -64,6 +67,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/jdbc_read.rs` (feature `jdbc`) `spark.read.format("jdbc")`: the server is asked for the columns, the scan reads it
 - `tests/jdbc_read_live.rs` (feature `jdbc`, ignored) that read from a running PostgreSQL server, `KRISHIV_TEST_POSTGRES_URL`
 - `src/jdbc_write.rs` (feature `jdbc`) `df.write.format("jdbc")` and `DataFrameWriter::jdbc`: PostgreSQL, MySQL, SQL Server
+- `src/jdbc_stream.rs` (features `jdbc`, `streaming`) `writeStream.format("postgresql")`: the checks at the start, the runs a run may follow
+- `tests/jdbc_stream_live.rs` (features `jdbc`, `streaming`, ignored) that stream into a running PostgreSQL server
 - `tests/jdbc_write_live.rs` (feature `jdbc`, ignored) that write into a running PostgreSQL server, `KRISHIV_TEST_POSTGRES_URL`
 - `tests/jdbc_write_secrets.rs` (feature `jdbc`) the password of a write is in no error, log, event or plan
 - `src/carrier.rs` decimals and calendar intervals at the session's edges
@@ -90,6 +95,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/egress.rs` the runtime's egress policy from `krishiv.io.egress.*`, the store clients' scope from the admin-set `fs.*` endpoints
 - `src/catalog_decl.rs` `CatalogDeclarations::parse`
 - `src/catalog_registry.rs` `CatalogFactory`, `CatalogDeps`, `CatalogSetup`, `CatalogRegistry`, `DeclaredView`
+- `src/catalog_registry/soft_delete.rs` `SHOW .. DROPPED` and `UNDROP` on a declared catalog
 - `src/catalog_registry/views.rs` `CallerSqlViews`, the view half of a declared catalog
 - `src/table_commands/declared_sql_views.rs` `CREATE VIEW` / `ALTER VIEW` of a declared catalog's view; `src/table_commands/view_query.rs` the query of any `CREATE VIEW`
 - `src/catalog/expand/catalog_views.rs`, `src/session/expansion.rs` reads of views a declared catalog stores: loaded in rounds, each once per query

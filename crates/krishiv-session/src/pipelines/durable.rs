@@ -249,7 +249,7 @@ async fn open_files(
     Ok((file, files, catalog, tenure))
 }
 
-fn abandoned(pipeline: &PipelineImage, run: &RunRecord) -> RunError {
+pub(super) fn abandoned(pipeline: &PipelineImage, run: &RunRecord) -> RunError {
     let name = pipeline.name.as_ref().or(pipeline.aliases.first());
     let error = KrishivError::from(KrishivPipelineRunAbandoned {
         run_id: run.run_id.clone(),

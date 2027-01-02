@@ -57,7 +57,7 @@ Next to `run`, the answer has:
 |---|---|
 | `writer` | the `token`, `scope` and `requestId` the run was started with; left out when it was started without them |
 | `flows` | per streaming flow that recorded its start: `flow`, `queryId`, `checkpointRoot`, `startSlot`, `entry` (`written`, `not_written`, or `unknown` when the store's answer was lost), `checkpointEnforced`, `sinks` and `enforced` |
-| `enforced` | `true` only when the run has such flows, and the checkpoint and every sink of each refuse an older writer; a flow without a sink does not count as enforced |
+| `enforced` | `true` only when the run has such flows, and the checkpoint and every sink of each refuse an older writer; a flow without a sink does not count as enforced, and neither does a flow of the version that an open run has not started yet |
 | `endedBy` | `run` when the run ended by itself and all its work had stopped, or `abandoned` when another server process closed the record; empty while the run is open, and after its end when some of its work has not stopped or was dropped part-way |
 | `instance` | the server process that holds or held the run |
 | `atWork` | whether the run may still write: `yes`, `no`, or `unknown` when this server cannot tell. It is `unknown` for every run of another server process, so also for the runs from before a restart. Treat `unknown` as `yes`, unless `endedBy` is `run`: that run writes no more |

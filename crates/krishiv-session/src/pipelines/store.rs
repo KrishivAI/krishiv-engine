@@ -176,7 +176,7 @@ pub(crate) struct PipelineCatalog {
 }
 
 impl PipelineCatalog {
-    fn pipeline(&self, pipeline_id: &str) -> Option<&PipelineImage> {
+    pub(crate) fn pipeline(&self, pipeline_id: &str) -> Option<&PipelineImage> {
         self.pipelines.get(pipeline_id).map(Arc::as_ref)
     }
 

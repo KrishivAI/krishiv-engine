@@ -542,6 +542,29 @@ impl CheckpointLog {
         Ok(!self.root.list("epochs").await?.is_empty())
     }
 
+    /// Whether the epoch record of `epoch` exists now.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn has_record(&self, epoch: EpochId) -> Result<bool, KrishivError> {
+        Ok(self.root.get(&record_path(epoch)).await?.is_some())
+    }
+
+    /// The start file of generation `g`; `None` when there is none.
+    ///
+    /// # Errors
+    /// The store's error; a damaged file is the inner error.
+    pub async fn start(
+        &self,
+        g: u32,
+    ) -> Result<Option<Result<GenerationStart, CheckpointFileError>>, KrishivError> {
+        Ok(self
+            .root
+            .get(&GenerationStart::path(g))
+            .await?
+            .map(|b| GenerationStart::decode(&b)))
+    }
+
     /// The epochs that have a file in `epochs/`, a record or a continuous cut, ascending.
     ///
     /// # Errors

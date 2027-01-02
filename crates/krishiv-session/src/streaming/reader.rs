@@ -317,35 +317,59 @@ impl DataStreamReader {
                 super::SOURCE_EVOLUTION
             )));
         }
-        let table = self.session.table(name);
-        let df = table.clone();
-        let analysis = self
+        let (session, name, options) = (self.session.clone(), name.to_owned(), self.options);
+        let read = self
             .session
-            .on_executor(async move { df.analysis().await })
+            .on_executor(async move { table_stream(&session, &name, options).await })
             .await?;
-        let mut at = analysis.analyzed.plan.root();
-        if at.is_streaming() {
-            return Ok(table);
-        }
-        while let PlanNode::SubqueryAlias { input, .. } = &at.node {
-            at = input;
-        }
-        let PlanNode::Scan(scan) = &at.node else {
-            return Err(not_a_stream(name));
-        };
-        let ReadSource::Table { name: parts, .. } = &scan.source else {
-            return Err(not_a_stream(name));
-        };
-        let output = (0u32..)
-            .zip(&scan.output)
-            .map(|(id, c)| BoundColumn {
-                id: AttrId(id.into()),
-                ..c.clone()
-            })
-            .collect();
-        let source = ReadSource::table(parts.clone(), self.options);
-        Ok(stream(self.session, StreamScan { source, output }))
+        Ok(match read {
+            TableStream::Streaming(table) => table,
+            TableStream::Scan(scan) => stream(self.session, scan),
+        })
     }
+}
+
+/// What a streaming read of a name gives.
+pub(crate) enum TableStream {
+    /// A view that reads a stream already.
+    Streaming(DataFrame),
+    /// The changes of a table, whose columns are numbered from 0.
+    Scan(StreamScan),
+}
+
+/// The streaming read of the table or view `name`, which is SQL text. Runs on the session's executor.
+///
+/// # Errors
+/// The errors of naming the table, and Spark's error for a view over no stream.
+pub(crate) async fn table_stream(
+    session: &Session,
+    name: &str,
+    options: Options,
+) -> Result<TableStream, KrishivError> {
+    let table = session.table(name);
+    let analysis = table.analysis().await?;
+    let mut at = analysis.analyzed.plan.root();
+    if at.is_streaming() {
+        return Ok(TableStream::Streaming(table));
+    }
+    while let PlanNode::SubqueryAlias { input, .. } = &at.node {
+        at = input;
+    }
+    let PlanNode::Scan(scan) = &at.node else {
+        return Err(not_a_stream(name));
+    };
+    let ReadSource::Table { name: parts, .. } = &scan.source else {
+        return Err(not_a_stream(name));
+    };
+    let output = (0u32..)
+        .zip(&scan.output)
+        .map(|(id, c)| BoundColumn {
+            id: AttrId(id.into()),
+            ..c.clone()
+        })
+        .collect();
+    let source = ReadSource::table(parts.clone(), options);
+    Ok(TableStream::Scan(StreamScan { source, output }))
 }
 
 /// Spark's provider class of a rate source, which names it in the error for a user schema.
@@ -365,9 +389,11 @@ fn not_a_stream(name: &str) -> KrishivError {
 }
 
 fn stream(session: Session, scan: StreamScan) -> DataFrame {
+    DataFrame::new(session, Arc::new(stream_plan(scan)))
+}
+
+/// The relation that reads `scan`.
+pub(crate) fn stream_plan(scan: StreamScan) -> LogicalPlan {
     STREAMS_READ.store(true, Ordering::Release);
-    DataFrame::new(
-        session,
-        Arc::new(LogicalPlan::new(PlanNode::StreamScan(scan))),
-    )
+    LogicalPlan::new(PlanNode::StreamScan(scan))
 }

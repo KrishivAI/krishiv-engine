@@ -6,12 +6,14 @@
 //! driver's future is not `Send`; its tasks run on the engine runtime's executor. A handle holds
 //! no session: a session that is dropped stops its queries, and dropping a handle stops nothing.
 
+mod cdc_sink;
 mod env;
 mod manager;
 mod registry;
 mod rights;
 mod run;
 mod start;
+mod table_target;
 #[cfg(test)]
 mod tests;
 
@@ -33,7 +35,7 @@ use tokio::sync::watch;
 
 pub use manager::StreamingQueryManager;
 pub(crate) use registry::{SessionStreams, close_timeout};
-pub(crate) use start::{Request, Target, plain, start};
+pub(crate) use start::{Request, Target, can_start, plain, start};
 
 use crate::conf::ConfStore;
 use crate::runtime::EngineRuntime;
@@ -347,6 +349,14 @@ fn cause_text(e: &KrishivError) -> String {
     }
 }
 
+/// Whether `e` says that a newer writer took over.
+pub(crate) fn is_fenced(e: &KrishivError) -> bool {
+    let class = e.error_class();
+    ["KRISHIV_STREAM_WRITER_FENCED", "KRISHIV_SINK_WRITER_FENCED"]
+        .iter()
+        .any(|fenced| class.name().starts_with(fenced))
+}
+
 impl StreamingQueryProgress {
     /// The rows read from all sources.
     #[must_use]
@@ -480,6 +490,11 @@ impl StreamingQuery {
     #[must_use]
     pub fn exception(&self) -> Option<KrishivError> {
         self.0.failure().err()
+    }
+
+    /// Whether a newer writer of the query's checkpoint or of its table ended it: it must not start again by itself.
+    pub(crate) fn is_fenced(&self) -> bool {
+        self.0.error().is_some_and(is_fenced)
     }
 
     /// Stops the query and waits until it has ended, for at most

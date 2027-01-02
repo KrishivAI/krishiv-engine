@@ -716,7 +716,8 @@ fn unorderable(args: &[Arg<'_>], casts: &[Option<DataType>]) -> Option<DataType>
 
 /// Spark's `TypeUtils.isOrderable`: a map orders nowhere, and neither does an array or struct holding one; a
 /// geometry, geography or variant neither orders nor compares.
-pub(super) fn orderable(t: &DataType) -> bool {
+#[must_use]
+pub fn orderable(t: &DataType) -> bool {
     match t {
         DataType::Map(_)
         | DataType::CalendarInterval

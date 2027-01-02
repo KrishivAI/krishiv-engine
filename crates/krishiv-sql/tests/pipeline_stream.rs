@@ -4,7 +4,9 @@
 
 use krishiv_plan::SourceId;
 use krishiv_sql::ast::{Query, Statement};
-use krishiv_sql::{ParserOptions, lower, lower_definition, parse_statement};
+use krishiv_sql::{
+    ParserOptions, lower, lower_definition, lower_definition_streams, parse_statement,
+};
 
 fn query(sql: &str) -> Box<Query> {
     let options = ParserOptions {
@@ -68,4 +70,32 @@ fn a_stream_outside_a_definition_is_refused() {
     let sql = "SELECT * FROM STREAM t WATERMARK ts DELAY OF INTERVAL 1 MINUTE";
     let error = lower_definition(&query(sql), SourceId(0)).unwrap_err();
     assert!(error.error.message().contains("WATERMARK"), "{error:?}");
+}
+
+#[test]
+fn a_definition_tells_which_reads_are_streamed() {
+    let streamed = |sql: &str| {
+        let (plan, streams) = lower_definition_streams(&query(sql), SourceId(0)).unwrap();
+        let shown = format!("{:?}", plan.root());
+        streams
+            .iter()
+            .map(|origin| {
+                assert!(shown.contains(&format!("{origin:?}")), "{sql}: {shown}");
+                let (_, span) = origin.sql.unwrap();
+                sql[span.start as usize..span.end as usize].to_owned()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(streamed("SELECT id FROM t"), Vec::<String>::new());
+    assert_eq!(streamed("SELECT id FROM STREAM a.t"), ["a.t"]);
+    assert_eq!(streamed("SELECT s.id FROM STREAM(t) AS s"), ["t"]);
+    assert_eq!(
+        streamed("SELECT * FROM t JOIN STREAM t ON true"),
+        ["t"],
+        "only the second read"
+    );
+    assert_eq!(
+        streamed("WITH c AS (SELECT * FROM STREAM u) SELECT * FROM c"),
+        ["u"]
+    );
 }

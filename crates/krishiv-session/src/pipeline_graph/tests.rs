@@ -573,51 +573,73 @@ fn finish_refusal(text: &str) -> KrishivError {
     builder.finish().unwrap_err()
 }
 
+const TYPE_1: &str = "CREATE STREAMING TABLE t FLOW AUTO CDC FROM STREAM s KEYS (id) SEQUENCE BY n";
+
+#[cfg(feature = "streaming")]
 #[test]
-fn auto_cdc_is_refused_until_something_applies_the_changes() {
-    for text in [
-        "CREATE STREAMING TABLE t FLOW AUTO CDC FROM STREAM s KEYS (id) SEQUENCE BY n",
+fn auto_cdc_of_type_1_is_taken_and_of_type_2_refused() {
+    let (builder, result) = register(TYPE_1);
+    result.unwrap();
+    builder.finish().unwrap();
+    let error = finish_refusal(
         "CREATE STREAMING TABLE t; CREATE FLOW f AS AUTO CDC INTO t FROM STREAM s KEYS (id) SEQUENCE BY n STORED AS SCD TYPE 2 TRACK HISTORY ON (a)",
-    ] {
-        let error = finish_refusal(text);
-        assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
-        assert!(
-            error.message().contains("The feature AUTO CDC flows is"),
-            "{text}: {}",
-            error.message()
-        );
-    }
+    );
+    assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+    assert!(
+        error
+            .message()
+            .contains("AUTO CDC flows stored as SCD type 2"),
+        "{}",
+        error.message()
+    );
 }
 
-/// The refusal of an Auto CDC flow with `keys` into a table whose primary key is `declared`. Spark refuses a
-/// key in the column list of a pipeline table, so the key is set on the graph.
-fn key_refusal(keys: &str, declared: &[&str]) -> String {
+#[cfg(not(feature = "streaming"))]
+#[test]
+fn auto_cdc_is_refused_in_a_build_that_runs_no_flow() {
+    let error = finish_refusal(TYPE_1);
+    assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+    assert!(
+        error.message().contains("The feature AUTO CDC flows is"),
+        "{}",
+        error.message()
+    );
+}
+
+/// What the graph says of an Auto CDC flow with `keys` into a table whose primary key is `declared`, if it refuses it.
+/// Spark refuses a key in the column list of a pipeline table, so the key is set on the graph.
+fn key_refusal(keys: &str, declared: &[&str]) -> Option<String> {
     let (mut builder, result) = register(&format!(
         "CREATE STREAMING TABLE t; CREATE FLOW f AS AUTO CDC INTO t FROM STREAM s KEYS ({keys}) SEQUENCE BY n"
     ));
     result.unwrap();
     builder.tables[0].primary_key = declared.iter().map(|c| (*c).to_owned()).collect();
-    let error = builder.finish().unwrap_err();
+    let error = builder.finish().err()?;
     assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
-    error.message().to_string()
+    Some(error.message().to_string())
 }
 
 #[test]
 fn auto_cdc_keys_must_be_the_primary_key_of_the_target() {
     for (declared, shown) in [(&["id", "day"][..], "`id`, `day`"), (&["day"][..], "`day`")] {
-        let message = key_refusal("id", declared);
+        let message = key_refusal("id", declared).unwrap();
         assert!(
             message.contains("AUTO CDC with KEYS (`id`) into")
                 && message.contains(&format!("PRIMARY KEY ({shown})")),
             "{message}"
         );
     }
-    // The same key, in another order and another case, passes on to the next refusal.
+    // The same key, in another order and another case, is not refused for it.
     let message = key_refusal("B, a", &["a", "b"]);
-    assert!(
-        message.contains("The feature AUTO CDC flows is"),
-        "{message}"
-    );
+    if cfg!(feature = "streaming") {
+        assert_eq!(message, None);
+    } else {
+        let message = message.unwrap();
+        assert!(
+            message.contains("The feature AUTO CDC flows is"),
+            "{message}"
+        );
+    }
 }
 
 #[test]

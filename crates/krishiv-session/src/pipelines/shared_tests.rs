@@ -871,6 +871,7 @@ async fn the_json_of_a_plan_and_a_status_keeps_its_field_names() {
     assert_eq!(keys(&plan), ["members", "pipeline_id", "version"]);
     let member = [
         "auto_cdc",
+        "auto_cdc_flow",
         "change",
         "check_actions",
         "connections",
@@ -912,6 +913,7 @@ async fn the_json_of_a_plan_and_a_status_keeps_its_field_names() {
     let runs = f.session.pipelines().runs(&key, 1).await.unwrap();
     let run = runs.first().expect("the run was recorded").to_json();
     let fields = [
+        "continuous",
         "ended_at",
         "epoch",
         "error_class",
@@ -937,4 +939,8 @@ async fn the_json_of_a_plan_and_a_status_keeps_its_field_names() {
         "status",
     ];
     assert_eq!(keys(&run["members"][0]), fields);
+    // A streaming table of the session catalog cannot run, and the run names it.
+    let first = run["members"][0]["member"].to_string();
+    assert!(first.contains("shared_events"), "{first}");
+    assert_eq!(run["members"][0]["status"], "failed");
 }

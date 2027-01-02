@@ -187,8 +187,43 @@ pub(super) fn fork(lake: &Mutex<Lake>) -> (Server, Arc<Mutex<Lake>>) {
 }
 
 fn serve_lake(lake: Lake) -> (Server, Arc<Mutex<Lake>>) {
+    serve_lake_and(lake, Arc::default())
+}
+
+/// A table with its path, which a server may come to have while a test runs.
+pub(super) type Beside = Arc<Mutex<Option<(String, WrittenTable)>>>;
+
+/// [`catalog`] with the table `beside`, which can only be loaded.
+pub(super) fn catalog_and(table: &WrittenTable, beside: Beside) -> (Server, Arc<Mutex<Lake>>) {
+    let lake = Lake {
+        metadata: table.metadata.clone(),
+        location: table.metadata_location.clone(),
+        root: table.location.clone(),
+        version: 100,
+        script: VecDeque::new(),
+        overtaking: None,
+        rival: None,
+        server_planned: false,
+        offers_plan: true,
+    };
+    serve_lake_and(lake, beside)
+}
+
+fn serve_lake_and(lake: Lake, beside: Beside) -> (Server, Arc<Mutex<Lake>>) {
     let lake = Arc::new(Mutex::new(lake));
     let state = Arc::clone(&lake);
+    let other = move |r: &Seen| {
+        let beside = beside.lock().unwrap();
+        let (at, table) = beside.as_ref()?;
+        (r.method == "GET" && path(r) == at).then(|| {
+            serde_json::json!({
+                "metadata-location": table.metadata_location,
+                "metadata": table.metadata,
+                "config": {},
+            })
+            .to_string()
+        })
+    };
     let server = serve(move |r: &Seen| match (r.method.as_str(), path(r)) {
         (_, "/v1/config") => {
             let mut config: serde_json::Value = serde_json::from_str(CONFIG).unwrap();
@@ -200,9 +235,13 @@ fn serve_lake(lake: Lake) -> (Server, Arc<Mutex<Lake>>) {
         }
         ("GET", TABLE) => Reply::Json(200, state.lock().unwrap().load_body()),
         ("POST", TABLE) => state.lock().unwrap().commit(r.body.as_bytes()),
-        _ => Reply::Json(
-            404,
-            r#"{"error": {"message": "no", "type": "NoSuchTableException", "code": 404}}"#.into(),
+        _ => other(r).map_or_else(
+            || {
+                let error =
+                    r#"{"error": {"message": "no", "type": "NoSuchTableException", "code": 404}}"#;
+                Reply::Json(404, error.into())
+            },
+            |body| Reply::Json(200, body),
         ),
     });
     (server, lake)

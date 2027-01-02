@@ -51,6 +51,7 @@ pub(crate) fn finished() -> RunRecord {
         ],
         instance: "i-1".to_owned(),
         writer: None,
+        continuous: false,
         flows: Vec::new(),
         ended_by: None,
     }
@@ -143,14 +144,38 @@ fn the_writer_and_the_flows_are_stored() {
 #[test]
 fn a_run_is_enforced_when_each_flow_and_each_sink_is() {
     let on = || flow(&[("delta", true)]);
-    assert!(flows(vec![on(), on()]).is_enforced());
-    assert!(!flows(Vec::new()).is_enforced(), "no flow");
-    assert!(!flows(vec![on(), flow(&[])]).is_enforced(), "no sink");
+    assert!(flows(vec![on(), on()]).is_enforced([]));
+    assert!(!flows(Vec::new()).is_enforced([]), "no flow");
+    assert!(!flows(vec![on(), flow(&[])]).is_enforced([]), "no sink");
     let console = flow(&[("delta", true), ("console", false)]);
-    assert!(!flows(vec![on(), console]).is_enforced(), "a console sink");
+    assert!(
+        !flows(vec![on(), console]).is_enforced([]),
+        "a console sink"
+    );
     let open = FlowRun {
         checkpoint_enforced: false,
         ..on()
     };
-    assert!(!flows(vec![open]).is_enforced(), "the checkpoint");
+    assert!(!flows(vec![open]).is_enforced([]), "the checkpoint");
+}
+
+#[test]
+fn an_open_run_is_enforced_once_every_flow_of_its_version_started() {
+    let mut run = flows(vec![flow(&[("delta", true)])]);
+    let name = run.flows[0].flow.clone();
+    let both = [name.as_str(), "later"];
+    assert!(run.is_enforced(both), "it ended without the other");
+    run.status = RunStatus::Running;
+    assert!(!run.is_enforced(both));
+    assert!(run.is_enforced([name.as_str()]));
+}
+
+#[test]
+fn a_record_says_that_a_run_is_continuous_and_nothing_when_it_is_not() {
+    let text = |run: &RunRecord| String::from_utf8_lossy(&encode(run).unwrap()).into_owned();
+    let mut run = finished();
+    assert!(!text(&run).contains("continuous"));
+    run.continuous = true;
+    assert!(text(&run).contains("continuous"));
+    assert_eq!(decode(&encode(&run).unwrap()).unwrap(), run);
 }

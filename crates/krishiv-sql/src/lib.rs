@@ -62,8 +62,8 @@ pub use error::{ParseError, parse_exception_suffix};
 pub use frontend::Frontend;
 #[cfg(feature = "lower")]
 pub use lower::{
-    lower, lower_definition, lower_expression, lower_identified, lower_select_item, lower_with,
-    parse_and_lower, parse_and_lower_named_expression,
+    lower, lower_definition, lower_definition_streams, lower_expression, lower_identified,
+    lower_select_item, lower_with, parse_and_lower, parse_and_lower_named_expression,
 };
 pub use params::{ParameterMarker, parameter_markers};
 pub use parser::delta::{DELTA_EXTENSION, delta_grammar_on};

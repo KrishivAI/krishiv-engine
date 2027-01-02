@@ -20,13 +20,14 @@ use krishiv_common::error::{
     SparkConnectIllegalStateExecutionStateExecuteHolderAlreadyExistsGraph,
     TempViewNameTooManyNameParts,
 };
-use krishiv_common::names::quote_parts;
+use krishiv_common::names::{parse_attribute_name, quote_parts};
 use krishiv_connect::pipelines::{
     AutoCdcColumns, AutoCdcDetails, CreateGraph, DefineFlow, DefineOutput, OutputKind,
     PipelineCommand, StartRun,
 };
 use krishiv_connect::proto::v4_3 as pb;
 use krishiv_connect::proto::v4_3::execute_plan_response::ResponseType;
+use krishiv_connect::proto::v4_3::expression::ExprType;
 use krishiv_connect::proto::v4_3::pipeline_command::CommandType;
 use krishiv_connect::proto::v4_3::pipeline_command::define_flow::{AutoCdcFlowDetails, Details};
 use krishiv_connect::proto::v4_3::pipeline_command_result::{
@@ -152,16 +153,14 @@ fn auto_cdc_spec(
     sequence_by: Vec<u8>,
     delete_when: Option<Vec<u8>>,
     session: &Session,
-) -> AutoCdcSpec {
-    let expression = |expression| CdcExpr::Connect {
-        expression,
-        spark_version: session.spark_profile().line().to_owned(),
-    };
-    AutoCdcSpec {
+) -> Result<AutoCdcSpec, KrishivError> {
+    Ok(AutoCdcSpec {
         source: format!("STREAM {}", quote_parts(&details.source)),
         keys: details.keys.clone(),
-        sequence_by: expression(sequence_by),
-        delete_when: delete_when.map(expression),
+        sequence_by: cdc_expression(sequence_by, session)?,
+        delete_when: delete_when
+            .map(|expression| cdc_expression(expression, session))
+            .transpose()?,
         columns: details.columns.as_ref().map(cdc_columns),
         scd_type: if details.scd_type_2 {
             ScdType::Type2
@@ -170,6 +169,30 @@ fn auto_cdc_spec(
         },
         track_history: details.track_history.as_ref().map(cdc_columns),
         case_sensitive: session.parser_options().case_sensitive,
+    })
+}
+
+/// An expression of an Auto CDC flow. A column and SQL text are kept as SQL text, which a flow applies; any other
+/// expression stays encoded, and the graph refuses it.
+///
+/// # Errors
+/// Spark's error of a column name that is none.
+fn cdc_expression(expression: Vec<u8>, session: &Session) -> Result<CdcExpr, KrishivError> {
+    let decoded = pb::Expression::decode(expression.as_slice())
+        .ok()
+        .and_then(|e| e.expr_type);
+    match decoded {
+        Some(ExprType::UnresolvedAttribute(column))
+            if column.plan_id.is_none() && !column.is_metadata_column.unwrap_or_default() =>
+        {
+            let parts = parse_attribute_name(&column.unparsed_identifier)?;
+            Ok(CdcExpr::Sql(quote_parts(&parts)))
+        }
+        Some(ExprType::ExpressionString(text)) => Ok(CdcExpr::Sql(text.expression)),
+        _ => Ok(CdcExpr::Connect {
+            expression,
+            spark_version: session.spark_profile().line().to_owned(),
+        }),
     }
 }
 
@@ -266,7 +289,7 @@ pub(super) async fn run(
                     wire.sequence_by.unwrap_or_default(),
                     wire.delete_when,
                     session,
-                ))),
+                )?)),
                 None => FlowQuery::Connect {
                     relation: wire.relation.unwrap_or_default(),
                     spark_version: session.spark_profile().line().to_owned(),

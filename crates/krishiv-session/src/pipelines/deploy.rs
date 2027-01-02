@@ -52,7 +52,7 @@ use crate::store::CatalogStore as _;
 /// The object the first run writes under a pipeline's storage.
 pub(super) const MARKER: &str = "_krishiv_pipeline";
 /// The table property that names the pipeline a table belongs to.
-const TAG: &str = "krishiv.pipeline.id";
+pub(super) const TAG: &str = "krishiv.pipeline.id";
 /// Shown on a member whose table existed before the pipeline.
 const ADOPTED: &str = "a table with this name exists; the first run replaces its rows";
 
@@ -1068,6 +1068,27 @@ pub(super) fn is_unowned_table(session: &Session, name: &DatasetName) -> bool {
         .is_some_and(|table| !table.properties.contains_key(TAG))
 }
 
+/// Checks that the auxiliary table of each AUTO CDC flow of `member` is its own, when it exists.
+#[cfg(feature = "streaming")]
+async fn check_auxiliary(
+    session: &Session,
+    member: &MemberSpec,
+    pipeline_id: Option<&str>,
+) -> Result<(), KrishivError> {
+    for spec in super::analysis::cdc_flows(member) {
+        super::auto_cdc::Type1::new(member.name.clone(), spec.clone())?
+            .check_owner(session, pipeline_id)
+            .await?;
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "streaming"))]
+#[expect(clippy::unused_async, reason = "the same form as with streaming")]
+async fn check_auxiliary(_: &Session, _: &MemberSpec, _: Option<&str>) -> Result<(), KrishivError> {
+    Ok(())
+}
+
 /// Checks that the caller may write each table and that no one else holds it. A table that no
 /// pipeline has written is adopted, as in Spark; a view or a table of another pipeline is refused.
 async fn check_targets(
@@ -1105,6 +1126,7 @@ async fn check_targets(
             if owned_by_other() {
                 return Err(dataset_owned(&member.name));
             }
+            check_auxiliary(session, member, id).await?;
             continue;
         }
         let table = store.table(namespace, name);

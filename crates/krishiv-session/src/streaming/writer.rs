@@ -15,10 +15,14 @@ use krishiv_stream::sinks::foreach::ForeachWriter;
 use super::{Options, flag, is_file_format, is_known, one_path, option, set_option};
 use krishiv_stream::trigger::StreamTrigger as Trigger;
 
+use crate::pipelines::flow_start::FlowStart;
 use crate::stream::{Request, StreamingQuery, Target};
 use crate::{DataFrame, Session};
 
 const CHECKPOINT: &str = "spark.sql.streaming.checkpointLocation";
+
+/// The engine's own streaming sink into PostgreSQL (`jdbc_stream.rs`).
+const POSTGRESQL: &str = "postgresql";
 
 /// Writes a streaming query ([`DataFrame::write_stream`]; PySpark's `DataStreamWriter`).
 #[derive(Debug, Clone)]
@@ -221,8 +225,8 @@ impl DataStreamWriter {
 
     /// Checks the query as Spark does, then starts it on a thread of its own. The sources and sinks that run are
     /// `rate`, `rate-micro-batch` and `socket` into `memory`, `console`, `noop`, [`Self::foreach`] and
-    /// [`Self::foreach_batch`], through projections and filters, with a temporary checkpoint; anything else is
-    /// refused by its name.
+    /// [`Self::foreach_batch`], and the tables of [`Self::to_table`], through projections and filters; anything else
+    /// is refused by its name.
     ///
     /// ```
     /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
@@ -241,7 +245,7 @@ impl DataStreamWriter {
     /// checkpoint location and the operators of the query; `KRISHIV_UNSUPPORTED_FEATURE` for what cannot run yet;
     /// `KRISHIV_STREAM_QUERY_NAME_ACTIVE` when the session runs a query of that name.
     pub async fn start(self) -> Result<StreamingQuery, KrishivError> {
-        self.check(None).await
+        self.check(None, None).await
     }
 
     /// [`Self::start`] writing to `path`.
@@ -260,11 +264,17 @@ impl DataStreamWriter {
     /// Those of [`Self::start`], and Spark's error for a `path` option beside the argument unless
     /// `spark.sql.legacy.pathOptionBehavior.enabled` is true.
     pub async fn start_path(self, path: &str) -> Result<StreamingQuery, KrishivError> {
-        self.check(Some(path)).await
+        self.check(Some(path), None).await
     }
 
-    /// Starts the query into the table `name` (PySpark's `toTable`). No table can be written by a stream yet: after
-    /// Spark's checks this is refused.
+    /// Starts the query into the table `name` (PySpark's `toTable`): an existing Iceberg table of a declared
+    /// catalog, appended to exactly once. The query's columns are matched to the table's by name and must have its
+    /// types; nothing is cast, and unlike Spark a missing table is not created.
+    ///
+    /// Two options say what happens when the table changed under the query. `onLostCommitMark`: a restart that
+    /// finds no record of its last commit in the table fails (`fail`, the default), writes it again (`commit`) or
+    /// leaves it out (`skip`). `onIncompatibleGroup`: files a changed table cannot take fail the query (`fail`, the
+    /// default) or are left out (`skip`).
     ///
     /// ```
     /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
@@ -278,13 +288,55 @@ impl DataStreamWriter {
     ///
     /// # Errors
     /// Those of [`Self::start`]; `_LEGACY_ERROR_TEMP_1298` without a checkpoint location;
-    /// `KRISHIV_UNSUPPORTED_FEATURE` with one.
+    /// `TABLE_OR_VIEW_NOT_FOUND`; `INCOMPATIBLE_DATA_FOR_TABLE` for columns that do not fit;
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for any other table.
     pub async fn to_table(mut self, name: &str) -> Result<StreamingQuery, KrishivError> {
         self.function = Some(Target::Table(name.to_owned()));
-        self.check(None).await
+        self.check(None, None).await
     }
 
-    async fn check(mut self, path: Option<&str>) -> Result<StreamingQuery, KrishivError> {
+    /// Starts the query as `flow` of a pipeline run, into `target` or, without one, the format's sink.
+    ///
+    /// # Errors
+    /// Those of [`Self::start`] and [`Self::to_table`], and `OPERATION_CANCELED` when the run has ended.
+    pub(crate) async fn start_flow(
+        mut self,
+        target: Option<Target>,
+        flow: FlowStart,
+    ) -> Result<StreamingQuery, KrishivError> {
+        self.function = target;
+        self.check(None, Some(flow)).await
+    }
+
+    /// Checks that the query into the table `target` can start, and starts nothing.
+    ///
+    /// # Errors
+    /// Those of [`Self::start_flow`] before the query runs.
+    pub(crate) async fn can_start_flow(mut self, target: Target) -> Result<(), KrishivError> {
+        self.function = Some(target);
+        let (df, request) = self.request(None, None).await?;
+        let session = df.session.clone();
+        session
+            .on_executor(crate::stream::can_start(df, request))
+            .await
+    }
+
+    async fn check(
+        self,
+        path: Option<&str>,
+        flow: Option<FlowStart>,
+    ) -> Result<StreamingQuery, KrishivError> {
+        let (df, request) = self.request(path, flow).await?;
+        let session = df.session.clone();
+        session.on_executor(crate::stream::start(df, request)).await
+    }
+
+    /// Spark's checks of the writer's settings, and the request they make.
+    async fn request(
+        mut self,
+        path: Option<&str>,
+        flow: Option<FlowStart>,
+    ) -> Result<(DataFrame, Request), KrishivError> {
         let df = self.df.clone();
         let session = df.session.clone();
         // A streaming query writes: its checkpoint, and mostly its sink.
@@ -310,21 +362,29 @@ impl DataStreamWriter {
         }
         let sink = match &self.function {
             Some(function) => function.name().to_owned(),
+            None if self.format.eq_ignore_ascii_case(POSTGRESQL) => POSTGRESQL.to_owned(),
             None => super::provider(&self.format),
+        };
+        let connector = match &self.function {
+            Some(_) => None,
+            None => session.runtime().stream_sinks.get(&sink).cloned(),
         };
         let partitioned = !self.partition_by.is_empty();
         if partitioned && ["memory", "foreach", "foreachBatch"].contains(&sink.as_str()) {
             return Err(LegacyErrorTemp1197 { operation: sink }.into());
         }
-        if matches!(self.function, Some(Target::ForeachBatch(_)))
-            && matches!(self.trigger, Trigger::Continuous { .. })
+        if matches!(
+            self.function,
+            Some(Target::ForeachBatch(_) | Target::AutoCdc(_))
+        ) && matches!(self.trigger, Trigger::Continuous { .. })
         {
             return Err(LegacyErrorTemp1195 { source: sink }.into());
         }
         if sink == "memory" && self.query_name.is_none() {
             return Err(LegacyErrorTemp1194 {}.into());
         }
-        if self.function.is_none() && !is_known(&sink) {
+        if self.function.is_none() && connector.is_none() && !is_known(&sink) && sink != POSTGRESQL
+        {
             return Err(DataSourceNotFound {
                 provider: self.format,
             }
@@ -342,7 +402,9 @@ impl DataStreamWriter {
                 .into());
             }
         }
-        if matches!(self.function, Some(Target::Table(_))) && mode != OutputMode::Append {
+        if matches!(self.function, Some(Target::Table(_) | Target::AutoCdc(_)))
+            && mode != OutputMode::Append
+        {
             // The table is made in the session's default format, as Spark's is.
             let format = session.conf().get("spark.sql.sources.default");
             return Err(StreamingOutputModeUnsupportedDatasource {
@@ -353,7 +415,7 @@ impl DataStreamWriter {
         }
         // These sinks take a temporary checkpoint folder.
         let temporary = match &self.function {
-            Some(function) => !matches!(function, Target::Table(_)),
+            Some(function) => !matches!(function, Target::Table(_) | Target::AutoCdc(_)),
             None => ["memory", "console", "noop"].contains(&sink.as_str()),
         };
         if !temporary
@@ -385,16 +447,23 @@ impl DataStreamWriter {
             }
         }
         let target = match (self.function, sink.as_str()) {
-            (Some(Target::Table(name)), _) => {
-                return Err(super::unsupported(format!(
-                    "running a streaming query into the table `{name}`"
-                )));
-            }
             (Some(function), _) => function,
             (None, "memory") => Target::Memory,
             (None, "console") => Target::Console,
             (None, "noop") => Target::Noop,
-            _ => return Err(refused(&sink, partitioned)),
+            #[cfg(feature = "jdbc")]
+            (None, POSTGRESQL) => Target::Postgres,
+            #[cfg(not(feature = "jdbc"))]
+            (None, POSTGRESQL) => {
+                return Err(super::unsupported(
+                    "the `postgresql` streaming sink in a build without the feature `jdbc`"
+                        .to_owned(),
+                ));
+            }
+            _ => match connector {
+                Some(factory) => Target::Connector(factory),
+                None => return Err(refused(&sink, partitioned)),
+            },
         };
         // The caller's own code, and a view in the session: neither is for a session with limits.
         if session.state.mode.restricted()
@@ -416,19 +485,10 @@ impl DataStreamWriter {
             options: self.options,
             trigger: self.trigger,
             checkpoint,
+            flow,
         };
-        let df = self.df;
-        session.on_executor(crate::stream::start(df, request)).await
+        Ok((self.df, request))
     }
-}
-
-fn refused(sink: &str, partitioned: bool) -> KrishivError {
-    let with = if partitioned {
-        " with partition columns"
-    } else {
-        ""
-    };
-    super::unsupported(format!("running a streaming query into `{sink}`{with}"))
 }
 
 /// The query's checkpoint folder: the option, or a folder of the query's name (a random one without a name) below
@@ -450,4 +510,13 @@ fn checkpoint(
         let folder = name.map_or_else(|| uuid::Uuid::new_v4().to_string(), ToOwned::to_owned);
         format!("{}/{folder}", root.trim_end_matches('/'))
     }))
+}
+
+fn refused(sink: &str, partitioned: bool) -> KrishivError {
+    let with = if partitioned {
+        " with partition columns"
+    } else {
+        ""
+    };
+    super::unsupported(format!("running a streaming query into `{sink}`{with}"))
 }

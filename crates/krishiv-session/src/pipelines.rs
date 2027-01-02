@@ -19,7 +19,7 @@ use std::fmt;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_types::StructType;
 
-use crate::pipeline_graph::{NameScope, RunSelection, parse_name};
+use crate::pipeline_graph::{AutoCdcSpec, CdcExpr, NameScope, RunSelection, ScdType, parse_name};
 use crate::{DataFrame, PrincipalKind, Session};
 
 use store::runs::StateChange;
@@ -38,13 +38,19 @@ pub use writer::{FirstSent, RunWriter};
 
 mod analysis;
 mod assemble;
+#[cfg(feature = "streaming")]
+pub(crate) mod auto_cdc;
 pub(crate) mod catalog_file;
 mod conf;
 mod deploy;
 mod diff;
 pub(crate) mod durable;
 #[cfg(feature = "streaming")]
+mod flow_plan;
+#[cfg(feature = "streaming")]
 pub(crate) mod flow_start;
+#[cfg(feature = "streaming")]
+mod flows;
 mod json;
 mod lifecycle;
 mod marker;
@@ -54,6 +60,7 @@ mod plans;
 mod policy;
 mod record;
 mod refresh;
+mod resume;
 mod roots;
 pub(crate) mod run;
 pub(crate) mod run_record;
@@ -160,6 +167,8 @@ pub enum Definition {
         /// The Spark protocol version it was sent under.
         spark_version: String,
     },
+    /// The changes of a source, applied to the target by key (`AUTO CDC INTO`).
+    AutoCdc(Box<AutoCdcSpec>),
 }
 
 impl fmt::Debug for Definition {
@@ -174,6 +183,7 @@ impl fmt::Debug for Definition {
                 .field("relation_bytes", &relation.len())
                 .field("spark_version", spark_version)
                 .finish(),
+            Self::AutoCdc(spec) => spec.fmt(f),
         }
     }
 }
@@ -453,6 +463,20 @@ pub enum Effect {
     Keep,
 }
 
+/// What a plan says of the AUTO CDC flow that writes a member.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AutoCdcPlan {
+    /// Whether the table keeps the newest state of each key or its history.
+    pub scd_type: ScdType,
+    /// The second table the flow makes and writes, in the member's namespace.
+    pub helper_table: DatasetName,
+    /// The key columns, as the flow names them.
+    pub keys: Vec<String>,
+    /// What orders the changes of a key.
+    pub sequence_by: CdcExpr,
+}
+
 /// The plan for one member.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -485,6 +509,8 @@ pub struct MemberPlan {
     pub user_code: bool,
     /// Whether an AUTO CDC flow writes it.
     pub auto_cdc: bool,
+    /// That flow. `None` without one, and when nothing is known of the member: `auto_cdc` is then true.
+    pub auto_cdc_flow: Option<AutoCdcPlan>,
     /// The actions of the checks its table properties declare (`krishiv.check.<name>.action`),
     /// each once, in lower case. The checks are not evaluated yet, which a lint says.
     pub check_actions: Vec<String>,
@@ -548,6 +574,12 @@ pub struct RunRequest {
     pub trigger: RunTrigger,
     /// The writer the run is started for, or `None` for a start that names none.
     pub writer: Option<RunWriter>,
+    /// Keep the flows of the streaming tables and sinks running until the run is stopped, instead of ending once they
+    /// have read what their sources have now.
+    ///
+    /// Such a run needs `krishiv.pipeline.catalogLocation` and refuses materialized views. It holds the pipeline: other
+    /// runs wait until it is stopped, except one with a higher writer token, for which it stops by itself.
+    pub continuous: bool,
     /// When the start was first sent, for a caller that may send it again.
     pub(crate) first_sent: Option<FirstSent>,
 }
@@ -563,6 +595,7 @@ impl RunRequest {
             full_refresh_all: false,
             trigger,
             writer: None,
+            continuous: false,
             first_sent: None,
         }
     }
@@ -690,8 +723,10 @@ impl Pipelines<'_> {
     /// `KRISHIV_PIPELINE_NOT_FOUND`, `KRISHIV_PIPELINE_PAUSED`, `KRISHIV_PIPELINE_AWAITING_OWNER`,
     /// `KRISHIV_PIPELINE_DEFINITION_CHANGED` for a changed member without a decision,
     /// `KRISHIV_PIPELINE_STORAGE_*`, and the first error of a member's refresh. A refresh computes a
-    /// materialized view again in full and replaces its Iceberg table in a declared catalog; any other
-    /// member fails with `KRISHIV_UNSUPPORTED_FEATURE`.
+    /// materialized view again in full and replaces its Iceberg table in a declared catalog. The flows of a
+    /// streaming table or a sink read what their sources have and go on from their checkpoints; in a
+    /// [continuous](RunRequest::continuous) run they go on until the run ends. What cannot run fails with
+    /// `KRISHIV_UNSUPPORTED_FEATURE`.
     pub async fn run(
         &self,
         request: RunRequest,
@@ -714,6 +749,20 @@ impl Pipelines<'_> {
     pub async fn start(&self, request: RunRequest) -> Result<String, KrishivError> {
         self.session.runtime().catalog_store.check_pipelines()?;
         run::start(self.session, request).await
+    }
+
+    /// Starts the continuous runs again that the end of a server cut off, and returns the ids of the new runs.
+    ///
+    /// A server calls this once it serves. It looks at the newest run of each active pipeline that the caller owns or
+    /// manages. A run somebody stopped stays stopped, and a run with a [`RunWriter`] is left to the orchestrator that
+    /// started it. Calling it again starts nothing twice. The new runs go on as with [`Self::start`]; one that cannot
+    /// be queued is logged.
+    ///
+    /// # Errors
+    /// A read-only session, and a pipeline catalog that cannot be reached.
+    pub async fn resume_continuous(&self) -> Result<Vec<String>, KrishivError> {
+        self.session.runtime().catalog_store.check_pipelines()?;
+        resume::resume_continuous(self.session).await
     }
 
     /// [`run`](Self::run), returning a run that failed with what failed it instead of the error

@@ -168,6 +168,7 @@ fn config() -> StartConfig {
         max_ancestors: 64,
         destructive_hold_back: false,
         state_format_version: 1,
+        txn_ids: Vec::new(),
         state_backends: vec!["memory".to_owned(), "slatedb".to_owned()],
         key_group_hash: 1,
         key_groups: 4096,
@@ -230,6 +231,7 @@ fn gen_start(state_format_version: u16) -> GenerationStart {
         destructive_hold_back: false,
         verify: VerifyDepth::Structure,
         state_format_version,
+        txn_ids: Vec::new(),
     }
 }
 
@@ -1390,6 +1392,7 @@ fn record_of(epoch: u64, sources: &[(u32, Option<&str>)]) -> EpochRecord {
         static_versions: BTreeMap::new(),
         checkpoint: true,
         conf: BTreeMap::new(),
+        replay: None,
     }
 }
 

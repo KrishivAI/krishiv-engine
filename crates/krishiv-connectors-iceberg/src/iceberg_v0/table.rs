@@ -269,6 +269,13 @@ impl IcebergMetadata {
         self.0.current_snapshot_id()
     }
 
+    /// The table's properties.
+    #[must_use]
+    pub fn properties(&self) -> std::collections::BTreeMap<String, String> {
+        let properties = self.0.properties().iter();
+        properties.map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+
     /// The table's root location (`location`).
     #[must_use]
     pub fn location(&self) -> &str {

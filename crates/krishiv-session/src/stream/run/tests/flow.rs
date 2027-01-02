@@ -122,7 +122,7 @@ fn a_flow_records_its_entry_and_what_its_sink_enforces() {
     assert_eq!(flow.checkpoint_root, recorded);
     // A user's function cannot refuse an older writer, so neither does the run.
     assert_eq!(flow.sinks.values().copied().collect::<Vec<_>>(), [false]);
-    assert!(!run_now(&server.session).is_enforced());
+    assert!(!run_now(&server.session).is_enforced([]));
     finish_in(&server.session, RunStatus::Succeeded);
     assert!(run_now(&server.session).ended_by.is_some());
 }
@@ -170,7 +170,7 @@ fn a_run_replaced_between_its_commit_and_its_checkpoint_saves_nothing() {
     let (committed, inside) = mpsc::channel();
     let (go, wait) = mpsc::channel::<()>();
     let wait = Mutex::new(wait);
-    new.sink = Box::new(move |_| {
+    new.sink = Box::new(move |_, _| {
         Ok(Arc::new(ForeachBatchSink::new(
             SinkId::default_single(),
             Arc::new(move |batch, _: &[RecordBatch]| {
@@ -258,13 +258,13 @@ fn a_lower_token_leaves_a_query_that_is_still_starting() {
     let seen = Seen::default();
     let (newer, older) = (Server::new(2, "q2"), Server::new(1, "q1"));
     let mut new = starting(batches(&[1]), EVERY_10_MS, at(&location), &seen, None);
-    let sink = std::mem::replace(&mut new.sink, Box::new(|_| unreachable!()));
+    let sink = std::mem::replace(&mut new.sink, Box::new(|_, _| unreachable!()));
     let (opening, inside) = mpsc::channel();
     let (go, wait) = mpsc::channel::<()>();
-    new.sink = Box::new(move |launch| {
+    new.sink = Box::new(move |launch, run| {
         opening.send(()).unwrap();
         let _gone = wait.recv();
-        sink(launch)
+        sink(launch, run)
     });
     let stale = starting(batches(&[1]), EVERY_10_MS, at(&location), &seen, None);
     std::thread::scope(|threads| {
@@ -297,7 +297,7 @@ fn a_flow_that_cannot_make_its_sink_leaves_no_doubt() {
         &Seen::default(),
         None,
     );
-    new.sink = Box::new(|_| Err(internal("no sink".to_string())));
+    new.sink = Box::new(|_, _| Err(internal("no sink".to_string())));
     server.run(new).unwrap_err();
     finish_in(&server.session, RunStatus::Failed);
     let run = run_now(&server.session);

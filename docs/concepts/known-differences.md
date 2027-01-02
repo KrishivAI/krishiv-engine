@@ -1787,9 +1787,10 @@ Each line names what does not work and what to use instead.
   A Spark Connect client's `inputFiles()` works: the server's `AnalyzePlan` `input_files` returns the scan paths as
   written (not the files under them) and needs `Select` on them.
 - **Streaming** in Python runs what the engine's runtime runs: the `rate`, `rate-micro-batch` and `socket` (for tests)
-  sources into `memory`, `console`, `noop`, `foreach` and `foreachBatch`, through projections and filters, with a
-  temporary checkpoint or a `checkpointLocation`. Other sources and sinks, the `continuous` and `realTime` triggers,
-  `toTable` and partition columns end in `KRISHIV_UNSUPPORTED_FEATURE` after Spark's own
+  sources into `memory`, `console`, `noop`, `foreach`, `foreachBatch` and existing Iceberg tables of a declared catalog
+  (`toTable`), through projections and filters, with a temporary checkpoint or a `checkpointLocation`. `toTable` does not
+  create a missing table and casts nothing. Other sources and sinks, the `continuous` and `realTime` triggers,
+  `toTable` into any other table and partition columns end in `KRISHIV_UNSUPPORTED_FEATURE` after Spark's own
   checks. `withWatermark`, `dropDuplicatesWithinWatermark`, `DataStreamReader.name` and `changes`,
   `DataStreamWriter.clusterBy` and streaming listeners raise `NOT_IMPLEMENTED`. `lastProgress` and `recentProgress`
   hold `id`, `runId`, `name`, `timestamp`, `batchId` and `batchDuration` only. See
