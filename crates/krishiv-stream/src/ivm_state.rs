@@ -54,11 +54,21 @@ pub(crate) fn resize(memory: &mut Reservation, bytes: usize) -> Option<usize> {
     memory.try_grow(missing).is_err().then_some(missing)
 }
 
-/// The bytes of the rows of `batch` and their weights, which an operator charges when it holds a Δ.
+/// The bytes of the rows of `batch`, their weights and the batch's own objects, which an operator charges when it holds
+/// a Δ.
 ///
-/// These are the rows' own bytes, not those of the buffers they are slices of: an exchange gives every partition a slice
-/// of the same batch, so the whole buffers would be charged once per task. The slices of all tasks add up to them.
+/// The rows count with their own bytes, not with those of the buffers they are slices of: an exchange gives every
+/// partition a slice of the same batch, so the whole buffers would be charged once per task. The slices of all tasks add
+/// up to them. The array objects are not shared: each slice has its own, and they outweigh the rows of a small one.
 pub(crate) fn held_batch_bytes(batch: &Batch) -> usize {
+    let objects = batch.data().columns().iter().map(|column| {
+        // What an array takes besides its buffers, its children included, then its `Arc` with two counters.
+        let arrays = column
+            .get_array_memory_size()
+            .saturating_sub(column.get_buffer_memory_size());
+        arrays + size_of::<ArrayRef>() + 2 * size_of::<usize>()
+    });
+    let objects = objects.fold(size_of::<Batch>(), usize::saturating_add);
     let columns = batch.data().columns().iter().map(|column| {
         // A slice of views keeps all their text, so that is counted view by view.
         let text = match column.data_type() {
@@ -74,7 +84,8 @@ pub(crate) fn held_batch_bytes(batch: &Batch) -> usize {
         let nulls = column.nulls().map_or(0, |_| column.len().div_ceil(8));
         text + nulls + column.len() * size_of::<u128>()
     });
-    columns.fold(batch.num_rows() * size_of::<i64>(), usize::saturating_add)
+    let weights = batch.num_rows() * size_of::<i64>();
+    columns.fold(objects.saturating_add(weights), usize::saturating_add)
 }
 
 /// What an epoch's Δ of `rows` rows in `pending_bytes` of batches needs before any state is read: its columns joined,
@@ -277,7 +288,10 @@ pub(crate) fn concat(batches: &[Batch], columns: usize) -> Result<(Vec<ArrayRef>
 mod tests {
     use std::sync::Arc;
 
-    use arrow_array::{BinaryViewArray, Int64Array, RecordBatch, StringArray, StringViewArray};
+    use arrow_array::{
+        BinaryViewArray, Int64Array, RecordBatch, StringArray, StringViewArray, StructArray,
+    };
+    use arrow_schema::Field;
     use krishiv_state::{StateSlot, ValueSchemaId};
 
     use super::*;
@@ -325,9 +339,37 @@ mod tests {
         let whole = bytes(data.clone());
         // 768 texts of 31 bytes in three columns, and 52 bytes of numbers, offsets and views in each row.
         assert!(whole >= 3 * 768 * 31 + 960 * 52, "{whole}");
-        assert!(whole <= data.get_array_memory_size() + 960 * 8, "{whole}");
+        let objects = size_of::<Batch>() + 4 * 32;
+        assert!(
+            whole <= data.get_array_memory_size() + 960 * 8 + objects,
+            "{whole}"
+        );
         let slices: usize = (0..24).map(|i| bytes(data.slice(i * 40, 40))).sum();
-        // Each slice has one more offset.
-        assert_eq!(slices, whole + 23 * 4);
+        // Each slice has its own array objects and one more offset, as a slice without rows has.
+        assert_eq!(slices, whole + 23 * bytes(data.slice(0, 0)));
+    }
+
+    /// The array objects of a slice are its own: a batch of one number takes far more than the number and its weight.
+    #[test]
+    fn a_small_slice_charges_its_array_objects() {
+        let numbers: ArrayRef = Arc::new(Int64Array::from_iter_values(0..960));
+        let nested = StructArray::from(vec![(
+            Arc::new(Field::new("n", DataType::Int64, true)),
+            Arc::clone(&numbers),
+        )]);
+        let bytes = |column: ArrayRef| {
+            let data = RecordBatch::try_from_iter([("c", column.slice(7, 1))]).expect("a batch");
+            let weights = Weights::Column(Int64Array::from_value(1, 1));
+            held_batch_bytes(&Batch::with_weights(data, weights).expect("a delta"))
+        };
+        let number = bytes(numbers);
+        let least = size_of::<Batch>() + size_of::<Int64Array>() + 16;
+        assert!(number >= least, "{number} < {least}");
+        // The array inside a struct counts as well.
+        let nested = bytes(Arc::new(nested));
+        assert!(
+            nested >= least + size_of::<StructArray>(),
+            "{nested} < {least}"
+        );
     }
 }
