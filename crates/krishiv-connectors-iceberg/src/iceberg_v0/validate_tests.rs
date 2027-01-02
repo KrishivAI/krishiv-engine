@@ -15,7 +15,7 @@ use iceberg::spec::{
     DataContentType, DataFile, DataFileBuilder, DataFileFormat, Literal, ManifestFile,
     ManifestListWriter, ManifestWriterBuilder, Operation, Struct, TableMetadata,
 };
-use krishiv_common::error::ErrorClass;
+use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_io::{CmpOp, ColumnPath, PushdownExpr, ScalarValue};
 
 use super::append::{WriteIds, prepare_attempt, write_new_manifests};
@@ -1253,6 +1253,93 @@ fn a_first_load_validates_before_any_request() {
     assert!(e.message().contains("snapshot 900"), "{e}");
     assert_eq!(c.cat.requests(), sent);
     c.check(&[INIT, "900|1|f.parquet"]);
+}
+
+thread_local! {
+    /// How many more requests [`stopped`] allows.
+    static ALLOWED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Stops the write after the requests [`ALLOWED`]; asked on the test's own thread.
+fn stopped() -> Option<KrishivError> {
+    let left = ALLOWED.get();
+    ALLOWED.set(left.saturating_sub(1));
+    (left == 0).then(|| {
+        krishiv_common::error::InternalError {
+            message: "stopped by the test".to_owned(),
+        }
+        .into()
+    })
+}
+
+/// A write that has to stop sends no further request: after a conflict its files go, as the
+/// outcome of every request is known.
+#[test]
+fn a_stopped_write_sends_no_further_request() {
+    for allowed in [0, 1] {
+        let mut c = case();
+        c.cat.on(
+            When::BeforeRequest(1),
+            foreign_op(&c, "g.parquet", 3, 901, "append"),
+        );
+        ALLOWED.set(allowed);
+        let v = Validation {
+            stopped,
+            ..loop_validation()
+        };
+        let e = c.run_validated(&v).unwrap_err();
+        assert!(e.message().contains("stopped by the test"), "{e}");
+        assert_eq!(c.cat.requests(), allowed);
+        assert!(!exists(&c.list(1)) && !exists(&c.manifest()) && !exists(&c.data()));
+        let (m, _) = c.cat.metadata();
+        assert!(m.snapshot_by_id(OURS).is_none());
+    }
+}
+
+/// After a request without an answer the write may be in the table: it stops with its state
+/// unknown, and its files are kept.
+#[test]
+fn a_write_stopped_after_an_unknown_answer_keeps_its_files() {
+    let mut c = case();
+    c.cat.script(&[Fault::ServerErrorBeforeApply]);
+    ALLOWED.set(1);
+    let v = Validation {
+        stopped,
+        ..loop_validation()
+    };
+    let e = c.run_validated(&v).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivIcebergCommitStateUnknown,
+        "{e}"
+    );
+    assert_eq!(c.cat.requests(), 1);
+    assert!(exists(&c.list(1)) && exists(&c.manifest()) && exists(&c.data()));
+}
+
+/// A writer that hangs in its turn costs each attempt one wait for the turn, before the table is
+/// loaded, and none between that load and the request.
+#[test]
+fn an_attempt_waits_for_its_turn_once() {
+    let mut c = case();
+    let uuid = c.base.uuid().to_string();
+    let held = c
+        .env
+        .rt
+        .block_on(super::commit_turn::turn(&uuid, c.clock.as_ref()));
+    assert!(held.is_some() && c.waits().is_empty());
+    c.cat.on(
+        When::BeforeRequest(1),
+        foreign_op(&c, "g.parquet", 3, 901, "append"),
+    );
+    let v = Validation {
+        load_first: true,
+        ..loop_validation()
+    };
+    c.run_validated(&v).unwrap();
+    assert_eq!(c.cat.requests(), 2);
+    assert_eq!(c.waits().iter().filter(|ms| **ms == 5_000).count(), 2);
+    c.check(&[INIT, MINE, "901|3|g.parquet"]);
 }
 
 /// A foreign overwrite elsewhere and a foreign compaction in the filter's

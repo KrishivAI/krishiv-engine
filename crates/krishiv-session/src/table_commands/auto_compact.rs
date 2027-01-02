@@ -39,7 +39,6 @@ use krishiv_exec::planner::{
     AutoRewrite, AutoRewritePlan, RewriteBatch, RewriteCadence, RewriteCommit, RewriteOrder,
     RewriteStrategy, RowLevelWrite, TableIdentity, TableProvider, TableVersion, TableWriteOutcome,
 };
-use krishiv_plan::analyzer::{Privilege, Securable, table_ident};
 
 pub(crate) use self::state::{AutoCompactState, ChangeGuard};
 use self::state::{CommitGate, RunEnd, RunGuard};
@@ -322,20 +321,13 @@ impl Session {
     /// Whether the user may still change the table `quoted`: a run commits to it, maybe long after
     /// the statement or the streaming query that asked for it was allowed to.
     async fn may_compact(&self, quoted: &str) -> Result<bool, KrishivError> {
-        let name =
-            krishiv_sql::parse_multipart_identifier(quoted, &krishiv_sql::ParserOptions::default())
-                .map_err(|e| internal(format!("the name of a written table: {e}")))?;
-        let parts: Vec<String> = name.parts.iter().map(|p| p.value.clone()).collect();
-        let table = table_ident(&*self.query_env().analysis.catalogs, &parts)
-            .ok_or_else(|| internal("a written table without a name".to_owned()))?;
-        match self
-            .authorize_privilege(
-                &Securable::Table(table),
-                Privilege::Modify,
-                krishiv_sql::StatementClass::Write,
-            )
-            .await
-        {
+        let env = self.query_env();
+        // Asked as the write was, so that the same names count: as written, folded, and the table
+        // itself when the name selects a branch.
+        let text = format!("INSERT INTO {quoted} SELECT 1");
+        let write = krishiv_sql::parse_statement(&text, &env.parser).map_err(|e| e.error)?;
+        let class = krishiv_sql::classify(&write);
+        match self.authorize_statement(&write, class, &env).await {
             Ok(()) => Ok(true),
             Err(e) if e.error_class() == ErrorClass::KrishivInsufficientPermissions => Ok(false),
             Err(e) => Err(e),
@@ -355,12 +347,18 @@ impl Session {
             return Ok((RunEnd::Done, None));
         }
         let (table, columns) = self.rewrite_target(quoted, "automatic compaction").await?;
+        // Another table has the name now: what the run knows is of the one that was written.
+        if table.identity().and_then(|i| i.table_uuid).as_deref() != Some(run.table()) {
+            left_alone(run, quoted, "another table has its name now", false);
+            return Ok((RunEnd::Done, None));
+        }
         let bytes = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
         let plan = table.plan_auto_rewrite(&AutoRewrite {
             target_file_size: bytes(limits.target_file_size),
             max_input_bytes: bytes(limits.max_bytes),
             snapshots: run.snapshots(),
             first: run.first(),
+            stopped: crate::action::current_error,
         })?;
         let (groups, rest, batch) = match plan {
             AutoRewritePlan::Planned {

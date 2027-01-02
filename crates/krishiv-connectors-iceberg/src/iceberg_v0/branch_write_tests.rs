@@ -469,6 +469,7 @@ fn a_table_opened_at_a_branch_is_not_rewritten() {
             max_input_bytes: 1 << 30,
             snapshots: &[base, dev],
             first: &[],
+            stopped: || None,
         })
         .unwrap();
     assert!(matches!(

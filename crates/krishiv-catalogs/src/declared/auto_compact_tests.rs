@@ -396,7 +396,8 @@ fn a_table_the_user_may_not_read_is_not_compacted() {
     );
 }
 
-/// Takes the right to change tables away once the table has this many snapshots.
+/// Takes the right to change the table away once it has this many snapshots. Of a branch it says
+/// nothing: that name has one part more.
 struct ReadOnlyFrom(
     std::sync::Arc<std::sync::Mutex<super::write_tests::Lake>>,
     usize,
@@ -426,7 +427,7 @@ impl krishiv_session::AccessPolicy for ReadOnlyFrom {
         use krishiv_session::{AccessDecision, Privilege, Securable};
         let denied = self.revoked()
             && privilege == Privilege::Modify
-            && matches!(securable, Securable::Table(_));
+            && matches!(securable, Securable::Table(t) if t.namespace.len() == 1);
         Box::pin(std::future::ready(Ok(if denied {
             AccessDecision::Deny {
                 reason: "read only".to_owned(),
@@ -443,7 +444,12 @@ impl krishiv_session::AccessPolicy for ReadOnlyFrom {
 fn a_right_taken_away_before_the_run_is_noticed() {
     let dir = tempfile::tempdir().unwrap();
     let table = write_table(dir.path()).unwrap();
-    for taken_away in [false, true] {
+    for (name, taken_away) in [
+        ("lake.db.t", false),
+        ("lake.db.t", true),
+        ("lake.db.t.branch_main", false),
+        ("lake.db.t.branch_main", true),
+    ] {
         let (server, lake) = catalog(&table, &[]);
         let count = |lake: &std::sync::Mutex<super::write_tests::Lake>| {
             let lake = lake.lock().unwrap();
@@ -461,9 +467,72 @@ fn a_right_taken_away_before_the_run_is_noticed() {
             sql(&s, text).unwrap();
         }
         for id in 10..15 {
+            sql(&s, &format!("INSERT INTO {name} VALUES ({id}, 'x')")).unwrap();
+        }
+        assert_eq!(
+            count(&lake),
+            before + 5 + usize::from(!taken_away),
+            "{name}, taken away: {taken_away}"
+        );
+    }
+}
+
+/// Puts another table under the name once the table has this many snapshots.
+struct ReplacedAt(
+    std::sync::Arc<std::sync::Mutex<super::write_tests::Lake>>,
+    usize,
+);
+
+impl krishiv_session::AccessPolicy for ReplacedAt {
+    fn version(&self) -> krishiv_plan::analyzer::PolicyVersion {
+        krishiv_plan::analyzer::PolicyVersion(0)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a krishiv_session::Principal,
+        _: &'a krishiv_session::Securable,
+        _: krishiv_session::Privilege,
+    ) -> krishiv_plan::analyzer::BoxFuture<
+        'a,
+        Result<krishiv_session::AccessDecision, krishiv_common::error::KrishivError>,
+    > {
+        let mut lake = self.0.lock().unwrap();
+        if lake.metadata["snapshots"].as_array().unwrap().len() >= self.1 {
+            lake.metadata["table-uuid"] = "00000000-0000-4000-8000-00000000000b".into();
+        }
+        Box::pin(std::future::ready(Ok(
+            krishiv_session::AccessDecision::Allow,
+        )))
+    }
+}
+
+/// The run is for the table that was written, not for the one that has its name since.
+#[test]
+fn a_table_put_under_the_name_before_the_run_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    for replaced in [false, true] {
+        let (server, lake) = catalog(&table, &[]);
+        let count = |lake: &std::sync::Mutex<super::write_tests::Lake>| {
+            let lake = lake.lock().unwrap();
+            lake.metadata["snapshots"].as_array().unwrap().len()
+        };
+        let before = count(&lake);
+        // The first question after the fifth insert's commit is the run's.
+        let at = if replaced { before + 5 } else { usize::MAX };
+        let policy = ReplacedAt(std::sync::Arc::clone(&lake), at);
+        let s = super::dml_tests::writable_under(&server, Some(std::sync::Arc::new(policy)));
+        for text in [
+            "SET krishiv.iceberg.autoCompact.enabled=true",
+            "SET krishiv.iceberg.autoCompact.minFiles=5",
+        ] {
+            sql(&s, text).unwrap();
+        }
+        for id in 10..15 {
             sql(&s, &format!("INSERT INTO lake.db.t VALUES ({id}, 'x')")).unwrap();
         }
-        assert_eq!(count(&lake), before + 5 + usize::from(!taken_away));
+        assert_eq!(count(&lake), before + 5 + usize::from(!replaced));
     }
 }
 

@@ -372,6 +372,9 @@ pub(crate) struct Validation {
     /// A restore: the snapshot put back and its schema, which every attempt's base must be able
     /// to take ([`Self::admit_layout`]).
     pub(crate) restoring: Option<(i64, SchemaRef)>,
+    /// Why the write has to stop, if it has to: asked before each request
+    /// ([`krishiv_exec::planner::AutoRewrite::stopped`]).
+    pub(crate) stopped: fn() -> Option<KrishivError>,
 }
 
 impl Default for Validation {
@@ -411,6 +414,7 @@ impl Validation {
             fence: None,
             decided_from: None,
             restoring: None,
+            stopped: || None,
         }
     }
 

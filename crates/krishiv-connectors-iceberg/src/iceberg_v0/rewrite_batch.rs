@@ -67,6 +67,8 @@ pub(crate) struct IcebergRewriteBatch {
     committed: Mutex<Option<TableWriteOutcome>>,
     /// Snapshot summary entries that say what ran the rewrite.
     marks: Vec<(&'static str, String)>,
+    /// [`Validation::stopped`] of its commits.
+    stopped: fn() -> Option<KrishivError>,
 }
 
 /// The snapshot summary entry of a compaction no user asked for.
@@ -134,6 +136,7 @@ impl IcebergRewriteBatch {
         level: IcebergRowLevel,
         target: Arc<WriteTarget>,
         isolation: Isolation,
+        stopped: fn() -> Option<KrishivError>,
     ) -> Result<Self> {
         let cadence = RewriteCadence {
             max_concurrent: 1,
@@ -141,7 +144,9 @@ impl IcebergRewriteBatch {
             remove_dangling_deletes: false,
         };
         let marks = vec![(AUTO_COMPACT_PROP, "true".to_owned())];
-        Self::with_cadence(level, target, isolation, cadence, marks)
+        let mut batch = Self::with_cadence(level, target, isolation, cadence, marks)?;
+        batch.stopped = stopped;
+        Ok(batch)
     }
 
     fn with_cadence(
@@ -173,6 +178,7 @@ impl IcebergRewriteBatch {
             attempted: AtomicBool::new(false),
             committed: Mutex::new(None),
             marks,
+            stopped: || None,
         })
     }
 
@@ -228,6 +234,7 @@ impl IcebergRewriteBatch {
             compaction,
             self.level.lineage(),
         );
+        overwrite.validation.stopped = self.stopped;
         // After the first attempt the table has moved (by this rewrite itself, usually): start from its current state
         // and check everything since the snapshot the groups were read at.
         let fresh = if self.attempted.swap(true, Ordering::AcqRel) {

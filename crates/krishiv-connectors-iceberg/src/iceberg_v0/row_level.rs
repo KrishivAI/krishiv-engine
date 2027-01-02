@@ -560,7 +560,10 @@ impl RowLevelTable for IcebergRowLevel {
             groups,
             rest: plan.rest,
             batch: Arc::new(super::rewrite_batch::IcebergRewriteBatch::automatic(
-                level, target, isolation,
+                level,
+                target,
+                isolation,
+                limits.stopped,
             )?),
         })
     }

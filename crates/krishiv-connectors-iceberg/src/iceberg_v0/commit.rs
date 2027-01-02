@@ -369,6 +369,7 @@ pub(crate) async fn commit_validated(
         ever_unknown: false,
         waited: false,
         turn: None,
+        asked_turn: false,
         last_answer: String::new(),
     };
     let done = run.drive(base.clone(), new).await;
@@ -537,6 +538,9 @@ struct Loop<'a> {
     /// This process's turn at the table (`commit_turn.rs`), held from the load an attempt is built
     /// on to the answer of its request, and never while the loop waits.
     turn: Option<Turn>,
+    /// The turn was asked for since it was last given back. A wait that ended without it is not
+    /// repeated before the request, which would only make the loaded table older.
+    asked_turn: bool,
     /// The last answer that was not a commit, for messages.
     last_answer: String,
 }
@@ -638,6 +642,10 @@ impl Loop<'_> {
                     self.before_request().await?;
                 }
                 first = false;
+                // After every wait, and never while a request is under way.
+                if let Some(e) = (self.validation.stopped)() {
+                    return Err(End::Error(e));
+                }
                 self.requests += 1;
                 let outcome = self
                     .table
@@ -684,7 +692,7 @@ impl Loop<'_> {
                         self.last_answer = reason;
                     }
                     CommitOutcome::Conflict { stale, class } => {
-                        self.turn = None;
+                        self.give_turn_back();
                         self.last_answer = if stale {
                             "a stale request (the table moved on another branch)".to_owned()
                         } else {
@@ -721,7 +729,7 @@ impl Loop<'_> {
                         continue 'attempts;
                     }
                 }
-                self.turn = None;
+                self.give_turn_back();
                 match self.probe(base).await? {
                     Probe::Found(m) => return Ok(m),
                     Probe::Moved(m) => {
@@ -755,9 +763,14 @@ impl Loop<'_> {
         Ok(())
     }
 
-    /// Waits for this process's turn at the table, unless the loop has it.
+    fn give_turn_back(&mut self) {
+        self.turn = None;
+        self.asked_turn = false;
+    }
+
+    /// Waits for this process's turn at the table, once until it is given back.
     async fn take_turn(&mut self) {
-        if self.turn.is_none() {
+        if !std::mem::replace(&mut self.asked_turn, true) {
             self.turn = commit_turn::turn(&self.s0_uuid, self.cx.clock).await;
         }
     }

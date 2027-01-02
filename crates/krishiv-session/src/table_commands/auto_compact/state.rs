@@ -331,6 +331,11 @@ impl CommitGate {
 }
 
 impl RunGuard {
+    /// The UUID of the run's table.
+    pub(crate) fn table(&self) -> &str {
+        &self.table
+    }
+
     /// The commits whose partitions the run may take, oldest first.
     pub(crate) fn snapshots(&self) -> &[i64] {
         &self.taken.snapshots

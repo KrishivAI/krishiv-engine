@@ -479,6 +479,9 @@ pub struct AutoRewrite<'a> {
     /// Partitions the byte limit left at the last run ([`AutoRewritePlan::Planned::rest`]),
     /// planned before those of `snapshots`.
     pub first: &'a [Vec<String>],
+    /// Why the run has to stop, if it has to. Asked on the task that commits, before each request
+    /// that would change the table; one that was sent is always waited for.
+    pub stopped: fn() -> Option<KrishivError>,
 }
 
 /// The plan of an automatic compaction.

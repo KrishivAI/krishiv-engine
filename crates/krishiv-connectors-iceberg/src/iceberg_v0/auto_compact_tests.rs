@@ -34,6 +34,7 @@ fn plan_after(
             max_input_bytes: max,
             snapshots,
             first,
+            stopped: || None,
         })
         .unwrap()
 }
