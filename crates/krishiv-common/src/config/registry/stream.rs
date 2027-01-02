@@ -33,6 +33,7 @@ pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
     &STREAM_RECOVERY_MAX_FAILED_STARTS,
     &STREAM_RECOVERY_MAX_ANCESTORS,
     &STREAM_RECOVERY_CLOSE_TIMEOUT,
+    &STREAM_SINK_COMMIT_RETRY_TIMEOUT,
     &STREAM_WRITER_TOKEN,
     &STREAM_STATE_FORMAT_UPGRADE,
     &STREAM_JOIN_STATE_BUCKET_MS,
@@ -347,6 +348,18 @@ pub static STREAM_RECOVERY_CLOSE_TIMEOUT: ConfigEntry = per_query(
     "How long a streaming query waits for its tasks to close their state when a run ends, and \
      how long closing a session waits for its queries to end. A task that does not close in time \
      keeps its state until a later checkpoint cleans it up.",
+    None,
+);
+/// How long a failed sink commit is retried before the query fails.
+pub static STREAM_SINK_COMMIT_RETRY_TIMEOUT: ConfigEntry = per_query(
+    "krishiv.stream.sinkCommitRetryTimeout",
+    ConfigGroup::General,
+    ValueType::Duration,
+    Some(ConfigValue::Duration(Duration::from_secs(60))),
+    "How long a streaming query repeats a sink commit that failed, with growing waits between the \
+     attempts, before the query fails with the last error. The checkpoint is already durable, so \
+     only the commit is repeated and no data is read or computed again. Any error is repeated \
+     except that another writer took over the query. `0s` fails the query at the first error.",
     None,
 );
 /// The writer token of a start: orders the starts of one query across processes.

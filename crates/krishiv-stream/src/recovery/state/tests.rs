@@ -15,7 +15,7 @@ use krishiv_types::stream::EpochId;
 use krishiv_types::{DataType, StructField};
 use object_store::memory::InMemory;
 use object_store::path::Path;
-use object_store::{ObjectStoreExt as _, PutPayload};
+use object_store::{ObjectStore as _, ObjectStoreExt as _, PutPayload};
 
 use super::*;
 use crate::checkpoint_file::WriterId;
@@ -647,6 +647,69 @@ async fn a_first_stateful_operator_uses_the_configured_partition_count() {
     assert_eq!(rows(&open, 1).await, vec![None; 5]);
 }
 
+/// The first start of a query: its operators get ids, and nothing is restored.
+#[tokio::test]
+async fn a_first_start_assigns_ids_and_no_snapshots() {
+    let state = QueryState::memory();
+    let (budget, pool) = (InstanceBudget::new(1), pool(MIB));
+    let log = log().await;
+    let checks = starting(&state, plan(3), &budget, &pool);
+    let started = start(&log, &config(&state), &checks).await.unwrap();
+    let assigned = checks.assign(&started).unwrap();
+    assert_eq!(assigned.operators.len(), 1);
+    assert_eq!(assigned.operators[0].id.0, 0);
+    assert!(assigned.operators[0].restore.is_none());
+    assert_eq!(assigned.next_operator_id, 1);
+    let default = OperatorDescriptor::DEFAULT_STATE;
+    assert_eq!(assigned.operators[0].new_states, [default]);
+    assert_eq!(
+        assigned.operators[0].layout.place(default).unwrap(),
+        place(0)
+    );
+    assert_eq!(assigned.next_state_slot, 1);
+    assert_eq!((assigned.partitions, assigned.partitions_kept), (3, None));
+    assert!(assigned.backend.is_some());
+    // State in memory has no instances to claim.
+    assert!(assigned.claim.is_none());
+}
+
+/// A restart gives each operator its snapshots and keeps the checkpoint's partition count.
+#[tokio::test]
+async fn a_restart_assigns_the_checkpoints_snapshots_and_partitions() {
+    let state = QueryState::memory();
+    let (budget, pool) = (InstanceBudget::new(1), pool(MIB));
+    let log = log().await;
+    let checks = starting(&state, plan(2), &budget, &pool);
+    let started = start(&log, &config(&state), &checks).await.unwrap();
+    let mut open = checks.open(&started).await.unwrap();
+    let snapshots = commit(&mut open, 1).await;
+    append(&log, &manifest(1, started.generation, 2, snapshots.clone())).await;
+    drop(open.close().await);
+
+    let checks = starting(&state, plan(5), &budget, &pool);
+    let started = start(&log, &config(&state), &checks).await.unwrap();
+    let assigned = checks.assign(&started).unwrap();
+    let operator = &assigned.operators[0];
+    let restore = operator.restore.as_ref().unwrap();
+    assert_eq!(
+        (restore.epoch, &restore.snapshots),
+        (EpochId(1), &snapshots)
+    );
+    assert!(operator.new_states.is_empty());
+    let state = OperatorDescriptor::DEFAULT_STATE;
+    assert_eq!(operator.layout.place(state).unwrap(), place(0));
+    assert_eq!(assigned.next_state_slot, 1);
+    assert_eq!(assigned.next_operator_id, 1);
+    let kept = PartitionsKept {
+        configured: 5,
+        checkpointed: 2,
+    };
+    assert_eq!(
+        (assigned.partitions, assigned.partitions_kept),
+        (2, Some(kept))
+    );
+}
+
 #[test]
 fn a_manifest_without_a_partitions_snapshot_is_refused_by_name() {
     let state = QueryState::memory();
@@ -806,10 +869,8 @@ mod reopen;
 #[cfg(all(feature = "slatedb", feature = "test-store"))]
 mod durable {
     use futures::TryStreamExt as _;
-    use futures::future::BoxFuture;
 
     use super::*;
-    use crate::checkpoint_root::SyncFound;
 
     /// What one instance claims here.
     pub(super) const PER_INSTANCE: usize = 8 * MIB;
@@ -934,69 +995,6 @@ mod durable {
         assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
     }
 
-    /// Counts what it is asked to sync.
-    #[derive(Debug, Default)]
-    struct Syncs(std::sync::Mutex<Vec<Path>>);
-
-    impl SyncFound for Syncs {
-        fn sync_found<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, object_store::Result<()>> {
-            self.0.lock().unwrap().push(path.clone());
-            Box::pin(async { Ok(()) })
-        }
-
-        fn sync_all(&self, _: Vec<Path>, _: Vec<Path>) -> BoxFuture<'_, object_store::Result<()>> {
-            unreachable!("the state syncs one file at a time")
-        }
-    }
-
-    /// The state of an anchored location goes into the given store, below the checkpoint's directory, and a second
-    /// backend of the same location restores it, after it synced the manifests that it found there.
-    #[tokio::test]
-    async fn an_anchored_location_keeps_its_state_in_the_given_store() {
-        let store = Arc::new(InMemory::new());
-        let syncs = Arc::new(Syncs::default());
-        let location = CheckpointLocation::Anchored {
-            store: Arc::clone(&store) as _,
-            dir: Path::from("srv/q"),
-            sync: Arc::clone(&syncs) as _,
-        };
-        let choose = || {
-            QueryState::choose(Some(&location), true, &Config::default(), None, &cache()).unwrap()
-        };
-        let state = choose();
-        assert_eq!(state.names(), ["slatedb"]);
-        let (budget, pool) = (InstanceBudget::new(4), pool(1024 * MIB));
-        let log = log().await;
-        let checks = starting(&state, plan(4), &budget, &pool);
-        let started = start(&log, &config(&state), &checks).await.unwrap();
-        let mut open = checks.open(&started).await.unwrap();
-        let snapshots = commit(&mut open, 1).await;
-        append(&log, &manifest(1, started.generation, 4, snapshots)).await;
-        drop(open.close().await);
-
-        let files: Vec<_> = store.list(None).try_collect().await.unwrap();
-        let below = Path::from("srv/q/state");
-        assert!(!files.is_empty());
-        for file in &files {
-            assert!(file.location.prefix_matches(&below), "{}", file.location);
-        }
-
-        syncs.0.lock().unwrap().clear();
-        let state = choose();
-        let checks = starting(&state, plan(4), &budget, &pool);
-        let started = start(&log, &config(&state), &checks).await.unwrap();
-        let open = checks.open(&started).await.unwrap();
-        assert_eq!(rows(&open, 1).await, expected(4, 1));
-        drop(open.close().await);
-        let synced = syncs.0.lock().unwrap().clone();
-        let manifests = synced.iter().filter(|p| p.extension() == Some("manifest"));
-        assert!(manifests.count() >= 4, "{synced:?}");
-        assert!(
-            synced.iter().all(|p| p.prefix_matches(&below)),
-            "{synced:?}"
-        );
-    }
-
     /// The checkpoint's parent directory is moved away and a link to another directory put in its place while
     /// the query runs: the state goes on in the directory that was opened, and nothing lands behind the link.
     #[cfg(unix)]
@@ -1015,11 +1013,9 @@ mod durable {
                 _ => None,
             })
             .collect();
-        let store = Arc::new(krishiv_io::BeneathStore::anchor(&target).unwrap().durable());
         let location = CheckpointLocation::Anchored {
-            store: Arc::clone(&store) as _,
-            dir: krishiv_io::local_object_path(&names).unwrap(),
-            sync: store,
+            store: krishiv_io::BeneathStore::anchor(&target).unwrap(),
+            root: krishiv_io::local_object_path(&names).unwrap(),
         };
         let choose = || {
             QueryState::choose(Some(&location), true, &Config::default(), None, &cache()).unwrap()
@@ -1045,6 +1041,29 @@ mod durable {
         drop(open.close().await);
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
         assert!(moved.join("q/state").is_dir());
+    }
+
+    /// The claim moves into the assignment, and one given back serves the next assignment.
+    #[tokio::test]
+    async fn an_assignment_holds_the_claim_until_it_is_given_back() {
+        let (store, state) = durable();
+        let (budget, pool) = (InstanceBudget::new(4), pool(1024 * MIB));
+        let log = log().await;
+        let checks = starting(&state, plan(4), &budget, &pool);
+        let started = start(&log, &config(&state), &checks).await.unwrap();
+        let mut assigned = checks.assign(&started).unwrap();
+        assert_eq!(state_files(&store).await, 0);
+        assert_eq!(budget.reserved(), 4);
+        assert!(pool.reserved() >= 4 * PER_INSTANCE);
+        checks.give_back(assigned.claim.take());
+        assert_eq!(budget.reserved(), 4);
+        // The budget has room for one claim only, so this is the same one.
+        let assigned = checks.assign(&started).unwrap();
+        assert!(assigned.claim.is_some());
+        drop(checks);
+        assert_eq!(budget.reserved(), 4);
+        drop(assigned.claim);
+        assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
     }
 
     /// A restart whose operator has a further state: the stored one keeps its rows, the new one is
@@ -1212,5 +1231,66 @@ mod durable {
         assert!(r.is_err());
         drop(checks);
         assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
+    }
+
+    /// The state of a local checkpoint is written below the open directory: a link put in the path later is refused,
+    /// and nothing reaches its target.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_state_stays_in_the_directory_that_was_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let (at, target) = (base.join("query"), base.join("target"));
+        std::fs::create_dir(&at).unwrap();
+        std::fs::create_dir(&target).unwrap();
+        let names: Vec<_> = at.iter().skip(1).map(|n| n.to_str().unwrap()).collect();
+        let place = CheckpointLocation::Anchored {
+            store: krishiv_io::BeneathStore::anchor(&at).unwrap(),
+            root: krishiv_io::local_object_path(&names).unwrap(),
+        };
+        let state = QueryState::choose(
+            Some(&place),
+            true,
+            &Config::default(),
+            None,
+            &StateCache::new(1 << 20, None),
+        )
+        .unwrap();
+        let (budget, pool) = (InstanceBudget::new(4), pool(4096 * MIB));
+        let log = log().await;
+        let checks = starting(&state, plan(2), &budget, &pool);
+        let started = start(&log, &config(&state), &checks).await.unwrap();
+        let mut open = checks.open(&started).await.unwrap();
+        let snapshots = commit(&mut open, 1).await;
+        append(&log, &manifest(1, started.generation, 2, snapshots)).await;
+        drop(open.close().await);
+
+        let checks = starting(&state, plan(2), &budget, &pool);
+        let started = start(&log, &config(&state), &checks).await.unwrap();
+        let open = checks.open(&started).await.unwrap();
+        assert_eq!(rows(&open, 1).await, expected(2, 1));
+        drop(open.close().await);
+
+        std::fs::rename(&at, base.join("moved")).unwrap();
+        std::os::unix::fs::symlink(&target, &at).unwrap();
+        let checks = starting(&state, plan(2), &budget, &pool);
+        let restart = async {
+            match start(&log, &config(&state), &checks).await {
+                Ok(started) => checks.open(&started).await.err(),
+                Err(e) => Some(e),
+            }
+        };
+        let refused = tokio::time::timeout(std::time::Duration::from_secs(60), restart)
+            .await
+            .expect("a refused directory ends the start");
+        let refused = refused.expect("the link is refused");
+        let causes =
+            std::iter::successors(Some(&refused as &dyn std::error::Error), |e| e.source());
+        let causes: Vec<_> = causes.map(ToString::to_string).collect();
+        assert!(
+            causes.iter().any(|c| c.contains("symbolic link")),
+            "{causes:?}"
+        );
+        assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
     }
 }

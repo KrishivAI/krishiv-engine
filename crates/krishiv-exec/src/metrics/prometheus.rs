@@ -256,6 +256,7 @@ mod tests {
         registry.add_gauge("krishiv.events.queue_depth", Vec::new(), || Some(0))?;
         registry.add_gauge("krishiv.memory.reserved", Vec::new(), || Some(8))?;
         registry.add_gauge("krishiv.memory.limit", Vec::new(), || Some(16))?;
+        registry.add_gauge("krishiv.python.workers.resident", Vec::new(), || Some(0))?;
         registry.add_gauge("krishiv.spill.disk.used", Vec::new(), || Some(0))?;
         registry.add_gauge(
             "krishiv.cache.size",
@@ -269,6 +270,18 @@ mod tests {
             "krishiv.delta.snapshot_cache.misses",
         ] {
             registry.add_gauge(name, Vec::new(), || Some(0))?;
+        }
+        for state in ["starting", "running", "stopped", "failed"] {
+            registry.add_gauge(
+                "krishiv.stream.queries",
+                vec![("state".to_owned(), state.to_owned())],
+                || Some(0),
+            )?;
+        }
+        for def in CATALOGUE {
+            if def.name.starts_with("krishiv.stream.") && def.labels.is_empty() {
+                registry.add_gauge(def.name, Vec::new(), || Some(0))?;
+            }
         }
         registry.add_gauge(
             "krishiv.build.info",

@@ -31,7 +31,7 @@ use krishiv_exec::planner::WriteRequest;
 
 use super::append::NewManifests;
 use super::mv_sink::with_current_schema;
-use super::sink::{WriteTarget, internal, same_shape};
+use super::sink::{WriteTarget, internal, same_shape, shown};
 use super::types::{arrow_schema, mv_schema};
 use super::validate::Validation;
 
@@ -107,6 +107,7 @@ pub(super) fn merge(
     };
     let widened = WriteTarget {
         committer: Arc::clone(&target.committer),
+        branch: target.branch.clone(),
         base: writing,
         registered: target.registered.clone(),
         file_io: target.file_io.clone(),
@@ -160,14 +161,14 @@ fn match_columns(
         if columns[at].replace(i).is_some() {
             return Err(ambiguous(column.name()));
         }
-        if !same_shape(field.data_type(), column.data_type()) {
+        if !same_shape(field, column) {
             return Err(KrishivUnsupportedFeature {
                 feature: format!(
                     "a mergeSchema append into the Iceberg table {table_name} whose column {} is {} \
                      where the table has {}: it adds columns and never changes one's type",
                     quoted(column.name()),
-                    field.data_type(),
-                    column.data_type(),
+                    shown(field),
+                    shown(column),
                 ),
             }
             .into());

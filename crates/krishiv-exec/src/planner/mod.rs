@@ -32,10 +32,12 @@ mod build;
 mod build_project;
 mod decide;
 pub(crate) mod eval;
+mod event_time;
 mod explain;
 mod file_table;
 mod finalize;
 mod footer_summary;
+mod incremental;
 mod ingest_mark;
 mod join;
 mod key_count;
@@ -58,6 +60,7 @@ mod row_level;
 mod runtime_filter;
 mod scan_facts;
 mod source_filter;
+mod stream_dedup;
 pub(crate) mod subquery;
 mod table;
 mod table_base;
@@ -78,6 +81,7 @@ pub(crate) use build::concat_schemas;
 pub(crate) use build::field_predicates;
 pub use explain::{ExplainNode, FilterGap, FilterGapReason, InputFacts, NodeFacts};
 pub use file_table::FileTable;
+pub use incremental::plan_incremental;
 pub use ingest_mark::{
     INGEST_MARK_OPTION, IngestMark, IngestMarks, MAX_STREAM_ID, check_stream_id,
     shown as shown_offset,
@@ -96,12 +100,12 @@ pub use row_level::{
     REWRITE_GROUP_OPTION, REWRITE_SORT_ORDER_OPTION, REWRITE_STARTING_SEQUENCE_OPTION,
     REWRITE_WRITE_MAX_OPTION, ROW_WRITE_COLUMN, RewriteGroup, RewriteKey, RewriteOrder,
     RewriteOrderRequest, RewriteStrategy, RewriteTransform, RowIdScan, RowLevelCapabilities,
-    RowLevelCounts, RowLevelOperation, RowLevelProblem, RowLevelTable, RowLevelWrite,
+    RowLevelCounts, RowLevelOperation, RowLevelProblem, RowLevelTable, RowLevelWrite, RowLineage,
     exact_pushdown,
 };
 pub use table::{
     HeldMark, MemoryTable, MemoryTables, ProviderStatistics, SpilledTable, TableIdentity,
-    TableProvider, TableProviderResolver, WriteClustering,
+    TablePartitioning, TableProvider, TableProviderResolver, WriteClustering,
 };
 pub use table_base::{
     Isolation, ReadContext, ReadFiles, SkipReason, TableBase, TableVersion, TableWriteOutcome,

@@ -43,10 +43,11 @@ use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::exchange::stream::BarrierKind;
 use krishiv_types::stream::{
-    EpochContext, EpochId, EpochRecord, ProfileKind, SourceEntry, SourceId, SourceSplit, TaskId,
-    WatermarkId,
+    EpochContext, EpochId, EpochRecord, NoDataEpoch, ProfileKind, SourceEntry, SourceId,
+    SourceSplit, TaskId, WatermarkId,
 };
 
+use super::commit_retry::GroupCommit;
 use super::cut::{NoDataRule, OperatorNoData, first_seen, has_new_data, read_starts};
 use super::data_time::DataTime;
 use super::epoch::EpochPhase;
@@ -109,6 +110,9 @@ pub struct LoopConfig {
     pub start_header: EntryHeader,
     /// The live source tasks (R3).
     pub tasks: Vec<TaskId>,
+    /// The source each of them reads: a split goes only to a task of its source. A task without an
+    /// entry takes splits of any source.
+    pub task_sources: BTreeMap<TaskId, SourceId>,
     /// The tasks past the sources (operators and sinks, R4): every epoch waits for their acks
     /// too, and the close waits for their `Closed` (R16 (a)). They get no control message: their
     /// barriers come in band, and those that hold state read `released`.
@@ -121,6 +125,9 @@ pub struct LoopConfig {
     pub commit_every: u32,
     /// `krishiv.stream.recovery.closeTimeout`: the longest wait for the tasks' `Closed` (R16 (a)).
     pub close_timeout: Duration,
+    /// `krishiv.stream.sinkCommitRetryTimeout`: how long a failed sink commit is repeated (zero:
+    /// never).
+    pub commit_retry: Duration,
     /// The previous generation, whose `Closed` the first manifest waits for (R16 (a)); `None` for
     /// a new query.
     pub previous: Option<PreviousGeneration>,
@@ -259,6 +266,8 @@ pub struct EpochBatchedLoop<'a> {
     core: LoopCore<'a>,
     watermarks: WatermarkTracker,
     no_data: NoDataRule,
+    /// What the query's own stateful operators ask for ([`Self::with_no_data_epochs`]).
+    no_data_epochs: Vec<NoDataEpoch>,
     /// The next epoch to cut.
     next: EpochId,
     last_rows: EpochRows,
@@ -325,6 +334,7 @@ impl<'a> EpochBatchedLoop<'a> {
             ),
             watermarks,
             no_data,
+            no_data_epochs: Vec::new(),
             next: first,
             prev_epoch: None,
             previous_end: None,
@@ -364,6 +374,15 @@ impl<'a> EpochBatchedLoop<'a> {
     /// known size.
     pub fn take_state_size(&mut self) -> Option<StateSize> {
         self.core.state_sizes.take()
+    }
+
+    /// When the query's stateful operators ask for an epoch with no new data (R8). The input watermark of each is
+    /// the global one, so this is for a query with one watermark; the operators a caller gives to
+    /// [`Self::run_epoch`] come on top.
+    #[must_use]
+    pub fn with_no_data_epochs(mut self, asked: Vec<NoDataEpoch>) -> Self {
+        self.no_data_epochs = asked;
+        self
     }
 
     /// Sets what bounds the cuts from the next one on (S4 §3).
@@ -532,6 +551,11 @@ impl<'a> EpochBatchedLoop<'a> {
                 durable.0
             )));
         }
+        // A split the durable record read is known, also when the record that resolved its start is
+        // not loaded: its start is not asked for again, and no epoch runs for it alone (R2, R9).
+        for (split, end) in previous_end.iter().flatten() {
+            resolved.entry(split.clone()).or_insert_with(|| end.clone());
+        }
         for split in &resume.ended_splits {
             self.core.assignment.retire(split);
         }
@@ -603,6 +627,14 @@ impl<'a> EpochBatchedLoop<'a> {
     #[must_use]
     pub fn with_retention(mut self, retention: Retention) -> Self {
         self.core.set_retention(retention);
+        self
+    }
+
+    /// Has the loop move `position` in place of its own: for a [`Sweeper`](super::sweep::Sweeper)
+    /// made before the loop. Call it before the first epoch.
+    #[must_use]
+    pub fn with_log_position(mut self, position: LogPosition) -> Self {
+        self.core.set_position(position);
         self
     }
 
@@ -790,8 +822,11 @@ impl<'a> EpochBatchedLoop<'a> {
     async fn commit_group(&mut self, epoch: EpochId) -> Result<Option<()>, KrishivError> {
         self.open_in_group = 0;
         let io = self.core.io;
-        // The sinks' commit is not cut short by an event (R12): it is waited for.
-        let Some(()) = self.core.race(io.writer().commit(epoch), true).await? else {
+        let mut commit = GroupCommit::new(io, epoch, self.core.config.commit_retry);
+        let outcome = self.core.race(Box::pin(commit.outcome())).await;
+        // A commit in flight is not cut short by an event (R12): it is waited for.
+        commit.finish().await;
+        let Some(()) = outcome? else {
             return Ok(None);
         };
         // §5.3 step 4: `commits/<c>` once every sink returned, then `Committed`.
@@ -975,7 +1010,8 @@ impl<'a> EpochBatchedLoop<'a> {
             };
         }
         // `Durable`.
-        self.core.push_manifest(epoch)?;
+        self.core
+            .push_manifest(epoch, self.watermarks.manifest_values())?;
         let Some(()) = self.core.wait_write(epoch, WriteKind::Manifest).await? else {
             return Ok(EpochOutcome::Cancelled);
         };
@@ -1086,7 +1122,13 @@ impl<'a> EpochBatchedLoop<'a> {
         // R9 / R8.
         let first_epoch = self.previous_end.is_none() && epoch == EpochId::FIRST;
         let data = has_new_data(first_epoch, &new_starts, &starts, &ends);
-        let wanted_no_data = !data && self.no_data.wants(operators, self.last_eviction_us);
+        let input_watermark_us = self.watermarks.global_us();
+        let own = self.no_data_epochs.iter().map(|&policy| OperatorNoData {
+            policy,
+            input_watermark_us,
+        });
+        let operators: Vec<OperatorNoData> = own.chain(operators.iter().copied()).collect();
+        let wanted_no_data = !data && self.no_data.wants(&operators, self.last_eviction_us);
         // A run that fell back needs a checkpoint above the skipped ones, also with no new data.
         if !data && !wanted_no_data && !self.is_recovering() {
             return Ok(Err(EpochOutcome::NoData));

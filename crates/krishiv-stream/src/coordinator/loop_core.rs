@@ -37,10 +37,10 @@ use crate::source::ReadUnit;
 use crate::tally::RowTally;
 use crate::task::{AckKind, SourceControl};
 
-/// `$core.race($call, false)` (see [`LoopCore::race`]): its value, or `return $stop` on `Cancel`.
+/// `$core.race($call)` (see [`LoopCore::race`]): its value, or `return $stop` on `Cancel`.
 macro_rules! raced {
     ($core:expr, $call:expr, $stop:expr) => {
-        match $core.race($call, false).await? {
+        match $core.race($call).await? {
             Some(value) => value,
             None => return $stop,
         }
@@ -186,7 +186,8 @@ impl<'a> LoopCore<'a> {
         retention: Retention,
     ) -> Self {
         let tracker = EpochTracker::new(config.generation, max_in_flight_checkpoints);
-        let assignment = Assignment::new(config.tasks.iter().copied());
+        let assignment =
+            Assignment::new(config.tasks.iter().copied()).reading(config.task_sources.clone());
         let data_time = DataTime::new(config.sources.iter().map(|s| s.id), None);
         let log_end = (config.start_slot, config.start_header.clone());
         let position = LogPosition::new(config.start_slot);
@@ -352,6 +353,11 @@ impl<'a> LoopCore<'a> {
         self.retention = retention;
     }
 
+    /// Moves `position` from here on, in place of the loop's own. Call it before the first epoch.
+    pub(super) fn set_position(&mut self, position: LogPosition) {
+        self.position = position;
+    }
+
     /// Whether this run wrote `epoch`'s checkpoint and has not released it yet.
     pub(crate) fn holds_checkpoint(&self, epoch: EpochId) -> bool {
         self.slots.contains_key(&epoch)
@@ -497,7 +503,7 @@ impl<'a> LoopCore<'a> {
                 }
                 Ok(Some(hints))
             });
-        let Some(hints) = self.race(call, false).await? else {
+        let Some(hints) = self.race(call).await? else {
             return Ok(None);
         };
         self.hints = hints;
@@ -510,7 +516,7 @@ impl<'a> LoopCore<'a> {
         let path = entry_path(gone.slot);
         let delete: BoxFuture<'_, Result<bool, KrishivError>> =
             Box::pin(async move { Ok(store.delete(&path).await.is_ok()) });
-        self.race(delete, false).await
+        self.race(delete).await
     }
 
     /// One turn of the `select` (R12): the next event or the next finished write.
@@ -585,7 +591,12 @@ impl<'a> LoopCore<'a> {
     /// and every split ended so far (S0 §5.5). An ended task's position of a split is carried
     /// while no other task holds the split, and for a moved split until its new owner reports
     /// it ([`Handover`]). Only the state snapshots are still open: the lane seals them.
-    pub(crate) fn push_manifest(&mut self, epoch: EpochId) -> Result<(), KrishivError> {
+    /// `watermarks` are the tracker's values with this epoch's acks observed (R7).
+    pub(crate) fn push_manifest(
+        &mut self,
+        epoch: EpochId,
+        watermarks: BTreeMap<WatermarkId, i64>,
+    ) -> Result<(), KrishivError> {
         let carried = self
             .tracker
             .carried_acks(epoch, |task, split| self.carries(task, split, epoch));
@@ -594,6 +605,7 @@ impl<'a> LoopCore<'a> {
         let facts = EpochFacts {
             late_rows: self.late_rows.per_operator().clone(),
             future_rows: self.future_rows.totals().clone(),
+            watermarks,
             bad_records: self.bad_records.total(),
             source_loss: self.source_loss.totals().clone(),
             data_time_us: self
@@ -814,13 +826,12 @@ impl<'a> LoopCore<'a> {
 
     /// Runs `call` (a source call, a send, a delete, a sink commit) while reading events (R12),
     /// so a lost task or a `Cancel` is seen before it returns. `Ok(None)` on `Cancel`; a failure
-    /// recorded first is returned. Either drops `call`, unless `finish` (a sink commit, which is
-    /// not cut short): it is then waited for and its outcome dropped. The write lane is not
-    /// polled here; its writes go on at the loop's next wait.
+    /// recorded first is returned. Either drops `call` (a sink commit in flight is the caller's to
+    /// wait for: `GroupCommit::finish`). The write lane is not polled here; its writes go on at
+    /// the loop's next wait.
     pub(crate) async fn race<T>(
         &mut self,
         call: BoxFuture<'_, Result<T, KrishivError>>,
-        finish: bool,
     ) -> Result<Option<T>, KrishivError> {
         let mut call = call;
         let stop = loop {
@@ -837,9 +848,6 @@ impl<'a> LoopCore<'a> {
                 },
             }
         };
-        if finish {
-            let _dropped_outcome = call.await;
-        }
         stop.map_or(Ok(None), Err)
     }
 

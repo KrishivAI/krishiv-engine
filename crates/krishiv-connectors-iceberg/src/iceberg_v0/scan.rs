@@ -23,7 +23,7 @@ use super::manifest_avro;
 use super::manifest_cache::{Cached, CachedEntry, ManifestCache, ManifestKey};
 use super::manifest_read::read_manifest;
 use super::storage::from_iceberg;
-use super::types::spark_schema;
+use super::types::{LaterType, later_type, spark_schema};
 use crate::plan::bounds::min_be_bytes;
 use crate::plan::deletes::DeleteIndex;
 use crate::plan::entry::{
@@ -39,6 +39,7 @@ use crate::plan::snapshot::{
 use crate::plan::types::{
     IcebergType, PartitionFieldInfo, PartitionSpecInfo, PartitionSpecs, SchemaField, Transform,
 };
+use crate::plan::version::{ReadDialect, ReadRequest, choose};
 
 /// Manifests read at once by one plan.
 pub(crate) const MANIFEST_CONCURRENCY: usize = 8;
@@ -69,6 +70,12 @@ pub(crate) fn iceberg_type(p: &PrimitiveType) -> IcebergType {
         PrimitiveType::Uuid => IcebergType::Uuid,
         PrimitiveType::Fixed(n) => IcebergType::Fixed(*n),
         PrimitiveType::Binary => IcebergType::Binary,
+        // A type this crate does not name is never compared, like `unknown`.
+        other => match later_type(&other.to_string()) {
+            Some(LaterType::Geometry { .. }) => IcebergType::Geometry,
+            Some(LaterType::Geography { .. }) => IcebergType::Geography,
+            Some(LaterType::Unknown) | None => IcebergType::Unknown,
+        },
     }
 }
 
@@ -102,6 +109,27 @@ pub(crate) fn schema_fields(schema: &Schema) -> Vec<SchemaField> {
                 Type::Struct(s) => walk(s.fields(), &path, out),
                 Type::List(_) | Type::Map(_) | Type::Variant(_) => {}
             }
+        }
+    }
+    let mut out = Vec::new();
+    walk(schema.as_struct().fields(), &[], &mut out);
+    out
+}
+
+/// Every field of `schema` reachable through structs, the structs too, as field id, path and type.
+pub(crate) fn named_fields(schema: &Schema) -> Vec<(i32, ColumnPath, &Type)> {
+    fn walk<'a>(
+        fields: &'a [Arc<NestedField>],
+        prefix: &[String],
+        out: &mut Vec<(i32, ColumnPath, &'a Type)>,
+    ) {
+        for f in fields {
+            let mut path = prefix.to_vec();
+            path.push(f.name.clone());
+            if let Type::Struct(s) = f.field_type.as_ref() {
+                walk(s.fields(), &path, out);
+            }
+            out.push((f.id, ColumnPath(path), f.field_type.as_ref()));
         }
     }
     let mut out = Vec::new();
@@ -252,6 +280,18 @@ pub(crate) fn metadata_view(
     })
 }
 
+/// The version `request` reads of `metadata` ([`choose`]).
+///
+/// # Errors
+/// As [`choose`].
+pub(crate) fn read_version(
+    metadata: &TableMetadata,
+    dialect: ReadDialect,
+    request: &ReadRequest,
+) -> Result<Option<VersionSpec>, KrishivError> {
+    choose(&metadata_view(metadata, true)?, dialect, request)
+}
+
 /// The snapshot `version` of `metadata` reads.
 ///
 /// # Errors
@@ -262,7 +302,10 @@ pub(crate) fn table_snapshot(
     metadata: &TableMetadata,
     version: &VersionSpec,
 ) -> Result<TableSnapshot, KrishivError> {
-    let view = metadata_view(metadata, matches!(version, VersionSpec::Ref(_)))?;
+    let view = metadata_view(
+        metadata,
+        matches!(version, VersionSpec::Ref(_) | VersionSpec::Branch(_)),
+    )?;
     let Resolved {
         snapshot,
         schema_id,

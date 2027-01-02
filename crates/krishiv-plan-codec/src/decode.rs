@@ -28,7 +28,7 @@ use krishiv_io::FilterId;
 use krishiv_plan::{
     AttrId, BoundColumn, Builtin, CastMode, DayTimeField, Expr, ExprNode, FunctionId, FunctionKind,
     Literal, Origin, PlanId, PythonEvalType, ReadSource, ResolvedExpr, ResolvedFunction, Scan,
-    SourceId, Span, TableVersion, YearMonthField,
+    SourceId, Span, YearMonthField,
 };
 use krishiv_types::stream::EdgeId;
 use krishiv_types::{Collation, DataType, DecimalType, Srid};
@@ -745,6 +745,7 @@ impl Decoder {
             Kind::StreamSymmetricJoin(j) => self.stream_symmetric_join(j)?,
             Kind::StreamDedup(d) => self.stream_dedup(d)?,
             Kind::StreamLimit(l) => self.stream_limit(l)?,
+            Kind::StreamWatermark(w) => self.stream_watermark(w)?,
             Kind::StreamTopN(t) => self.stream_top_n(t)?,
             Kind::StreamWindow(w) => self.stream_window(w)?,
             Kind::StreamIncAggregate(a) => PhysNode::StreamIncAggregate(self.stream_aggregate(a)?),
@@ -848,13 +849,13 @@ impl Decoder {
         Ok(PhysNode::TableWrite {
             input: self.boxed(t.input)?,
             table: Scan {
-                source: read_source(required(&table.source, "a written table's source")?)?,
+                source: crate::decode_scan::write_source(table)?,
                 output: table
                     .output
                     .iter()
                     .map(bound_column)
                     .collect::<Result<_>>()?,
-                version: table.version.map(TableVersion),
+                version: crate::decode_scan::pin(table.version, table.schema_id)?,
                 variant_requests: Vec::new(),
             },
             request,

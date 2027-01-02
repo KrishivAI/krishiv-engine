@@ -9,6 +9,7 @@
 pub mod adapt;
 pub mod attempts;
 pub mod cadence;
+mod commit_retry;
 pub mod continuous;
 pub mod cut;
 mod data_time;

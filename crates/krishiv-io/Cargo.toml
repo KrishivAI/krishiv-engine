@@ -81,7 +81,6 @@ zstd.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
-krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 arrow-buffer.workspace = true
 # The heap peaks of the Excel reader (`tests/excel_memory.rs`).
 krishiv-alloc = { path = "../krishiv-alloc", features = ["heap-stats"] }
@@ -92,6 +91,10 @@ prost-reflect.workspace = true
 proptest = { workspace = true, features = ["std"] }
 serde_json = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "test-util", "time"] }
+
+# Not under `--cfg loom`: it brings in hyper-util, which does not compile with it.
+[target.'cfg(not(loom))'.dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 
 [target.'cfg(loom)'.dev-dependencies]
 loom.workspace = true

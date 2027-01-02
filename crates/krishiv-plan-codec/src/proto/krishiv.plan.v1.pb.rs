@@ -169,7 +169,7 @@ pub struct ExplainNode {
 pub struct Node {
     #[prost(
         oneof = "node::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 49, 44, 45, 46, 47, 48, 50, 51"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 49, 44, 45, 46, 47, 48, 50, 51, 53"
     )]
     pub kind: ::core::option::Option<node::Kind>,
 }
@@ -316,6 +316,9 @@ pub mod node {
         /// feature: stream_source
         #[prost(message, tag = "51")]
         StreamSource(super::StreamSourceNode),
+        /// feature: stream_watermark_v1
+        #[prost(message, tag = "53")]
+        StreamWatermark(super::StreamWatermarkNode),
     }
 }
 /// feature: nested_loop_split
@@ -373,6 +376,15 @@ pub struct TableRef {
     pub output: ::prost::alloc::vec::Vec<BoundColumn>,
     #[prost(sint64, optional, tag = "3")]
     pub version: ::core::option::Option<i64>,
+    /// As `ScanNode.schema_id`.
+    /// feature: pinned_schema
+    #[prost(sint32, optional, tag = "4")]
+    pub schema_id: ::core::option::Option<i32>,
+    /// The branch the write commits to. Absent: the table's main branch.
+    /// Field 5 is kept for the table identity.
+    /// feature: table_write_branch
+    #[prost(string, optional, tag = "6")]
+    pub branch: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// feature: table_write
 /// A write: the table's writer for `mode`.
@@ -793,6 +805,22 @@ pub struct StreamLimitNode {
     pub input: u32,
     #[prost(uint64, tag = "3")]
     pub limit: u64,
+}
+/// feature: stream_watermark_v1
+/// The event time of a stream and how late its rows may come (`withWatermark`, 0.4 S1). The rows pass unchanged.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StreamWatermarkNode {
+    /// Which of the query's watermarks it is, from 0.
+    #[prost(uint32, tag = "1")]
+    pub id: u32,
+    #[prost(uint32, tag = "2")]
+    pub input: u32,
+    /// The event-time column's position in the input: a timestamp or a window.
+    #[prost(uint64, tag = "3")]
+    pub column: u64,
+    /// How far the watermark stays behind the greatest event time, in microseconds; never negative.
+    #[prost(int64, tag = "4")]
+    pub delay_us: i64,
 }
 /// feature: stream_topn_v1
 /// The rows of each partition of a stream whose rank is at most `limit` (0.4 P4-T034).
@@ -2112,6 +2140,11 @@ pub struct ScanNode {
     /// feature: variant_scan_request
     #[prost(message, repeated, tag = "10")]
     pub variant_requests: ::prost::alloc::vec::Vec<VariantScanRequest>,
+    /// The schema `version` is read with, set only when it is not the version's
+    /// own (ADR 0037 §4).
+    /// feature: pinned_schema
+    #[prost(sint32, optional, tag = "11")]
+    pub schema_id: ::core::option::Option<i32>,
 }
 /// The extractions of one variant column (`krishiv_io::VariantRequest`).
 /// feature: variant_scan_request

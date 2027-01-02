@@ -26,7 +26,7 @@ use krishiv_exec::physical::{
     StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
     StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
     StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
-    StreamWindowOutput, StreamWindowPlan,
+    StreamWatermarkPlan, StreamWindowOutput, StreamWindowPlan,
 };
 use krishiv_exec::planner::{
     ExplainNode, Isolation, ReadContext, ReadFiles, RowLevelOperation, RowLevelWrite, TableBase,
@@ -155,6 +155,14 @@ pub(crate) fn write_plan() -> krishiv_exec::physical::WritePlan {
     }
 }
 
+/// A table version read under a schema that is not its own.
+pub(crate) fn pinned_schema() -> krishiv_plan::Pin {
+    krishiv_plan::Pin {
+        version: TableVersion(42),
+        schema_id: Some(3),
+    }
+}
+
 /// A scan of a table, with a pushed filter and both runtime-filter specs.
 pub(crate) fn table_scan() -> ScanNode {
     let options = BTreeMap::from([
@@ -175,7 +183,7 @@ pub(crate) fn table_scan() -> ScanNode {
                 options,
             },
             output: scan_columns(),
-            version: Some(TableVersion(42)),
+            version: Some(TableVersion(42).into()),
         },
         projection: vec![ColumnPath::new("a"), ColumnPath::nested(["s", "inner"])],
         filter: Some(ScanFilter {
@@ -1153,6 +1161,16 @@ pub(crate) fn stream_limit() -> StreamLimitPlan {
     }
 }
 
+/// A stream's watermark, the second of its query.
+pub(crate) fn stream_watermark() -> StreamWatermarkPlan {
+    StreamWatermarkPlan {
+        id: krishiv_types::stream::WatermarkId(1),
+        input: boxed(scan()),
+        column: 2,
+        delay_us: 10_000_000,
+    }
+}
+
 /// A stream top-N by `rank` over changes, per long column and window, whose end closes the partition.
 pub(crate) fn stream_topn() -> StreamTopNPlan {
     let dedup = stream_dedup();
@@ -1909,6 +1927,10 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             PhysNode::StreamDedup(stream_dedup_unbounded()),
         ),
         ("stream_limit", PhysNode::StreamLimit(stream_limit())),
+        (
+            "stream_watermark",
+            PhysNode::StreamWatermark(stream_watermark()),
+        ),
         ("stream_topn_changes", PhysNode::StreamTopN(stream_topn())),
         (
             "stream_topn_append",
@@ -2616,6 +2638,52 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                 s.runtime_filters[0].spark_dpp = true;
                 s
             }),
+        ),
+        (
+            // A branch: its snapshot under the table's current schema
+            // (ADR 0037 §4).
+            "pinned_schema",
+            PhysNode::Scan({
+                let mut s = table_scan();
+                s.scan.version = Some(pinned_schema());
+                s
+            }),
+        ),
+        (
+            "pinned_schema_write",
+            PhysNode::TableWrite {
+                input: boxed(scan()),
+                table: {
+                    let mut t = table_scan().scan;
+                    t.version = Some(pinned_schema());
+                    t
+                },
+                request: TableWriteRequest::Write(WriteRequest::new(
+                    WriteMode::Append,
+                    "`t`",
+                    written_schema(),
+                )),
+            },
+        ),
+        (
+            "table_write_branch",
+            PhysNode::TableWrite {
+                input: boxed(scan()),
+                table: {
+                    let mut t = table_scan().scan;
+                    t.source = t
+                        .source
+                        .with_time_travel(krishiv_plan::TimeTravel::Resolved(
+                            krishiv_plan::Canonical::Branch("dev".to_owned()),
+                        ));
+                    t
+                },
+                request: TableWriteRequest::Write(WriteRequest::new(
+                    WriteMode::Append,
+                    "`t`",
+                    written_schema(),
+                )),
+            },
         ),
         (
             // Variant extractions pushed into the scan (design 0.4-VS1 §3):
