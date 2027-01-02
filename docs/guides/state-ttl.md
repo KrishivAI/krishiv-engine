@@ -39,6 +39,7 @@ The setting has no effect where the state is already bounded:
 
 - `dropDuplicatesWithinWatermark`, and `dropDuplicates` with the watermark column among its columns. The watermark
   removes their state.
+- `GROUP BY` in `update` mode over a time window or over the watermark column. The watermark closes its groups.
 - An aggregation without grouping columns. It keeps one row, and that row does not expire.
 
 ## The clock
