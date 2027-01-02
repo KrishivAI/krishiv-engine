@@ -154,6 +154,22 @@ fn a_window_is_late_by_its_end_and_a_null_window_is_kept() {
     assert_eq!(out.kept.data().column(0), &want);
 }
 
+/// The analyzer takes any struct with a timestamp `end`, as Spark does: the field is found by its name everywhere.
+#[test]
+fn the_end_of_a_window_is_found_by_its_name() {
+    let (fields, columns, nulls) =
+        window_struct(&[Some(10 * SEC), Some(20 * SEC)], None).into_parts();
+    let fields: Fields = [&fields[1], &fields[0]].into_iter().cloned().collect();
+    let columns = vec![Arc::clone(&columns[1]), Arc::clone(&columns[0])];
+    let batch = window_batch(StructArray::new(fields, columns, nulls));
+    let column = EventTimeColumn::WindowEnd(0);
+    let out = late_filter(&batch, WatermarkView::both(10 * SEC), column).unwrap();
+    assert_eq!(out.dropped, 1);
+    let read = crate::columns::event_times(batch.data(), 0, true).unwrap();
+    let late = super::event_times(&batch, column).unwrap();
+    assert_eq!(read, late.iter().collect::<Vec<_>>());
+}
+
 /// Any struct with a timestamp `end` can be the event time, wherever the field is.
 #[test]
 fn the_end_of_a_struct_is_found_by_its_name() {

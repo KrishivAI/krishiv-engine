@@ -155,9 +155,13 @@ impl Encoder {
                 "a stream aggregate with {setting}"
             )));
         }
+        if let Some(fault) = a.fault() {
+            return Err(CodecError::Unsupported(fault.to_owned()));
+        }
         Ok(pb::StreamAggregateNode {
             operator_id: operator_id(a.operator_id)?,
             aggregate: Some(self.aggregate(&a.input, &a.aggregate)?),
+            time: a.time.map(stream_time),
         })
     }
 
