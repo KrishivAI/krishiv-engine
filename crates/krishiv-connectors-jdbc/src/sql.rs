@@ -38,8 +38,9 @@ fn from_item(source: &Source) -> String {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Statement {
     inner: String,
-    /// The same columns unconverted, when `inner` asks for the text of one of them.
-    source: Option<String>,
+    /// The source's columns unconverted and the names `inner` asks for, when it asks for the text
+    /// of one of them.
+    source: Option<(String, Vec<String>)>,
 }
 
 impl Statement {
@@ -64,20 +65,15 @@ impl Statement {
             .iter()
             .any(|column| !matches!(column, Select::Column(_)));
         let source = converted.then(|| {
-            let names: Vec<String> = columns
+            let names = columns
                 .iter()
                 .map(|column| match *column {
                     Select::Column(name) | Select::ServerText(name) | Select::ArrayText(name) => {
-                        quote(name)
+                        name.to_owned()
                     }
                 })
                 .collect();
-            format!(
-                "{}SELECT {} FROM {}\nWHERE 1=0",
-                options.prepare_query,
-                names.join(","),
-                from_item(&options.source)
-            )
+            (Self::schema(options).inner, names)
         });
         let columns: Vec<String> = columns
             .iter()
@@ -112,11 +108,15 @@ impl Statement {
         Self { inner, source }
     }
 
-    /// The text whose columns are the source's own, to parse before [`Statement::inner`]: a column
-    /// asked for as text is text there, whatever its type has become. `None` when none is.
+    /// The text whose columns are all of the source's own, to parse before [`Statement::inner`],
+    /// and the names of those `inner` asks for, in order: a column asked for as text is text there,
+    /// whatever its type has become. The text names no column, because the server reads the name of
+    /// a column that is gone as the whole row when the table is called the same. `None` when no
+    /// column is asked for as text.
     #[must_use]
-    pub fn source(&self) -> Option<&str> {
-        self.source.as_deref()
+    pub fn source(&self) -> Option<(&str, &[String])> {
+        let (text, names) = self.source.as_ref()?;
+        Some((text, names))
     }
 
     /// The text to parse on its own.

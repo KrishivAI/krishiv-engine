@@ -410,7 +410,7 @@ impl Reader {
     /// says that it asks for the text of a column without a decoder, rather than for the column.
     fn check(
         &self,
-        found: &[tokio_postgres::Column],
+        found: &[&tokio_postgres::Column],
         expected: &[ReadAs],
         converted: bool,
     ) -> Result<(), ReadError> {
@@ -478,9 +478,11 @@ impl Reader {
                 self.client.execute(init.as_str(), &[]).await?;
             }
             self.client.batch_execute(&self.guard.begin()).await?;
-            if let Some(source) = statement.source() {
+            if let Some((source, names)) = statement.source() {
                 let source = self.client.prepare(source).await?;
-                self.check(source.columns(), columns, false)?;
+                let named = |name: &String| source.columns().iter().find(|c| c.name() == name);
+                let found: Option<Vec<_>> = names.iter().map(named).collect();
+                self.check(&found.ok_or(ReadError::ColumnsChanged)?, columns, false)?;
             }
             let parsed = self.client.prepare(statement.inner()).await?;
             if parsed.columns().is_empty() {
@@ -488,7 +490,8 @@ impl Reader {
             }
             // With no column of its own, as for a count, the statement still returns a row each.
             if !columns.is_empty() {
-                self.check(parsed.columns(), columns, true)?;
+                let found: Vec<_> = parsed.columns().iter().collect();
+                self.check(&found, columns, true)?;
             }
             if let Some(limit) = self.guard.max_estimated_rows {
                 let estimated = self.estimate(statement).await?;

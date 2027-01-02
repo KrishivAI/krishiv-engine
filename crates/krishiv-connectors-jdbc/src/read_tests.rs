@@ -81,9 +81,29 @@ fn copy_data(script: Script, out: &mut Vec<u8>) {
 }
 
 /// One column `n` for every statement that returns rows: of `text` for a plan, of the type a
-/// conversion gives, or else of the type its name in `query` stands for, `int4` by default.
+/// conversion gives, or else `int4`.
+///
+/// `SELECT *` from the table `"typed"` names its columns `span`, `spans`, `words` and `number`.
 fn description(query: &str, out: &mut Vec<u8>) {
     frame(out, b't', &0_i16.to_be_bytes());
+    if query.starts_with("SELECT * FROM \"typed\"") {
+        let columns = [
+            ("span", INTERVAL),
+            ("spans", INTERVAL_ARRAY),
+            ("words", TEXT),
+            ("number", INT4),
+        ];
+        let mut body = i16::try_from(columns.len()).unwrap().to_be_bytes().to_vec();
+        for (name, oid) in columns {
+            body.extend_from_slice(name.as_bytes());
+            body.extend_from_slice(&[0; 7]);
+            body.extend_from_slice(&oid.to_be_bytes());
+            body.extend_from_slice(&(-1_i16).to_be_bytes());
+            body.extend_from_slice(&(-1_i32).to_be_bytes());
+            body.extend_from_slice(&1_i16.to_be_bytes());
+        }
+        return frame(out, b'T', &body);
+    }
     if query.contains("TO PROGRAM") {
         return frame(out, b'n', &[]);
     }
@@ -94,12 +114,8 @@ fn description(query: &str, out: &mut Vec<u8>) {
         (TEXT, -1_i16)
     } else if query.contains("::text[]") {
         (TEXT_ARRAY, -1)
-    } else if query.contains("format(") || query.contains("\"words\"") {
+    } else if query.contains("format(") {
         (TEXT, -1)
-    } else if query.contains("\"spans\"") {
-        (INTERVAL_ARRAY, -1)
-    } else if query.contains("\"span\"") {
-        (INTERVAL, 16)
     } else {
         (INT4, 4)
     };
@@ -412,6 +428,8 @@ async fn a_column_read_as_text_is_checked_by_its_own_type() {
         (Select::ServerText("spans"), 0, false),
         (Select::ServerText("words"), 0, false),
         (Select::ServerText("number"), 0, false),
+        // The column is gone: the server would take a table's name for the whole row.
+        (Select::ServerText("typed"), 0, false),
     ];
     for guard in [Guard::default(), lent] {
         for (select, dimensions, same) in cases {
@@ -424,7 +442,14 @@ async fn a_column_read_as_text_is_checked_by_its_own_type() {
                 decoder: Decoder::ServerText,
                 dimensions,
             };
-            let started = selecting(&target, guard, &options(&[]), select, read).await;
+            let started = selecting(
+                &target,
+                guard,
+                &options(&[("dbtable", "\"typed\"")]),
+                select,
+                read,
+            )
+            .await;
             match started {
                 Ok(_) => assert!(same, "{select:?}"),
                 Err(ReadError::ColumnsChanged) => assert!(!same, "{select:?}"),

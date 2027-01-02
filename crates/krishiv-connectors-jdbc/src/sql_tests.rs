@@ -40,7 +40,10 @@ fn columns_hint_and_filters() {
     );
     assert_eq!(
         statement.source(),
-        Some("WITH w AS (SELECT 1) SELECT \"a\"\"b\",\"c\",\"d\" FROM t --\nWHERE 1=0")
+        Some((
+            "WITH w AS (SELECT 1) SELECT * FROM t --\nWHERE 1=0",
+            &["a\"b".to_owned(), "c".to_owned(), "d".to_owned()][..]
+        ))
     );
     let plain = Statement::rows(&options, &[Select::Column("c")], &[]);
     assert_eq!(plain.source(), None);

@@ -167,12 +167,14 @@ fn the_limits_of_the_platform_hold() {
 
 /// The first session describes `numbers.i` as an integer, the second finds a `real`: its bits are no integer.
 /// `spans.span` was an `interval[]` and is a `text` that looks like an array.
+/// `duration.duration` is gone: the server takes the name for the whole row of the table `duration`.
 #[test]
 #[ignore = "needs tests/scripts/postgres-catalog-live.sh"]
 fn a_column_that_changes_its_type_before_the_scan_is_an_error() {
     for sql in [
         "SELECT i FROM crm.public.numbers",
         "SELECT span FROM crm.public.spans",
+        "SELECT duration FROM crm.public.duration",
     ] {
         refused_after_a_change(sql);
     }

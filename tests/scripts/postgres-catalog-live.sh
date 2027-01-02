@@ -32,14 +32,16 @@ CREATE VIEW public.dies AS SELECT i, CASE WHEN i = 150000 THEN pg_terminate_back
 CREATE VIEW public.slow AS SELECT 1 AS i, pg_sleep(30)::text AS waited;
 CREATE TABLE public.private (i int);
 CREATE TABLE public.spans AS SELECT ARRAY[interval '1 day', interval '2 hours'] AS span;
-GRANT SELECT ON public."Orders 2", public.numbers, public.dies, public.slow, public.spans TO krishiv_ro;
+CREATE TABLE public.duration AS SELECT interval '1 day' AS duration, 'other'::text AS note;
+GRANT SELECT ON public."Orders 2", public.numbers, public.dies, public.slow, public.spans, public.duration TO krishiv_ro;
 ANALYZE;
--- The same tables after a change of a column's type.
+-- The same tables after a change of a column's type, or without the column.
 CREATE DATABASE crm_later;
 \c crm_later
 CREATE TABLE public.numbers AS SELECT i::real FROM generate_series(1, 100) i;
 CREATE TABLE public.spans AS SELECT '{a,b}'::text AS span;
-GRANT SELECT ON public.numbers, public.spans TO krishiv_ro;
+CREATE TABLE public.duration AS SELECT 'other'::text AS note;
+GRANT SELECT ON public.numbers, public.spans, public.duration TO krishiv_ro;
 ANALYZE;
 SQL
 INIT
