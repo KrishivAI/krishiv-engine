@@ -17,7 +17,7 @@
 use self::streaming_leaves::streaming_leaves;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use crate::store::{CatalogStore, CatalogTable, InMemoryCatalogStore, ViewDef, Warehouse};
@@ -432,6 +432,8 @@ pub(crate) struct QueryCatalog {
     /// The estimate of the query's optimized plan, kept for the admission request when the
     /// controller asked for one (`AdmissionController::uses_estimate`).
     estimate: Mutex<Option<crate::explain::Estimate>>,
+    /// Whether file tables keep the vectors their files store ([`Self::keep_vectors`]).
+    keep_vectors: AtomicBool,
 }
 
 /// The kinds of table a query's scans read (set when each scan's provider is resolved).
@@ -495,7 +497,15 @@ impl QueryCatalog {
             system,
             scanned: Scanned::default(),
             estimate: Mutex::new(None),
+            keep_vectors: AtomicBool::new(false),
         }
+    }
+
+    /// From now on, file tables this query opens keep the vectors their files store
+    /// ([`FileTable::with_vectors`]): the ML loader's reads, whose tensors need the length.
+    #[cfg(feature = "unstable-ir")]
+    pub(crate) fn keep_vectors(&self) {
+        self.keep_vectors.store(true, Ordering::Relaxed);
     }
 
     /// Whether the planned scans and `plan`'s leaves read `system.*` tables and nothing else

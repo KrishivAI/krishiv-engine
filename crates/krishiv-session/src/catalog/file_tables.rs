@@ -5,6 +5,7 @@
 //! follow ([`super::ndv_sampling`]).
 
 use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 
 use arrow_schema::{Schema, SchemaRef};
@@ -190,6 +191,11 @@ impl QueryCatalog {
             .with_partition_columns(listing.partition_columns.to_vec())
             .with_path_roots(listing.path_roots.clone())
             .with_column_widths(self.stored_widths(key));
+            let opened = if self.keep_vectors.load(Ordering::Relaxed) {
+                opened.with_vectors()
+            } else {
+                opened
+            };
             self.opened
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)

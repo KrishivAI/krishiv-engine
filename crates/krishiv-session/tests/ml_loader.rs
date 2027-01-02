@@ -8,7 +8,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray as _;
-use arrow_array::{Array as _, RecordBatch};
+use arrow_array::types::{Float32Type, Float64Type, Int64Type};
+use arrow_array::{Array as _, ArrayRef, FixedSizeListArray, Int64Array, RecordBatch};
+use arrow_schema::DataType;
 use futures::StreamExt as _;
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
@@ -18,9 +20,10 @@ use krishiv_exec::loader::{
 use krishiv_plan::analyzer::{BoxFuture, PolicyVersion, RowColumnPolicy};
 use krishiv_session::grants::{Grants, GrantsPolicy, MemoryGrantStore};
 use krishiv_session::{
-    AccessDecision, AccessPolicy, AllowAll, DataFrame, EngineRuntime, Principal, PrincipalKind,
-    Privilege, Securable, Session,
+    AccessDecision, AccessPolicy, AllowAll, DataFrame, EngineRuntime, ExplainMode, Principal,
+    PrincipalKind, Privilege, Securable, Session,
 };
+use parquet::arrow::ArrowWriter;
 
 const UNSUPPORTED: &str = "KRISHIV_UNSUPPORTED_FEATURE";
 
@@ -553,4 +556,147 @@ fn the_settings_have_what_decides_the_size_of_a_read() {
         differs(&settings(&[], &[("pageIndex", "false")])),
         ["krishiv.io.parquet.pageIndex.enabled"]
     );
+}
+
+/// Writes rows `id` from `first` with `v`, a vector of `n` floats equal to `id`, as the file
+/// `name` of `dir`, in the Arrow types pyarrow stores (`FixedSizeList`).
+fn write_vectors(dir: &Path, name: &str, first: i64, n: i32) {
+    std::fs::create_dir_all(dir).unwrap();
+    let ids: Vec<i64> = (first..first + 4).collect();
+    let vectors = FixedSizeListArray::from_iter_primitive::<Float32Type, _, _>(
+        ids.iter().map(|id| {
+            Some(vec![
+                Some(f32::from(i16::try_from(*id).unwrap()));
+                usize::try_from(n).unwrap()
+            ])
+        }),
+        n,
+    );
+    let batch = RecordBatch::try_from_iter([
+        ("id", Arc::new(Int64Array::from(ids)) as ArrayRef),
+        ("v", Arc::new(vectors) as ArrayRef),
+    ])
+    .unwrap();
+    let file = std::fs::File::create(dir.join(name)).unwrap();
+    let mut writer = ArrowWriter::try_new(file, batch.schema(), None).unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+}
+
+/// The type of the column `v` the loader reads.
+fn loaded_type(df: &DataFrame) -> DataType {
+    let frame = block_on(df.loader_frame()).unwrap();
+    frame
+        .schema()
+        .field_with_name("v")
+        .unwrap()
+        .data_type()
+        .clone()
+}
+
+/// The loader makes a matrix of a vector column, which needs its length; a query reads the same
+/// files as Spark does, as an array.
+#[test]
+fn the_vectors_of_parquet_files_keep_their_length() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    let s = session();
+    write_vectors(&dir, "a.parquet", 0, 3);
+    write_vectors(&dir, "b.parquet", 4, 3);
+
+    let df = read(&s, &dir);
+    assert!(matches!(loaded_type(&df), DataType::FixedSizeList(_, 3)));
+    let of_rows = block_on(df.collect()).unwrap();
+    let of_rows = of_rows[0].column_by_name("v").unwrap().data_type();
+    assert!(matches!(of_rows, DataType::List(_)), "{of_rows}");
+
+    // Also for a frame whose plan was shown first: its tables were opened for a query.
+    let shown = read(&s, &dir);
+    block_on(shown.explain(ExplainMode::Extended)).unwrap();
+    assert!(matches!(loaded_type(&shown), DataType::FixedSizeList(_, 3)));
+
+    // A filter over the vectors gives the rows a query gives.
+    let few = df.filter_expr("id >= 2 AND v IS NOT NULL").unwrap();
+    assert!(matches!(loaded_type(&few), DataType::FixedSizeList(_, 3)));
+    let frame = block_on(few.loader_frame()).unwrap();
+    let units = block_on(frame.units(true, 1)).unwrap();
+    assert_eq!(units.iter().map(|u| u.size.rows).sum::<u64>(), 6);
+    let mut read = Vec::new();
+    for batch in rows(&few) {
+        let vectors = batch.column_by_name("v").unwrap().as_fixed_size_list();
+        assert_eq!(vectors.value_length(), 3);
+        read.extend_from_slice(vectors.values().as_primitive::<Float32Type>().values());
+    }
+    let expected: Vec<f32> = (2_u8..8).flat_map(|id| [f32::from(id); 3]).collect();
+    assert_eq!(read, expected);
+}
+
+/// The rows of `batches` as `id` and the numbers of the array or vector `v`, by `id`.
+fn vectors_by_id(batches: &[RecordBatch]) -> Vec<(i64, Option<Vec<f64>>)> {
+    let mut out = Vec::new();
+    for batch in batches {
+        let ids = batch.column_by_name("id").unwrap();
+        let ids = ids.as_primitive::<Int64Type>();
+        let v = batch.column_by_name("v").unwrap();
+        for i in 0..batch.num_rows() {
+            let numbers = v.is_valid(i).then(|| {
+                let row = match v.data_type() {
+                    DataType::FixedSizeList(..) => v.as_fixed_size_list().value(i),
+                    _ => v.as_list::<i32>().value(i),
+                };
+                match row.as_primitive_opt::<Float32Type>() {
+                    Some(row) => row.values().iter().copied().map(f64::from).collect(),
+                    None => row.as_primitive::<Float64Type>().values().to_vec(),
+                }
+            });
+            out.push((ids.value(i), numbers));
+        }
+    }
+    out.sort_by_key(|(id, _)| *id);
+    out
+}
+
+/// Every kind of expression over an array the loader accepts gets the vectors, and gives what it
+/// gives a query.
+#[test]
+fn expressions_over_vectors_give_what_a_query_gives() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    let s = session();
+    write_vectors(&dir, "a.parquet", 0, 3);
+    write_vectors(&dir, "b.parquet", 4, 3);
+    for v in [
+        "v",
+        "CAST(v AS ARRAY<DOUBLE>)",
+        "if(id > 3, v, NULL)",
+        "CASE WHEN id > 3 THEN v ELSE CAST(CAST(v AS ARRAY<DOUBLE>) AS ARRAY<FLOAT>) END",
+        "coalesce(if(id > 3, v, NULL), CAST(v AS ARRAY<DOUBLE>))",
+    ] {
+        let df = read(&s, &dir)
+            .select_expr(["id".to_owned(), format!("{v} AS v")])
+            .unwrap();
+        let query = vectors_by_id(&block_on(df.collect()).unwrap());
+        assert_eq!(query.len(), 8, "{v}");
+        assert_eq!(vectors_by_id(&rows(&df)), query, "{v}");
+    }
+    for filter in [
+        "v = v",
+        "v > CAST(NULL AS ARRAY<FLOAT>) OR id = 5",
+        "v <=> v",
+    ] {
+        let df = read(&s, &dir).filter_expr(filter).unwrap();
+        let query = vectors_by_id(&block_on(df.collect()).unwrap());
+        assert!(!query.is_empty(), "{filter}");
+        assert_eq!(vectors_by_id(&rows(&df)), query, "{filter}");
+    }
+}
+
+#[test]
+fn files_with_vectors_of_different_lengths_read_as_arrays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    write_vectors(&dir, "a.parquet", 0, 3);
+    write_vectors(&dir, "b.parquet", 4, 2);
+    let df = read(&session(), &dir);
+    assert!(matches!(loaded_type(&df), DataType::List(_)));
 }

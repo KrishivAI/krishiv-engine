@@ -256,6 +256,14 @@ impl FileScan {
         self
     }
 
+    /// The same scan reading the files as `table`: the same columns in the same order, some with
+    /// another Arrow type the files' columns convert to.
+    #[must_use]
+    pub(crate) fn with_table_schema(mut self, table: SchemaRef) -> Self {
+        self.table = table;
+        self
+    }
+
     /// The same scan keeping `pins`, its files' metadata as the planner read
     /// it, until the scan and every source built from it are gone.
     #[must_use]

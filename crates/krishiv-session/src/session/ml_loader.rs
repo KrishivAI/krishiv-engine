@@ -185,6 +185,7 @@ impl Session {
         analysis: &crate::dataframe::Analysis,
     ) -> Result<LoaderFrame, KrishivError> {
         let env = &analysis.env;
+        env.catalog.keep_vectors();
         let (_, planned) = self.physical(&analysis.analyzed, env).await?;
         let (plan, footers) = planned.into_parts();
         let scan = only_scan(&plan)?;

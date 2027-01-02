@@ -112,8 +112,9 @@ A table with fewer row groups than ranks is refused. Write it with smaller row g
 | a vector column (fixed-size list of numbers) | two dimensions |
 
 Other types are refused when the plan is made, and the message names the cast to use. A null in a tensor column is an
-error that names the column: filter the rows or use `coalesce`. Name string and other columns in `keep_arrow` to get
-them as `pyarrow` arrays:
+error that names the column: filter the rows or use `coalesce`. Vectors need the same length in every file; where
+files differ, the column reads as an array, which is refused like other types. Name string and other columns in
+`keep_arrow` to get them as `pyarrow` arrays:
 
 ```python
 plan = loader_plan(df, global_batch_size=1024, keep_arrow=["title"])
