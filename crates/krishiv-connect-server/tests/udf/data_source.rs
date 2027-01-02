@@ -256,6 +256,141 @@ async fn options_and_paths_reach_the_source_as_sparks() {
     }
 }
 
+/// The class is the client's own code, so it gets the credentials the client wrote.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn credentials_written_in_options_reach_the_source() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    register_ok(&run, &py, "reg_opts", &plain("v1")).await;
+    let options = [
+        ("password", "pw-1"),
+        ("url", "https://user:pw-2@db/x?token=abc"),
+    ];
+    let rows = execute(&run.channel, read("reg_opts", None, &options, &[]), ADMIN)
+        .await
+        .expect("read");
+    let shown = json_rows(&rows).1.concat();
+    for (_, text) in options {
+        assert!(shown.contains(text), "{text} is not in {shown}");
+    }
+}
+
+/// A source whose code quotes a credential in what it raises: the client sees it masked, and the query
+/// history, which other principals read, does not keep the message. At every step that runs the class's code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_credential_in_what_a_source_raises_is_masked() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    let options = [
+        ("token", "qz'7\"x-abc"),
+        ("url", "https://user:hx%40yy@db/x"),
+    ];
+    let raise = "raise ValueError('boom', self.options['token'], self.options['url'].split(':')[2][:7], 'hx@yy')";
+    let in_read = format!(
+        "def fails(self, partition):\n            {raise}\n            yield\n        R.read = fails\n        {READER}"
+    );
+    let bodies = [
+        ("leak_schema", source("v1", raise, READER)),
+        ("leak_reader", source("v1", DECLARED, raise)),
+        ("leak_read", source("v1", DECLARED, &in_read)),
+    ];
+    let clean = |text: &str, at: &str| {
+        for secret in ["qz", "x-abc", "hx%40yy", "hx@yy"] {
+            assert!(!text.contains(secret), "{at} shows {secret}: {text}");
+        }
+    };
+    for (name, body) in &bodies {
+        register_ok(&run, &py, name, body).await;
+        let status = execute(&run.channel, read(name, None, &options, &[]), ADMIN)
+            .await
+            .expect_err(name);
+        let message = status.message();
+        assert!(message.contains("boom"), "{name}: {message}");
+        assert!(message.contains("(redacted)"), "{name}: {message}");
+        clean(&format!("{status:?}"), name);
+    }
+    let errors = "select error_message from system.queries where error_message is not null";
+    let rows = execute(&run.channel, sql(errors), ADMIN)
+        .await
+        .expect("history");
+    let shown = json_rows(&rows).1.concat();
+    // `leak_schema` fails at the load, before there is a query.
+    for name in ["leak_reader", "leak_read"] {
+        let note = format!("data source `{name}`: the message is shown to the client only");
+        assert!(shown.contains(&note), "{name}: {shown}");
+    }
+    assert_eq!(shown.matches("client only").count(), 2, "{shown}");
+    assert!(!shown.contains("boom"), "{shown}");
+    clean(&shown, "the history");
+}
+
+/// Credentials in the forms Python code meets them: a character `repr` escapes, each of several paths, and a
+/// URL that is itself the value of a secret option.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_credential_is_masked_in_the_forms_python_gives_it() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    let options = [
+        ("password", "qz\u{b}\u{a0}yx"),
+        ("credentials", "https://user:hx%40yy@db/x"),
+    ];
+    let paths = ["https://u:kk%40one@h/a", "https://u:kktwo@h/b"];
+    let raise = "raise ValueError('boom', self.options['password'], \
+                 self.options['credentials'].split(':')[2][:7], 'hx@yy', \
+                 [p.split(':')[2].split('@')[0] for p in json.loads(self.options['paths'])], 'kk@one')";
+    register_ok(&run, &py, "leak_forms", &source("v1", DECLARED, raise)).await;
+    let status = execute(
+        &run.channel,
+        read("leak_forms", None, &options, &paths),
+        ADMIN,
+    )
+    .await
+    .expect_err("raises");
+    assert!(status.message().contains("boom"), "{}", status.message());
+    let shown = format!("{status:?}");
+    for secret in ["qz", "yx", "hx%40yy", "hx@yy", "kk"] {
+        assert!(!shown.contains(secret), "{secret}: {shown}");
+    }
+}
+
+/// A number under a sensitive name in an option's JSON is masked; options with more secrets than are kept leave
+/// neither the client nor the query history a message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn numbers_and_too_many_secrets_in_json_options_are_not_shown() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    let raise = "raise ValueError('boom', json.loads(self.options['conf']))";
+    register_ok(&run, &py, "leak_json", &source("v1", DECLARED, raise)).await;
+    let many = format!(r#"{{"tokens":[{}12345678]}}"#, "7,".repeat(1_000));
+    for (conf, shows) in [(r#"{"a":[{"token":12345678}]}"#, true), (&many, false)] {
+        let plan = read("leak_json", None, &[("conf", conf)], &[]);
+        let status = execute(&run.channel, plan, ADMIN)
+            .await
+            .expect_err("raises");
+        assert_eq!(status.message().contains("boom"), shows, "{status:?}");
+        assert!(!format!("{status:?}").contains("12345678"), "{status:?}");
+    }
+    // An option's name is sensitive as the client wrote it: the class gets it in lower case.
+    let item = "raise ValueError('boom', json.loads(self.options['dbpwd'])[0])";
+    register_ok(&run, &py, "leak_item", &source("v1", DECLARED, item)).await;
+    let plan = read("leak_item", None, &[("dbPwd", "[12345678]")], &[]);
+    let status = execute(&run.channel, plan, ADMIN)
+        .await
+        .expect_err("raises");
+    assert!(status.message().contains("boom"), "{status:?}");
+    assert!(!format!("{status:?}").contains("12345678"), "{status:?}");
+    let errors = "select error_message from system.queries where error_message is not null";
+    let rows = execute(&run.channel, sql(errors), ADMIN)
+        .await
+        .expect("history");
+    let shown = json_rows(&rows).1.concat();
+    assert_eq!(shown.matches("client only").count(), 3, "{shown}");
+    assert!(
+        !shown.contains("boom") && !shown.contains("12345678"),
+        "{shown}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_schema_is_the_sources_or_the_users() {
     let Some(py) = python() else { return };
@@ -314,21 +449,15 @@ async fn another_session_has_its_own_sources() {
     check(&run, load("reg_opts"), case, "read_own").await;
 }
 
-/// A clone starts with its source session's registrations, on workers of its own, and what it registers
-/// afterwards stays its own.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_clone_reads_the_sources_of_its_session() {
-    const CLONE: &str = "b7a41d08-2c5e-4f36-9d80-6e13f2c97a5b";
-    let Some(py) = python() else { return };
-    let run = start(Some(&py)).await;
-    register_ok(&run, &py, "reg_clone", &plain("v1")).await;
-    let mut grpc = tonic::client::Grpc::new(run.channel.clone());
+/// `spark.cloneSession()` of the admin's session into `new`.
+async fn clone_to(channel: &Channel, new: &str) {
+    let mut grpc = tonic::client::Grpc::new(channel.clone());
     grpc.ready().await.expect("ready");
     grpc.unary(
         with_token(
             pb::CloneSessionRequest {
                 session_id: SESSION.to_owned(),
-                new_session_id: Some(CLONE.to_owned()),
+                new_session_id: Some(new.to_owned()),
                 ..Default::default()
             },
             ADMIN,
@@ -338,6 +467,17 @@ async fn a_clone_reads_the_sources_of_its_session() {
     )
     .await
     .expect("clone");
+}
+
+/// A clone starts with its source session's registrations, on workers of its own, and what it registers
+/// afterwards stays its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_clone_reads_the_sources_of_its_session() {
+    const CLONE: &str = "b7a41d08-2c5e-4f36-9d80-6e13f2c97a5b";
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    register_ok(&run, &py, "reg_clone", &plain("v1")).await;
+    clone_to(&run.channel, CLONE).await;
     let in_clone = |plan| execute_in(&run.channel, CLONE, plan, ADMIN);
     let read_it = || load("reg_clone");
     let rows = json_rows(&in_clone(read_it()).await.expect("read in the clone")).1;
@@ -349,6 +489,47 @@ async fn a_clone_reads_the_sources_of_its_session() {
     assert_eq!(rows, [r#"["v2","{}"]"#]);
     let own = execute(&run.channel, read_it(), ADMIN).await.expect("own");
     assert_eq!(json_rows(&own).1, [r#"["v1","{}"]"#]);
+}
+
+/// A clone's copy of a view over a source runs on the clone's workers with the clone's files: it reads on
+/// after the first session, whose files the source imports, is released. Also when that session had
+/// already listed the source's partitions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cloned_view_outlives_the_session_it_was_made_in() {
+    const CLONE: &str = "c2f95b17-6a0d-4b83-8e41-07d9b3e6f25a";
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    let helper = b"TAG = 'from the file'\n";
+    add_artifact(&run.channel, ADMIN, "pyfiles/helper_mod.py", helper).await;
+    let imports = format!(
+        "{}\n\
+         def rows(self, partition):\n\
+         \x20   import helper_mod\n\
+         \x20   yield (helper_mod.TAG, '')\n\
+         R.read = rows",
+        plain("x")
+    );
+    register_ok(&run, &py, "reg_files", &imports).await;
+    for view in ["fresh", "listed"] {
+        execute(&run.channel, view_over("reg_files", view), ADMIN)
+            .await
+            .expect("the view");
+    }
+    let want = [r#"["from the file"]"#];
+    let first = execute(&run.channel, sql("SELECT tag FROM listed"), ADMIN)
+        .await
+        .expect("read in the first session");
+    assert_eq!(json_rows(&first).1, want);
+
+    clone_to(&run.channel, CLONE).await;
+    release(&run.channel, ADMIN).await;
+    for view in ["fresh", "listed"] {
+        let query = sql(&format!("SELECT tag FROM {view}"));
+        let rows = execute_in(&run.channel, CLONE, query, ADMIN)
+            .await
+            .unwrap_or_else(|e| panic!("{view} in the clone: {e:?}"));
+        assert_eq!(json_rows(&rows).1, want, "{view}");
+    }
 }
 
 /// A source read twice in one plan (a self union), and under `spark.sql(.., t=df)`.
@@ -468,12 +649,14 @@ async fn a_view_over_a_source_is_refused_once_the_privilege_is_revoked() {
     let Some(py) = python() else { return };
     let policy = Arc::new(Revocable::default());
     let run = start_policy(Some(&py), None, None, Some(Arc::clone(&policy))).await;
-    // Each read gives how many its worker ran so far: the sandbox lets a worker write no file the test sees.
+    // Each read gives its worker's own mark and how many reads that worker ran so far: the sandbox lets a worker
+    // write no file the test sees.
     let marking = format!(
         "{}\ndef counted(self, partition):\n\
-         \x20   import sys\n\
+         \x20   import os, sys\n\
+         \x20   sys.mark = getattr(sys, 'mark', None) or os.urandom(8).hex()\n\
          \x20   sys.reads = getattr(sys, 'reads', 0) + 1\n\
-         \x20   yield (str(sys.reads), '', None)[:len(self.schema.fields)]\nR.read = counted",
+         \x20   yield (f'{{sys.mark}} {{sys.reads}}', '', None)[:len(self.schema.fields)]\nR.read = counted",
         plain("v1")
     );
     register_ok(&run, &py, "revoked", &marking).await;
@@ -481,7 +664,9 @@ async fn a_view_over_a_source_is_refused_once_the_privilege_is_revoked() {
     execute(&run.channel, view, ADMIN).await.expect("the view");
     let query = || sql("SELECT tag FROM revoked_view");
     let rows = execute(&run.channel, query(), ADMIN).await.expect("rows");
-    assert_eq!(json_rows(&rows).1, [r#"["1"]"#]);
+    let first = json_rows(&rows).1;
+    assert_eq!(first.len(), 1);
+    assert!(first[0].ends_with(r#" 1"]"#), "{first:?}");
 
     policy.0.store(true, std::sync::atomic::Ordering::SeqCst);
     for plan in [
@@ -496,11 +681,11 @@ async fn a_view_over_a_source_is_refused_once_the_privilege_is_revoked() {
     }
     policy.0.store(false, std::sync::atomic::Ordering::SeqCst);
     let rows = execute(&run.channel, query(), ADMIN).await.expect("rows");
-    // The pool kept the one worker of the first read, so its count holds every read that ran: a refused
-    // read on it gives 3, and one that lost it or started another gives another count or a second worker.
+    // The mark shows that the worker of the first read is still the one that reads, so its count holds every
+    // read that ran: a refused read on it gives 3, and one that replaced it gives another mark.
     assert_eq!(
         json_rows(&rows).1,
-        [r#"["2"]"#],
+        [first[0].replace(r#" 1"]"#, r#" 2"]"#)],
         "a refused read ran the source"
     );
     assert_eq!(run.pool.live_workers(), 1);
@@ -513,11 +698,17 @@ async fn interrupt_a_read(read: &str) {
     let run = start(Some(&py)).await;
     let endless = format!("{}\n{read}\nR.read = endless", plain("x"));
     register_ok(&run, &py, "endless", &endless).await;
-    register_ok(&run, &py, "mine", &plain("a")).await;
+    interrupt(&run, &py, load("endless"), true).await;
+}
+
+/// Runs `plan` and interrupts it: after its first batch when it `gives_rows`, else once it has kept a worker
+/// busy for two seconds (no step but the one under test takes that long).
+async fn interrupt(run: &Running, py: &Path, plan: pb::Plan, gives_rows: bool) {
+    register_ok(run, py, "mine", &plain("a")).await;
     let request = pb::ExecutePlanRequest {
         session_id: session_of(ADMIN),
         user_context: Some(pb::UserContext::default()),
-        plan: Some(load("endless")),
+        plan: Some(plan),
         ..Default::default()
     };
     let mut grpc = tonic::client::Grpc::new(run.channel.clone());
@@ -532,15 +723,28 @@ async fn interrupt_a_read(read: &str) {
         .expect("execute")
         .into_inner();
     let limit = Duration::from_secs(60);
-    let rows = async {
-        while let Some(answer) = answers.message().await.expect("the read runs") {
-            if matches!(answer.response_type, Some(ResponseType::ArrowBatch(_))) {
-                return;
+    if gives_rows {
+        let rows = async {
+            while let Some(answer) = answers.message().await.expect("the read runs") {
+                if matches!(answer.response_type, Some(ResponseType::ArrowBatch(_))) {
+                    return;
+                }
             }
+            panic!("the endless read ended");
+        };
+        tokio::time::timeout(limit, rows).await.expect("a batch");
+    } else {
+        let deadline = Instant::now() + limit;
+        let mut since = Instant::now();
+        while since.elapsed() < Duration::from_secs(2) {
+            let now = run.pool.snapshot();
+            if now.live == now.idle {
+                since = Instant::now();
+            }
+            assert!(Instant::now() < deadline, "no worker stays busy: {now:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        panic!("the endless read ended");
-    };
-    tokio::time::timeout(limit, rows).await.expect("a batch");
+    }
     let busy = run.pool.snapshot();
     assert!(busy.live > busy.idle, "the read holds a worker: {busy:?}");
 
@@ -610,6 +814,46 @@ async fn an_interrupt_ends_a_read_that_waits_for_its_reader() {
          \x20   time.sleep(600)",
     )
     .await;
+}
+
+/// Listing the partitions is user code too: an interrupt ends it, in a read that offers no filter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_interrupt_ends_the_listing_of_partitions() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    register_ok(&run, &py, "slow", &slow_partitions("")).await;
+    interrupt(&run, &py, load("slow"), false).await;
+}
+
+/// The same while the reader is planned with the query's filters, before there is a physical plan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_interrupt_ends_the_planning_of_a_filtered_read() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    let takes_filters = "def push(self, filters):\n\
+                         \x20   return filters\n\
+                         R.pushFilters = push\n";
+    register_ok(&run, &py, "slow", &slow_partitions(takes_filters)).await;
+    let set = sql("SET spark.sql.python.filterPushdown.enabled = true");
+    execute(&run.channel, set, ADMIN)
+        .await
+        .expect("the setting");
+    let view = view_over("slow", "slow_view");
+    execute(&run.channel, view, ADMIN).await.expect("the view");
+    let filtered = sql("SELECT tag FROM slow_view WHERE tag = 'x'");
+    interrupt(&run, &py, filtered, false).await;
+}
+
+/// A source whose `partitions()` takes ten minutes, with `more` after its classes.
+fn slow_partitions(more: &str) -> String {
+    format!(
+        "{}\n{more}\
+         def slow(self):\n\
+         \x20   import time\n\
+         \x20   time.sleep(600)\n\
+         R.partitions = slow",
+        plain("x")
+    )
 }
 
 /// `load(format)` as the relation `plan_id` of the client.

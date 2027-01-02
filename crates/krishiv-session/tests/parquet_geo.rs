@@ -12,7 +12,7 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::Int32Type;
 use futures::executor::block_on;
 use krishiv_session::Session;
-use parquet::basic::{LogicalType, Repetition, Type as Physical};
+use parquet::basic::{EdgeInterpolationAlgorithm, LogicalType, Repetition, Type as Physical};
 use parquet::data_type::ByteArray;
 use parquet::file::properties::WriterProperties;
 use parquet::file::reader::FileReader;
@@ -94,9 +94,13 @@ fn written_columns_carry_spark_s_logical_type_and_crs() {
         ("g3857".to_owned(), geometry("EPSG:3857")),
         ("g4326".to_owned(), geometry("OGC:CRS84")),
         ("g4269".to_owned(), geometry("OGC:CRS83")),
+        // Spark names the algorithm (`ParquetSchemaConverter`), though it is also the default.
         (
             "h4326".to_owned(),
-            Some(LogicalType::geography(Some("OGC:CRS84".to_owned()), None)),
+            Some(LogicalType::geography(
+                Some("OGC:CRS84".to_owned()),
+                Some(EdgeInterpolationAlgorithm::SPHERICAL),
+            )),
         ),
     ];
     assert_eq!(got, want, "{}", schema_text(&file));
@@ -278,36 +282,49 @@ fn binary_as_string_leaves_a_spatial_column_binary() {
 }
 
 #[test]
-fn a_spatial_column_beside_millis_timestamps_and_intervals_round_trips() {
-    // The TIMESTAMP_MILLIS rewrite touches the other columns of the file; the geometry
+fn a_spatial_column_beside_rewritten_timestamps_and_intervals_round_trips() {
+    // The TIMESTAMP_MILLIS and INT96 rewrites touch the other columns of the file; the geometry
     // column, a tz-aware timestamp and a year-month interval must all survive it.
     let s = Session::new().unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let out = dir.path().join("out");
-    let df = block_on(s.sql(&format!(
-        "SELECT ST_GeomFromWKB({POINT}, 3857) g, TIMESTAMP '2024-03-05 06:07:08.123' ts, \
-         INTERVAL '1-2' YEAR TO MONTH ym"
-    )))
-    .unwrap();
-    block_on(
-        df.write()
-            .option("outputTimestampType", "TIMESTAMP_MILLIS")
-            .parquet(out.to_str().unwrap()),
-    )
-    .unwrap();
-    let path = out.display();
-    assert_eq!(
-        rows(&s, &format!("SELECT g FROM parquet.`{path}`")),
-        Ok(vec!["SRID=3857;POINT(1 2)".to_owned()])
-    );
-    let other = block_on(s.sql(&format!(
-        "SELECT CAST(ts AS STRING) a, CAST(ym AS STRING) b FROM parquet.`{path}`"
-    )))
-    .unwrap();
-    let batches = block_on(other.collect()).unwrap();
-    let col = |i: usize| batches[0].column(i).as_string_view().value(0).to_owned();
-    assert!(col(0).starts_with("2024-03-05 06:07:08.123"), "{}", col(0));
-    assert!(col(1).contains("1-2"), "{}", col(1));
+    for stored in ["TIMESTAMP_MILLIS", "INT96"] {
+        let out = dir.path().join(stored);
+        let df = block_on(s.sql(&format!(
+            "SELECT ST_GeomFromWKB({POINT}, 3857) g, TIMESTAMP '2024-03-05 06:07:08.123' ts, \
+         INTERVAL '1-2' YEAR TO MONTH ym, \
+         named_struct('h', ST_GeogFromWKB({POINT}), 't', TIMESTAMP '2024-03-05 06:07:08.123') n"
+        )))
+        .unwrap();
+        block_on(
+            df.write()
+                .option("outputTimestampType", stored)
+                .parquet(out.to_str().unwrap()),
+        )
+        .unwrap();
+        let path = out.display();
+        assert_eq!(
+            rows(&s, &format!("SELECT g FROM parquet.`{path}`")),
+            Ok(vec!["SRID=3857;POINT(1 2)".to_owned()])
+        );
+        assert_eq!(
+            rows(&s, &format!("SELECT n.h FROM parquet.`{path}`")),
+            Ok(vec!["SRID=4326;POINT(1 2)".to_owned()])
+        );
+        let text = schema_text(&first_file(&out));
+        assert_eq!(
+            text.matches("INT96").count(),
+            if stored == "INT96" { 2 } else { 0 },
+            "{text}"
+        );
+        let other = block_on(s.sql(&format!(
+            "SELECT CAST(ts AS STRING) a, CAST(ym AS STRING) b FROM parquet.`{path}`"
+        )))
+        .unwrap();
+        let batches = block_on(other.collect()).unwrap();
+        let col = |i: usize| batches[0].column(i).as_string_view().value(0).to_owned();
+        assert!(col(0).starts_with("2024-03-05 06:07:08.123"), "{}", col(0));
+        assert!(col(1).contains("1-2"), "{}", col(1));
+    }
 }
 
 #[test]
@@ -355,7 +372,7 @@ fn nothing_to_write_and_all_null_columns() {
 }
 
 #[test]
-fn a_nested_geometry_in_a_file_is_refused_not_read_as_binary() {
+fn a_nested_geometry_in_a_file_reads_as_a_geometry() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("n.parquet");
     let leaf = Type::primitive_type_builder("x", Physical::BYTE_ARRAY)
@@ -387,7 +404,188 @@ fn a_nested_geometry_in_a_file_is_refused_not_read_as_binary() {
     rg.close().unwrap();
     w.close().unwrap();
     let s = Session::new().unwrap();
-    let e = rows(&s, &format!("SELECT * FROM parquet.`{}`", file.display())).unwrap_err();
-    assert!(e.contains("KRISHIV_UNSUPPORTED_FEATURE"), "{e}");
-    assert!(e.contains("nested in the column `g`"), "{e}");
+    let got = rows(&s, &format!("SELECT g.x FROM parquet.`{}`", file.display()));
+    assert_eq!(got, Ok(vec!["SRID=4326;POINT(1 2)".to_owned()]));
+}
+
+/// The Spark type of each column of the file or directory at `path`.
+fn types(s: &Session, path: &std::path::Path) -> Vec<String> {
+    let df = block_on(s.sql(&format!("SELECT * FROM parquet.`{}`", path.display()))).unwrap();
+    let batches = block_on(df.collect()).unwrap();
+    let schema = batches[0].schema();
+    let fields = schema.fields().iter();
+    fields
+        .map(|f| krishiv_types::DataType::from_arrow_field(f).unwrap().sql())
+        .collect()
+}
+
+#[test]
+fn spatial_values_in_structs_arrays_and_maps_round_trip() {
+    let s = Session::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    // Row 1 has a NULL parent of each kind, row 2 NULL values below them; the timestamps are
+    // rewritten to TIMESTAMP_MILLIS around the spatial values.
+    let geom = format!("ST_GeomFromWKB({POINT}, 3857)");
+    let null = |v: &str| format!("CASE WHEN i = 2 THEN NULL ELSE {v} END");
+    let or = |v: String| format!("CASE WHEN i = 1 THEN NULL ELSE {v} END");
+    let ts = "TIMESTAMP '2024-03-05 06:07:08.123'";
+    let sql = format!(
+        "SELECT i, {} st, {} a, {} m, {} deep FROM range(3) t(i) ORDER BY i",
+        or(format!(
+            "named_struct('t', {ts}, 'g', {}, 'n', named_struct('h', {}))",
+            null(&geom),
+            null(&format!("ST_GeogFromWKB({POINT})"))
+        )),
+        or(format!("array({}, {geom})", null(&geom))),
+        or(format!("map('k', {})", null(&geom))),
+        or(format!(
+            "array(map('k', named_struct('g', {}, 't', {ts})))",
+            null(&geom)
+        )),
+    );
+    let df = block_on(s.sql(&sql)).unwrap();
+    block_on(
+        df.write()
+            .option("outputTimestampType", "TIMESTAMP_MILLIS")
+            .parquet(out.to_str().unwrap()),
+    )
+    .unwrap();
+    let text = schema_text(&first_file(&out));
+    assert_eq!(text.matches("GEOMETRY").count(), 4, "{text}");
+    assert_eq!(text.matches("GEOGRAPHY").count(), 1, "{text}");
+    assert_eq!(
+        types(&s, &out),
+        [
+            "BIGINT",
+            "STRUCT<t: TIMESTAMP, g: GEOMETRY(3857), n: STRUCT<h: GEOGRAPHY(4326)>>",
+            "ARRAY<GEOMETRY(3857)>",
+            "MAP<STRING, GEOMETRY(3857)>",
+            "ARRAY<MAP<STRING, STRUCT<g: GEOMETRY(3857), t: TIMESTAMP>>>",
+        ]
+    );
+    let path = out.display();
+    let (geom, geog) = ("SRID=3857;POINT(1 2)", "SRID=4326;POINT(1 2)");
+    for (column, want) in [
+        ("st.g", [geom, "NULL", "NULL"]),
+        ("st.n.h", [geog, "NULL", "NULL"]),
+        ("a[0]", [geom, "NULL", "NULL"]),
+        ("a[1]", [geom, "NULL", geom]),
+        ("m['k']", [geom, "NULL", "NULL"]),
+        ("deep[0]['k'].g", [geom, "NULL", "NULL"]),
+    ] {
+        let got = rows(
+            &s,
+            &format!("SELECT {column} FROM parquet.`{path}` ORDER BY i"),
+        );
+        assert_eq!(got, Ok(want.map(str::to_owned).to_vec()), "{column}");
+    }
+    // A NULL parent is not a parent of NULLs.
+    let got = block_on(s.sql(&format!(
+        "SELECT count(st) a, count(a) b, count(m) c, count(deep) d, \
+         count(st.t) e, count(deep[0]['k'].t) f FROM parquet.`{path}`"
+    )))
+    .unwrap();
+    let batches = block_on(got.collect()).unwrap();
+    for c in batches[0].columns() {
+        let n = c.as_primitive::<arrow_array::types::Int64Type>().value(0);
+        assert_eq!(n, 2);
+    }
+}
+
+#[test]
+fn a_nested_any_srid_value_is_refused_as_a_top_level_one() {
+    let s = Session::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let df = block_on(s.sql(&format!(
+        "SELECT array(CAST(ST_GeomFromWKB({POINT}, 4326) AS GEOMETRY(ANY))) g"
+    )))
+    .unwrap();
+    let e = block_on(df.write().parquet(dir.path().join("o").to_str().unwrap())).unwrap_err();
+    assert!(
+        e.to_string()
+            .contains("UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE"),
+        "{e}"
+    );
+}
+
+/// Writes the one row of `sql` and returns the folder.
+fn saved(s: &Session, dir: &std::path::Path, name: &str, sql: &str) -> std::path::PathBuf {
+    let out = dir.join(name);
+    let df = block_on(s.sql(sql)).unwrap();
+    block_on(df.write().parquet(out.to_str().unwrap())).unwrap();
+    out
+}
+
+#[test]
+fn binary_as_string_leaves_nested_spatial_values_binary() {
+    let s = Session::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = saved(
+        &s,
+        dir.path(),
+        "out",
+        &format!(
+            "SELECT named_struct('g', ST_GeomFromWKB({POINT}, 3857), 'b', X'6162') st, \
+             array(ST_GeomFromWKB({POINT}, 3857)) a, \
+             map('k', ST_GeogFromWKB({POINT})) m, \
+             array(named_struct('g', ST_GeomFromWKB({POINT}))) d, array(X'6162') b"
+        ),
+    );
+    block_on(s.sql("SET spark.sql.parquet.binaryAsString=true")).unwrap();
+    for (column, want) in [
+        ("st.g", "SRID=3857;POINT(1 2)"),
+        ("a[0]", "SRID=3857;POINT(1 2)"),
+        ("m['k']", "SRID=4326;POINT(1 2)"),
+        ("d[0].g", "POINT(1 2)"),
+    ] {
+        let sql = format!("SELECT {column} FROM parquet.`{}`", out.display());
+        assert_eq!(rows(&s, &sql), Ok(vec![want.to_owned()]), "{column}");
+    }
+}
+
+#[test]
+fn a_spatial_value_beside_a_variant_in_one_column_round_trips() {
+    let s = Session::new().unwrap();
+    for set in [
+        "spark.sql.variant.inferShreddingSchema = false",
+        "spark.sql.variant.forceShreddingSchemaForTest = a int, s string",
+    ] {
+        block_on(s.sql(&format!("SET {set}"))).unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for shred in [false, true] {
+        block_on(s.sql(&format!(
+            "SET spark.sql.variant.writeShredding.enabled = {shred}"
+        )))
+        .unwrap();
+        let pair = format!(
+            "named_struct('v', parse_json('{{\"a\":7,\"s\":\"x\"}}'), 'g', ST_GeomFromWKB({POINT}, 3857))"
+        );
+        let out = saved(
+            &s,
+            dir.path(),
+            &format!("shred-{shred}"),
+            &format!("SELECT {pair} st, array({pair}) a, map('k', {pair}) m"),
+        );
+        assert_eq!(
+            schema_text(&first_file(&out)).contains("typed_value"),
+            shred
+        );
+        for column in ["st", "a[0]", "m['k']"] {
+            let from = format!("FROM parquet.`{}`", out.display());
+            assert_eq!(
+                rows(&s, &format!("SELECT {column}.g {from}")),
+                Ok(vec!["SRID=3857;POINT(1 2)".to_owned()]),
+                "{column}, shredded: {shred}"
+            );
+            let df = block_on(s.sql(&format!("SELECT to_json({column}.v) j {from}"))).unwrap();
+            let got = block_on(df.collect()).unwrap();
+            assert_eq!(
+                got[0].column(0).as_string_view().value(0),
+                r#"{"a":7,"s":"x"}"#,
+                "{column}, shredded: {shred}"
+            );
+        }
+    }
 }

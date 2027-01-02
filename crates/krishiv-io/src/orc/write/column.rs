@@ -389,15 +389,12 @@ impl ColumnWriter {
     }
 
     fn write(&mut self, array: &ArrayRef) -> FormatResult<()> {
-        let decoded;
-        let array = match array.as_any_dictionary_opt() {
-            Some(d) => {
-                decoded = arrow_select::take::take(d.values().as_ref(), d.keys(), None)
-                    .map_err(|e| failed(&e))?;
-                &decoded
-            }
-            None => array,
-        };
+        if let Some(d) = array.as_any_dictionary_opt() {
+            let decoded = arrow_select::take::take(d.values().as_ref(), d.keys(), None)
+                .map_err(|e| failed(&e))?;
+            // Its values may be a dictionary too.
+            return self.write(&decoded);
+        }
         self.rows += array.len();
         let valid;
         let array = match array.logical_nulls().filter(|n| n.null_count() > 0) {

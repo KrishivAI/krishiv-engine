@@ -364,6 +364,17 @@ fn bind(metadata: &TableMetadata, fields: &[OrderField]) -> Result<Vec<SortField
                     struct_text(schema.as_struct())
                 ))
             })?;
+            // A geometry or geography, the primitive types without an order.
+            if source.field_type.is_primitive()
+                && SpecTransform::Identity
+                    .result_type(&source.field_type)
+                    .is_err()
+            {
+                return Err(bad(format!(
+                    "Invalid source type {} for transform: {transform}",
+                    type_text(&source.field_type)
+                )));
+            }
             Ok(SortField::builder()
                 .source_id(source.id)
                 .transform(transform)
