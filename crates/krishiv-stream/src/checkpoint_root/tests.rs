@@ -6,7 +6,8 @@
 use std::fmt;
 use std::sync::Mutex;
 
-use futures::stream::BoxStream;
+use futures::FutureExt as _;
+use futures::stream::{self, BoxStream, StreamExt as _};
 use krishiv_common::error::ErrorClass;
 use object_store::memory::InMemory;
 use object_store::{
@@ -17,6 +18,7 @@ use serde::Serialize;
 
 use super::*;
 use crate::checkpoint_file::{self, WriterId};
+use crate::log_entry::entry_path;
 
 #[derive(Serialize)]
 struct Record {
@@ -39,7 +41,24 @@ struct Faults {
     ignore_create: bool,
     /// Listings leave out the names that end so, until a GET of one.
     unlisted: Option<&'static str>,
+    /// After this many more listings another run writes [`WRITTEN`].
+    write_after: Option<usize>,
+    /// The next listing that has a name ending so leaves out the files of these ends: they were written
+    /// while it ran, and it had passed their places.
+    passed: Option<(&'static str, Vec<&'static str>)>,
+    /// In each of so many more listings of `log/` another run adds the next entry after it.
+    grows: usize,
 }
+
+/// What a run writes for a checkpoint, in its order: each file speaks of those before it.
+const WRITTEN: [&str; 6] = [
+    "generations/7",
+    "generations/7.restore",
+    "sources/0/7",
+    "epochs/7.json",
+    "log/00000000000000000007",
+    "commits/7",
+];
 
 #[derive(Default)]
 struct FaultStore {
@@ -123,11 +142,58 @@ impl ObjectStore for FaultStore {
     }
 
     fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
-        self.inner.list(prefix)
+        let listed = self.inner.list(prefix);
+        if let Ok(mut f) = self.faults.lock()
+            && let Some(more) = f.write_after
+        {
+            f.write_after = more.checked_sub(1).filter(|n| *n > 0);
+            if f.write_after.is_none() {
+                for rel in WRITTEN {
+                    let path = Path::from(format!("ckpt/q1/{rel}"));
+                    let put = self
+                        .inner
+                        .put_opts(&path, "x".into(), PutOptions::default());
+                    assert!(put.now_or_never().is_some_and(|put| put.is_ok()));
+                }
+            }
+        }
+        let passed = self.faults.lock().ok().and_then(|f| f.passed.clone());
+        let Some((name, passed)) = passed else {
+            return listed;
+        };
+        let all: Vec<_> = listed
+            .collect::<Vec<_>>()
+            .now_or_never()
+            .unwrap_or_default();
+        let ends = |m: &object_store::Result<ObjectMeta>, end: &str| {
+            m.as_ref().is_ok_and(|m| m.location.as_ref().ends_with(end))
+        };
+        if !all.iter().any(|m| ends(m, name)) {
+            return stream::iter(all).boxed();
+        }
+        if let Ok(mut f) = self.faults.lock() {
+            f.passed = None;
+        }
+        let left = all
+            .into_iter()
+            .filter(move |m| !passed.iter().any(|end| ends(m, end)));
+        stream::iter(left.collect::<Vec<_>>()).boxed()
     }
 
     async fn list_with_delimiter(&self, prefix: Option<&Path>) -> object_store::Result<ListResult> {
         let mut listed = self.inner.list_with_delimiter(prefix).await?;
+        if let Some(log) = prefix.filter(|p| p.as_ref().ends_with(LOG_DIR))
+            && self.faults.lock().is_ok_and(|mut f| {
+                let grows = f.grows > 0;
+                f.grows = f.grows.saturating_sub(1);
+                grows
+            })
+        {
+            let next = entry_path(listed.objects.len() as u64);
+            let name = next.rsplit('/').next().unwrap_or_default();
+            let path = log.clone().join(name);
+            self.inner.put(&path, "x".into()).await?;
+        }
         if let Some(name) = self.faults.lock().ok().and_then(|f| f.unlisted) {
             listed
                 .objects
@@ -182,6 +248,22 @@ pub(crate) fn root_with_a_late_listing(name: &'static str) -> (CheckpointRoot, i
         );
     };
     (root, hide)
+}
+
+/// A root on which another run adds an entry to `log/` in each of the next so many listings of it, from
+/// the call of the function with that number on.
+pub(crate) fn root_that_grows_when_listed() -> (CheckpointRoot, impl Fn(usize)) {
+    let (store, root) = root();
+    let grow = move |grows| {
+        set(
+            &store,
+            Faults {
+                grows,
+                ..Faults::default()
+            },
+        );
+    };
+    (root, grow)
 }
 
 fn set(store: &FaultStore, f: Faults) {
@@ -398,4 +480,141 @@ async fn a_list_after_a_name_leaves_out_that_name_and_other_directories() {
     let mut names = root.list_after("log", "1").await.unwrap_or_default();
     names.sort();
     assert_eq!(names, ["2", "3"]);
+}
+
+/// A disk whose found files need a sync, which always works. It notes them in the order of their syncs.
+#[derive(Debug, Default)]
+struct Disk(Mutex<Vec<String>>);
+
+impl Disk {
+    fn note(&self, files: &[Path]) -> BoxFuture<'_, object_store::Result<()>> {
+        let files = files.iter().map(Path::to_string);
+        self.0.lock().unwrap().extend(files);
+        Box::pin(std::future::ready(Ok(())))
+    }
+}
+
+impl SyncFound for Disk {
+    fn sync_found<'a>(&'a self, file: &'a Path) -> BoxFuture<'a, object_store::Result<()>> {
+        self.note(std::slice::from_ref(file))
+    }
+
+    fn sync_all(&self, files: Vec<Path>, _: Vec<Path>) -> BoxFuture<'_, object_store::Result<()>> {
+        self.note(&files)
+    }
+}
+
+/// A run that writes a source's entry and the files that speak of it between two of the lists: none of
+/// them is found without those it speaks of, and those come first.
+#[tokio::test]
+async fn a_found_file_comes_after_those_it_speaks_of() {
+    // Each directory is listed twice.
+    for lists in 1..=2 * DIRS.len() {
+        let (store, root) = root();
+        let root = root.with_sync(Arc::new(Disk::default()));
+        let f = Faults {
+            write_after: Some(lists),
+            ..Faults::default()
+        };
+        set(&store, f);
+        let found = root.found().await.unwrap();
+        let names: Vec<&str> = found.iter().map(|f| f.rel.as_str()).collect();
+        assert!(
+            WRITTEN.starts_with(&names),
+            "after {lists} lists: {names:?}"
+        );
+        let again = root.found().await.unwrap();
+        let names: Vec<&str> = again.iter().map(|f| f.rel.as_str()).collect();
+        assert_eq!(names, WRITTEN, "after {lists} lists");
+    }
+}
+
+/// A file that came after the start's sync is read: it may speak of any file before it, so none of those
+/// is synced after it.
+#[tokio::test]
+async fn a_file_that_is_read_is_synced_after_those_it_speaks_of() {
+    for (at, rel) in WRITTEN.iter().enumerate() {
+        let (_, root) = root();
+        let disk = Arc::new(Disk::default());
+        let root = root.with_sync(Arc::clone(&disk) as _);
+        root.sync_all_found(Vec::new(), false).await.unwrap();
+        // Another run: this root does not know its files.
+        let other = CheckpointRoot::new(Arc::clone(&root.store), root.root.clone());
+        for rel in WRITTEN.iter().chain(&["metadata", "epochs/10.json"]) {
+            other.create(rel, b"x".to_vec()).await.unwrap();
+        }
+        assert!(root.get(rel).await.unwrap().is_some());
+        let mut want = vec!["metadata"];
+        want.extend(&WRITTEN[..=at]);
+        if at > 3 {
+            want.insert(5, "epochs/10.json");
+        }
+        let want: Vec<String> = want.iter().map(|rel| format!("ckpt/q1/{rel}")).collect();
+        assert_eq!(*disk.0.lock().unwrap(), want, "{rel}");
+        // Known from now on.
+        assert!(root.get(rel).await.unwrap().is_some());
+        assert_eq!(disk.0.lock().unwrap().len(), want.len(), "{rel}");
+    }
+}
+
+/// A listing that has a file but not one written before it, which came into a place it had passed: the
+/// file is not found, and so not synced, without the other one.
+#[tokio::test]
+async fn a_listing_that_passed_an_earlier_file_does_not_leave_it_out() {
+    for (later, earlier) in [
+        ("epochs/8.json", "epochs/7.json"),
+        ("epochs/10.json", "epochs/9.cut.json"),
+        ("sources/0/10", "sources/0/9"),
+        ("generations/7.restore", "generations/7"),
+        ("generations/7.end", "generations/7.restore"),
+        (
+            "log/00000000000000000008.json",
+            "log/00000000000000000007.json",
+        ),
+    ] {
+        for synced in [false, true] {
+            let (store, root) = root();
+            let disk = Arc::new(Disk::default());
+            let root = root.with_sync(Arc::clone(&disk) as _);
+            if synced {
+                root.sync_all_found(Vec::new(), false).await.unwrap();
+            }
+            let other = CheckpointRoot::new(Arc::clone(&root.store), root.root.clone());
+            for rel in [earlier, later] {
+                other.create(rel, b"x".to_vec()).await.unwrap();
+            }
+            let f = Faults {
+                passed: Some((later, vec![earlier])),
+                ..Faults::default()
+            };
+            set(&store, f);
+            let found = root.found().await.unwrap();
+            let names: Vec<&str> = found.iter().map(|f| f.rel.as_str()).collect();
+            assert_eq!(names, [earlier, later], "synced {synced}");
+        }
+    }
+}
+
+/// A file that only the second listing has is left out when none of the first comes after it in its own
+/// directory: what was written before it may be missing in that listing too.
+#[tokio::test]
+async fn a_file_that_comes_after_the_first_listing_is_left_for_the_next() {
+    let (store, root) = root();
+    let root = root.with_sync(Arc::new(Disk::default()));
+    for rel in ["sources/0/9", "sources/1/7", "sources/1/8"] {
+        root.create(rel, b"x".to_vec()).await.unwrap();
+    }
+    let f = Faults {
+        passed: Some(("sources/0/9", vec!["sources/1/7", "sources/1/8"])),
+        ..Faults::default()
+    };
+    set(&store, f);
+    for want in [
+        &["sources/0/9"][..],
+        &["sources/0/9", "sources/1/7", "sources/1/8"],
+    ] {
+        let found = root.found().await.unwrap();
+        let names: Vec<&str> = found.iter().map(|f| f.rel.as_str()).collect();
+        assert_eq!(names, want);
+    }
 }
