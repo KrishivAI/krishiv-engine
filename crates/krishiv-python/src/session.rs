@@ -407,13 +407,22 @@ impl PySession {
         Ok(entry.version)
     }
 
-    /// `options` are `spark.read`'s for this table, in the order they were set.
-    #[pyo3(signature = (name, options = Vec::new()))]
+    /// `options` are `spark.read`'s for this table, in the order they were set; `secrets` as
+    /// [`Self::read`]'s.
+    #[pyo3(signature = (name, options = Vec::new(), secrets = Vec::new()))]
     #[expect(clippy::needless_pass_by_value, reason = "PyO3 extracts an owned Vec")]
-    fn table(&self, name: &str, options: Vec<(String, String)>) -> PyDataFrame {
+    fn table(
+        &self,
+        name: &str,
+        options: Vec<(String, String)>,
+        secrets: Vec<(String, String, String)>,
+    ) -> PyDataFrame {
         let reader = options
             .iter()
             .fold(self.inner.read(), |r, (k, v)| r.option(k, v));
+        let reader = secrets
+            .iter()
+            .fold(reader, |r, (o, scope, key)| r.option_secret(o, scope, key));
         PyDataFrame::new(reader.table(name))
     }
 
@@ -451,8 +460,10 @@ impl PySession {
     /// The DataFrame reading the files `paths` as `format`, with `options`
     /// and the user's schema, if any: `schema_json` a struct type's JSON form
     /// (`StructType.json()`), or `schema_ddl` a DDL string (`"a INT"`), as
-    /// PySpark's `DataFrameReader.schema` hands either to Spark.
-    #[pyo3(signature = (format, paths, options=None, schema_json=None, schema_ddl=None))]
+    /// PySpark's `DataFrameReader.schema` hands either to Spark. `secrets` are the options that
+    /// name a secret, as (option, scope, key); no name is also in `options`.
+    #[pyo3(signature = (format, paths, options=None, schema_json=None, schema_ddl=None, secrets=Vec::new()))]
+    #[expect(clippy::too_many_arguments, reason = "one Python call's arguments")]
     fn read(
         &self,
         py: Python<'_>,
@@ -461,8 +472,12 @@ impl PySession {
         options: Option<Vec<(String, String)>>,
         schema_json: Option<&str>,
         schema_ddl: Option<&str>,
+        secrets: Vec<(String, String, String)>,
     ) -> PyResult<PyDataFrame> {
         let mut reader = self.inner.read().format(format);
+        for (option, scope, key) in secrets {
+            reader = reader.option_secret(&option, &scope, &key);
+        }
         for (key, value) in options.unwrap_or_default() {
             reader = reader.option(&key, &value);
         }
@@ -515,7 +530,7 @@ impl PySession {
     ///
     /// `plan`, when given, is called once per physical plan whose scan has filters the source can be
     /// offered, with `[(kind, attribute path, value)]`; it returns `(pushed flags, read)` where `read`
-    /// is as above for that plan (design P3-T040 part 2 §4).
+    /// is as above for that plan, or `None` for the table's own `read` (design P3-T040 part 2 §4).
     #[pyo3(signature = (label, schema, read, plan=None))]
     fn register_python_source(
         &self,
@@ -541,6 +556,7 @@ impl PySession {
         let planner = plan.map(|plan| {
             std::sync::Arc::new(PythonPlanner {
                 plan: std::sync::Arc::new(plan),
+                unfiltered: source.clone(),
             }) as std::sync::Arc<dyn SourcePlanner>
         });
         let guard = self
@@ -1010,6 +1026,8 @@ fn record_batch(batch: &Bound<'_, PyAny>) -> PyResult<RecordBatch> {
 /// A source's planning in Python: `reader()`, `pushFilters` and `partitions()`.
 struct PythonPlanner {
     plan: std::sync::Arc<Py<PyAny>>,
+    /// The table's read without filters, the answer while nothing is offered to the source.
+    unfiltered: SourceRead,
 }
 
 impl SourcePlanner for PythonPlanner {
@@ -1022,6 +1040,7 @@ impl SourcePlanner for PythonPlanner {
         let filters = filters.to_vec();
         // Cloned as an `Arc`: a `Py` clone needs the GIL on this thread, which a cancel could not interrupt.
         let plan = std::sync::Arc::clone(&self.plan);
+        let unfiltered = self.unfiltered.clone();
         krishiv_session::run_python_source_call(move || {
             Python::attach(|py| {
                 let offered = filters
@@ -1032,11 +1051,11 @@ impl SourcePlanner for PythonPlanner {
                 let answer = plan
                     .call1(py, (offered,))
                     .map_err(|e| source_failure(py, &e))?;
-                let (pushed, read): (Vec<bool>, Py<PyAny>) =
+                let (pushed, read): (Vec<bool>, Option<Py<PyAny>>) =
                     answer.extract(py).map_err(|e| source_failure(py, &e))?;
                 Ok(PlannedRead {
                     pushed,
-                    read: python_partitioned_source(read),
+                    read: read.map_or(unfiltered, python_partitioned_source),
                 })
             })
         })

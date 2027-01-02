@@ -121,6 +121,8 @@ pub struct Session {
     pub(crate) query_start: Option<i64>,
     /// The statement is work accepted before a drain ([`crate::QueryOptions::admitted_before_drain`]).
     pub(crate) drain_exempt: bool,
+    /// The statement's system reads are not listed ([`crate::QueryOptions::unlisted_system_read`]).
+    pub(crate) unlisted: bool,
     /// Analysis on this handle never stores an evolved view schema: set for a deploy that writes
     /// nothing (a dry run).
     pub(crate) keep_stored_views: bool,
@@ -712,6 +714,10 @@ impl Session {
             }
             Statement::Analyze(a) => Box::pin(self.exec_analyze(&a, query)).await,
             Statement::AnalyzeTables(a) => Box::pin(self.exec_analyze_tables(&a)).await,
+            #[cfg(feature = "delta")]
+            Statement::CreatePipelineDataset(c) if crate::mv::create::runs(&c) => {
+                Box::pin(self.exec_create_materialized_view(&c, query, &env, redacted)).await
+            }
             Statement::CreatePipelineDataset(c) => {
                 Box::pin(self.exec_create_pipeline_dataset(&c, &env, redacted)).await
             }
@@ -1132,14 +1138,6 @@ impl Session {
         krishiv_io::CacheScope::Principal(self.state.principal.id())
     }
 
-    /// The I/O context of this session's principal (E15, E12).
-    fn scoped_io(&self) -> krishiv_io::IoContext {
-        self.state
-            .io
-            .context()
-            .with_principal(Arc::clone(&self.state.principal))
-    }
-
     /// The analysis inputs of one query.
     pub(crate) fn query_env(&self) -> QueryEnv {
         // Before any analysis loads a table: a fill is refused if an
@@ -1304,10 +1302,13 @@ impl Session {
             ),
             sql: Some(Arc::new(BindingFrontend(Frontend { options: parser }))),
             files: Some(crate::delta::SessionFiles::new(files, delta, &catalog)),
-            connectors: Some(Arc::new(krishiv_exec::connector::ConnectorSchemas::new(
-                Arc::clone(&self.state.connectors),
-                krishiv_common::experimental::is_enabled(&config, "connectorSdk"),
-            ))),
+            connectors: Some(Arc::new(
+                krishiv_exec::connector::ConnectorSchemas::new(
+                    Arc::clone(&self.state.connectors),
+                    krishiv_common::experimental::is_enabled(&config, "connectorSdk"),
+                )
+                .with_io(io.clone()),
+            )),
             variables: Arc::clone(&variables),
             wap_branch: crate::table_commands::wap_branch(&config),
             // `DataFrame::analyzed_for_metadata` / `schema_for_metadata` switch one analysis to
@@ -1438,9 +1439,6 @@ impl Session {
         // Views inline as subqueries, so the analyzer sees one plan however the view was made.
         let plan = &crate::read_files_call::rewrite_calls(plan)?;
         let mut expansion = self.expand_plan(plan, env).await?;
-        // After the views, so a temporary view over a `lerobot` read is rewritten too. A plan
-        // without one comes back as the same nodes (views are trusted by node identity).
-        expansion.plan = self.expand_lerobot(&expansion.plan, env).await?;
         #[cfg(feature = "delta")]
         let feed_conflict = (env.catalog.delta.feed_reads)
             .record(&expansion.plan, env.analysis.conf.case_sensitive)
@@ -1462,6 +1460,25 @@ impl Session {
             let e = self.view_text_failure(&views, env, e).await;
             return crate::access::audit_read(self, env, Err(e));
         }
+        // Only now, so a principal who may not read a view learns nothing from a LeRobot read in
+        // its text. After the views, so a temporary view over such a read is rewritten too; only one
+        // with a default collation is refused, as a permanent view is. A plan
+        // without one comes back as the same nodes (views are trusted by node identity).
+        crate::lerobot::refuse_in_views(
+            (expansion.stored_reads.iter().map(|r| &r.query))
+                .chain(expansion.definers.iter().filter_map(|d| d.query.as_ref()))
+                .chain(expansion.catalog_reads.iter().map(|r| &r.query))
+                .chain(
+                    (expansion.temp_collations.iter())
+                        .filter(|(c, _)| *c != krishiv_types::Collation::UTF8_BINARY)
+                        .map(|(_, query)| query),
+                ),
+        )?;
+        let mut rebuilt = Vec::new();
+        expansion.plan = self
+            .expand_lerobot(&expansion.plan, env, &mut rebuilt)
+            .await?;
+        crate::lerobot::follow_rebuilt(&mut expansion, &rebuilt);
         // A change-feed conflict can name a table in a view's text: raised only now.
         #[cfg(feature = "delta")]
         if let Some(e) = feed_conflict {
@@ -1605,7 +1622,7 @@ impl Session {
         // Analysis checks every read: its denials are the reads' denials.
         let mut analyzed = crate::access::audit_read(self, env, analyzed)?;
         // (Boxed: see `round`.)
-        Box::pin(self.authorize_client_sources(env, &mut analyzed)).await?;
+        Box::pin(self.authorize_client_code(env, &mut analyzed)).await?;
         // Spark's `ViewSyncSchemaToMetaStore`: once the query analyzed, evolved views store their new schema. A
         // concurrent change of the view wins (its entry is no longer the one the read found).
         // A difference from Spark (ADR 0008: explicit): a metadata analysis (Connect `AnalyzePlan`, for every
@@ -1787,7 +1804,8 @@ impl Session {
         let withheld = env
             .withhold_profile
             .load(std::sync::atomic::Ordering::Acquire)
-            || !physical.guarded().is_empty();
+            || !physical.guarded().is_empty()
+            || (self.unlisted && env.catalog.reads_only_system(physical));
         let mut pending = PendingFold(
             Some(QueryFold {
                 query: Arc::clone(&query),
@@ -1911,7 +1929,7 @@ use writes::*;
 
 mod ops;
 
-mod planning;
+pub(crate) mod planning;
 pub(crate) use planning::Planned;
 
 #[cfg(feature = "unstable-ir")]

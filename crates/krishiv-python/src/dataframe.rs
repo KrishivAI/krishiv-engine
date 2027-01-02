@@ -444,6 +444,23 @@ impl PyDataFrame {
         self.derive(self.inner.distinct())
     }
 
+    /// One row per value of the columns `subset`; empty only for a streaming frame.
+    fn drop_duplicates(&self, subset: Vec<String>) -> Self {
+        self.derive(if subset.is_empty() {
+            self.inner.drop_duplicates_by_nothing(false)
+        } else {
+            self.inner.drop_duplicates(subset)
+        })
+    }
+
+    /// `dropDuplicatesWithinWatermark`; `None` compares whole rows, an empty `subset` nothing.
+    fn drop_duplicates_within_watermark(&self, subset: Option<Vec<String>>) -> Self {
+        self.derive(match subset {
+            Some(names) if names.is_empty() => self.inner.drop_duplicates_by_nothing(true),
+            names => (self.inner).drop_duplicates_within_watermark(names.unwrap_or_default()),
+        })
+    }
+
     fn union(&self, other: &Self) -> Self {
         self.derive_with(self.inner.union(&other.inner), other)
     }
@@ -474,6 +491,16 @@ impl PyDataFrame {
 
     fn hint(&self, name: &str, params: Vec<PyColumn>) -> Self {
         self.derive(self.inner.hint(name, params.into_iter().map(|c| c.inner)))
+    }
+
+    /// Marks the event-time column of a streaming frame. A delay or a column
+    /// name that does not parse fails here, an unknown column at analysis.
+    fn with_watermark(&self, py: Python<'_>, event_time: &str, delay: &str) -> PyResult<Self> {
+        let inner = self
+            .inner
+            .with_watermark(event_time, delay)
+            .map_err(|e| to_py(py, &e))?;
+        Ok(self.derive(inner))
     }
 
     fn to_df(&self, names: Vec<String>) -> Self {

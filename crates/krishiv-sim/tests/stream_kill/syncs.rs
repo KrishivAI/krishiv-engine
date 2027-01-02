@@ -97,9 +97,8 @@ impl Disk {
 
     pub(crate) fn state(&self) -> QueryState {
         let location = CheckpointLocation::Anchored {
-            store: Arc::clone(&self.store) as _,
-            dir: self.dir.clone().join(ROOT),
-            sync: Arc::clone(&self.store) as _,
+            store: BeneathStore::clone(&self.store),
+            root: self.dir.clone().join(ROOT),
         };
         QueryState::choose(
             Some(&location),

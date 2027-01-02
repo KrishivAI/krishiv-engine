@@ -496,6 +496,7 @@ impl Encoder {
             PhysNode::StreamMatchJoin(j) => Kind::StreamMatchJoin(self.stream_match_join(j)?),
             PhysNode::StreamDedup(d) => Kind::StreamDedup(self.stream_dedup(d)?),
             PhysNode::StreamLimit(l) => Kind::StreamLimit(self.stream_limit(l)?),
+            PhysNode::StreamWatermark(w) => Kind::StreamWatermark(self.stream_watermark(w)?),
             PhysNode::StreamTopN(t) => Kind::StreamTopN(self.stream_top_n(t)?),
             PhysNode::StreamWindow(w) => Kind::StreamWindow(self.stream_window(w)?),
             PhysNode::StreamSymmetricJoin(j) => {
@@ -889,7 +890,8 @@ impl Encoder {
     pub(crate) fn scan(&mut self, node: &ScanNode) -> Result<pb::ScanNode> {
         if node.decided.is_some() {
             return Err(CodecError::Unsupported(
-                "a Python data source in a distributed plan".to_owned(),
+                "a Python data source, or a table its catalog plans, in a distributed plan"
+                    .to_owned(),
             ));
         }
         let Scan {

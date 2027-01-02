@@ -14,7 +14,10 @@ use krishiv_common::error::KrishivError;
 use serde::{Deserialize, Serialize};
 
 /// The format [`MvEntry::encode`] writes. A reader takes this one and the one before it.
-pub const ENTRY_FORMAT_VERSION: u32 = 1;
+///
+/// Format 2 added the state roots and source marks of [`MvState`]. A format 1 entry reads as a view without
+/// saved state, so its next refresh that has work recomputes the whole view.
+pub const ENTRY_FORMAT_VERSION: u32 = 2;
 
 /// The parts of a view's name, catalog first, as the store keys it.
 pub type MvName = Vec<String>;
@@ -92,6 +95,10 @@ pub struct MvDefinition {
 pub struct MvState {
     /// The version each source was read at, by source name.
     pub source_versions: BTreeMap<String, String>,
+    /// Every Delta table that refresh read, in `source_versions`' shape. Kept also when the
+    /// versions are not (a clock function, a source that is not Delta): it is the view's lineage.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub source_tables: BTreeMap<String, String>,
     /// The view table's version that refresh committed; `None` before the first one.
     pub table_version: Option<i64>,
     /// The fingerprint of the definition that refresh ran (design M4 §3.1).
@@ -110,6 +117,90 @@ pub struct MvState {
     /// `None` when no source tells.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_commit_time_us: Option<i64>,
+    /// The saved state an incremental refresh continues from; `None` when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<RootRef>,
+    /// The root of a full refresh that has begun and is not yet recorded as [`Self::root`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_root: Option<PendingRoot>,
+    /// The roots given up, whose refresher may still commit to the view's table.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub abandoned_roots: Vec<AbandonedRoot>,
+    /// What each source was read at, by the root of its table.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub source_reads: BTreeMap<String, SourceMark>,
+    /// The row count and the sum of the row hashes of the view's table at [`Self::table_version`], as
+    /// `<version>:<rows>:<32 hex digits>`; `None` when unknown. Every write of the table sets it or clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_sum: Option<String>,
+}
+
+impl MvState {
+    /// Gives up the saved state, after a commit that did not write any. Its query ids are kept with the
+    /// time `now_us`: a refresher elsewhere may still commit under one.
+    #[cfg(feature = "delta")]
+    pub(crate) fn abandon_roots(&mut self, now_us: i64) {
+        let root = self.root.take().map(|r| r.query_id);
+        let pending = self.pending_root.take().map(|r| r.query_id);
+        let given_up = root.into_iter().chain(pending);
+        self.abandoned_roots
+            .extend(given_up.map(|query_id| AbandonedRoot {
+                query_id,
+                abandoned_us: now_us,
+            }));
+    }
+}
+
+/// The checkpoint root that holds a view's saved state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RootRef {
+    /// Its location.
+    pub location: String,
+    /// The id of the query that writes it, and part of the mark of that query's commits.
+    pub query_id: String,
+    /// The last epoch the entry records.
+    pub epoch: u64,
+}
+
+/// The checkpoint root of a full refresh, written to the entry before that refresh's first epoch opens so that
+/// a refresh after a crash finds it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingRoot {
+    /// Its location.
+    pub location: String,
+    /// The id of the query that writes it.
+    pub query_id: String,
+    /// The fingerprint of the definition the refresh runs, in the form of [`MvState::plan_fp`].
+    pub def_fp: String,
+    /// The deployment the refresh belongs to; `None` outside a pipeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment_version: Option<u64>,
+    /// The refresh's reasons by name, the primary one first.
+    pub reasons: Vec<String>,
+    /// Whether the refresh must overwrite the table, not commit the difference to it.
+    pub overwrite: bool,
+    /// The sources by table root, as the refresh found them. A refresh of other tables may not go on with the
+    /// root; without a value none may.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub source_reads: BTreeMap<String, SourceMark>,
+}
+
+/// A checkpoint root that was given up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AbandonedRoot {
+    /// The id of the query that wrote it.
+    pub query_id: String,
+    /// When it was given up, in microseconds since the Unix epoch.
+    pub abandoned_us: i64,
+}
+
+/// What a refresh read of one source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceMark {
+    /// The table's own id: a table created again at the same root is another table.
+    pub table_id: String,
+    /// The version read.
+    pub version: u64,
 }
 
 /// One materialized view.
@@ -150,7 +241,8 @@ impl MvEntry {
             .map_err(|e| crate::session::internal(format!("materialized view entry: {e}")))
     }
 
-    /// Reads [`Self::encode`]'s form.
+    /// Reads [`Self::encode`]'s form, or that of the format before it. The entry has this build's format either
+    /// way, so what is written back is of the format it says.
     ///
     /// # Errors
     /// `KRISHIV_MV_CATALOG_UNREADABLE` when the bytes are damaged, of a newer format, or name a
@@ -164,7 +256,11 @@ impl MvEntry {
                 "entry format {entry_format_version} is newer than {ENTRY_FORMAT_VERSION}"
             )));
         }
-        serde_json::from_slice(bytes).map_err(|e| unreadable(e.to_string()))
+        let entry: Self = serde_json::from_slice(bytes).map_err(|e| unreadable(e.to_string()))?;
+        Ok(Self {
+            entry_format_version: ENTRY_FORMAT_VERSION,
+            ..entry
+        })
     }
 }
 
@@ -231,6 +327,10 @@ pub struct RefreshRecord {
     /// The view's data time after it; as before when it failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_time_after_us: Option<i64>,
+    /// The refresh finished what an interrupted one had begun and then applied newer changes: the `rows` of its
+    /// outcome are those of all its commits, not the rows of the view.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rows_are_a_sum: bool,
 }
 
 impl RefreshRecord {

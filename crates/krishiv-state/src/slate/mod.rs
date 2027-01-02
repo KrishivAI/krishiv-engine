@@ -37,6 +37,7 @@
 mod clone_check;
 mod compaction_store;
 mod handle_bytes;
+pub(crate) mod local_store;
 #[cfg_attr(
     not(test),
     expect(

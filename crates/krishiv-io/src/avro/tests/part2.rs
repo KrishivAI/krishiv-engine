@@ -1310,3 +1310,66 @@ fn avro_parse_header_edge_cases() {
     buf.extend([1, 2, 3]);
     assert!(matches!(parse_header(&buf), Parsed::Need));
 }
+
+/// A `null` field is nullable and stays a bare `null`, never the union `["null","null"]` Avro refuses
+/// (Spark's `toAvroType`: `nullable && catalystType != NullType`), so a schema read from a file writes
+/// back, at any depth.
+#[test]
+fn a_null_field_writes_back_as_it_was_read() {
+    let fields = r#"[{"name":"i","type":["null","int"]},{"name":"n","type":"null"},{"name":"a","type":{"type":"array","items":"null"}},{"name":"m","type":{"type":"map","values":"null"}},{"name":"s","type":["null",{"type":"record","name":"r_s","fields":[{"name":"n","type":"null"}]}]}]"#;
+    let json = format!(r#"{{"type":"record","name":"r","fields":{fields}}}"#);
+    let parsed = AvroSchema::parse_str(&json).unwrap();
+    let schema: SchemaRef = Arc::new(Schema::new(fields_of_record(&parsed).unwrap()));
+    assert!(schema.field(1).is_nullable());
+    let written = schema_json_of_arrow(&schema, "r", "").unwrap();
+    assert_eq!(AvroSchema::parse_str(&written).unwrap(), parsed);
+
+    let env = Env::new();
+    let o = env.options(&[]);
+    let nulls = |n| Arc::new(arrow_array::NullArray::new(n)) as ArrayRef;
+    let (DataType::List(item), DataType::Map(entries, _), DataType::Struct(inner)) = (
+        schema.field(2).data_type(),
+        schema.field(3).data_type(),
+        schema.field(4).data_type(),
+    ) else {
+        panic!("{schema:?}")
+    };
+    let DataType::Struct(kv) = entries.data_type() else {
+        panic!("{entries:?}")
+    };
+    let keys = Arc::new(arrow_array::StringViewArray::from(vec!["k"]));
+    let batch = RecordBatch::try_new(
+        Arc::clone(&schema),
+        vec![
+            Arc::new(Int32Array::from(vec![Some(1), None])),
+            nulls(2),
+            Arc::new(arrow_array::ListArray::new(
+                Arc::clone(item),
+                OffsetBuffer::from_lengths([2, 0]),
+                nulls(2),
+                None,
+            )),
+            Arc::new(arrow_array::MapArray::new(
+                Arc::clone(entries),
+                OffsetBuffer::from_lengths([0, 1]),
+                StructArray::new(kv.clone(), vec![keys, nulls(1)], None),
+                None,
+                false,
+            )),
+            Arc::new(StructArray::new(
+                inner.clone(),
+                vec![nulls(2)],
+                Some(vec![true, false].into()),
+            )),
+        ],
+    )
+    .unwrap();
+    let file = env.put(
+        "nulls.avro",
+        env.encode(&schema, std::slice::from_ref(&batch), &o),
+    );
+    let out = env
+        .scan(&file, &ScanRequest::all(Arc::clone(&schema)), &o)
+        .unwrap();
+    assert_eq!(concat(&schema, &out), batch);
+}
