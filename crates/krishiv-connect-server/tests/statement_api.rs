@@ -2497,6 +2497,46 @@ async fn a_kept_session_keeps_its_temporary_view_between_statements() {
     assert!(outside.get("session_id").is_none(), "{outside}");
 }
 
+/// A kept session of a caller who asked for read-only or no paths has its own temporary views and
+/// one setting; a statement of its own, outside a kept session, stays as strict as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restricted_kept_session_has_views_and_one_setting() {
+    for (header, class) in [
+        ("x-krishiv-read-only", "KRISHIV_MCP_STATEMENT_NOT_ALLOWED"),
+        ("x-krishiv-no-paths", "KRISHIV_SESSION_MODE_NOT_ALLOWED"),
+    ] {
+        let api = api();
+        let extra = [(header, "true")];
+        let send = async |statement: &str, kept: bool| {
+            let mut body = json!({"statement": statement, "format": "json"});
+            if kept {
+                body["session_id"] = json!(KEPT);
+            }
+            call_with(&api, "POST", BASE, Some(OPERATOR), None, &extra, Some(body))
+                .await
+                .json()
+        };
+        let create = "CREATE TEMPORARY VIEW v AS SELECT id FROM range(3)";
+        let set = "SET spark.sql.shuffle.partitions = 7";
+        for statement in [create, set] {
+            let s = send(statement, false).await;
+            assert_eq!(s["error"]["error_class"], class, "{statement}: {s}");
+            let s = send(statement, true).await;
+            assert_eq!(s["state"], "succeeded", "{header} {statement}: {s}");
+        }
+        let s = send("SELECT count(*) FROM v", true).await;
+        assert_eq!(s["result"]["rows"], json!([["3"]]), "{header}: {s}");
+        for statement in [
+            "SET TIME ZONE 'UTC'",
+            "CREATE GLOBAL TEMPORARY VIEW g AS SELECT 1 AS a",
+            "CREATE TEMPORARY VIEW f USING parquet OPTIONS (path '/tmp/x')",
+        ] {
+            let s = send(statement, true).await;
+            assert_eq!(s["error"]["error_class"], class, "{statement}: {s}");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_kept_session_survives_a_cancelled_statement() {
     let api = api();

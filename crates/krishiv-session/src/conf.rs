@@ -956,11 +956,15 @@ impl RuntimeConf {
     }
 
     /// ON-E1: `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` (`SESSION`) for a change of a read-only session's
-    /// configuration, as `SET` gives it; `Ok` for any other session.
-    fn refuse_read_only(&self) -> Result<(), KrishivError> {
+    /// configuration, as `SET` gives it; `Ok` for any other session, and for the one `key` a kept
+    /// session may change (`Session::keep_for_statements`).
+    fn refuse_read_only(&self, key: &str) -> Result<(), KrishivError> {
         let Some((state, mode)) = &self.read_only else {
             return Ok(());
         };
+        if state.upgrade().is_some_and(|s| s.kept_setting(key)) {
+            return Ok(());
+        }
         let class = krishiv_sql::StatementClass::Session;
         // A no-paths session refuses with its own class and names its mode, as every other refusal
         // of it does; the mode is kept here, so the class holds after the session has ended.
@@ -1109,7 +1113,8 @@ impl RuntimeConf {
     /// Spark key that is not a SQL one (`spark.executor.memory`); `KRISHIV_UNKNOWN_CONFIG` for an
     /// unknown `krishiv.*` key; `KRISHIV_INVALID_CONFIG_VALUE` for a value
     /// of the wrong type. Unknown keys of other prefixes are kept.
-    /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` for any key of a read-only session (ON-E1).
+    /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` for a key of a read-only session (ON-E1),
+    /// but for the one a kept session may change ([`Session::keep_for_statements`](crate::Session::keep_for_statements)).
     /// `INVALID_CONF_VALUE.TIME_ZONE` for a session time zone (`spark.sql.session.timeZone`
     /// or `krishiv.sql.session.timeZone`) no zone database entry or offset names.
     ///
@@ -1120,7 +1125,7 @@ impl RuntimeConf {
     /// pair keeps Spark's text. Settings given at startup (`SessionBuilder::config`, the CLI's
     /// `--conf`) are the operator's own input and are not covered: their errors repeat the value.
     pub fn set(&self, key: &str, value: &str) -> Result<(), KrishivError> {
-        self.refuse_read_only()?;
+        self.refuse_read_only(key)?;
         self.refuse_app(key, value)?;
         self.set_unredacted(key, value).map_err(|e| {
             if is_redacted_setting(key, Some(value)) {
@@ -1193,9 +1198,10 @@ impl RuntimeConf {
     ///
     /// # Errors
     /// `CANNOT_MODIFY_STATIC_CONFIG` or `CANNOT_MODIFY_CONFIG` as for [`Self::set`];
-    /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` for any key of a read-only session (ON-E1).
+    /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` for a key of a read-only session (ON-E1),
+    /// but for the one a kept session may change ([`Session::keep_for_statements`](crate::Session::keep_for_statements)).
     pub fn unset(&self, key: &str) -> Result<(), KrishivError> {
-        self.refuse_read_only()?;
+        self.refuse_read_only(key)?;
         if !self.is_modifiable(key) && !self.core_change_allowed(key) {
             return Err(cannot_modify(key));
         }

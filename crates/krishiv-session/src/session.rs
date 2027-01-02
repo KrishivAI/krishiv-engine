@@ -195,6 +195,8 @@ pub(crate) struct SessionState {
     pub(crate) number: u64,
     /// Set by [`Session::close`]: the session takes no new statement.
     pub(crate) closed: AtomicBool,
+    /// Set by [`Session::keep_for_statements`]; never handed on to another session.
+    pub(crate) kept_for_statements: AtomicBool,
     /// The platform's grant (SES-E1b); ends with the session.
     pub(crate) grant: crate::session_grant::GrantHolder,
     /// What `system.sessions` shows that changes per call.

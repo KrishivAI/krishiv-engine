@@ -1320,9 +1320,10 @@ fn a_create_only_put_keeps_the_entry_it_finds() {
             krishiv_types::Collation::UTF8_BINARY,
         )
     };
-    assert!(catalog.put_new("V", view("first"), false));
+    let put_new = |name: &str, table| catalog.put_view(name, table, true, None, false);
+    assert!(matches!(put_new("V", view("first")), Put::Done));
     let first = catalog.get("v", false).unwrap();
-    assert!(!catalog.put_new("v", view("second"), false));
+    assert!(matches!(put_new("v", view("second")), Put::Exists));
     let pin = vec![("pin".to_owned(), Arc::new(view("pinned")))];
     assert!(!catalog.put_with_pins("v", view("second"), pin, true, false));
     assert!(Arc::ptr_eq(&first, &catalog.get("v", false).unwrap()));

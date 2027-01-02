@@ -250,6 +250,7 @@ impl Session {
             commit_log_probes: Mutex::new(HashMap::new()),
             number: runtime.next_session(),
             closed: AtomicBool::new(false),
+            kept_for_statements: AtomicBool::new(false),
             grant: crate::session_grant::GrantHolder::default(),
             activity: crate::sessions::Activity::default(),
             runtime,

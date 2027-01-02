@@ -63,6 +63,11 @@ restarted), and `410` `INVALID_HANDLE.SESSION_CLOSED` when it was released. Send
 as statements in a kept session (`USE`, `SET`); as fields they are a `400`. Cancelling a statement leaves the
 session and its other statements running.
 
+In a read-only or no-paths session a kept session also runs `CREATE [OR REPLACE] TEMPORARY VIEW ... AS SELECT`
+(at most 100 views at once), `DROP VIEW` of such a view, and `SET` and `RESET` of `spark.sql.shuffle.partitions`.
+Every other setting, global temporary views and temporary views over files stay refused, and so do these statements
+without a `session_id`. A view keeps its query, not its rows: each read checks your rights, row filters and masks again.
+
 A kept session ends when it is idle longer than the server's session timeout, or when you release it (`204`):
 
 ```sh

@@ -33,6 +33,7 @@ mod app;
 mod audit_records;
 mod guarded_write;
 mod intersection;
+mod kept_session;
 mod no_paths;
 mod own_refusals;
 mod path_prefix;
@@ -48,6 +49,7 @@ use audit_records::READ_ONLY_PROVIDER;
 pub(crate) use audit_records::{audit, audit_read, audit_read_only, log_access_change, log_denial};
 pub(crate) use guarded_write::refuse_guarded_write;
 pub use intersection::{IntersectionPolicy, SystemOnlyPolicy};
+pub(crate) use kept_session::MAX_KEPT_VIEWS;
 pub use path_prefix::PathPrefixPolicy;
 pub(crate) use path_prefix::same_place;
 pub use path_prefix::{allowed_roots, overlap, resolve_links};
@@ -353,7 +355,8 @@ impl Session {
     /// itself a `USE` (`setCurrentCatalog` and `setCurrentDatabase` run one): it changes only which
     /// names this session writes short, and `Session::exec_use` answers for an object the principal
     /// may not see as for a missing one. A `USE` inside a script, an `EXECUTE IMMEDIATE` or an
-    /// `EXPLAIN ANALYZE` is refused with the statement that holds it.
+    /// `EXPLAIN ANALYZE` is refused with the statement that holds it. A session a server keeps between
+    /// statements also runs those of [`Session::keep_for_statements`].
     pub(crate) async fn authorize_statement(
         &self,
         statement: &Statement,
@@ -362,6 +365,7 @@ impl Session {
     ) -> Result<(), KrishivError> {
         self.app_statement(statement, class)?;
         match self.state.mode {
+            _ if self.state.kept_statement(statement, class) => {}
             SessionMode::ReadOnly | SessionMode::ReadOnlyBuiltins
                 if matches!(statement, Statement::Use(_)) => {}
             SessionMode::ReadOnly | SessionMode::ReadOnlyBuiltins => read_only_statement(
@@ -583,6 +587,9 @@ impl Session {
                     .branch_write_securable(securable, target.privilege, env)
                     .await
                     .map_err(denied)?;
+                if let Some(class) = class {
+                    no_paths::refuse_global_temp(&self.state, class, &securable, target.privilege)?;
+                }
                 if !self.names_session_view(statement, &securable, target.privilege, env) {
                     reject_system_write(&securable, target.privilege).map_err(denied)?;
                     if class.is_some() && i == last && !own_view {

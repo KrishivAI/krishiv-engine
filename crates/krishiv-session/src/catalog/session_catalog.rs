@@ -33,6 +33,17 @@ pub(crate) fn key_of(name: &str, case_sensitive: bool) -> Cow<'_, str> {
 /// Entries taken out of a map, for the caller to drop once it holds no lock.
 type Garbage = Vec<(String, Arc<TempTable>)>;
 
+/// What a create of a temporary view did ([`SessionCatalog::put_view`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Put {
+    /// The view is kept.
+    Done,
+    /// Nothing changed: the name exists.
+    Exists,
+    /// Nothing changed: the session holds as many views as it may.
+    Full,
+}
+
 impl SessionCatalog {
     /// A session's catalog over the runtime's permanent `store` and
     /// `warehouse`, with its principal's `global` temporary views.
@@ -168,10 +179,21 @@ impl SessionCatalog {
         }
     }
 
-    /// [`put`](Self::put) for a create that must not replace: false, with nothing changed, when
-    /// `name` [`exists`](Self::exists).
-    pub(crate) fn put_new(&self, name: &str, table: TempTable, case_sensitive: bool) -> bool {
-        self.put_with_pins(name, table, Vec::new(), true, case_sensitive)
+    /// Adds `table` as `name`, or replaces it unless `only_new`. With a `limit`, a new name that
+    /// would be one more than that many views ([`names`](Self::names)) is not added; the count and
+    /// the insert share one critical section, so concurrent creates cannot pass it together.
+    pub(crate) fn put_view(
+        &self,
+        name: &str,
+        table: TempTable,
+        only_new: bool,
+        limit: Option<usize>,
+        case_sensitive: bool,
+    ) -> Put {
+        let (put, dropped) =
+            self.put_collecting(name, table, Vec::new(), only_new, limit, case_sensitive);
+        drop(dropped);
+        put
     }
 
     /// Adds or replaces `name`, inserting `new_pins` (the hidden entries a view pins) in the
@@ -189,9 +211,10 @@ impl SessionCatalog {
         only_new: bool,
         case_sensitive: bool,
     ) -> bool {
-        let (put, dropped) = self.put_collecting(name, table, new_pins, only_new, case_sensitive);
+        let (put, dropped) =
+            self.put_collecting(name, table, new_pins, only_new, None, case_sensitive);
         drop(dropped);
-        put
+        put == Put::Done
     }
 
     /// [`put_with_pins`](Self::put_with_pins) that hands back what the inserts displaced and the collection
@@ -203,12 +226,17 @@ impl SessionCatalog {
         table: TempTable,
         new_pins: Vec<(String, Arc<TempTable>)>,
         only_new: bool,
+        limit: Option<usize>,
         case_sensitive: bool,
-    ) -> (bool, Garbage) {
+    ) -> (Put, Garbage) {
         let (map, epoch) = self.map_of(name);
         let mut tables = map.write().unwrap_or_else(PoisonError::into_inner);
-        if only_new && Self::holds(&tables, name, case_sensitive) {
-            return (false, Vec::new());
+        let held = Self::holds(&tables, name, case_sensitive);
+        if only_new && held {
+            return (Put::Exists, Vec::new());
+        }
+        if limit.is_some_and(|most| !held && Self::listed(&tables).count() >= most) {
+            return (Put::Full, Vec::new());
         }
         // What the inserts displace and the collection removes is dropped after the lock goes: a dropped
         // entry can run arbitrary drops (a Python source's closure owns the guards of the sources it reads,
@@ -222,7 +250,7 @@ impl SessionCatalog {
         dropped.extend(Self::collect_garbage(&mut tables));
         epoch.fetch_add(1, Ordering::AcqRel);
         drop(tables);
-        (true, dropped)
+        (Put::Done, dropped)
     }
 
     /// [`exists`](Self::exists) under a lock the caller holds.
@@ -294,7 +322,8 @@ impl SessionCatalog {
         let held = sources.entry(krishiv_types::fold_name(name)).or_insert(0);
         *held += 1;
         let dropped = if *held == 1 {
-            self.put_collecting(name, table, Vec::new(), false, false).1
+            self.put_collecting(name, table, Vec::new(), false, None, false)
+                .1
         } else {
             Vec::new()
         };
@@ -385,13 +414,16 @@ impl SessionCatalog {
     /// The names the views are listed by ([`key_of`]), in order, without snapshot pins and Python
     /// data sources' derived names.
     pub(crate) fn names(&self) -> Vec<String> {
-        self.tables
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .keys()
-            .filter(|n| !n.starts_with(HIDDEN_PREFIX) && !is_python_source_name(n))
+        Self::listed(&self.tables.read().unwrap_or_else(PoisonError::into_inner))
             .cloned()
             .collect()
+    }
+
+    /// The listed names of [`names`](Self::names) in a map the caller holds locked.
+    fn listed(tables: &super::global_views::Entries) -> impl Iterator<Item = &String> {
+        tables
+            .keys()
+            .filter(|n| !n.starts_with(HIDDEN_PREFIX) && !is_python_source_name(n))
     }
 
     /// The names the global temporary views are listed by, in order: the principal's, made

@@ -83,7 +83,7 @@ pub(crate) use self::scans::scan_sources;
 pub(crate) use self::scans::scans_more_than_once;
 #[cfg(feature = "delta")]
 pub(crate) use self::scans::{reads_delta_root, reads_files_at};
-pub(crate) use self::session_catalog::TempRename;
+pub(crate) use self::session_catalog::{Put, TempRename};
 
 /// The session catalog's name, as Spark names it.
 pub(crate) const CATALOG: &str = "spark_catalog";

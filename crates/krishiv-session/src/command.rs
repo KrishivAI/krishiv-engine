@@ -48,7 +48,7 @@ use self::cache_level::quoted_name;
 use self::default_row::{default_row_query, row_query_has_embedded_default};
 use crate::analyze::command_schema as cols;
 pub(crate) use crate::arrow_values::{arrow_field_value, arrow_value, declared_value};
-use crate::catalog::{TempTable, ViewBinding};
+use crate::catalog::{Put, TempTable, ViewBinding};
 use crate::catalog::{is_unwritable_view_name, reserved_temp_view_name};
 use crate::column::Column;
 use crate::conf::{RuntimeConf, shown};
@@ -413,14 +413,24 @@ impl Session {
             collation,
         )
         .bound(binding);
-        if v.or_replace {
-            self.state.catalog.put(&key, table, case_sensitive);
-        } else if !self.state.catalog.put_new(&key, table, case_sensitive) {
+        let limit = self
+            .state
+            .kept_restricted()
+            .then_some(crate::access::MAX_KEPT_VIEWS);
+        match self
+            .state
+            .catalog
+            .put_view(&key, table, !v.or_replace, limit, case_sensitive)
+        {
+            Put::Done => {}
             // Another statement created the name while this one analyzed its query.
-            return Err(TempTableOrViewAlreadyExists {
-                relation_name: shown,
+            Put::Exists => {
+                return Err(TempTableOrViewAlreadyExists {
+                    relation_name: shown,
+                }
+                .into());
             }
-            .into());
+            Put::Full => return Err(self.state.too_many_kept_views()),
         }
         self.state.cache.forget_view(&v.name.value, case_sensitive);
         self.empty_frame().await

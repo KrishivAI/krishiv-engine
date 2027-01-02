@@ -9,8 +9,10 @@ use krishiv_plan::analyzer::{AccessPolicy, Privilege, Securable};
 use krishiv_sql::StatementClass;
 use krishiv_sql::ast::Statement;
 
-use super::{READ_ONLY_PRIVILEGES, READ_ONLY_PROVIDER, ReadOnlyPolicy};
-use crate::session::SessionMode;
+use super::{
+    GLOBAL_TEMP, READ_ONLY_PRIVILEGES, READ_ONLY_PROVIDER, ReadOnlyPolicy, audit_read_only,
+};
+use crate::session::{SessionMode, SessionState};
 
 /// The provider name a refusal in `mode` is audited under: `no_paths` for a no-paths session, else `read_only`.
 pub(super) fn refusal_provider(mode: SessionMode) -> &'static str {
@@ -99,6 +101,37 @@ pub(super) fn no_paths_statement(
             format!("a statement of class {}", class.name()),
         )),
     }
+}
+
+/// Refuses a no-paths session's change (`privilege` other than a read) of a global temporary view
+/// or of `global_temp`: every session of the principal shares them, whatever its mode. Asked
+/// whatever the grants say; the refusal is audited as the mode's own.
+///
+/// # Errors
+/// `KRISHIV_SESSION_MODE_NOT_ALLOWED`.
+pub(super) fn refuse_global_temp(
+    state: &SessionState,
+    class: StatementClass,
+    securable: &Securable,
+    privilege: Privilege,
+) -> Result<(), KrishivError> {
+    let namespace = match securable {
+        Securable::Table(t) | Securable::View(t) => t.namespace.as_slice(),
+        Securable::Namespace(parts) => parts.get(1..).unwrap_or_default(),
+        _ => return Ok(()),
+    };
+    if !state.mode.no_paths()
+        || READ_ONLY_PRIVILEGES.contains(&privilege)
+        || !matches!(namespace, [n] if n.eq_ignore_ascii_case(GLOBAL_TEMP))
+    {
+        return Ok(());
+    }
+    let what = "a change of a global temporary view".to_owned();
+    Err(audit_read_only(
+        state,
+        class,
+        mode_not_allowed(state.mode, what),
+    ))
 }
 
 impl ReadOnlyPolicy {

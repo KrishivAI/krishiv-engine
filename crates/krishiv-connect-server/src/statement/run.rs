@@ -150,6 +150,10 @@ pub(super) async fn open_session(
                 }
                 .into());
             }
+            // Only a session made here: one of that id another transport made keeps its mode's rules.
+            if created {
+                entry.session().keep_for_statements();
+            }
             (id, entry)
         }
     };

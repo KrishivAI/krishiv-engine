@@ -146,6 +146,71 @@ fn only_the_sessions_own_position_may_change() {
     assert_eq!(s.conf().get("my.app.flag"), None);
 }
 
+/// A session the statement API keeps: its own views over a query and one setting, and no path.
+#[test]
+fn a_kept_session_has_its_own_views_but_no_path() {
+    let (dir, base, s) = sessions();
+    let p = dir.path().join("data");
+    let p = p.to_str().unwrap();
+    run(
+        &base,
+        &format!("INSERT OVERWRITE DIRECTORY '{p}' USING parquet SELECT 1 AS a"),
+    )
+    .unwrap();
+    run(&base, "CREATE TABLE t USING parquet AS SELECT 1 AS a").unwrap();
+    s.keep_for_statements();
+    run(&s, "CREATE TEMPORARY VIEW v AS SELECT a FROM t WHERE a < 9").unwrap();
+    assert_eq!(column(&s, "SELECT a FROM v"), ["1"]);
+    // The view keeps its query, not its rows.
+    run(&s, "INSERT INTO t VALUES (2)").unwrap();
+    assert_eq!(rows(&s, "SELECT a FROM v"), 2);
+    run(&s, "SET spark.sql.shuffle.partitions = 7").unwrap();
+    run(&s, "RESET spark.sql.shuffle.partitions").unwrap();
+    for sql in [
+        format!("CREATE TEMPORARY VIEW f AS SELECT * FROM parquet.`{p}`"),
+        format!("CREATE OR REPLACE TEMPORARY VIEW v AS SELECT * FROM parquet.`{p}`"),
+        format!("CREATE TEMPORARY VIEW f USING parquet OPTIONS (path '{p}')"),
+        "SET TIME ZONE 'UTC'".to_owned(),
+        "SET spark.sql.ansi.enabled = false".to_owned(),
+        "SET my.unknown.key = 1".to_owned(),
+        "RESET".to_owned(),
+        "DECLARE VARIABLE x INT DEFAULT 1".to_owned(),
+        "CREATE TEMPORARY FUNCTION f() RETURNS INT RETURN 1".to_owned(),
+        "CACHE TABLE c AS SELECT 1 AS a".to_owned(),
+    ] {
+        refused(&s, &sql);
+    }
+    assert_eq!(rows(&s, "SELECT a FROM v"), 2);
+    run(&s, "DROP VIEW v").unwrap();
+    run(&s, "SELECT a FROM v").unwrap_err();
+    assert_eq!(rows(&s, "SELECT a FROM t"), 2);
+}
+
+/// Every session of a principal shares the global temporary views, so a no-paths session changes
+/// none, kept or not.
+#[test]
+fn a_global_temporary_view_is_never_changed() {
+    let (_dir, base, s) = sessions();
+    run(&base, "CREATE GLOBAL TEMPORARY VIEW g AS SELECT 1 AS a").unwrap();
+    for kept in [false, true] {
+        if kept {
+            s.keep_for_statements();
+        }
+        for sql in [
+            "CREATE GLOBAL TEMPORARY VIEW h AS SELECT 1 AS a",
+            "CREATE OR REPLACE GLOBAL TEMPORARY VIEW g AS SELECT 2 AS a",
+            "CREATE GLOBAL TEMPORARY VIEW h USING parquet OPTIONS (path '/tmp/x')",
+            "ALTER VIEW global_temp.g AS SELECT 2 AS a",
+            "DROP VIEW global_temp.g",
+            "DROP VIEW GLOBAL_TEMP.g",
+        ] {
+            refused(&s, sql);
+        }
+    }
+    assert_eq!(column(&base, "SELECT a FROM global_temp.g"), ["1"]);
+    run(&base, "SELECT * FROM global_temp.h").unwrap_err();
+}
+
 #[test]
 fn a_derived_session_keeps_the_mode() {
     let (_dir, base, s) = sessions();

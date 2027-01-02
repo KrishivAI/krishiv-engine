@@ -115,6 +115,121 @@ fn every_other_session_statement_stays_refused() {
     assert_eq!(unparsed, ["SET CATALOG spark_catalog: INVALID_SET_SYNTAX"]);
 }
 
+/// The value a `SET key` or a one-row query answers in its column `i`.
+fn value(s: &Session, sql: &str, i: usize) -> String {
+    let b = block_on(async { s.sql(sql).await.unwrap().collect().await }).unwrap();
+    arrow_cast::display::array_value_to_string(b[0].column(i), 0).unwrap()
+}
+
+/// A session the statement API keeps also runs its own temporary views over a query and one setting.
+#[test]
+fn a_kept_session_has_its_own_views_and_one_setting() {
+    let (base, s) = sessions();
+    s.keep_for_statements();
+    for sql in [
+        "CREATE TEMPORARY VIEW v AS SELECT 1 AS a",
+        "CREATE OR REPLACE TEMPORARY VIEW v AS SELECT 2 AS a",
+        "CREATE TEMP VIEW w AS SELECT a + 1 AS b FROM v",
+        "SET spark.sql.shuffle.partitions = 7",
+    ] {
+        run(&s, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    assert_eq!(value(&s, "SELECT b FROM w", 0), "3");
+    let key = "spark.sql.shuffle.partitions";
+    assert_eq!(s.conf().get(key).as_deref(), Some("7"));
+    assert_ne!(base.conf().get(key).as_deref(), Some("7"));
+    run(&s, "RESET spark.sql.shuffle.partitions").unwrap();
+    assert_eq!(s.conf().get(key), base.conf().get(key));
+    run(&s, "DROP VIEW w").unwrap();
+    run(&s, "DROP VIEW IF EXISTS v").unwrap();
+    run(&s, "SELECT * FROM v").unwrap_err();
+    // No other session sees the views or may make its own.
+    run(&s, "CREATE TEMPORARY VIEW v AS SELECT 1 AS a").unwrap();
+    run(&base, "SELECT * FROM v").unwrap_err();
+    assert!(s.is_read_only());
+    for other in [s.clone_session().unwrap(), s.new_session()] {
+        let e = run(&other, "CREATE TEMPORARY VIEW x AS SELECT 1 AS a").unwrap_err();
+        assert_eq!(e.error_class().name(), REFUSED, "{e}");
+    }
+}
+
+/// Everything beside that stays refused in a kept session, and changes nothing.
+#[test]
+fn a_kept_read_only_session_runs_nothing_else() {
+    let (base, s) = sessions();
+    run(&base, "CREATE VIEW stored AS SELECT 1 AS a").unwrap();
+    s.keep_for_statements();
+    run(&s, "CREATE TEMPORARY VIEW mine AS SELECT 1 AS a").unwrap();
+    for sql in [
+        "SET",
+        "SET -v",
+        "SET TIME ZONE 'UTC'",
+        "SET spark.sql.session.timeZone = UTC",
+        "SET spark.sql.ansi.enabled = false",
+        "SET my.unknown.key = 1",
+        "SET hivevar:spark.sql.shuffle.partitions = 7",
+        "SET spark.sql.shuffle.Partitions = 7",
+        "SET krishiv.sql.shuffle.partitionsHint = 7",
+        "SET PATH = spark_catalog.sales",
+        "RESET",
+        "RESET spark.sql.ansi.enabled",
+        "DECLARE VARIABLE x INT DEFAULT 1",
+        "CREATE GLOBAL TEMPORARY VIEW v AS SELECT 1 AS a",
+        "CREATE TEMPORARY VIEW v USING parquet OPTIONS (path '/tmp/x')",
+        "CREATE VIEW v AS SELECT 1 AS a",
+        "ALTER VIEW mine AS SELECT 2 AS a",
+        "DROP VIEW stored",
+        "DROP VIEW default.stored",
+        "DROP VIEW IF EXISTS global_temp.v",
+        "CREATE TEMPORARY FUNCTION f() RETURNS INT RETURN 1",
+        "CACHE TABLE c AS SELECT 1 AS a",
+        "EXECUTE IMMEDIATE 'CREATE TEMPORARY VIEW v AS SELECT 1 AS a'",
+        "BEGIN CREATE TEMPORARY VIEW v AS SELECT 1 AS a; END",
+        "BEGIN SET spark.sql.shuffle.partitions = 7; END",
+    ] {
+        let e = run(&s, sql).err().unwrap_or_else(|| panic!("{sql}: ran"));
+        assert_eq!(e.error_class().name(), REFUSED, "{sql}: {e}");
+    }
+    run(&base, "SELECT * FROM stored").unwrap();
+    assert_eq!(value(&s, "SELECT a FROM mine", 0), "1");
+    run(&s, "SELECT * FROM v").unwrap_err();
+    let frame = block_on(s.sql("SELECT 1 AS a")).unwrap();
+    let e = block_on(frame.create_or_replace_temp_view("v")).unwrap_err();
+    assert_eq!(e.error_class().name(), REFUSED, "{e}");
+    let e = s.conf().set("spark.sql.ansi.enabled", "false").unwrap_err();
+    assert_eq!(e.error_class().name(), REFUSED, "{e}");
+}
+
+/// The number of views is bounded; a replace needs no place and a drop frees one.
+#[test]
+fn a_kept_session_holds_a_bounded_number_of_views() {
+    let (_base, s) = sessions();
+    s.keep_for_statements();
+    for i in 0..100 {
+        run(
+            &s,
+            &format!("CREATE TEMPORARY VIEW v{i} AS SELECT {i} AS a"),
+        )
+        .unwrap();
+    }
+    for sql in [
+        "CREATE TEMPORARY VIEW more AS SELECT 1 AS a",
+        "CREATE OR REPLACE TEMPORARY VIEW more AS SELECT 1 AS a",
+    ] {
+        let e = run(&s, sql).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_SESSION_MODE_NOT_ALLOWED",
+            "{e}"
+        );
+        assert!(e.to_string().contains("more than 100"), "{e}");
+    }
+    run(&s, "CREATE OR REPLACE TEMPORARY VIEW v0 AS SELECT 5 AS a").unwrap();
+    assert_eq!(value(&s, "SELECT a FROM v0", 0), "5");
+    run(&s, "DROP VIEW v1").unwrap();
+    run(&s, "CREATE TEMPORARY VIEW more AS SELECT 1 AS a").unwrap();
+}
+
 /// A namespace the caller may not list answers as one that does not exist, and the session stays.
 #[test]
 fn use_of_a_hidden_namespace_answers_as_for_a_missing_one() {
