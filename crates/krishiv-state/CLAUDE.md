@@ -50,20 +50,39 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   a quarter of its limit), the last gives it back and empties the cache, which
   with a pool then keeps nothing until the next claim (databases may still be closing). `stats()` counts hits and misses.
 - `native/` (feature `native`, under construction, design `docs/own-store.md`): our own store, shared by all handles of a
-  query. So far its file side; merges, the commit side and the backend itself are missing. `types.rs`: what the commit
-  side and the file side pass each other (`Stamp`, `Cut`, `Fragment`, `FileEntry`, `Version`, `MergeJob`, the trait
-  `DataFiles`); `files.rs`: `StateFiles`, every call on the checkpoint's storage, and `StoreError`.
-  `file.rs` (+ `file/`): one data file, its writer, reader, blocks, filter and index; `output.rs`: rows to files of a
-  limited size, whose blocks go into the cache as far as the pool allows; `read.rs` `Reader`: point reads and the
+  query. `types.rs`: what the commit side and the file side pass each other (`Stamp`, `Cut`, `Fragment`, `FileEntry`,
+  `Version`, `MergeJob`, the trait `DataFiles`); `files.rs`: `StateFiles`, every call on the checkpoint's storage, and
+  `StoreError`; `plain.rs`: `PlainFiles`, those calls over a `StateStore`;
+  `retry.rs`: repeats failed reads everywhere, and creates only on an object service.
+  The file side: `data.rs` `Data`, the `DataFiles` over real files; `file.rs` (+ `file/`): one data file, its writer,
+  reader, blocks, filter and index; `output.rs`: rows to files of a limited size, those of a commit or spill in even
+  pieces, two at once per store, whose blocks go into the cache as far as the pool and a quarter of the cache per file
+  allow (of the files of merges only the index and the filters); `read.rs` `Reader`: point reads and the
   requests, joined and at most 16 at once (`read/flight.rs`: the requests that are out, which all readers of the same
-  part share; `read/counts.rs`: with `test-store`, what the reads came to); `rows.rs` `SortedRows`: the newest rows of
-  many files in key order; `narrow.rs`: the same file by file and batch by batch, once the pool refuses memory;
-  `budget.rs` `Budget`: the two reserves a store holds (16 MiB for one narrow batch, 32 MiB for one merge) and what reads
-  ask for beyond them; `merge/windowed.rs`: the slots with windows, learnt from their cuts; `cuts.rs`: which rows the
-  range deletes hide; `cache.rs`: parsed blocks, given back when the pool asks. A file never knows its epoch, so the cuts
-  of a file are cached without it. Its footer holds its own name and a sum of the checksums of all its parts: a file in
-  the place of another is damage. `verify.rs`: the check of all files before a start, and `Pins`, the files in use, which
-  nobody may delete.
+  part share; `read/counts.rs`: with `test-store`, what the reads came to, `NativeBackend::read_counts`); `rows.rs` `SortedRows`: the newest rows of many files in key order, for scans
+  and merges; `narrow.rs`: the same file by file and batch by batch, once the pool refuses memory; `budget.rs` `Budget`: the
+  two reserves a store holds (16 MiB for one narrow batch, 32 MiB for one merge) and what reads ask for beyond them;
+  `merge.rs`: whether a merge may go in, and the merge, which without memory moves its inputs a level up unread or, if they
+  must be rewritten, goes on in `merge/spans.rs`, span by span of the keys within the store's own reserve
+  (`Seen`: which stretches of the cut files a span can skip, and where it may end);
+  `merge/pick.rs`: which runs to merge (a run = the files of one stamp whose valid parts meet; a job takes whole runs) and
+  whether a seal must wait (`behind`); `merge/join.rs`: files with only cuts, in jobs of their own; `merge/windowed.rs`: the
+  slots with windows, learnt from their cuts, whose rows get files of their own that wait 64 epochs for a merge. A row over
+  1 MiB is copied in pieces, and a file too large for the reserve is uploaded in parts of 8 MiB. `cuts.rs`: which
+  rows the range deletes hide; `cache.rs`: parsed blocks, given back when the pool asks. A file never knows its epoch, so
+  the cuts of a file are cached without it. Its footer holds its own name and a sum of the checksums of all its parts: a file in the
+  place of another is damage. `verify.rs`: the check of all files before a start, and `Pins`, the files in
+  use, which nobody may delete.
+  The commit side: `open.rs` `NativeBackend`; `shared.rs` `Shared`, the one store of a query and process: its handles, their
+  waiting epochs, the version of the last seal, and when a new store must take its place; `buffer.rs`: the rows of open and
+  waiting epochs; `spill.rs`: the largest buffer to files once the budget is half used; `handle.rs`: snapshot handle bytes, provisional
+  or sealed; `seal.rs`: one epoch of all handles to data files and one manifest (a failed or cancelled seal breaks the
+  store); `manifest.rs`: its format; `version.rs`: which cuts and files a version still needs; `compact.rs`: when merges
+  run, and how the next seal takes their result; `restore.rs`: exact restart, rescale, also in the process that still has
+  the store open; `release.rs`: deletes manifests and files that no retained epoch needs; `sweep.rs`: what dead stores left.
+  Only a seal changes the version, and only a merge drops a file that holds cuts.
+- `store.rs`: `StateStore`, the object store a durable backend may write to (a directory always gets fsync; any other
+  store must come from the store registry for a remote scheme).
 - `verify.rs`: `VerifyDepth` and `VerifyError`, what `StateBackend::verify` checks before a restore and why it refuses.
 - `StateHandle::close` waits until the handle's background work has stopped; a drop closes without waiting.
 - `slate/` (feature `slatedb`, default on; dependents take it off until a binary needs durable state):
@@ -97,8 +116,7 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   the store sees it (a clone's manifest and a snapshot name files), can put an anchored store's directory in front of
   every name (`StateStore::anchored`), and logs "no storage space left ..." at most once a minute while writes fail on a
   full disk, because SlateDB repeats them without an error.
-  `slate/store.rs`: `StateStore`, the object store a backend may write to (a directory always gets fsync; any other
-  store must come from the store registry for a remote scheme). `slate/verify.rs` (+ `slate/verify/`): the read-only
+  `slate/verify.rs` (+ `slate/verify/`): the read-only
   snapshot check (`VerifyError::Store`: unreadable object, other backend or newer format; anything else is damage).
   `slate/versions.rs`: the version fields of SlateDB's own files, asked before a file it refuses is called damaged;
   the lists are kept by hand, a test compares them with what SlateDB writes. `slate/clone_check.rs`: a new clone must

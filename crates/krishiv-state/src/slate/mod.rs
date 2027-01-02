@@ -49,7 +49,6 @@ mod pending;
 mod retention;
 #[cfg(feature = "test-slatedb")]
 mod simulation;
-mod store;
 mod verify;
 mod versions;
 
@@ -87,13 +86,13 @@ use self::compaction_store::CompactionStore;
 pub use self::handle_bytes::{MIN_SLATEDB_FORMAT_VERSION, SLATEDB_FORMAT_VERSION};
 use self::handle_bytes::{SlateHandle, reads_format};
 use self::pending::{Pending, delete_ranges, delete_some, finish_at};
-pub use self::store::StateStore;
 use crate::backend::{
     InvalidWrite, Result, StateBackend, StateHandle, StateSlots, SweepReport, internal,
 };
 use crate::cache::StateCache;
 use crate::key::{KeyRef, in_groups};
 use crate::snapshot::{Restore, StateNamespace, StateSnapshot, check_sources, overlap};
+pub use crate::store::StateStore;
 use crate::verify::{VerifyDepth, VerifyError};
 
 /// The backend name in a [`StateSnapshot`] this backend wrote.
