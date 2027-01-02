@@ -217,6 +217,7 @@ fn redaction_matches_the_denial_text() {
             securable,
             privilege: Privilege::Usage,
             columns: std::collections::BTreeSet::new(),
+            whole: false,
         });
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["display"].as_str().unwrap(), denied, "{json}");

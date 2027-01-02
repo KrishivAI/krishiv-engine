@@ -460,6 +460,7 @@ pub(super) fn resolve(
             securable: securable.clone(),
             privilege: *privilege,
             columns,
+            whole: false,
         })
         .collect();
     Ok((

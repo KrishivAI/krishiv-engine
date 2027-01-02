@@ -732,6 +732,7 @@ impl Session {
                     securable,
                     privilege,
                     columns: std::collections::BTreeSet::new(),
+                    whole: false,
                 },
             )
             .collect())
@@ -755,6 +756,7 @@ impl Session {
             securable: Securable::Table(target.meta.ident.clone()),
             privilege: Privilege::Modify,
             columns: std::collections::BTreeSet::new(),
+            whole: false,
         };
         if selects_branch && !uses.contains(&found) {
             uses.push(found);

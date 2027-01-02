@@ -162,6 +162,8 @@ struct Loaded {
 mod create;
 mod ddl;
 mod plan;
+#[cfg(feature = "streaming")]
+mod stream_source;
 
 /// A `loadTable` cache key: the cache identity, the namespace and the table as asked, and whether
 /// only metadata was asked for (such an answer has no vended part, so a query never takes it).
@@ -301,6 +303,8 @@ impl RestCatalog {
             self.vended_access(caller, namespace, name, &loaded, VendedOp::ReadWrite)
         });
         let signer = self.signer(caller, namespace, name, &loaded);
+        #[cfg(feature = "streaming")]
+        let current = matches!(meta.canonical, krishiv_plan::Canonical::Current);
         let table = RestTable {
             relation,
             planner,
@@ -318,6 +322,12 @@ impl RestCatalog {
             branch,
             committer: committer.map(Arc::new),
             registrations: Mutex::new(Vec::new()),
+            #[cfg(feature = "streaming")]
+            stream: stream_source::StreamReload {
+                catalog: self.clone(),
+                caller: caller.clone(),
+                current,
+            },
         };
         Ok(Some(LoadedDeclared::new(meta, Some(Arc::new(table)))))
     }
@@ -1184,6 +1194,9 @@ pub(super) struct RestTable {
     committer: Option<Arc<RestCommitter>>,
     /// The storage registrations of the providers opened, kept while the query holds the table.
     registrations: Mutex<Vec<StorageRegistration>>,
+    /// What a streaming query loads the table again with.
+    #[cfg(feature = "streaming")]
+    stream: stream_source::StreamReload,
 }
 
 impl std::fmt::Debug for RestTable {
@@ -1304,6 +1317,18 @@ impl DeclaredTable for RestTable {
             self.keep(registration);
             Ok(Some(super::stream_target::open(self, provider)))
         })
+    }
+
+    #[cfg(feature = "streaming")]
+    fn open_stream_source(
+        self: Arc<Self>,
+        inputs: ScanInputs,
+        read: krishiv_session::catalog_registry::StreamRead,
+    ) -> BoxFuture<
+        'static,
+        Result<Option<krishiv_session::stream_sources::BuiltStreamSource>, KrishivError>,
+    > {
+        Box::pin(async move { stream_source::open(self, inputs, read).await.map(Some) })
     }
 }
 

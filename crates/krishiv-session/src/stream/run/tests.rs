@@ -126,6 +126,7 @@ fn starting(
         plan_identity: Vec::new(),
         checkpoint,
         rights: Arc::new(Gate::default()).rights(Duration::from_secs(3_600)),
+        scans: BatchScans::of(&Session::new().unwrap()),
         reported: Reported::new("source".to_owned(), "sink".to_owned(), true),
     }
 }

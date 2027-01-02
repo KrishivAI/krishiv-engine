@@ -11,7 +11,7 @@ use krishiv_common::config::STREAM_DELIVERY;
 use krishiv_common::error::{KrishivError, KrishivStreamDeliveryUnsupported, LegacyErrorTemp1299};
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::physical::StreamSourcePlan;
-use krishiv_plan::analyzer::{OutputMode, Privilege, Securable, SecurableUse, authorize};
+use krishiv_plan::analyzer::{OutputMode, Privilege, Securable, SecurableUse, authorize_use};
 use krishiv_plan::{Plan, ReadSource, plan_is_deterministic};
 use krishiv_stream::checkpoint_log::CheckpointLog;
 use krishiv_stream::checkpoint_root::CheckpointRoot;
@@ -38,8 +38,11 @@ use super::env::Reported;
 use super::registry::Launch;
 use super::rights::{Recheck, Rights};
 use super::run::{self, Checkpoint, SinkFactory, Starting};
+use super::scan_budget::BatchScans;
+use super::table_source::{self, TableSource};
 use super::table_target::{self, TableTarget};
 use crate::stream_sinks::StreamSinkFactory;
+use crate::stream_sources::BuiltStreamSource;
 use crate::stream_target::StreamWrite;
 use crate::{DataFrame, Session};
 
@@ -135,6 +138,9 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     if exactly_once {
         check_exactly_once(&analysis.analyzed.plan, &request.trigger, asked_by)?;
     }
+    let scans = BatchScans::of(&session);
+    let mut streamed =
+        table_source::open(&session, SourceId(0), &plan, &analysis.env, &scans).await?;
     let mut facts = None;
     let mut source_facts = guarantee::SourceFacts::default();
     let lowered = lower(
@@ -142,7 +148,7 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
         &session.stream_worker(&analysis.env),
         sink_mode(request.mode),
         |scan| {
-            let (binding, found, description) = source(&session, scan)?;
+            let (binding, found, description) = source(&session, scan, streamed.take())?;
             facts = Some((found, description));
             source_facts = guarantee::SourceFacts::of(&*binding.source);
             Ok(binding)
@@ -223,6 +229,7 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
             plan_identity,
             checkpoint,
             rights,
+            scans,
             reported,
         },
     )
@@ -370,6 +377,7 @@ fn location_uses<'a>(
             securable: Securable::Path(OptionValue::from_user("path", location)),
             privilege,
             columns: BTreeSet::new(),
+            whole: false,
         })
 }
 
@@ -389,7 +397,7 @@ fn recheck(df: &DataFrame, reads: &Arc<OnceLock<Vec<SecurableUse>>>) -> Recheck 
         );
         Box::pin(async move {
             for read in reads.get().into_iter().flatten() {
-                authorize(&*policy, &principal, &read.securable, read.privilege).await?;
+                authorize_use(&*policy, &principal, read).await?;
             }
             Ok(())
         })
@@ -400,8 +408,21 @@ fn recheck(df: &DataFrame, reads: &Arc<OnceLock<Vec<SecurableUse>>>) -> Recheck 
 fn source(
     session: &Session,
     scan: &StreamSourcePlan,
+    table: Option<TableSource>,
 ) -> Result<(SourceBinding, SourceFacts, String), KrishivError> {
     let id = SourceId(0);
+    type Found = (SourceBinding, SourceFacts, String);
+    let registered = |name: String, built: BuiltStreamSource| -> Result<Found, KrishivError> {
+        let columns = columns(&name, &built.source.schema(), scan)?;
+        let facts = SourceFacts {
+            id,
+            name,
+            supports_available_now: built.source.supports_available_now(),
+            read_limit: built.read_limit,
+        };
+        let source = built.source;
+        Ok((SourceBinding { source, columns }, facts, built.description))
+    };
     let bound = |source: Arc<dyn StreamSource>, format: &str, description: String| {
         (
             SourceBinding {
@@ -450,9 +471,12 @@ fn source(
         ReadSource::Files { format, .. } => Err(crate::streaming::unsupported(format!(
             "running a streaming query over the `{format}` source"
         ))),
-        ReadSource::Table { .. } => Err(crate::streaming::unsupported(
-            "running a streaming query over a table".into(),
-        )),
+        ReadSource::Table { .. } => match table {
+            Some(table) => registered(table.name, table.built),
+            None => Err(crate::streaming::unsupported(
+                "running a streaming query over a table".into(),
+            )),
+        },
         ReadSource::Connector { name, options, .. } => {
             let sources = &session.runtime().stream_sources;
             let factory = sources.get(name).ok_or_else(|| {
@@ -461,15 +485,7 @@ fn source(
                 ))
             })?;
             let built = factory.build(id, options, sources.deps())?;
-            let columns = columns(name, &built.source.schema(), scan)?;
-            let facts = SourceFacts {
-                id,
-                name: name.clone(),
-                supports_available_now: built.source.supports_available_now(),
-                read_limit: built.read_limit,
-            };
-            let source = built.source;
-            Ok((SourceBinding { source, columns }, facts, built.description))
+            registered(name.clone(), built)
         }
         _ => Err(crate::streaming::unsupported(
             "running a streaming query over this source".into(),

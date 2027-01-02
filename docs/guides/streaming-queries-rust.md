@@ -52,7 +52,7 @@ The `memory` table grows for as long as the query runs, so use it for tests and 
 
 | Part | Runs | Refused at `start()` |
 |---|---|---|
-| Source | `rate`, `rate-micro-batch`, `socket` (for tests only: its lines cannot be read again); `kafka` with the `kafka` feature, once [registered](../connectors/kafka.md) | every other source, and tables; `socket` where an egress policy is enforced (`krishiv.io.egress.privateAddresses` = `deny`, the server's default) |
+| Source | `rate`, `rate-micro-batch`, `socket` (for tests only: its lines cannot be read again); `kafka` with the `kafka` feature, once [registered](../connectors/kafka.md); a table of a declared `iceberg-rest` catalog ([below](#read-an-iceberg-table)) | every other source and table; `socket` where an egress policy is enforced (`krishiv.io.egress.privateAddresses` = `deny`, the server's default) |
 | Between them | projections, filters, watermarks, deduplication, and aggregations in update and complete mode, and in append mode when grouped by an event time with a watermark (or a `window` of one) | other aggregations in append mode, `GROUPING SETS`, `CUBE` and `ROLLUP`, `SELECT DISTINCT` in SQL (use `distinct`), joins and every other operator; subqueries; functions such as `rand()` whose result changes on each call |
 | Sink | `memory`, `console`, `noop`, `foreach`, `foreach_batch`; `to_table` into [an Iceberg table](#write-an-iceberg-table); with the feature `jdbc` also [`postgresql`](../connectors/postgresql-streaming-sink.md) | files, every other table, and any sink with `partition_by` |
 | Trigger | processing time, once, available now | continuous |
@@ -60,6 +60,47 @@ The `memory` table grows for as long as the query runs, so use it for tests and 
 
 A query that Spark also refuses gives Spark's error. One that only Krishiv cannot run yet gives
 `KRISHIV_UNSUPPORTED_FEATURE`, which names the missing part.
+
+## Read an Iceberg table
+
+`read_stream().table(name)` follows a table of a declared `iceberg-rest` catalog. The query starts at the
+oldest snapshot the table still keeps and reads all of its files, then the files each later snapshot added:
+
+```rust
+// Not compiled as a doc test: it needs the `streaming` feature and a catalog.
+let orders = session
+    .read_stream()
+    .option("streaming-max-files-per-micro-batch", "100")
+    .table("lake.sales.orders")
+    .await?;
+```
+
+| Option | Meaning |
+|---|---|
+| `stream-from-timestamp` | read only snapshots from this time on, in milliseconds since 1970 |
+| `streaming-max-files-per-micro-batch` | most data files in one batch |
+| `streaming-max-rows-per-micro-batch` | rows in one batch; files are not split, so a batch of one large file can hold more |
+| `streaming-skip-delete-snapshots` | `true` passes over snapshots that only delete rows |
+| `streaming-skip-overwrite-snapshots` | `true` passes over snapshots that replace files |
+
+- A snapshot that deletes or overwrites rows ends the query, unless its skip option is set. A skipped overwrite also
+  leaves out the new rows it wrote. This holds for the snapshots from before the start too: the query goes through the
+  table's kept history, so an old delete or overwrite in it ends the query, or is passed over. To leave the history
+  out, set `stream-from-timestamp`.
+- A change of the table's schema ends the query. Start it again to read with the new schema.
+- With the trigger `available now` the query reads up to the snapshot that is current when it starts, in batches that keep
+  the two limits, and then ends. With `once` it reads everything in one batch and logs a warning that the limits are
+  ignored.
+- A stream reads the table's main branch. Branches, tags, `versionAsOf` and the other options that pick one version are
+  refused.
+- A table on which the user has a row filter or a column mask is refused.
+- A table whose scans its catalog plans is refused.
+- A data file that is missing or damaged ends the query, whatever `spark.sql.files.ignoreMissingFiles` and
+  `spark.sql.files.ignoreCorruptFiles` say.
+- The scan limit (`krishiv.query.maxScanBytes`, or the resource group's `perQueryScanLimit` if that is smaller) holds for
+  each micro-batch, not for the whole life of the query. A batch that reads more ends the query. The limit is read when
+  the query starts. A streaming query takes no slot of its resource group.
+- Each batch asks the catalog for the table again, so credentials the catalog hands out are renewed while the query runs.
 
 ## Your own code as the sink
 

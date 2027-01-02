@@ -47,6 +47,7 @@ use super::StreamingQuery;
 use super::env::{Env, Reported};
 use super::registry::{Launch, NewQuery, launch};
 use super::rights::Rights;
+use super::scan_budget::BatchScans;
 use crate::partitions::internal;
 use crate::session::SessionState;
 use crate::streams::DeliveryGuarantee;
@@ -97,6 +98,8 @@ pub(super) struct Starting {
     pub(super) checkpoint: Checkpoint,
     /// Its rights, checked between epochs.
     pub(super) rights: Rights,
+    /// What its scans of a table may read in one micro-batch.
+    pub(super) scans: Arc<BatchScans>,
     /// What progress reports say about the source and the sink.
     pub(super) reported: Reported,
 }
@@ -264,6 +267,7 @@ pub(super) async fn start(
         plan_identity,
         checkpoint,
         rights,
+        scans,
         reported,
     } = starting;
     let config = state.conf.snapshot();
@@ -295,6 +299,8 @@ pub(super) async fn start(
         .spawn(async move { log.open_metadata(new).await })
         .await
         .map_err(|e| internal(format!("reading a checkpoint's metadata did not end: {e}")))??;
+
+    scans.name(&metadata.query_id.to_string());
 
     let query_id = QueryId(state.runtime.next_index());
     let pool = state
@@ -395,6 +401,7 @@ pub(super) async fn start(
         let env = Env {
             launch: launch.clone(),
             rights,
+            scans,
             reported,
         };
         let started = Cell::new(false);

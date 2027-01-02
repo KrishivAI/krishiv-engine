@@ -192,6 +192,7 @@ fn serve_lake(lake: Lake) -> (Server, Arc<Mutex<Lake>>) {
 
 /// [`catalog`] with the table at the path `at` instead, and another table, which takes no commit,
 /// at `beside`.
+#[cfg(feature = "streaming")]
 pub(super) fn catalog_beside(
     table: &WrittenTable,
     at: &'static str,

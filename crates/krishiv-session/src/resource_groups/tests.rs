@@ -941,6 +941,17 @@ fn a_groups_own_limit_replaces_its_parents() {
 }
 
 #[test]
+fn the_scan_limit_is_told_without_taking_a_slot() {
+    let rg = ResourceGroups::from_json(LIMITS, MEM).unwrap_or_else(|e| panic!("{e}"));
+    // Each group admits one query at once; asking does not count as one.
+    for _ in 0..3 {
+        assert_eq!(rg.scan_limit_of(&request("someone")), Some(1000));
+        assert_eq!(rg.scan_limit_of(&request("agt_x")), Some(5000));
+    }
+    assert_eq!(admitted_limits(&rg, "agt_x").max_scan_bytes, Some(5000));
+}
+
+#[test]
 fn a_reload_gives_the_next_query_the_new_limits() {
     let rg = ResourceGroups::from_json(LIMITS, MEM).unwrap_or_else(|e| panic!("{e}"));
     rg.reload_json(&LIMITS.replace("\"perQueryScanLimit\": 1000", "\"perQueryScanLimit\": 10"))

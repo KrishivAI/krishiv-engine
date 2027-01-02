@@ -548,6 +548,8 @@ mod signed_write_tests;
 #[cfg(all(unix, feature = "sqlite"))]
 mod sql_tests;
 #[cfg(all(test, feature = "streaming"))]
+mod stream_read_tests;
+#[cfg(all(test, feature = "streaming"))]
 mod stream_write_tests;
 #[cfg(test)]
 mod tests;

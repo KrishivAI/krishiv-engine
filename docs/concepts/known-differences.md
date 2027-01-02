@@ -691,6 +691,22 @@ A variant read from a shredded Parquet file (plain Parquet, Delta or Iceberg) is
 differ where the order of keys does. The bytes show only where a client sees them, such as PySpark's `VariantVal`
 (`value`, `metadata`).
 
+## Streaming reads of Iceberg tables
+
+Compared with Spark 4.1 and Iceberg 1.12.0. `readStream` of an Iceberg table gives the same rows and the same refusals of
+delete and overwrite snapshots, except in these points:
+
+- **Start of a table with expired snapshots.** Both start at the oldest snapshot the table keeps. Spark reads only the
+  files that snapshot added, so rows from expired snapshots are left out without a message. Krishiv reads all files of
+  that snapshot, so the query starts with the whole table. For the same reason an oldest snapshot that is an overwrite
+  or a compaction is read, where Spark refuses the first and passes over the second. With `stream-from-timestamp` both
+  read only what each snapshot added.
+- **`streaming-max-rows-per-micro-batch`.** Krishiv ends a batch before the file that would pass the limit; Spark ends it
+  after that file. Both read at least one file, and neither splits one.
+- **A limit of 0** reads one file per batch; in Spark the query reads nothing.
+- **An option that is not a number** is `INVALID_FORMAT_OPTION_VALUE` naming the option; Spark fails with
+  `For input string: "abc"`.
+
 ## Shredded Iceberg `VARIANT` writes
 
 Krishiv shreds a `VARIANT` column of an Iceberg table when the table property `write.parquet.shred-variants` is
@@ -1799,9 +1815,10 @@ Each line names what does not work and what to use instead.
   A Spark Connect client's `inputFiles()` works: the server's `AnalyzePlan` `input_files` returns the scan paths as
   written (not the files under them) and needs `Select` on them.
 - **Streaming** in Python runs what the engine's runtime runs: the `rate`, `rate-micro-batch` and `socket` (for tests)
-  sources into `memory`, `console`, `noop`, `foreach`, `foreachBatch` and existing Iceberg tables of a declared catalog
-  (`toTable`), through projections and filters, with a temporary checkpoint or a `checkpointLocation`. `toTable` does not
-  create a missing table, casts nothing and writes in append mode only. Other sources and sinks, the `continuous` and `realTime` triggers,
+  sources and the tables of a declared `iceberg-rest` catalog into `memory`, `console`, `noop`, `foreach`,
+  `foreachBatch` and existing Iceberg tables of a declared catalog (`toTable`), through projections and filters, with a
+  temporary checkpoint or a `checkpointLocation`. `toTable` does not create a missing table, casts nothing and writes in
+  append mode only. Other sources and sinks, the `continuous` and `realTime` triggers,
   `toTable` into any other table and partition columns end in `KRISHIV_UNSUPPORTED_FEATURE` after Spark's own
   checks. `DataStreamReader.name` and `changes`,
   `DataStreamWriter.clusterBy` and streaming listeners raise `NOT_IMPLEMENTED`. `lastProgress` and `recentProgress`

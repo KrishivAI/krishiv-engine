@@ -302,6 +302,18 @@ impl Shared {
             .collect()
     }
 
+    /// The `perQueryScanLimit` a query of this group runs under, by dotted id; `None` for a group
+    /// that is not in the tree.
+    #[expect(
+        clippy::option_option,
+        reason = "a missing group is not one without a limit"
+    )]
+    pub(super) fn scan_limit(&self, id: &str) -> Option<Option<u64>> {
+        let tree = self.lock();
+        let leaf = tree.active(id)?;
+        Some(tree.traits(leaf).limits.max_scan_bytes)
+    }
+
     /// `(running, queued)` of a group, by dotted id.
     pub(super) fn counts(&self, id: &str) -> Option<(usize, usize)> {
         self.lock()

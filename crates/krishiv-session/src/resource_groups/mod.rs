@@ -288,6 +288,14 @@ fn wall_clock_ms() -> u64 {
 }
 
 impl AdmissionController for ResourceGroups {
+    fn scan_limit_of(&self, request: &QueryRequest) -> Option<u64> {
+        // A reload between the two steps may remove the group: select again, as `admit` does.
+        (0..3).find_map(|_| {
+            let group = select::select(&self.current().config, request).to_owned();
+            self.shared.scan_limit(&group)
+        })?
+    }
+
     fn admit<'a>(
         &'a self,
         request: &'a QueryRequest,

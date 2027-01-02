@@ -54,11 +54,11 @@ fn vended_until(prefix: &str, key_id: &str, expiry: SystemTime) -> String {
 /// is used for at most half its lifetime when that is shorter than the refresh skew (review c27440b53 F1), so a test
 /// that needs a credential "about to expire" reads once while it is fresh, advances the clock [`AGE`]
 /// ([`clocked_session`]) and reads again.
-const SHORT: Duration = Duration::from_secs(10);
-const AGE: Duration = Duration::from_secs(6);
+pub(super) const SHORT: Duration = Duration::from_secs(10);
+pub(super) const AGE: Duration = Duration::from_secs(6);
 
 /// The `loadTable` answer for `table` with `config` and `storage-credentials`.
-fn load_body(table: &WrittenTable, config: &str, credentials: &[String]) -> String {
+pub(super) fn load_body(table: &WrittenTable, config: &str, credentials: &[String]) -> String {
     format!(
         r#"{{"metadata-location": {}, "metadata": {}, "config": {config}, "storage-credentials": [{}]}}"#,
         serde_json::Value::String(table.metadata_location.clone()),
@@ -120,7 +120,7 @@ pub(super) fn session(server: &Server, s3: &S3Server) -> Session {
 }
 
 /// [`session`], its catalog's vended answers in a cache of their own, with that cache's clock.
-fn clocked_session(server: &Server, s3: &S3Server) -> (Session, Arc<VendedClock>) {
+pub(super) fn clocked_session(server: &Server, s3: &S3Server) -> (Session, Arc<VendedClock>) {
     let clock = Arc::new(VendedClock::default());
     (session_on(server, s3, Arc::clone(&clock)), clock)
 }
@@ -434,7 +434,7 @@ fn vended_no_expiry(prefix: &str, key_id: &str) -> String {
 
 /// How a scripted catalog answers `loadCredentials`.
 #[derive(Clone, Copy)]
-enum Credentials {
+pub(super) enum Credentials {
     /// Not advertised in `/v1/config`.
     NotAdvertised,
     /// Advertised, answered 404 `NoSuchTableException`.
@@ -444,7 +444,7 @@ enum Credentials {
 }
 
 /// A catalog whose `n`-th `loadTable` (from 0) answers `load(n)`.
-fn reloading_catalog(
+pub(super) fn reloading_catalog(
     load: impl Fn(usize) -> String + Send + Sync + 'static,
     credentials: Credentials,
 ) -> Server {

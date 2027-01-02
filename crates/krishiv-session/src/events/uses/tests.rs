@@ -28,6 +28,7 @@ fn select(securable: Securable, columns: &[&str]) -> SecurableUse {
             .iter()
             .map(|c| (*c).to_owned())
             .collect::<BTreeSet<_>>(),
+        whole: false,
     }
 }
 

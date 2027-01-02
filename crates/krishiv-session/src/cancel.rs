@@ -173,7 +173,7 @@ pub(crate) fn apply(
 }
 
 /// `KRISHIV_QUERY_SCAN_LIMIT` for query `id`, which read `read` bytes past its `limit`.
-fn scan_limit_error(id: &str, read: u64, limit: u64, setting: &str) -> KrishivError {
+pub(crate) fn scan_limit_error(id: &str, read: u64, limit: u64, setting: &str) -> KrishivError {
     KrishivQueryScanLimit {
         query_id: id.to_owned(),
         bytes_read: read.to_string(),
@@ -364,6 +364,19 @@ fn scan_limit(config: &Config) -> Option<u64> {
         .filter(|n| *n > 0)
 }
 
+/// The scan limit a query runs under and the setting it comes from: the smaller of its resource
+/// group's `perQueryScanLimit` (`group`) and `krishiv.query.maxScanBytes` of `config`.
+pub(crate) fn scan_limit_of(config: &Config, group: Option<u64>) -> Option<(u64, &'static str)> {
+    // The group's limit first: on a tie it is the one only an administrator can raise.
+    [
+        group.map(|n| (n, SETTING_GROUP_SCAN)),
+        scan_limit(config).map(|n| (n, SETTING_SESSION_SCAN)),
+    ]
+    .into_iter()
+    .flatten()
+    .min_by_key(|(n, _)| *n)
+}
+
 /// Gives `query` (row `id` of session `session`) the read budget of `krishiv.query.maxScanBytes`
 /// in `config`, when it has one ([`QueryContext::read_budget`]): its scans read through contexts
 /// forked for this execution (`IoContext::charging`), so every byte this query reads from storage
@@ -382,14 +395,7 @@ pub(crate) fn watch_scan_bytes(
     session: &str,
     id: &str,
 ) {
-    // The group's limit first: on a tie it is the one only an administrator can raise.
-    let Some((limit, setting)) = [
-        fixed.map(|n| (n, SETTING_GROUP_SCAN)),
-        scan_limit(config).map(|n| (n, SETTING_SESSION_SCAN)),
-    ]
-    .into_iter()
-    .flatten()
-    .min_by_key(|(n, _)| *n) else {
+    let Some((limit, setting)) = scan_limit_of(config, fixed) else {
         return;
     };
     let (weak_query, weak_history) = (Arc::downgrade(query), Arc::downgrade(history));

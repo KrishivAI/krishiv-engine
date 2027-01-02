@@ -14,6 +14,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use arrow_array::{RecordBatch, RecordBatchOptions};
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
@@ -33,6 +34,7 @@ use serde::{Deserialize, Serialize};
 
 use super::changelog::rows::open_under;
 use super::table::IcebergTable;
+use super::write::retype;
 use crate::plan::{EntryStatus, TableSnapshot, VersionSpec};
 
 const SPLIT: &str = "0";
@@ -41,6 +43,11 @@ const VERSION: u16 = 1;
 /// everything committed, so nothing of that snapshot is read.
 const WAITING: u64 = u64::MAX;
 const FORMAT: &str = "iceberg";
+/// The options that let a scan pass over a file it cannot read, off for a stream.
+const READ_EVERY_FILE: [&str; 2] = [
+    "spark.sql.files.ignoreCorruptFiles",
+    "spark.sql.files.ignoreMissingFiles",
+];
 
 /// Runs a scan and returns its batches.
 pub type ScanRunner = Arc<
@@ -110,6 +117,16 @@ impl IcebergStreamOptions {
             max_files: num(options, "streaming-max-files-per-micro-batch")?,
             max_rows: num(options, "streaming-max-rows-per-micro-batch")?,
         })
+    }
+
+    /// The limits of a micro-batch as Spark prints them, for the warning of a trigger that ignores
+    /// them; `None` without one.
+    #[must_use]
+    pub fn read_limit(&self) -> Option<String> {
+        let files = self.max_files.map(|n| format!("MaxFiles: {n}"));
+        let rows = self.max_rows.map(|n| format!("MaxRows: {n}"));
+        let limits: Vec<String> = files.into_iter().chain(rows).collect();
+        (!limits.is_empty()).then(|| limits.join(", "))
     }
 }
 
@@ -184,8 +201,20 @@ struct Descriptor {
 
 enum Until<'a> {
     Limit(&'a ReadLimit, &'a IcebergStreamOptions),
+    /// As `Limit`, and never past the offset.
+    LimitTo(&'a ReadLimit, &'a IcebergStreamOptions, &'a IcebergOffset),
     Offset(&'a IcebergOffset),
     All,
+}
+
+impl<'a> Until<'a> {
+    /// The offset the walk may not pass.
+    fn end(&self) -> Option<&'a IcebergOffset> {
+        match self {
+            Self::LimitTo(_, _, to) | Self::Offset(to) => Some(to),
+            Self::Limit(..) | Self::All => None,
+        }
+    }
 }
 
 /// Running totals of a cut.
@@ -278,6 +307,10 @@ impl std::fmt::Debug for IcebergStreamSource {
 impl IcebergStreamSource {
     /// A source over `table`, whose rows have the table's current schema.
     ///
+    /// The scans read with `ignoreCorruptFiles` and `ignoreMissingFiles` off, whatever `config`
+    /// says: the offset moves past a file once its batch is committed, so a skipped file would
+    /// lose its rows for good.
+    ///
     /// # Errors
     /// The errors of opening the table's current snapshot.
     pub async fn open(
@@ -285,9 +318,12 @@ impl IcebergStreamSource {
         table: IcebergTable,
         loader: TableLoader,
         options: IcebergStreamOptions,
-        config: Config,
+        mut config: Config,
         runner: ScanRunner,
     ) -> Result<Self, KrishivError> {
+        for key in READ_EVERY_FILE {
+            config.set(key, "false")?;
+        }
         let provider =
             super::provider::IcebergTableProvider::open(&table, &VersionSpec::Current, &config, 1)
                 .await?;
@@ -340,6 +376,22 @@ impl IcebergStreamSource {
         Ok(fresh)
     }
 
+    /// The table to read the range from `from` to `to` in. The one at hand may be older than the
+    /// range: after a restart it is the one the query was analyzed with, perhaps from the
+    /// catalog's cache, while the range was cut in a later load. It is then loaded again, once.
+    async fn table_holding(
+        &self,
+        from: &IcebergOffset,
+        to: Option<&IcebergOffset>,
+    ) -> Result<Arc<IcebergTable>, KrishivError> {
+        let table = self.table();
+        let chain = Self::chain(&table);
+        let held = std::iter::once(from)
+            .chain(to)
+            .all(|o| o.snapshot_id == -1 || chain.contains(&o.snapshot_id));
+        if held { Ok(table) } else { self.reload().await }
+    }
+
     /// The ancestors of the current snapshot, oldest first.
     fn chain(table: &IcebergTable) -> Vec<i64> {
         let metadata = table.table.metadata();
@@ -357,7 +409,8 @@ impl IcebergStreamSource {
     }
 
     /// The files after `start`, in order, up to the cut. The second value is the last snapshot
-    /// walked over after the last of those files that had nothing to read, where the cut can end.
+    /// walked over after the last of those files that had nothing to read, where the cut can end;
+    /// or the end of `until` itself, once the walk came to it.
     async fn collect(
         &self,
         table: &IcebergTable,
@@ -365,7 +418,8 @@ impl IcebergStreamSource {
         until: &Until<'_>,
     ) -> Result<(Vec<Entry>, Option<IcebergOffset>), KrishivError> {
         // An empty range: its snapshot may be one the walk below passes over.
-        if matches!(until, Until::Offset(to) if *to == start) {
+        let end = until.end();
+        if end == Some(start) {
             return Ok((Vec::new(), None));
         }
         let chain = Self::chain(table);
@@ -375,8 +429,8 @@ impl IcebergStreamSource {
             .from_timestamp_ms
             .filter(|_| start.snapshot_id == -1 || start.position == WAITING);
         let mut budget = match until {
-            Until::Limit(l, o) => Some(Budget::new(l, o)),
-            _ => None,
+            Until::Limit(l, o) | Until::LimitTo(l, o, _) => Some(Budget::new(l, o)),
+            Until::Offset(_) | Until::All => None,
         };
         // Where the walk begins: the start's own snapshot, or the oldest one.
         let (first, mut skip, mut scan_all) = if start.snapshot_id == -1 {
@@ -398,7 +452,7 @@ impl IcebergStreamSource {
         };
         // The end must be in the history and not before the start: the walk would never meet
         // it and would take every later file, which the next batch would read again.
-        if let Until::Offset(to) = until {
+        if let Some(to) = end {
             let at = chain
                 .iter()
                 .position(|id| *id == to.snapshot_id)
@@ -454,7 +508,8 @@ impl IcebergStreamSource {
                     Some(Operation::Replace | Operation::Delete | Operation::Overwrite) => {
                         skip = 0;
                         // Nothing after the end belongs to this range.
-                        if matches!(until, Until::Offset(to) if to.snapshot_id == *id) {
+                        if let Some(to) = end.filter(|to| to.snapshot_id == *id) {
+                            passed = Some(to.clone());
                             break;
                         }
                         passed = pass(*id, false).or(passed);
@@ -464,10 +519,7 @@ impl IcebergStreamSource {
                 }
             }
             let files = self.files_of(table, *id, scan_all).await?;
-            let stop_here = match until {
-                Until::Offset(to) if to.snapshot_id == *id => Some(to.position),
-                _ => None,
-            };
+            let stop_here = end.filter(|to| to.snapshot_id == *id);
             if files.is_empty() {
                 passed = pass(*id, scan_all).or(passed);
             }
@@ -475,7 +527,7 @@ impl IcebergStreamSource {
             let read = usize::try_from(skip).unwrap_or(usize::MAX);
             for (index, (path, size, rows)) in files.iter().enumerate().skip(read) {
                 let index = index as u64;
-                if stop_here.is_some_and(|p| index >= p) {
+                if stop_here.is_some_and(|to| index >= to.position) {
                     break;
                 }
                 let e = Entry {
@@ -493,7 +545,8 @@ impl IcebergStreamSource {
                 // What was passed before this file is behind the cut's end.
                 passed = None;
             }
-            if stop_here.is_some() {
+            if let Some(to) = stop_here {
+                passed = Some(to.clone());
                 break;
             }
             skip = 0;
@@ -668,6 +721,44 @@ impl StreamSource for IcebergStreamSource {
         .boxed()
     }
 
+    /// As Iceberg's Spark source: the limits hold for each batch of `Trigger.AvailableNow`.
+    fn supports_available_now(&self) -> bool {
+        true
+    }
+
+    fn prepare_available_now<'a>(
+        &'a self,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+    ) -> BoxFuture<'a, krishiv_exec::Result<BTreeMap<SplitId, SourceOffset>>> {
+        self.latest_offset(start, &ReadLimit::All)
+    }
+
+    fn latest_offset_until<'a>(
+        &'a self,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+        limit: &'a ReadLimit,
+        until: &'a BTreeMap<SplitId, SourceOffset>,
+    ) -> BoxFuture<'a, krishiv_exec::Result<BTreeMap<SplitId, SourceOffset>>> {
+        async move {
+            let mut out = BTreeMap::new();
+            for (split, offset) in start {
+                split_key(split)?;
+                let Some(to) = until.get(split) else {
+                    out.insert(split.clone(), offset.clone());
+                    continue;
+                };
+                let (from, to) = (IcebergOffset::decode(offset)?, IcebergOffset::decode(to)?);
+                let table = self.reload().await?;
+                let (taken, passed) = self
+                    .collect(&table, &from, &Until::LimitTo(limit, &self.options, &to))
+                    .await?;
+                out.insert(split.clone(), Self::end_of(&from, &taken, passed).encode()?);
+            }
+            Ok(out)
+        }
+        .boxed()
+    }
+
     fn read_units(
         &self,
         split: SplitId,
@@ -678,7 +769,7 @@ impl StreamSource for IcebergStreamSource {
             split_key(&split)?;
             let from = IcebergOffset::decode(&from)?;
             let to = to.as_ref().map(IcebergOffset::decode).transpose()?;
-            let table = self.table();
+            let table = self.table_holding(&from, to.as_ref()).await?;
             let (entries, _) = match &to {
                 Some(to) => self.collect(&table, &from, &Until::Offset(to)).await?,
                 None => self.collect(&table, &from, &Until::All).await?,
@@ -735,6 +826,8 @@ impl StreamSource for IcebergStreamSource {
             let stream = (self.runner)(source).await?;
             Ok(Box::new(IcebergReader {
                 stream,
+                schema: Arc::clone(&self.schema),
+                at: d.path,
                 snapshot_id: d.snapshot_id,
                 scan_all: d.scan_all,
                 index: d.index,
@@ -767,8 +860,44 @@ impl StreamSource for IcebergStreamSource {
     }
 }
 
+/// `batch` under `schema`, the one the source promised: a file scan says that every column may
+/// be null, the table that a required one may not. `at` is the file.
+pub(super) fn under(schema: &SchemaRef, batch: Batch, at: &str) -> Result<Batch, KrishivError> {
+    if batch.schema() == *schema {
+        return Ok(batch);
+    }
+    let split = batch.split();
+    let (data, weights) = batch.into_parts();
+    let (got, want) = (data.schema(), schema.fields());
+    if got.fields().len() != want.len()
+        || got
+            .fields()
+            .iter()
+            .zip(want)
+            .any(|(a, b)| a.name() != b.name())
+    {
+        return Err(internal(format!(
+            "the rows of {at} have the columns {got}, not {schema}"
+        )));
+    }
+    let columns = data
+        .columns()
+        .iter()
+        .zip(want)
+        .map(|(c, f)| retype(c, f.data_type(), at))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| internal(format!("the rows of {at} do not fit the table: {e}")))?;
+    let options = RecordBatchOptions::new().with_row_count(Some(data.num_rows()));
+    let data = RecordBatch::try_new_with_options(Arc::clone(schema), columns, &options)
+        .map_err(|e| internal(format!("the rows of {at} do not fit the table: {e}")))?;
+    Ok(Batch::with_weights(data, weights)?.with_split(split))
+}
+
 struct IcebergReader {
     stream: BoxStream<'static, krishiv_exec::Result<Batch>>,
+    schema: SchemaRef,
+    /// The file, for errors.
+    at: String,
     snapshot_id: i64,
     scan_all: bool,
     index: u64,
@@ -779,7 +908,7 @@ impl SplitReader for IcebergReader {
     fn next(&mut self) -> BoxFuture<'_, krishiv_exec::Result<SplitEvent>> {
         async move {
             match self.stream.next().await {
-                Some(batch) => Ok(SplitEvent::Data(batch?)),
+                Some(batch) => Ok(SplitEvent::Data(under(&self.schema, batch?, &self.at)?)),
                 None => {
                     self.done = true;
                     Ok(SplitEvent::End)

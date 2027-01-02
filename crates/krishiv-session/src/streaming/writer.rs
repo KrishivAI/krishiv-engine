@@ -223,10 +223,11 @@ impl DataStreamWriter {
     }
 
     /// Checks the query as Spark does, then starts it on a thread of its own. The sources and sinks that run are
-    /// `rate`, `rate-micro-batch` and `socket` into `memory`, `console`, `noop`, [`Self::foreach`] and
-    /// [`Self::foreach_batch`], the tables of [`Self::to_table`], and the formats registered on the runtime; the
-    /// operators are projections, filters, watermarks, deduplications, and aggregates in update and complete mode.
-    /// The checkpoint is a temporary one or the folder of `checkpointLocation`. Anything else is refused by its name.
+    /// `rate`, `rate-micro-batch`, `socket` and the tables of a declared Iceberg REST catalog into `memory`,
+    /// `console`, `noop`, [`Self::foreach`] and [`Self::foreach_batch`], the tables of [`Self::to_table`], and the
+    /// formats registered on the runtime; the operators are projections, filters, watermarks, deduplications, and
+    /// aggregates in update and complete mode. The checkpoint is a temporary one or the folder of
+    /// `checkpointLocation`. Anything else is refused by its name.
     ///
     /// ```
     /// # tokio::runtime::Runtime::new().unwrap().block_on(async {

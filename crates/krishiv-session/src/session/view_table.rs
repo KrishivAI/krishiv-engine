@@ -29,6 +29,7 @@ pub(super) fn record_views(
                 securable,
                 privilege: env.analysis.mode.read_privilege(),
                 columns: std::collections::BTreeSet::new(),
+                whole: false,
             });
         }
     }
@@ -70,6 +71,7 @@ impl Session {
             securable,
             privilege: Privilege::Usage,
             columns: std::collections::BTreeSet::new(),
+            whole: false,
         };
         if !analyzed.securables.contains(&used) {
             analyzed.securables.push(used);
