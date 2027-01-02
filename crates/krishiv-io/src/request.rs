@@ -632,6 +632,14 @@ pub enum FieldMapping {
         /// `spark.sql.caseSensitive`.
         case_sensitive: bool,
     },
+    /// By name, for a table format whose later writes may change the type of a
+    /// top-level column (Apache Hudi): numbers in older files are also read as text, whole
+    /// numbers as `float` and `double`, and a `float` as the `double` with the same digits. No
+    /// predicate is pushed onto a column read that way.
+    ByNameChangedTypes {
+        /// As in [`Self::ByName`]: the format says it for a table whose columns differ only in case.
+        case_sensitive: bool,
+    },
     /// By field id ([`FIELD_ID_KEY`](crate::FIELD_ID_KEY) in both schemas'
     /// field metadata), as Iceberg: renames and reorders are free. A table
     /// field without an id is matched by name (Spark 4.2).
@@ -848,6 +856,8 @@ impl ScanRequest {
         self.name_case.unwrap_or(matches!(
             self.mapping,
             FieldMapping::ByName {
+                case_sensitive: true
+            } | FieldMapping::ByNameChangedTypes {
                 case_sensitive: true
             }
         ))

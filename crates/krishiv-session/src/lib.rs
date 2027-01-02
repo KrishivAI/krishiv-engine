@@ -83,6 +83,7 @@ pub mod grants;
 #[cfg(feature = "hdfs")]
 mod hdfs_tests;
 mod history;
+mod hudi;
 mod identifier_clause;
 mod introspection;
 mod introspection_functions;
@@ -173,6 +174,8 @@ mod system_mvs;
 mod system_pipelines;
 mod table_commands;
 mod table_functions;
+#[cfg(feature = "hudi")]
+mod table_root;
 mod telemetry;
 mod trace_context;
 pub use trace_context::trace_id_of;

@@ -18,11 +18,13 @@ aes = { version = "0.9", default-features = false, features = ["zeroize"] }
 ahash = { version = "0.8" }
 allocator-api2 = { version = "0.2" }
 anstyle = { version = "1" }
+apache-avro = { version = "0.21", default-features = false, features = ["derive", "snappy", "zstandard"] }
+arrow = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f", features = ["canonical_extension_types"] }
 arrow-array = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f", default-features = false, features = ["ffi"] }
 arrow-data = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f", default-features = false, features = ["ffi"] }
 arrow-flight = { version = "60", default-features = false, features = ["flight-sql"] }
 arrow-ipc = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f", features = ["lz4", "zstd"] }
-arrow-schema-7670a57029d8df66 = { package = "arrow-schema", git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f", default-features = false, features = ["ffi"] }
+arrow-schema-7670a57029d8df66 = { package = "arrow-schema", git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f", default-features = false, features = ["canonical_extension_types", "ffi", "serde"] }
 arrow-schema-cc347c76f95bd369 = { package = "arrow-schema", version = "59", default-features = false, features = ["canonical_extension_types", "ffi"] }
 aws-lc-rs = { version = "1", features = ["prebuilt-nasm"] }
 aws-lc-sys = { version = "0.46", default-features = false, features = ["prebuilt-nasm"] }
@@ -41,6 +43,7 @@ concurrent-queue = { version = "2" }
 cranelift-bitset = { version = "0.135", default-features = false, features = ["enable-serde"] }
 crypto-common-6f8ce4dd05d13bba = { package = "crypto-common", version = "0.2", default-features = false, features = ["zeroize"] }
 crypto-common-c65f7effa3be6d31 = { package = "crypto-common", version = "0.1", default-features = false, features = ["getrandom", "std"] }
+dashmap = { version = "6", default-features = false, features = ["raw-api"] }
 deranged = { version = "0.5", features = ["serde"] }
 derive_more = { version = "2", features = ["constructor", "deref", "display", "from", "is_variant", "try_into"] }
 digest-93f6ce9d446188ac = { package = "digest", version = "0.10", features = ["std"] }
@@ -49,8 +52,9 @@ either = { version = "1", features = ["use_std"] }
 event-listener = { version = "5" }
 event-listener-strategy = { version = "0.5" }
 fastrand = { version = "2" }
+fearless_simd = { version = "1", features = ["libm"] }
 flatbuffers = { version = "25" }
-flate2 = { version = "1", features = ["zlib-rs"] }
+foldhash = { version = "0.2" }
 form_urlencoded = { version = "1" }
 futures = { version = "0.3" }
 futures-channel = { version = "0.3", features = ["sink"] }
@@ -64,6 +68,7 @@ getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-f
 getrandom-6f8ce4dd05d13bba = { package = "getrandom", version = "0.2", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 half = { version = "2", features = ["num-traits"] }
+hashbrown-582f2526e08bb6a0 = { package = "hashbrown", version = "0.14", features = ["raw"] }
 hashbrown-9067fe90e8c1f593 = { package = "hashbrown", version = "0.17", features = ["serde"] }
 hashbrown-986da7b5efc2b80e = { package = "hashbrown", version = "0.16" }
 httparse = { version = "1" }
@@ -85,6 +90,7 @@ lz4_flex = { version = "0.14", default-features = false, features = ["frame", "s
 md-5 = { version = "0.11" }
 memchr = { version = "2" }
 mimalloc = { version = "0.1", default-features = false, features = ["local_dynamic_tls"] }
+miniz_oxide = { version = "0.8", features = ["simd"] }
 moka = { version = "0.12", features = ["future", "sync"] }
 mysql_common = { version = "0.37", default-features = false, features = ["binlog"] }
 num-bigint = { version = "0.4", features = ["serde"] }
@@ -94,6 +100,7 @@ once_cell = { version = "1", features = ["parking_lot"] }
 ouroboros = { version = "0.18" }
 parking_lot = { version = "0.12", features = ["nightly"] }
 parking_lot_core = { version = "0.9", default-features = false, features = ["nightly"] }
+parquet = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f", features = ["async", "variant_experimental"] }
 postgres-protocol = { version = "0.6" }
 potential_utf = { version = "0.1", default-features = false, features = ["alloc", "zerovec"] }
 prost = { version = "0.14", features = ["no-recursion-limit"] }
@@ -128,7 +135,8 @@ slab = { version = "0.4" }
 smallvec = { version = "1", default-features = false, features = ["const_new", "serde", "union"] }
 socket2 = { version = "0.6", default-features = false, features = ["all"] }
 stable_deref_trait = { version = "1", default-features = false, features = ["alloc"] }
-strum = { version = "0.28", features = ["derive"] }
+strum-1f5adca70f036a62 = { package = "strum", version = "0.28", features = ["derive"] }
+strum-754bda37e0fb3874 = { package = "strum", version = "0.27", features = ["derive"] }
 subtle = { version = "2" }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 tempfile = { version = "3" }
@@ -171,6 +179,7 @@ crypto-common-6f8ce4dd05d13bba = { package = "crypto-common", version = "0.2", d
 derive_more-impl = { version = "2", features = ["constructor", "deref", "display", "from", "is_variant", "try_into"] }
 digest-a6292c17cd707f01 = { package = "digest", version = "0.11", features = ["alloc", "mac", "oid"] }
 either = { version = "1", features = ["use_std"] }
+foldhash = { version = "0.2" }
 hashbrown-9067fe90e8c1f593 = { package = "hashbrown", version = "0.17", features = ["serde"] }
 hybrid-array = { version = "0.4", default-features = false, features = ["zeroize"] }
 log = { version = "0.4", default-features = false, features = ["std"] }

@@ -115,7 +115,11 @@ impl PhysNode {
             | Self::StreamMatchJoin(_)
             // Asks an outside source at processing time: a second run may get another answer, from
             // the source or from a cache that the order of the rows filled.
-            | Self::StreamLookupJoin(_) => false,
+            | Self::StreamLookupJoin(_)
+            // Of rows with an equal key and sequence one is taken by its place in the sorted
+            // input. Whether a table can hold such rows is the format's matter, so the stage is
+            // run again whole.
+            | Self::KeyedMerge { .. } => false,
         }
     }
 }

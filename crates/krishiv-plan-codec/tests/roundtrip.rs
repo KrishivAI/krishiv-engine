@@ -58,6 +58,7 @@ variants!(
     TopN,
     Window,
     WindowGroupLimit,
+    KeyedMerge,
     Aggregate,
     HashJoin,
     SortMergeJoin,
@@ -117,6 +118,7 @@ fn variant_of(node: &PhysNode) -> Variant {
         PhysNode::TopN { .. } => Variant::TopN,
         PhysNode::Window { .. } => Variant::Window,
         PhysNode::WindowGroupLimit { .. } => Variant::WindowGroupLimit,
+        PhysNode::KeyedMerge { .. } => Variant::KeyedMerge,
         PhysNode::Aggregate { .. } => Variant::Aggregate,
         PhysNode::HashJoin(_) => Variant::HashJoin,
         PhysNode::SortMergeJoin(_) => Variant::SortMergeJoin,
@@ -947,6 +949,8 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "finalize_state"
             | "write_files_bucketed"
             | "write_files_with_plan"
+            | "keyed_merge"
+            | "keyed_merge_commit_time"
             | "wasm_udf" => POST_MIGRATION_READER_VERSION,
             n if n.starts_with("generate_") || n.starts_with("union_loop") => 6,
             _ => MIN_READER_VERSION,
@@ -1642,10 +1646,11 @@ fn limits_bound_size_and_depth() {
         max_depth: 2000,
         ..Limits::default()
     };
-    assert_eq!(
-        decode_with(&bytes, &roomy, &ReaderFeatures::all()).unwrap(),
-        deep
-    );
+    // Decoded and dropped on this thread's small stack. Comparing recurses with a debug frame of about 2 KiB
+    // a level, and the engine's threads have 8 MiB and more where a test's has 2.
+    let decoded = decode_with(&bytes, &roomy, &ReaderFeatures::all()).unwrap();
+    let same = krishiv_common::stack::on_big_stack(|| decoded == deep);
+    assert_eq!(same, Some(true));
 }
 
 #[test]

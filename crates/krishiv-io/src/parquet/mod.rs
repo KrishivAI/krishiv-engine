@@ -665,7 +665,9 @@ impl FileFormat for ParquetFormat {
         req: &ScanRequest,
         o: &FormatOptions,
     ) -> FormatResult<()> {
-        let FieldMapping::ByName { case_sensitive } = req.mapping else {
+        let (FieldMapping::ByName { case_sensitive }
+        | FieldMapping::ByNameChangedTypes { case_sensitive }) = req.mapping
+        else {
             return Ok(());
         };
         // With rescued data the mapper reads such a column as NULL and keeps its value.

@@ -88,11 +88,11 @@ impl Session {
                 bucket: None,
                 condition: None,
             };
-            self.exec_save_as_table(
+            Box::pin(self.exec_save_as_table(
                 &DataFrame::new(self.clone(), plan),
                 spec,
                 krishiv_io::SaveMode::Append,
-            )
+            ))
             .await
         })
     }

@@ -1870,6 +1870,8 @@ mod view_query;
 mod write_helpers;
 mod writes;
 
+#[cfg(any(feature = "delta", feature = "hudi"))]
+mod by_path;
 mod create;
 pub(crate) use create::with_default_collation;
 #[cfg(feature = "delta")]
@@ -1899,6 +1901,8 @@ pub use subscribe::{ChangeCommit, TableSubscription};
 mod delta_vacuum;
 #[cfg(feature = "delta")]
 mod delta_writes;
+#[cfg(feature = "hudi")]
+mod hudi_writes;
 mod insert_default;
 #[cfg(feature = "delta")]
 pub(crate) use delta_writes::{DeltaTarget, create_local_root, delta_source};

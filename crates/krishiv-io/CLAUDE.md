@@ -20,7 +20,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `constants.rs` `FileConstants` and `scalar_column`
 - `stats.rs` statistics and sound `prune`
 - `options.rs` OptionSchema/FormatOptions, `onBadRecord`
-- `schema_map.rs` SchemaMapper; `schema_map/rescue.rs` rescued data of Parquet and Avro
+- `schema_map.rs` SchemaMapper; `schema_map/rescue.rs` rescued data of Parquet and Avro; `changed_types.rs` the type changes of `FieldMapping::ByNameChangedTypes` (Hudi)
 - `rescued.rs` `RescuedData`, the column that keeps what the table schema could not hold; one `rescue.rs` per format
 - `split.rs` Spark split planning
 - `scan.rs` ScanStream; `unknown_columns.rs` the opt-in failure at a file column the table schema lacks

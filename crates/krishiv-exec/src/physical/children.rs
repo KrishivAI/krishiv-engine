@@ -43,6 +43,7 @@ impl PhysNode {
             | Self::LateFetch { input, .. }
             | Self::Window { input, .. }
             | Self::WindowGroupLimit { input, .. }
+            | Self::KeyedMerge { input, .. }
             | Self::Aggregate { input, .. }
             | Self::PythonEval { input, .. }
             | Self::CollectMetrics { input, .. }
@@ -126,6 +127,7 @@ impl PhysNode {
             | Self::LateFetch { input, .. }
             | Self::Window { input, .. }
             | Self::WindowGroupLimit { input, .. }
+            | Self::KeyedMerge { input, .. }
             | Self::Aggregate { input, .. }
             | Self::PythonEval { input, .. }
             | Self::CollectMetrics { input, .. }

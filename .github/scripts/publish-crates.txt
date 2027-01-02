@@ -20,6 +20,7 @@ krishiv-stream
 krishiv-connectors-iceberg
 krishiv-connectors-delta
 krishiv-metadata
+krishiv-connectors-hudi
 krishiv-connectors-jdbc
 krishiv-ext-guest
 krishiv-ext-wasm

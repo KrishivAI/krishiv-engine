@@ -173,6 +173,11 @@ impl QueryCatalog {
                     .await?;
                 continue;
             }
+            if crate::hudi::is_hudi(source) {
+                // Boxed: every query's future holds this one, with or without a Hudi table.
+                Box::pin(self.scans.hudi.open_scanned(source, table)).await?;
+                continue;
+            }
             let Some(listing) = self
                 .list_scan(key, source, table, partitions.as_ref())
                 .await?
@@ -195,12 +200,40 @@ impl QueryCatalog {
                 .unwrap_or_else(PoisonError::into_inner)
                 .push((key.clone(), Arc::new(opened)));
         }
+        Box::pin(self.open_parts(plan)).await?;
         // The declared catalogs' tables, on the I/O runtime (design P3-T067 PR-58b).
         Box::pin(self.open_declared(plan)).await?;
         // Boxed: the sample's future would otherwise nest inside every
         // caller's state machine (the MCP server's overflows the layout depth).
         if sample {
             Box::pin(self.sample_distinct(plan, &scans, hold)).await;
+        }
+        Ok(())
+    }
+
+    /// Opens the tables behind the providers `plan` scans that are read in parts (merge on read):
+    /// the planner asks this query for each part's table, and no scan of the plan names it.
+    async fn open_parts(&self, plan: &LogicalPlan) -> Result<(), KrishivError> {
+        let mut scans = Vec::new();
+        collect_scans(plan, &mut scans);
+        for scan in scans {
+            let ReadSource::Table { name, .. } = &scan.source else {
+                continue;
+            };
+            let Some((_, entry)) = self.entry_of(name) else {
+                continue;
+            };
+            let TempTable::Provider { table, .. } = &*entry else {
+                continue;
+            };
+            let Some(read) = table.merge_on_read() else {
+                continue;
+            };
+            for source in read.settled.iter().chain([&read.versions]) {
+                if crate::hudi::is_hudi(source) {
+                    self.scans.hudi.open_part(source).await?;
+                }
+            }
         }
         Ok(())
     }

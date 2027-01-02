@@ -62,6 +62,13 @@ pub enum CardinalityRule {
     DeltaWithUnconditionalDeleteExemption,
     /// Spark's `MERGE_CARDINALITY_VIOLATION`, what Iceberg tables raise in Spark.
     SparkMergeCardinality,
+    /// No error: the table's rewriter is given every match and keeps one row per key, as Hudi does. Hudi
+    /// 1.2.1 in Spark leaves or updates rows that a `DELETE` clause matched, so that clause is refused
+    /// unless `deletes`. `NOT MATCHED BY SOURCE` is refused too.
+    TableCombines {
+        /// Whether a `DELETE` clause works when it is the only `MATCHED` one and has no condition.
+        deletes: bool,
+    },
 }
 
 /// The two row lineage columns of a table that keeps row ids (Iceberg format version 3): nullable
@@ -129,10 +136,11 @@ impl RowLevelCapabilities {
 /// [`RowLevelTable::merge_on_read`]).
 pub const MERGE_ON_READ_OPTION: &str = "__krishiv_row_level_merge_on_read";
 
-/// The rewrite option that marks a `MERGE` with only `WHEN NOT MATCHED` clauses that the table
-/// commits as an append, with no conflict check (value `true`), as Spark plans it. A table that
-/// does not read the option runs its checked rewrite, which is correct but conflicts with more
-/// commits.
+/// The rewrite option that marks a `MERGE` with only `WHEN NOT MATCHED` clauses (value `true`).
+/// Under [`CardinalityRule::SparkMergeCardinality`] the table commits it as an append, with no
+/// conflict check, as Spark plans it; one that does not read the option runs its checked rewrite,
+/// which is correct but conflicts with more commits. Under [`CardinalityRule::TableCombines`] the
+/// rows may carry addresses, all NULL, and the option says that none of them replaces a stored row.
 pub const INSERT_ONLY_OPTION: &str = "__krishiv_row_level_insert_only";
 
 /// The last column of a merge-on-read rewrite's rows (`BOOLEAN`, never NULL): whether the row's
@@ -512,9 +520,33 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
     /// Errors opening the table.
     fn scan(&self) -> Result<Arc<dyn ScanPushdown>>;
 
+    /// How [`scan`](Self::scan) is read when the table keeps several versions of a row
+    /// ([`TableProvider::merge_on_read`](super::TableProvider::merge_on_read)); both reads have the row id
+    /// columns. `None`: the scan's rows are the table's.
+    fn merge_reads(&self) -> Option<super::MergeOnRead> {
+        None
+    }
+
     /// The top-level columns an `UPDATE` must not assign, such as the ones a row is found by. Default: none.
     fn fixed_columns(&self) -> Vec<String> {
         Vec::new()
+    }
+
+    /// The top-level columns that name a row under [`CardinalityRule::TableCombines`], where a `MERGE`
+    /// deletes by these alone. Default: none.
+    fn match_columns(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// The top-level columns the table writes itself. The `*` of a `MERGE` clause leaves them out. Default: none.
+    fn own_columns(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Whether `_krishiv_row_file` names one row and not a file. A `MERGE` then keeps no list of what it
+    /// touches, and its rewrite reads [`scan`](Self::scan) again instead of [`scan_files`](Self::scan_files).
+    fn addresses_rows(&self) -> bool {
+        false
     }
 
     /// [`scan`](Self::scan) restricted to `files` (values of `_krishiv_row_file`): the input of a

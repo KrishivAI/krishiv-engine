@@ -87,6 +87,9 @@ use crate::dataframe::{DataFrame, JoinType};
 use crate::functions::{call_function, col, expr, lit};
 use crate::session::{Session, internal};
 
+/// The position of a source row, carried so that the rows are written in the source's order.
+const SOURCE_ORDINAL: &str = "__krishiv_source_ordinal";
+
 /// The rewrite's option holding the statement's counts, a JSON object: `source_rows`,
 /// `matched_updated`, `matched_deleted`, `not_matched_by_source_updated`,
 /// `not_matched_by_source_deleted`, `inserted` (`null`: every written row is an insert),
@@ -407,6 +410,7 @@ impl Session {
         } else {
             super::row_level::refuse_idempotency_key(&probe.env.config)?;
         }
+        let rule = caps.cardinality;
         // Spark's own rule: Delta's settings below do not apply to such a table.
         let spark_rule = caps.cardinality == CardinalityRule::SparkMergeCardinality;
         // The flags come from the statement's own snapshot, the one its probe analysis read.
@@ -486,6 +490,7 @@ impl Session {
             .collect();
         let target_present = fresh(TARGET_PRESENT, &taken);
         let source_present = fresh(SOURCE_PRESENT, &taken);
+        let ordinal = fresh(SOURCE_ORDINAL, &taken);
         let target_frame = |files: Option<Vec<Vec<u8>>>| {
             let (name, entry) = self.state.catalog.put_hidden_provider(
                 with_row_id.clone(),
@@ -540,6 +545,41 @@ impl Session {
         );
         let insert_only =
             !matched && !by_source && (spark_rule || flag(INSERT_ONLY_CONF) != Some(false));
+        // One unconditional `DELETE` is the only `MATCHED` clause.
+        let exempt = {
+            let mut m_clauses = resolved.iter().filter(|c| c.kind == ClauseKind::Matched);
+            matches!(
+                (m_clauses.next(), m_clauses.next()),
+                (Some(c), None) if c.delete && c.condition.is_none()
+            )
+        };
+        if let CardinalityRule::TableCombines { deletes } = rule {
+            // Spark with Hudi 1.2.1 deletes by key, also a row the rest of `ON` excludes.
+            let by_key = || {
+                let on = on_of(&m.on, &probe.env.parser)?;
+                let keys = table.match_columns();
+                Ok::<_, KrishivError>(equates_only(&on, &m.target_alias, &m.source_alias, &keys))
+            };
+            let refused = if by_source {
+                Some("a NOT MATCHED BY SOURCE clause")
+            } else if resolved.iter().any(|c| c.delete) && !(exempt && deletes) {
+                // Spark with Hudi 1.2.1 keeps such rows or updates them.
+                Some(
+                    "a DELETE clause, unless it is the only MATCHED clause, has no condition and the \
+                     table is copy-on-write with an ordering column",
+                )
+            } else if resolved.iter().any(|c| c.delete) && !by_key()? {
+                Some("a DELETE clause and an ON condition other than equalities of its key columns")
+            } else {
+                None
+            };
+            if let Some(what) = refused {
+                return Err(KrishivUnsupportedFeature {
+                    feature: format!("MERGE INTO a table of this format with {what}"),
+                }
+                .into());
+            }
+        }
 
         // A retry of a committed MERGE stops here: its source would join the merged table, where a
         // row the first run inserted can match twice and fail the statement.
@@ -664,6 +704,12 @@ impl Session {
                 crate::functions::max(col("act")).alias("act"),
                 crate::functions::sum(expr(&ins)?).alias("ins"),
             ]);
+            // A row's address is not a file to list: what counts is whether there is a target row.
+            let per_row = if table.addresses_rows() {
+                per_row.with_column("f", expr("if(f IS NULL, f, CAST('' AS BINARY))")?)
+            } else {
+                per_row
+            };
             let per_file = per_row.group_by([col("f"), col("act")]).agg([
                 expr("count(*)")?.alias("rows"),
                 crate::functions::max(col("touch")).alias("touch"),
@@ -682,16 +728,10 @@ impl Session {
         let scan_ms = find_started.elapsed().as_millis();
 
         // 3. The multiple-match check (an insert-only `MERGE` skips it).
-        let exempt = {
-            let mut m_clauses = resolved.iter().filter(|c| c.kind == ClauseKind::Matched);
-            matches!(
-                (m_clauses.next(), m_clauses.next()),
-                (Some(c), None) if c.delete && c.condition.is_none()
-            )
-        };
+        let combines = matches!(rule, CardinalityRule::TableCombines { .. });
         // Spark checks the cardinality of `MATCHED` clauses only.
         let exempt = exempt || (spark_rule && !matched);
-        if found.multiple > 0 && !exempt {
+        if found.multiple > 0 && !exempt && !combines {
             if spark_rule {
                 return Err(krishiv_common::error::MergeCardinalityViolation {}.into());
             }
@@ -734,13 +774,24 @@ impl Session {
                 )?,
             )
         } else {
-            let (name, touched) = target_frame(Some(found.touched.clone()));
+            let files = (!table.addresses_rows()).then(|| found.touched.clone());
+            let (name, touched) = target_frame(files);
             let how = if inserts {
                 JoinType::FullOuter
             } else {
                 JoinType::LeftOuter
             };
-            let rows = touched.join(&s, on, how);
+            // A table that combines the rows of one key itself keeps the last one it is given (with
+            // no ordering column), as Spark's write does: the join does not keep the source's order.
+            let rows = if combines && (found.multiple > 0 || inserts) {
+                let numbered = source_frame(&held.frame.with_column(
+                    &ordinal,
+                    call_function("monotonically_increasing_id", Vec::<Column>::new()),
+                ));
+                touched.join(&numbered, on, how).sort([col(&ordinal)])
+            } else {
+                touched.join(&s, on, how)
+            };
             // The rows an `UPDATE` or `INSERT` clause writes; the rest are moved as they are.
             let changed = first_of(
                 resolved
@@ -915,7 +966,9 @@ impl Session {
                 .options
                 .insert(MERGE_ON_READ_OPTION.to_owned(), "true".to_owned());
         }
-        if spark_rule && insert_only {
+        let combines = matches!(rule, CardinalityRule::TableCombines { .. });
+        // A table that finds rows by key must know it also when the rewrite is not the short one.
+        if (spark_rule && insert_only) || (combines && !matched && !by_source) {
             request
                 .options
                 .insert(INSERT_ONLY_OPTION.to_owned(), "true".to_owned());
@@ -1068,6 +1121,35 @@ fn find_scan(plan: &krishiv_plan::LogicalPlan, name: &str) -> Option<krishiv_pla
         }
     });
     found
+}
+
+/// Whether every conjunct of `on` is `target.key = source.column` for a column of `keys`.
+fn equates_only(on: &krishiv_plan::Expr, target: &str, source: &str, keys: &[String]) -> bool {
+    use krishiv_plan::ExprNode;
+    let ExprNode::Function(f) = &on.node else {
+        return false;
+    };
+    let [left, right] = f.args.as_slice() else {
+        return false;
+    };
+    if f.name.eq_ignore_ascii_case("and") {
+        return [left, right]
+            .iter()
+            .all(|e| equates_only(e, target, source, keys));
+    }
+    let qualified = |e: &krishiv_plan::Expr, alias: &str| match &e.node {
+        ExprNode::Column(c) => match c.name.as_slice() {
+            [.., a, column] if a.eq_ignore_ascii_case(alias) => Some(column.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let key_of = |t: &krishiv_plan::Expr, s: &krishiv_plan::Expr| {
+        let column = qualified(t, target);
+        column.is_some_and(|c| keys.iter().any(|k| k.eq_ignore_ascii_case(&c)))
+            && qualified(s, source).is_some()
+    };
+    f.name == "==" && (key_of(left, right) || key_of(right, left))
 }
 
 /// The `ON` condition as the table's conflict check takes it (parsed, unresolved).

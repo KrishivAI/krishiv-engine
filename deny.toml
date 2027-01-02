@@ -290,4 +290,4 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 # The parquet 60.2.0 patch of the root Cargo.toml (ADR 0028 update 2026-11-22): remove with it.
 # The iceberg 0.11.0 patch of the root Cargo.toml (ADR 0028 update 2026-12-31): remove with it.
 # Sarathi (owner: sarathi-b1): remove once Sarathi 0.1 is on crates.io.
-allow-git = ["https://github.com/KrishivAI/arrow-rs", "https://github.com/KrishivAI/iceberg-rust", "https://github.com/KrishivAI/sarathi"]
+allow-git = ["https://github.com/KrishivAI/arrow-rs", "https://github.com/KrishivAI/hudi-rs", "https://github.com/KrishivAI/iceberg-rust", "https://github.com/KrishivAI/sarathi"]

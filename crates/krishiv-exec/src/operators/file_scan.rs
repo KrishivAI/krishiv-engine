@@ -189,6 +189,9 @@ pub struct FileScan {
     /// `spark.sql.caseSensitive`: table columns find file columns by exact
     /// name (Spark's Parquet reader), unless the pushdown maps otherwise.
     case_sensitive: bool,
+    /// Whether files may hold a column under an older type
+    /// ([`krishiv_io::FieldMapping::ByNameChangedTypes`]), and then whether names count with their case.
+    changed_types: Option<bool>,
     /// The roots `_metadata.file_path` prints files under.
     roots: PathRoots,
     /// Ranges a planning read of the files fetched ([`Self::offer_held`]),
@@ -232,6 +235,7 @@ impl FileScan {
             constants: None,
             min_morsel_bytes: splits.open_cost_in_bytes,
             case_sensitive: false,
+            changed_types: None,
             roots: PathRoots::default(),
             held: Arc::default(),
             pins: None,
@@ -253,6 +257,15 @@ impl FileScan {
     #[must_use]
     pub fn with_case_sensitive(mut self, case_sensitive: bool) -> Self {
         self.case_sensitive = case_sensitive;
+        self
+    }
+
+    /// The same scan over files that may hold a column under the type it had
+    /// before a later write changed it
+    /// ([`krishiv_io::FieldMapping::ByNameChangedTypes`]). `case_sensitive`: as in that mapping.
+    #[must_use]
+    pub fn with_changed_types(mut self, case_sensitive: bool) -> Self {
+        self.changed_types = Some(case_sensitive);
         self
     }
 
@@ -972,11 +985,14 @@ fn table_request(scan: &FileScan, p: &ScanPushdowns) -> Result<TableRequest> {
     request.variant_predicates.clone_from(&p.variant_predicates);
     request.metadata_cols.row_index |= p.row_id;
     request.mapping = match &p.mapping {
-        // A pushdown that names no mapping takes the session's case rule.
+        // A pushdown that names no mapping takes the scan's rule for changed types, or the session's case rule.
         krishiv_io::FieldMapping::ByName {
             case_sensitive: false,
-        } if scan.case_sensitive => krishiv_io::FieldMapping::ByName {
-            case_sensitive: true,
+        } => match scan.changed_types {
+            Some(case_sensitive) => krishiv_io::FieldMapping::ByNameChangedTypes { case_sensitive },
+            None => krishiv_io::FieldMapping::ByName {
+                case_sensitive: scan.case_sensitive,
+            },
         },
         other => other.clone(),
     };

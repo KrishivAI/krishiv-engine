@@ -757,6 +757,43 @@ fn a_change_of_a_delta_table_by_path_is_incomplete() {
     }
 }
 
+/// As for Delta: a statement that changes a Hudi table named by its path asks for the path when it runs.
+#[cfg(feature = "hudi")]
+#[test]
+#[cfg_attr(windows, ignore = "the paths have no drive")]
+fn a_change_of_a_hudi_table_by_path_is_incomplete() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = sql_path(&dir.path().join("h"));
+    let policy = Arc::new(Asked::default());
+    let s = session(Arc::<Asked>::clone(&policy));
+    for sql in [
+        format!(
+            "CREATE TABLE h (a INT, b INT) USING hudi TBLPROPERTIES (primaryKey = 'a') LOCATION '{at}'"
+        ),
+        "INSERT INTO h VALUES (1, 1)".to_owned(),
+        "CREATE TABLE src (a INT, b INT)".to_owned(),
+    ] {
+        block_on(async { s.sql(&sql).await?.collect().await }).unwrap();
+    }
+    for sql in [
+        format!(
+            "MERGE INTO hudi.`{at}` AS m USING src AS s ON m.a = s.a WHEN MATCHED THEN UPDATE SET b = s.b"
+        ),
+        format!("UPDATE HUDI.`{at}` SET b = 2"),
+        format!("DELETE FROM hudi.`{at}` WHERE a = 7"),
+        format!("INSERT INTO hudi.`{at}` SELECT a, b FROM src"),
+    ] {
+        policy.take();
+        let a = check(&s, &sql).unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+        assert_eq!(codes(&a), ["PATH_READ"], "{sql}");
+        assert!(policy.take().is_empty(), "{sql}");
+        block_on(async { s.sql(&sql).await?.collect().await })
+            .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+        let path = |(_, o): &(String, Securable)| matches!(o, Securable::Path(_));
+        assert!(policy.take().iter().any(path), "{sql}");
+    }
+}
+
 /// Design section 1: the check sees no object of the session it starts from, so a temporary view is not found, and
 /// one that shadows a table does not hide the table.
 #[test]

@@ -540,6 +540,10 @@ impl ScanStream {
             0 if self.unit_open => d.next_decode_bytes(),
             w => w,
         };
+        // The mapper's casts copy the batch after the decoder, whose
+        // estimate cannot see them.
+        let factor = self.mapper.as_ref().map_or(1, SchemaMapper::cast_factor);
+        let unit = unit.saturating_mul(factor);
         d.buffered_bytes().saturating_add(unit).max(self.pinned)
     }
 

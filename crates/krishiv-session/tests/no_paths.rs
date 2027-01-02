@@ -467,6 +467,31 @@ fn creating_an_empty_managed_delta_table_runs() {
     assert!(!at.exists());
 }
 
+/// A managed Hudi table names no path either: created empty or from a query, written and read.
+#[cfg(feature = "hudi")]
+#[test]
+fn a_managed_hudi_table_runs() {
+    let (dir, _base, s) = sessions();
+    run(
+        &s,
+        "CREATE TABLE h (a INT) USING hudi TBLPROPERTIES (primaryKey = 'a')",
+    )
+    .unwrap();
+    run(&s, "INSERT INTO h VALUES (1), (2)").unwrap();
+    run(&s, "CREATE TABLE q USING hudi AS SELECT a FROM h").unwrap();
+    assert_eq!(rows(&s, "SELECT * FROM h"), 2);
+    assert_eq!(rows(&s, "SELECT * FROM q"), 2);
+    let at = dir.path().join("hloc");
+    refused(
+        &s,
+        &format!(
+            "CREATE TABLE h2 (a INT) USING hudi LOCATION '{}'",
+            at.display()
+        ),
+    );
+    assert!(!at.exists());
+}
+
 /// An admin holds `MONITOR`, and writing needs a role that holds it. In a no-paths session that
 /// role still shows nobody else's work: not a statement's text, not a session, not an operator, and
 /// not through a write either.

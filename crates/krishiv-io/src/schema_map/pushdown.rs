@@ -12,8 +12,8 @@ impl Resolver {
     /// The file path, file type and table type of the table column `path`;
     /// `Some(None)` when it is missing in the file and so NULL; `None` when it
     /// cannot be resolved (ambiguous, not a struct path), is missing but has a
-    /// default, or is read floored to a lower nanosecond precision (no
-    /// predicate is pushed onto it).
+    /// default, or is read floored to a lower nanosecond precision or by the
+    /// rules for changed types (no predicate is pushed onto it).
     pub(super) fn resolve_path(
         &self,
         path: &ColumnPath,
@@ -54,6 +54,11 @@ impl Resolver {
             // (IS [NOT] NULL would be sound, since flooring keeps nulls, but
             // is refused too, to keep the one gate simple).
             if nanos_cut(tf, ff).is_some() {
+                return None;
+            }
+            // Likewise a number read as another type: the file's order and
+            // equality are not those of the values read.
+            if i == 0 && self.changed(tf, ff) {
                 return None;
             }
             // A value read as NULL because it is rescued has statistics in

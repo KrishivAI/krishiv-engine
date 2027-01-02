@@ -304,10 +304,15 @@ impl Checks<'_> {
             // a target column the source lacks keeps its value (`UPDATE`) or is `NULL`
             // (`INSERT`), and a source column the target lacks is one of `evolved`
             // (`ResolveDeltaMergeInto.scala:285-345`).
+            // The columns the table writes itself are not part of it.
+            let own = self.table.own_columns();
             let star = || -> Result<Vec<Option<MergeExpr>>, KrishivError> {
                 self.evolved
                     .iter()
                     .map(|c| {
+                        if own.iter().any(|o| o.eq_ignore_ascii_case(&c.name)) {
+                            return Ok(None);
+                        }
                         match self
                             .source_columns
                             .iter()
@@ -360,6 +365,16 @@ impl Checks<'_> {
                             // (`SCHEMA-EVOLUTION.json`).
                             return Err(self.no_column(&a.column));
                         };
+                        if own.iter().any(|o| o.eq_ignore_ascii_case(&a.column)) {
+                            return Err(krishiv_common::error::UnsupportedFeatureTableOperation {
+                                table_name: self.target.to_owned(),
+                                operation: format!(
+                                    "MERGE INTO that sets the column {}, which the table writes itself",
+                                    a.column
+                                ),
+                            }
+                            .into());
+                        }
                         let Some(value) = &a.value else {
                             return Err(KrishivUnsupportedFeature {
                                 feature: format!("MERGE INTO with {} = DEFAULT", a.column),

@@ -43,6 +43,7 @@ mod join;
 mod key_count;
 mod late_fetch;
 mod memory;
+mod merge_on_read;
 mod metadata_answer;
 mod ndv_sample;
 pub(crate) mod nodes;
@@ -88,6 +89,7 @@ pub use ingest_mark::{
 };
 pub use key_count::{KeyOptions, KeyOutcome, KeyResult, KeyUnknown};
 pub use memory::{MemoryBasis, MemoryEstimate, MemoryTarget, operator_total};
+pub use merge_on_read::{MergeOnRead, NamedMerge};
 pub use metadata_answer::{
     AnswerMode, MetadataAggregate, MetadataAnswer, MetadataQuestion, PartitionFilter, PartitionFold,
 };

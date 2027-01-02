@@ -60,6 +60,7 @@ pub(super) fn streaming_leaves(root: &PhysNode) -> (Vec<&krishiv_exec::physical:
             | PhysNode::LateFetch { input, .. }
             | PhysNode::Window { input, .. }
             | PhysNode::WindowGroupLimit { input, .. }
+            | PhysNode::KeyedMerge { input, .. }
             | PhysNode::Aggregate { input, .. }
             | PhysNode::PythonEval { input, .. }
             | PhysNode::PythonMap { input, .. }

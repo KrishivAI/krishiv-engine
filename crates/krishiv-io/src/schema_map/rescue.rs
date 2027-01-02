@@ -80,6 +80,8 @@ impl Resolver {
             self.mapping,
             FieldMapping::ByName {
                 case_sensitive: false
+            } | FieldMapping::ByNameChangedTypes {
+                case_sensitive: false
             }
         );
         let mut out = Vec::new();
@@ -88,6 +90,8 @@ impl Resolver {
                 continue;
             }
             let lost = match tf {
+                // Read by the rules for changed types, so nothing of it is lost.
+                Some(tf) if self.changed(tf, ff) => None,
                 Some(tf) => self.lost(tf, ff, &[tf.name().clone()])?,
                 None => Some(Lost::Whole),
             };

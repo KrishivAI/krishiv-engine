@@ -409,7 +409,7 @@ impl Check {
         if computed || self.names_environment() {
             incomplete.insert(IncompleteReason::DynamicSql);
         }
-        if self.session.changes_delta_path(&statement, &env)? {
+        if self.session.changes_path_table(&statement, &env)? {
             incomplete.insert(IncompleteReason::PathRead);
         }
         if self.delegated() {
