@@ -29,6 +29,7 @@ use krishiv_sql::{
 };
 
 mod analysis_stage;
+mod app;
 mod audit_records;
 mod guarded_write;
 mod intersection;
@@ -42,6 +43,7 @@ mod write_target;
 pub(crate) use write_target::WriteTargetPolicy;
 
 pub use analysis_stage::{AnalysisStage, StageWatch};
+pub(crate) use app::{app_policy, refuse_app_in};
 use audit_records::READ_ONLY_PROVIDER;
 pub(crate) use audit_records::{audit, audit_read, audit_read_only, log_access_change, log_denial};
 pub(crate) use guarded_write::{refuse_guarded_write, refuse_restricted_target};
@@ -182,7 +184,7 @@ impl Session {
     /// (the name as written), and `Manage` on the cluster for `ADMIN` ([`required_targets`]). With
     /// `skip_unplaced`, a target that cannot be placed (an `IDENTIFIER(:marker)` name of text not yet
     /// bound) is left out instead of failing.
-    fn add_targets(
+    pub(crate) fn add_targets(
         &self,
         securables: &mut Vec<SecurableUse>,
         statement: &Statement,
@@ -358,6 +360,7 @@ impl Session {
         class: StatementClass,
         env: &QueryEnv,
     ) -> Result<(), KrishivError> {
+        self.app_statement(statement, class)?;
         match self.state.mode {
             SessionMode::ReadOnly | SessionMode::ReadOnlyBuiltins
                 if matches!(statement, Statement::Use(_)) => {}
@@ -372,7 +375,7 @@ impl Session {
                 no_paths_statement(class, statement)
                     .map_err(|e| audit_read_only(&self.state, class, e))?;
             }
-            SessionMode::Full => {}
+            SessionMode::Full | SessionMode::Check => {}
         }
         self.fresh_access_stage().await;
         self.check_targets(statement, env, Some(class)).await
@@ -1089,6 +1092,25 @@ impl Session {
         Ok(())
     }
 
+    /// `Usage` on `System("udf")` before a metadata analysis that calls a client's Python or WebAssembly
+    /// function is planned: planning prepares the function, which can start a worker. A denial is audited.
+    pub(crate) async fn authorize_planned_functions(
+        &self,
+        analysis: &crate::dataframe::Analysis,
+    ) -> Result<(), KrishivError> {
+        if !krishiv_plan::runs_client_function(analysis.analyzed.plan.root()) {
+            return Ok(());
+        }
+        let r = authorize(
+            &*self.state.policy,
+            &self.state.principal,
+            &Securable::System(crate::auth::SYSTEM_UDF.to_owned()),
+            Privilege::Usage,
+        )
+        .await;
+        audit(self, StatementClass::Read, r)
+    }
+
     /// Checks that this session's principal holds `privilege` on `securable` under the
     /// session's policy, outside any statement: what a server checks for a request before it
     /// runs one (the Connect request classes of ADR 0046 §3b). Fails closed as every check
@@ -1587,17 +1609,35 @@ pub(crate) async fn authorize_checked(
     privileges: &[Privilege],
     class: StatementClass,
 ) -> Result<(), KrishivError> {
+    let record = |r| audit(session, class, r);
+    authorize_by(session, &*session.state.policy, checked, privileges, record).await
+}
+
+/// [`authorize_checked`] of `Select` inside a query's analysis: its policy, and no audit record
+/// in a trial analysis ([`audit_read`]).
+pub(crate) async fn authorize_read(
+    session: &Session,
+    env: &QueryEnv,
+    checked: &Checked,
+) -> Result<(), KrishivError> {
+    let record = |r| audit_read(session, env, r);
+    let policy = &*env.analysis.policy;
+    authorize_by(session, policy, checked, &[Privilege::Select], record).await
+}
+
+/// The body of [`authorize_checked`]: asks `policy`, and `record`s each answer.
+async fn authorize_by(
+    session: &Session,
+    policy: &dyn AccessPolicy,
+    checked: &Checked,
+    privileges: &[Privilege],
+    record: impl Fn(Result<(), KrishivError>) -> Result<(), KrishivError>,
+) -> Result<(), KrishivError> {
     session.fresh_access_stage().await;
     let asked = Securable::Path(OptionValue::from_user("path", checked.at.display.clone()));
     for privilege in privileges {
-        let r = authorize(
-            &*session.state.policy,
-            &session.state.principal,
-            &asked,
-            *privilege,
-        )
-        .await;
-        if let Err(e) = audit(session, class, r) {
+        let r = authorize(policy, &session.state.principal, &asked, *privilege).await;
+        if let Err(e) = record(r) {
             // Re-issued with the caller's text and the same class: `authorize` names the securable only
             // in a 42501 and in the `UNSUPPORTED_FEATURE` of a filtered `Select`; any other error names
             // no path and passes as it is.
@@ -1872,7 +1912,7 @@ pub(crate) fn refuse_secret_options<'a>(
 /// parser's own tokens, so string literals are skipped and comments between the name and `(` are trivia, as in the
 /// parser; anything else that looks like a call counts (the check fails closed: a double-quoted `"secret"` counts
 /// whether or not `spark.sql.ansi.doubleQuotedIdentifiers` makes it a name).
-fn calls_secret(t: &str) -> bool {
+pub(crate) fn calls_secret(t: &str) -> bool {
     use krishiv_sql::lexer::{Sym, TokenKind, tokenize};
     let tokens: Vec<_> = tokenize(t)
         .into_iter()
