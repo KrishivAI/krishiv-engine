@@ -321,6 +321,16 @@ fn evicted_pairs(step: &Value, condition: &str, rows: &[(Text, Text)], watermark
     evicted.count() as u64
 }
 
+/// How many right rows of `interval_cast_long` are stored and then expire, by the rule written out by hand: a left row
+/// still to come is later than the watermark and matches right rows less than 16 seconds older than itself, so a right
+/// row 16 seconds older than the watermark has no more matches. A late row (`late`, the watermark of the batch before)
+/// is never stored.
+fn expired_right_rows(times: &[(i64, i64)], watermark: i64) -> u64 {
+    let stored = times.iter().filter(|(time, late)| time > late);
+    let expired = stored.filter(|(time, _)| *time <= watermark - 16 * S);
+    expired.count() as u64
+}
+
 async fn replay(golden: &Value, how: Replay) {
     let id = golden["id"].as_str().expect("an id");
     let condition = golden["cond"].as_str().expect("a condition");
@@ -331,7 +341,12 @@ async fn replay(golden: &Value, how: Replay) {
     let semi = run.op.spec.join_type == StreamJoinType::LeftSemi;
     // Known difference (README item 8): Spark keeps every right row of this join, and here they expire too.
     let right_expires = condition == "interval_cast_long";
-    let mut expired_right = 0;
+    assert!(
+        !right_expires || !preserved[1],
+        "{id}: no rule is written for it"
+    );
+    // The time of each right row read, with the watermark it was late by.
+    let (mut right_times, mut expired_right) = (Vec::new(), 0);
     let (mut before, mut held) = (0, [0, 0]);
     for step in list(&golden["observed"]["steps"]) {
         for (nth, batch) in list(&step["batches"]).iter().enumerate() {
@@ -347,6 +362,14 @@ async fn replay(golden: &Value, how: Replay) {
                     for_eviction_us: watermark,
                 },
             };
+            if right_expires {
+                if nth == 0 {
+                    let rows = input(step, Right, false).into_iter();
+                    let times = rows.filter_map(|(key, time, _)| key.and(time));
+                    right_times.extend(times.map(|time| (time, before)));
+                }
+                expired_right = expired_right_rows(&right_times, watermark);
+            }
             before = watermark;
             let started = run.emit(EmitTrigger::EpochStart(Arc::new(context))).await;
             assert!(matches!(started, Ok(EmitStep::Done(None))), "{at}");
@@ -403,9 +426,6 @@ async fn replay(golden: &Value, how: Replay) {
                 // Every time is a whole second, so no bucket holds rows on both sides of a bound. Rows stored by key
                 // go one by one.
                 let removed = [0, 1].map(|side| held[side] + stored[side] - total[side]);
-                if right_expires {
-                    expired_right += removed[1];
-                }
                 assert_eq!(total[0] + total[1] + expired_right, expected, "{at}: state");
                 // Spark leaves the rows of a preserved side out of its count.
                 let removed: u64 = [0, 1]
@@ -417,9 +437,9 @@ async fn replay(golden: &Value, how: Replay) {
                     let spark = number(&spark["numRowsRemoved"]);
                     assert_eq!(removed, spark, "{at}: evicted");
                 }
-            } else if !right_expires {
+            } else {
                 assert!(
-                    total[0] + total[1] >= expected,
+                    total[0] + total[1] + expired_right >= expected,
                     "{at}: {total:?} rows of {expected} held"
                 );
             }
@@ -427,7 +447,7 @@ async fn replay(golden: &Value, how: Replay) {
         }
     }
     assert!(
-        !right_expires || how.bucket_us != Some(S) || expired_right > 0,
+        !right_expires || expired_right > 0,
         "{id}: no right row expired"
     );
 }

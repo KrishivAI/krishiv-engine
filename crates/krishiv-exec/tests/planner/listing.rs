@@ -116,7 +116,7 @@ fn a_table_of_many_files_opens_in_chunks() {
 #[test]
 fn a_reopened_table_describes_its_new_files() {
     use krishiv_common::config::Config;
-    use krishiv_exec::planner::{FileTable, TableProvider as _};
+    use krishiv_exec::planner::{FileTable, ListedFile, TableProvider as _};
     use krishiv_io::parquet::ParquetFormat;
     use krishiv_io::{FileFormat, FileRef, FormatOptions, IoConfig, IoScheduler, StoreId};
     use object_store::ObjectStore;
@@ -142,12 +142,18 @@ fn a_reopened_table_describes_its_new_files() {
     let options = FormatOptions::defaults(ParquetFormat.options());
     let config = Config::new();
     rt.block_on(async {
-        let files = vec![file.clone()];
+        let files = vec![file];
         let open = FileTable::open(format, sched.context(), schema, files, options, &config, 2);
         let old = open.await.unwrap();
-        let new = (old.reopened(vec![file.clone(), file.clone()], &config, 2))
-            .await
-            .unwrap();
+        let there = old.listed()[0].clone();
+        assert!(!there.gone);
+        let gone = ListedFile {
+            gone: true,
+            ..there.clone()
+        };
+        let listed = vec![there.clone(), gone, there];
+        let new = old.reopened(listed.clone(), &config, 2).await.unwrap();
+        assert_eq!(new.listed(), listed);
         assert_eq!(old.statistics().unwrap().rows, 8);
         assert_eq!(new.statistics().unwrap().rows, 16);
         assert_eq!(new.files().len(), 2);

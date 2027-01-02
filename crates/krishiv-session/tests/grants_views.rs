@@ -278,6 +278,31 @@ fn explaining_a_definer_view_asks_what_its_query_reads() {
     assert!(!text.contains(DENIED), "{text}");
 }
 
+/// A grant on one column shows the plan of a view that reads that column, not of one that also counts all rows.
+#[test]
+fn a_column_grant_does_not_explain_a_definer_view_that_reads_whole_rows() {
+    let (w, root, ana) = world();
+    let bob = w.user("bob");
+    ok(&root, "GRANT SELECT (a) ON t TO user:bob");
+    for (name, query) in [
+        ("by_column", "SELECT a FROM t"),
+        ("whole", "SELECT a FROM t UNION ALL SELECT count(*) FROM t"),
+    ] {
+        ok(
+            &ana,
+            &format!("CREATE VIEW {name} SQL SECURITY DEFINER AS {query}"),
+        );
+        ok(&ana, &format!("GRANT SELECT ON VIEW {name} TO user:bob"));
+    }
+    let shown = ok(&bob, "EXPLAIN SELECT * FROM by_column");
+    assert!(shown.contains("Scan"), "{shown}");
+    if let Ok(text) = run(&bob, "EXPLAIN SELECT * FROM whole") {
+        assert!(!text.contains("Scan"), "{text}");
+    }
+    let refused = block_on(bob.table("whole").estimate()).map(|_| ());
+    assert_eq!(refused.unwrap_err().error_class().name(), DENIED);
+}
+
 #[test]
 fn a_stored_function_needs_select_and_its_body_reads_as_the_caller() {
     let (w, root, ana) = world();

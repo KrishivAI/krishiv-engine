@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `DataStreamWriter::start` past its checks: from the analyzed frame to a running query.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::io::Write as _;
 use std::sync::{Arc, OnceLock};
 
@@ -10,9 +10,7 @@ use arrow_schema::SchemaRef;
 use krishiv_common::error::{KrishivError, LegacyErrorTemp1299};
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::physical::StreamSourcePlan;
-use krishiv_plan::analyzer::{
-    OutputMode, Principal, Privilege, Securable, SecurableUse, authorize,
-};
+use krishiv_plan::analyzer::{OutputMode, Principal, Privilege, Securable, SecurableUse};
 use krishiv_plan::event_time::EventTimes;
 use krishiv_plan::{Grouping, LogicalPlan, PlanNode, ReadSource};
 use krishiv_stream::checkpoint_log::CheckpointLog;
@@ -37,6 +35,7 @@ use super::registry::Launch;
 use super::rights::{Recheck, Rights};
 use super::run::{self, Checkpoint, SinkFactory, Starting};
 use super::statics;
+use crate::access::{Allowed, RecordingPolicy};
 use crate::session::ReleaseFooters;
 use crate::streams::DeliveryGuarantee;
 use crate::{DataFrame, Session};
@@ -91,11 +90,22 @@ pub(crate) struct Request {
 /// Starts the query of `df`. Runs on the session's executor.
 pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQuery, KrishivError> {
     let session = df.session.clone();
-    let reads: Arc<OnceLock<Vec<Asked>>> = Arc::default();
+    let needed: Arc<OnceLock<Needed>> = Arc::default();
     // The policy version is recorded before the analysis asks the policy, so a change in between is seen.
-    let rights = Rights::of(&session.state, recheck(&df, &reads));
-    let analysis = df.analysis().await?;
-    let mut uses = analysis.analyzed.securables.clone();
+    let rights = Rights::of(&session.state, recheck(&df, &needed));
+    let policy = Arc::new(RecordingPolicy::new(Arc::clone(&session.state.policy)));
+    let analysis = df.recorded_analysis(&policy).await?;
+    let mut held = policy.allowed();
+    let views = &analysis.analyzed.views;
+    let mut named = views.iter().any(|view| view.owner.is_some()).then(|| {
+        let of_owners = |used: &SecurableUse| {
+            let mut reads = views.iter().flat_map(|view| &view.owner_reads);
+            reads.any(|read| read.securable == used.securable)
+        };
+        let uses = analysis.analyzed.securables.iter();
+        let named = uses.filter(|used| !of_owners(used));
+        named.map(|used| used.securable.clone()).collect::<Vec<_>>()
+    });
     if request.mode == OutputMode::Update && groups_by_event_time(analysis.analyzed.plan.root()) {
         return Err(crate::streaming::unsupported(
             "a streaming aggregation in update output mode grouped by an event time with a watermark (drop the \
@@ -128,7 +138,14 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
         described.push((id, description));
         Ok(binding)
     })?;
-    statics::follow(&mut lowered, planner, worker, Arc::clone(catalog), &plan)?;
+    let sees_views = session.may_see_definer_reads(views).await;
+    let tables = statics::Tables {
+        planner,
+        worker,
+        catalog: Arc::clone(catalog),
+        may_name: sees_views,
+    };
+    statics::follow(&mut lowered, tables, &plan)?;
     let schema = Arc::clone(lowered.schema());
     let shown = matches!(request.target, Target::Memory)
         .then(|| request.name.clone())
@@ -141,7 +158,11 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     let checkpoint = match &request.checkpoint {
         Some(text) => {
             let (root, location, place) = session.checkpoint_root(text, &analysis.env).await?;
-            uses.extend(location_uses(&location));
+            let rights = location_rights(&session.state.principal, &location);
+            if let Some(named) = &mut named {
+                named.extend(rights.iter().map(|right| right.securable.clone()));
+            }
+            held.extend(rights);
             if matches!(request.target, Target::Memory) {
                 restoring = memory_restart(&session, &root, &location, request.mode).await?;
             }
@@ -149,26 +170,13 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
         }
         None => Checkpoint::Temporary,
     };
-    let invoker = &session.state.principal;
-    let mut asked = vec![Asked {
-        principal: Arc::clone(invoker),
-        uses,
-    }];
-    for view in &analysis.analyzed.views {
-        if let Some(owner) = &view.owner {
-            asked.push(Asked {
-                principal: Arc::new(Principal::definer(owner.clone(), invoker.name.clone())),
-                uses: view.owner_reads.clone(),
-            });
-        }
-    }
-    // Set once: `reads` was made above and nothing else fills it.
-    let _ = reads.set(asked);
+    // Set once: `needed` was made above and nothing else fills it.
+    let _ = needed.set(Needed {
+        rights: held,
+        named,
+    });
     // As a batch query's profile: the plan shows what a view's owner reads only to a reader who may read that too.
-    let shown_plan = if session
-        .may_see_definer_reads(&analysis.analyzed.views)
-        .await
-    {
+    let shown_plan = if sees_views {
         plan.to_string()
     } else {
         WITHHELD_PLAN.to_owned()
@@ -283,53 +291,73 @@ async fn memory_restart(
 }
 
 /// The rights a query needs on its checkpoint folder for as long as it runs: those its start asked for.
-fn location_uses(location: &str) -> [SecurableUse; 2] {
-    [Privilege::Modify, Privilege::Create].map(|privilege| SecurableUse {
+fn location_rights(principal: &Principal, location: &str) -> [Allowed; 2] {
+    [Privilege::Modify, Privilege::Create].map(|privilege| Allowed {
+        principal: principal.clone(),
         securable: Securable::Path(OptionValue::from_user("path", location)),
         privilege,
-        columns: BTreeSet::new(),
-        whole: true,
+        rows: None,
     })
 }
 
 /// What the plan of a query says to a reader who may not see what the views it reads are made of.
 const WITHHELD_PLAN: &str = "(not shown: the query reads a view with its owner's rights, and you may not read all that the view reads)";
 
-/// What one principal needs the right to for as long as the query runs: the caller, or the owner of a view that reads
-/// with its owner's rights.
-struct Asked {
-    principal: Arc<Principal>,
-    uses: Vec<SecurableUse>,
+/// What a query needs the right to for as long as it runs.
+struct Needed {
+    rights: Vec<Allowed>,
+    /// What the query itself names, when it also reads what only a view of another author names.
+    named: Option<Vec<Securable>>,
 }
 
-/// Asks the policy again for what the query's analysis read, each part as the principal it was read for, and for its
-/// checkpoint folder. The query is not analyzed again: that would follow a temporary view replaced since the start.
-/// Holds no session, and keeps what the frame must keep alive.
-fn recheck(df: &DataFrame, reads: &Arc<OnceLock<Vec<Asked>>>) -> Recheck {
+impl Needed {
+    /// Whether the caller may be told of `right`. Of what a view's owner reads, and of what only the view's text names,
+    /// the caller learns no more than that a right is gone, as at the start.
+    fn may_name(&self, right: &Allowed) -> bool {
+        right.principal.definer_for.is_none()
+            && self.named.as_ref().is_none_or(|named| {
+                named.iter().any(|used| match (used, &right.securable) {
+                    (
+                        Securable::Table(read) | Securable::View(read),
+                        Securable::Column { table, .. },
+                    ) => read == table,
+                    (read, asked) => read == asked,
+                })
+            })
+    }
+}
+
+/// Asks the policy again for every right that the start's analysis had, each as the principal it was asked for, and
+/// for the checkpoint folder. The query is not analyzed again: that would follow a temporary view replaced since the
+/// start. Holds no session, and keeps what the frame must keep alive.
+fn recheck(df: &DataFrame, needed: &Arc<OnceLock<Needed>>) -> Recheck {
     let policy = Arc::clone(&df.session.state.policy);
-    let reads = Arc::clone(reads);
+    let needed = Arc::clone(needed);
     let keep = df.keep.clone();
     Box::new(move || {
         let _alive = &keep;
-        let (policy, reads) = (Arc::clone(&policy), Arc::clone(&reads));
+        let (policy, needed) = (Arc::clone(&policy), Arc::clone(&needed));
         Box::pin(async move {
-            let by_column = policy.column_level();
-            for Asked { principal, uses } in reads.get().into_iter().flatten() {
-                for read in uses {
-                    for securable in read.asked(by_column) {
-                        let answer =
-                            authorize(&*policy, principal, &securable, read.privilege).await;
-                        // The caller learns of a view's owner only that the owner was refused, as at the start.
-                        answer.map_err(|e| match principal.definer_for {
-                            Some(_) => e.redacted().without_pending_site(),
-                            None => e,
-                        })?;
-                    }
+            let Some(needed) = needed.get() else {
+                return Ok(());
+            };
+            for right in &needed.rights {
+                if let Err(e) = right.ask_again(&*policy).await {
+                    return Err(if needed.may_name(right) {
+                        e
+                    } else {
+                        withheld(&e)
+                    });
                 }
             }
             Ok(())
         })
     })
+}
+
+/// `e` as told to a reader who may not know what it is about: its class and nothing else.
+pub(super) fn withheld(e: &KrishivError) -> KrishivError {
+    e.redacted().without_pending_site()
 }
 
 /// The running source of a scan. A source this build cannot run is refused by its name.

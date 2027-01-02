@@ -82,7 +82,7 @@ pub use build::DefaultPlanner;
 pub(crate) use build::concat_schemas;
 pub(crate) use build::field_predicates;
 pub use explain::{ExplainNode, FilterGap, FilterGapReason, InputFacts, NodeFacts};
-pub use file_table::FileTable;
+pub use file_table::{FileTable, ListedFile};
 pub use incremental::plan_incremental;
 pub use ingest_mark::{
     INGEST_MARK_OPTION, IngestMark, IngestMarks, MAX_STREAM_ID, check_stream_id,

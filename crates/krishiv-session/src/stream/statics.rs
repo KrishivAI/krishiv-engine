@@ -28,6 +28,8 @@ struct Statics {
     worker: WorkerContext,
     /// Whether the static rows change with no change of a file.
     varies: bool,
+    /// [`Tables::may_name`].
+    may_name: bool,
     now: tokio::sync::Mutex<Now>,
 }
 
@@ -59,23 +61,37 @@ fn lost() -> KrishivError {
     crate::partitions::internal("a stream-static join is not in the plan of its query".into())
 }
 
-/// Makes the joins of `lowered`, which `plan` was lowered to, follow the files of their tables. `catalog` opened them
-/// for `plan`.
+/// What the joins of a query read their tables with.
+pub(super) struct Tables {
+    pub(super) planner: StreamPlanner,
+    pub(super) worker: WorkerContext,
+    /// Opened the tables for the query's first plan.
+    pub(super) catalog: Arc<QueryCatalog>,
+    /// Whether the caller may be told which files the views of other owners read.
+    pub(super) may_name: bool,
+}
+
+/// Makes the joins of `lowered`, which `plan` was lowered to, follow the files of their `tables`.
 pub(super) fn follow(
     lowered: &mut LoweredQuery,
-    planner: StreamPlanner,
-    worker: WorkerContext,
-    catalog: Arc<QueryCatalog>,
+    tables: Tables,
     plan: &PhysicalPlan,
 ) -> Result<(), KrishivError> {
     if joins(plan).is_empty() {
         return Ok(());
     }
+    let Tables {
+        planner,
+        worker,
+        catalog,
+        may_name,
+    } = tables;
     let plan = Arc::new(plan.clone());
     let statics = Arc::new(Statics {
         varies: krishiv_plan::analyzer::static_rows_vary(planner.logical().root()),
         planner,
         worker,
+        may_name,
         now: tokio::sync::Mutex::new(Now {
             catalog,
             plan: Arc::clone(&plan),
@@ -119,7 +135,13 @@ impl Statics {
         // A join that asks twice runs the epoch again, after a failure: the files may have changed since.
         if now.epoch != Some(epoch.epoch) || now.told.contains(&at) {
             now.epoch = None;
-            self.refresh(&mut now, epoch).await?;
+            self.refresh(&mut now, epoch).await.map_err(|e| {
+                if self.may_name {
+                    e
+                } else {
+                    super::start::withheld(&e)
+                }
+            })?;
             now.epoch = Some(epoch.epoch);
             now.told.clear();
         }

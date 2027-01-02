@@ -112,6 +112,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/access/intersection.rs` `IntersectionPolicy`
 - `src/metric_view.rs` `parse_metric_view_yaml`, and `metric_view_outline` for the catalog crates
 - `src/access/quiet_policy.rs` `QuietPolicy`
+- `src/access/recording_policy.rs` `RecordingPolicy`: the rights a streaming query is asked for again while it runs
 - `src/lerobot.rs` `format("lerobot")`: LeRobot datasets as tables, a plan rewrite after view expansion
 - `src/table_commands/metric_view.rs` `exec_create_metric_view`
 - `src/table_commands/declared_views.rs` metric view create, drop and refusals on a declared catalog; `src/catalog_registry/views.rs` `CallerViews`

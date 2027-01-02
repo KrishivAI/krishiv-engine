@@ -84,6 +84,17 @@ pub struct FileTable {
     key_outcomes: Arc<Mutex<Vec<super::key_count::KeyOutcome>>>,
     /// The footers [`Self::open`] read.
     footers: Arc<Mutex<Footers>>,
+    /// The files it was opened over, those its scan leaves out too.
+    listed: Arc<[ListedFile]>,
+}
+
+/// A file of a table's listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedFile {
+    /// The file as it was last seen.
+    pub file: FileRef,
+    /// Whether it was deleted since, in a table whose reads skip such files.
+    pub gone: bool,
 }
 
 impl FileTable {
@@ -186,6 +197,9 @@ impl FileTable {
         let statistics = known
             .then(|| stats.map(|s| table_stats(&s, &table)))
             .flatten();
+        let listed = (files.iter().cloned())
+            .map(|file| ListedFile { file, gone: false })
+            .collect();
         let files = if kept.iter().all(|k| *k) {
             files
         } else {
@@ -226,6 +240,7 @@ impl FileTable {
             wanted: Arc::default(),
             key_outcomes: Arc::default(),
             footers: Arc::new(Mutex::new(Footers::new(pins))),
+            listed,
         })
     }
 }
@@ -366,7 +381,14 @@ impl FileTable {
         self
     }
 
-    /// The same table over `files`, opened again: their footers are read, and their statistics replace this table's.
+    /// The files the table was opened over, in listing order: unlike [`Self::files`], also those its reads skip.
+    #[must_use]
+    pub fn listed(&self) -> &[ListedFile] {
+        &self.listed
+    }
+
+    /// The same table over `listed`, opened again without the files that are gone: the footers of the others are read,
+    /// and their statistics replace this table's.
     /// Samples and proven keys are not kept, as they describe the old files. The caller gives the column widths again
     /// ([`Self::with_column_widths`]).
     ///
@@ -374,11 +396,13 @@ impl FileTable {
     /// Those of [`Self::open`].
     pub async fn reopened(
         &self,
-        files: Vec<FileRef>,
+        listed: Vec<ListedFile>,
         config: &Config,
         worker_slots: u64,
     ) -> Result<Self> {
-        let opened = Self::open(
+        let there = listed.iter().filter(|l| !l.gone);
+        let files = there.map(|l| l.file.clone()).collect();
+        let mut opened = Self::open(
             self.format(),
             self.io.clone(),
             Arc::clone(&self.table),
@@ -388,6 +412,7 @@ impl FileTable {
             worker_slots,
         )
         .await?;
+        opened.listed = listed.into();
         Ok(opened
             .with_partition_columns(self.scan.partition_fields().to_vec())
             .with_path_roots(self.scan.path_roots().clone()))
