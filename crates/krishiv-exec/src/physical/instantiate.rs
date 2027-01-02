@@ -67,7 +67,7 @@ use crate::loops::UnionLoopSource;
 use crate::operator::{Operator, Sink, Source};
 use crate::operators::{
     FileWrite, FileWriteSink, FilterPushdown, LateFetch, Predicate, RuntimeFilters, Sample,
-    ScanPushdown, ScanPushdowns, Sort, SortKey,
+    ScanPushdown, ScanPushdowns, Sort,
 };
 use crate::pipeline::{ExecNode, PipelineBuilder};
 use crate::planner::TableProviderResolver;
@@ -121,7 +121,10 @@ use distributed::planned_schema_holds;
 pub(crate) use expand::expand_op;
 pub(crate) use join::{hash_join, sort_merge_join};
 pub(crate) use observe::collect_metrics_op;
-use order::{limit_reads_in_order, range_ordered_evals, reads_range_in_order};
+use order::{
+    bucketed, hash_buckets, limit_reads_in_order, range_ordered_evals, reads_range_in_order,
+    sampled_scans,
+};
 
 /// Creates the spill scope of one instantiation: the query's own spill
 /// directory on this worker, removed when the scope's last holder (the
@@ -1924,41 +1927,6 @@ fn operator(input: Built, op: Arc<dyn Operator>) -> Built {
     }
 }
 
-/// The hash keys of the exchange below a sort by those keys first (the
-/// sort below a window with partitioning): the sort's buckets, which the
-/// exchange lowers into on one worker (design P2-T055 4a).
-fn hash_buckets<'p>(input: &'p PhysNode, keys: &[SortKey]) -> Option<&'p [usize]> {
-    // A reduce task's sort reads a hash exchange's partition: the buckets
-    // split it again by the sort's own table hash (P2-T176 unit 1).
-    let partitioning = match input {
-        PhysNode::Exchange(e) => &e.partitioning,
-        PhysNode::ExchangeSource { partitioning, .. } => partitioning,
-        _ => return None,
-    };
-    let Partitioning::Hash { keys: hash, .. } = partitioning else {
-        return None;
-    };
-    let mut lead: Vec<usize> = keys.get(..hash.len())?.iter().map(|k| k.column).collect();
-    let mut want = hash.clone();
-    lead.sort_unstable();
-    want.sort_unstable();
-    (!hash.is_empty() && lead == want).then_some(hash.as_slice())
-}
-
-/// A bucketed sort's breaker: its buckets are read by several drivers, so
-/// the order holds within each bucket only.
-fn bucketed(input: Built, sort: Arc<Sort>) -> Built {
-    Built {
-        schema: Source::schema(&*sort),
-        node: Arc::new(BreakerNode {
-            input: input.node,
-            sink: Arc::clone(&sort) as Arc<dyn Sink>,
-            source: sort,
-            ordered: false,
-        }),
-    }
-}
-
 /// A breaker keeping its output order (sorts).
 fn breaker(input: Built, sink: Arc<dyn Sink>, source: Arc<dyn Source>) -> Built {
     Built {
@@ -1978,26 +1946,6 @@ pub(crate) struct Unbuilt;
 impl ExecNode for Unbuilt {
     fn build_pipelines(self: Arc<Self>, _b: &mut PipelineBuilder) -> Result<()> {
         Err(internal("a validation-only plan node was run".to_owned()))
-    }
-}
-
-/// The scans `input` (a sample's input) reads through nodes that keep each
-/// batch's split: a sample's draws follow those scans' partitions.
-fn sampled_scans(input: &PhysNode, out: &mut HashSet<ScanId>) {
-    match input {
-        PhysNode::Scan(s) => {
-            out.insert(s.id);
-        }
-        // The operators that tag their output with the input batch's split
-        // (`with_split(input.split())`); an `Expand` or anything past an
-        // exchange or a breaker numbers its own partitions.
-        PhysNode::Filter { input, .. }
-        | PhysNode::Project { input, .. }
-        | PhysNode::Generate { input, .. }
-        | PhysNode::ReplicateRows { input, .. }
-        | PhysNode::Sample { input, .. } => sampled_scans(input, out),
-        PhysNode::Union { inputs } => inputs.iter().for_each(|i| sampled_scans(i, out)),
-        _ => {}
     }
 }
 

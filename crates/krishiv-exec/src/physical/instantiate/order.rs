@@ -2,10 +2,18 @@
 //! Which rows keep a `range`'s order: the nodes a `LIMIT` or the result read
 //! a range through, and the `PythonEval` nodes among them (design P2-T059
 //! §6.3), which keep it only where something above needs it.
+//!
+//! Also the two other orders a node keeps in part: a sort's hash buckets, and
+//! the scan partitions a sample follows.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
-use crate::physical::PhysNode;
+use super::Built;
+use crate::operator::{Sink, Source};
+use crate::operators::{Sort, SortKey};
+use crate::physical::{Partitioning, PhysNode, ScanId};
+use crate::planner::nodes::BreakerNode;
 
 /// Whether `n` streams a `range` through row-wise nodes only (filters,
 /// projections, limits and Python UDF calls), so its rows reach a `LIMIT` or
@@ -96,4 +104,59 @@ pub(super) fn range_ordered_evals<'a>(
         }
     }
     out
+}
+
+/// The hash keys of the exchange below a sort by those keys first (the
+/// sort below a window with partitioning): the sort's buckets, which the
+/// exchange lowers into on one worker (design P2-T055 4a).
+pub(super) fn hash_buckets<'p>(input: &'p PhysNode, keys: &[SortKey]) -> Option<&'p [usize]> {
+    // A reduce task's sort reads a hash exchange's partition: the buckets
+    // split it again by the sort's own table hash (P2-T176 unit 1).
+    let partitioning = match input {
+        PhysNode::Exchange(e) => &e.partitioning,
+        PhysNode::ExchangeSource { partitioning, .. } => partitioning,
+        _ => return None,
+    };
+    let Partitioning::Hash { keys: hash, .. } = partitioning else {
+        return None;
+    };
+    let mut lead: Vec<usize> = keys.get(..hash.len())?.iter().map(|k| k.column).collect();
+    let mut want = hash.clone();
+    lead.sort_unstable();
+    want.sort_unstable();
+    (!hash.is_empty() && lead == want).then_some(hash.as_slice())
+}
+
+/// A bucketed sort's breaker: its buckets are read by several drivers, so
+/// the order holds within each bucket only.
+pub(super) fn bucketed(input: Built, sort: Arc<Sort>) -> Built {
+    Built {
+        schema: Source::schema(&*sort),
+        node: Arc::new(BreakerNode {
+            input: input.node,
+            sink: Arc::clone(&sort) as Arc<dyn Sink>,
+            source: sort,
+            ordered: false,
+        }),
+    }
+}
+
+/// The scans `input` (a sample's input) reads through nodes that keep each
+/// batch's split: a sample's draws follow those scans' partitions.
+pub(super) fn sampled_scans(input: &PhysNode, out: &mut HashSet<ScanId>) {
+    match input {
+        PhysNode::Scan(s) => {
+            out.insert(s.id);
+        }
+        // The operators that tag their output with the input batch's split
+        // (`with_split(input.split())`); an `Expand` or anything past an
+        // exchange or a breaker numbers its own partitions.
+        PhysNode::Filter { input, .. }
+        | PhysNode::Project { input, .. }
+        | PhysNode::Generate { input, .. }
+        | PhysNode::ReplicateRows { input, .. }
+        | PhysNode::Sample { input, .. } => sampled_scans(input, out),
+        PhysNode::Union { inputs } => inputs.iter().for_each(|i| sampled_scans(i, out)),
+        _ => {}
+    }
 }
