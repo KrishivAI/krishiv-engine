@@ -459,6 +459,39 @@ fn the_default_collation_of_a_view_does_not_reach_the_policy() {
     }
 }
 
+/// A view a restricted kept session made before the policy came is read through it all the same.
+#[test]
+fn a_kept_sessions_view_follows_a_later_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let warehouse = dir.path().join("wh");
+    let later = Arc::new(Later {
+        on: AtomicBool::new(false),
+        policy: policy(Some("a >= 2"), &[("b", "b * 0")]),
+    });
+    let shared = || Arc::clone(&later) as Arc<dyn AccessPolicy>;
+    let base = session_with(
+        shared(),
+        Session::builder().config("spark.sql.warehouse.dir", warehouse.to_str().unwrap()),
+    );
+    run(&base, "CREATE TABLE u USING parquet AS SELECT a, b FROM t").unwrap();
+    let ana = || Principal::new("ana", PrincipalKind::User);
+    let profile = base.spark_profile();
+    let kept = [
+        base.new_read_only_session_as_with_profile(ana(), shared(), profile),
+        base.new_no_paths_session_as_with_profile(ana(), shared(), profile),
+    ];
+    for s in &kept {
+        s.keep_for_statements();
+        run(s, "CREATE TEMPORARY VIEW v AS SELECT a, b FROM u").unwrap();
+        assert_eq!(ints(&run(s, "SELECT b FROM v").unwrap()), [10, 20, 30]);
+    }
+    later.on.store(true, Ordering::SeqCst);
+    for s in &kept {
+        assert_eq!(ints(&run(s, "SELECT a FROM v").unwrap()), [2, 3]);
+        assert_eq!(ints(&run(s, "SELECT b FROM v").unwrap()), [0, 0]);
+    }
+}
+
 #[test]
 fn a_column_of_the_table_wins_over_a_session_variable_in_the_policy() {
     let s = session(policy(Some("b >= 20"), &[]));
