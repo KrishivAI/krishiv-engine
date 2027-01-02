@@ -27,7 +27,9 @@ use crate::metadata::METADATA_PATH;
 
 /// The directories of a checkpoint root whose files a run reads. The state store syncs its own, and
 /// a name that is not ours (`lost+found`) is left alone. Synced in this order, so a file comes after
-/// those it speaks of: an epoch record after its sources' entries, a log entry after both.
+/// those it speaks of: an epoch record after its sources' entries, a log entry after both. Listed in
+/// the opposite order, so that those a listed file speaks of, which were written before it, are in the
+/// lists too, also when a run writes both between two of them.
 const DIRS: [&str; 6] = [
     "sources",
     "epochs",
@@ -122,6 +124,12 @@ impl CheckpointRoot {
         self
     }
 
+    /// Whether the files found here need a sync: on a local directory, not on an object store.
+    #[must_use]
+    pub fn needs_syncs(&self) -> bool {
+        self.sync.is_some()
+    }
+
     /// Makes `rel`, a file that was found, durable. Nothing to do on an object store, where a file
     /// that can be read is.
     ///
@@ -161,13 +169,14 @@ impl CheckpointRoot {
     }
 
     async fn found_in(&self, dirs: &[&str]) -> Result<Vec<FoundFile>, KrishivError> {
-        let mut found = Vec::new();
-        if self.sync.is_none() {
-            return Ok(found);
+        if !self.needs_syncs() {
+            return Ok(Vec::new());
         }
-        for dir in dirs {
-            found.extend(self.list_below(&format!("{dir}/")).await?);
+        let mut lists = Vec::with_capacity(dirs.len());
+        for dir in dirs.iter().rev() {
+            lists.push(self.list_below(&format!("{dir}/")).await?);
         }
+        let mut found: Vec<FoundFile> = lists.into_iter().rev().flatten().collect();
         match self.store.head(&self.path(METADATA_PATH)).await {
             Ok(meta) => found.push(FoundFile {
                 rel: METADATA_PATH.to_owned(),

@@ -6,6 +6,7 @@
 use std::fmt;
 use std::sync::Mutex;
 
+use futures::FutureExt as _;
 use futures::stream::BoxStream;
 use krishiv_common::error::ErrorClass;
 use object_store::memory::InMemory;
@@ -39,7 +40,18 @@ struct Faults {
     ignore_create: bool,
     /// Listings leave out the names that end so, until a GET of one.
     unlisted: Option<&'static str>,
+    /// After this many more listings another run writes [`WRITTEN`].
+    write_after: Option<usize>,
 }
+
+/// What a run writes for a checkpoint, in its order: each file speaks of those before it.
+const WRITTEN: [&str; 5] = [
+    "sources/0/7",
+    "epochs/7.json",
+    "log/00000000000000000007",
+    "generations/7",
+    "commits/7",
+];
 
 #[derive(Default)]
 struct FaultStore {
@@ -123,7 +135,22 @@ impl ObjectStore for FaultStore {
     }
 
     fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
-        self.inner.list(prefix)
+        let listed = self.inner.list(prefix);
+        if let Ok(mut f) = self.faults.lock()
+            && let Some(more) = f.write_after
+        {
+            f.write_after = more.checked_sub(1).filter(|n| *n > 0);
+            if f.write_after.is_none() {
+                for rel in WRITTEN {
+                    let path = Path::from(format!("ckpt/q1/{rel}"));
+                    let put = self
+                        .inner
+                        .put_opts(&path, "x".into(), PutOptions::default());
+                    assert!(put.now_or_never().is_some_and(|put| put.is_ok()));
+                }
+            }
+        }
+        listed
     }
 
     async fn list_with_delimiter(&self, prefix: Option<&Path>) -> object_store::Result<ListResult> {
@@ -398,4 +425,42 @@ async fn a_list_after_a_name_leaves_out_that_name_and_other_directories() {
     let mut names = root.list_after("log", "1").await.unwrap_or_default();
     names.sort();
     assert_eq!(names, ["2", "3"]);
+}
+
+/// A disk whose found files need a sync, which always works.
+#[derive(Debug)]
+struct Disk;
+
+impl SyncFound for Disk {
+    fn sync_found<'a>(&'a self, _: &'a Path) -> BoxFuture<'a, object_store::Result<()>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn sync_all(&self, _: Vec<Path>, _: Vec<Path>) -> BoxFuture<'_, object_store::Result<()>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+}
+
+/// A run that writes a source's entry and the files that speak of it between two of the lists: none of
+/// them is found without those it speaks of, and those come first.
+#[tokio::test]
+async fn a_found_file_comes_after_those_it_speaks_of() {
+    for lists in 1..=DIRS.len() {
+        let (store, root) = root();
+        let root = root.with_sync(Arc::new(Disk));
+        let f = Faults {
+            write_after: Some(lists),
+            ..Faults::default()
+        };
+        set(&store, f);
+        let found = root.found().await.unwrap();
+        let names: Vec<&str> = found.iter().map(|f| f.rel.as_str()).collect();
+        assert!(
+            WRITTEN.starts_with(&names),
+            "after {lists} lists: {names:?}"
+        );
+        let again = root.found().await.unwrap();
+        let names: Vec<&str> = again.iter().map(|f| f.rel.as_str()).collect();
+        assert_eq!(names, WRITTEN, "after {lists} lists");
+    }
 }

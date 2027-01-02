@@ -3,7 +3,7 @@
 //! the metadata check, the generation and its verify depth (D4), the commit-marker assert, the
 //! downgrade check and the limits (D3, D5), the plan refusal (D1, D2), and the fall-back.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use krishiv_common::error::ErrorClass;
@@ -45,6 +45,9 @@ enum Bad {
     StartedMeanwhile,
 }
 
+/// Files by path below the root, with their bytes.
+type Files = Vec<(String, Vec<u8>)>;
+
 #[derive(Default)]
 struct Fake {
     store: Option<Arc<InMemory>>,
@@ -61,8 +64,9 @@ struct Fake {
     depth_of: HashMap<Vec<u8>, u16>,
     bad: HashMap<Vec<u8>, Bad>,
     verified: Mutex<Vec<(Vec<u8>, VerifyDepth)>>,
-    /// Files that another run writes to `store` while the start looks, after it has read the log.
-    meanwhile: Mutex<Vec<(String, Vec<u8>)>>,
+    /// Files that another run writes to `store` while the start looks, after it has read the log: the
+    /// first of these lists in the first look, the next one in the next.
+    meanwhile: Mutex<VecDeque<Files>>,
 }
 
 impl StartChecks for Fake {
@@ -100,7 +104,7 @@ impl StartChecks for Fake {
     }
 
     async fn check_formats(&self, manifest: &Manifest) -> Result<(), KrishivError> {
-        let files = self.meanwhile.lock().map(|mut f| std::mem::take(&mut *f));
+        let files = self.meanwhile.lock().ok().and_then(|mut f| f.pop_front());
         if let Some(store) = &self.store {
             for (rel, bytes) in files.unwrap_or_default() {
                 put_raw(store, &rel, bytes).await;

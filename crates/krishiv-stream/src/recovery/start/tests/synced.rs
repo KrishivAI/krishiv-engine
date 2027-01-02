@@ -2,6 +2,7 @@
 //! On a disk whose files can be in place and still be lost: a start syncs what it found before it
 //! writes, and a run syncs what another process added since.
 
+use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 
 use super::operator::{Written, entry, on_disk};
@@ -98,10 +99,10 @@ async fn a_run_of_an_older_build_that_starts_meanwhile_is_noticed() {
         });
         let checks = Fake {
             store: Some(Arc::clone(&store)),
-            meanwhile: Mutex::new(vec![
+            meanwhile: Mutex::new(VecDeque::from([vec![
                 (entry_path(2), encode_entry(&header, &body, W).unwrap()),
                 (record.clone(), record_2(2)),
-            ]),
+            ]])),
             ..Fake::default()
         };
         let (synced, log) = on_disk(&store);
@@ -191,6 +192,32 @@ async fn a_live_run_that_outruns_the_syncs_is_an_error_and_not_an_endless_start(
     let s = start(&log, &config(), &Fake::default()).await.unwrap();
     assert_eq!((s.generation, s.start_slot), (1, 101 - left));
     assert_eq!(s.restored.map(|m| m.epoch), Some(EpochId(100 - left)));
+}
+
+/// A live run whose checkpoint comes in each look, after the start has read the log: the sync before the
+/// entry takes all its files, so the next attempt finds none to sync, and its slot is lost as well.
+#[tokio::test]
+async fn a_live_run_that_takes_each_slot_is_an_error_and_not_an_endless_start() {
+    let store = ran_at(SYNCED_LEVEL - 1).await;
+    let (_, log) = on_disk(&store);
+    let files = |slot| {
+        let written = live_checkpoint(&store, slot).into_iter();
+        written.map(|(_, rel, bytes)| (rel, bytes)).collect()
+    };
+    let checks = Fake {
+        store: Some(Arc::clone(&store)),
+        meanwhile: Mutex::new((2..=100).map(files).collect()),
+        ..Fake::default()
+    };
+    let e = start(&log, &config(), &checks).await.unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::ConcurrentStreamLogUpdate);
+    assert!(chain(&e).contains("Stop that run"), "{e}");
+    let left = checks.meanwhile.lock().unwrap().len() as u64;
+    assert!(left > 0, "the live run still writes");
+    let newest = entry_path(100 - left);
+    assert!(chain(&e).contains(&newest), "{newest}: {e}");
+    let slots: Vec<u64> = (0..=100 - left).collect();
+    wrote_nothing(&log, &slots, 0).await;
 }
 
 /// A checkpoint and the record after it that come while the start syncs the files added before: the

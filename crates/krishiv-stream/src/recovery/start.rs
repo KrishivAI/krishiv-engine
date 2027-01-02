@@ -57,7 +57,7 @@ use crate::generation::{
     EndReason, FallBack, GenerationEnd, GenerationFiles, GenerationRestore, GenerationStart,
     OnCorruptCheckpoint, SkippedManifest, VerifyDepth, VerifyOutcome,
 };
-use crate::log_entry::{EntryBody, EntryHeader, StartBody, entry_path};
+use crate::log_entry::{EntryBody, EntryHeader, LOG_DIR, StartBody, entry_path};
 use crate::log_view::LogView;
 use crate::manifest::Manifest;
 use crate::record::record_path;
@@ -67,7 +67,8 @@ use crate::source_ids::{PlanSources, SourceEntry, SourceMatch, match_sources};
 /// D3: 4K = 32).
 pub const ANCESTRY_WARNING: u16 = 32;
 
-/// How often a start tries again because a live run wrote files faster than the start could sync them.
+/// How often a start on a local disk tries again because a live run wrote files before the start had
+/// synced them and had its slot.
 const MAX_OVERTAKEN: u32 = 32;
 
 /// The effective settings a start runs with, fixed when the query starts.
@@ -368,19 +369,21 @@ async fn attempt<C: StartChecks + Sync>(
     let mut synced = false;
     let mut exclusive = false;
     let mut overtaken = 0;
+    let mut tried = None;
     loop {
+        // Every way back to here counts, wherever in the last attempt the other run wrote. To write the
+        // entry first and sync afterwards would end this in any case, but a power failure in between
+        // could leave the entry above a checkpoint that is gone. An object store has no syncs that
+        // hold a start up.
+        if overtaken > MAX_OVERTAKEN && log.needs_syncs() {
+            return Err(outrun(tried));
+        }
+        overtaken += 1;
         let found = if synced {
             // Another run took the slot, or may have while the files were synced, and it can be of a
             // build that does not sync them. Before the look, which reads the log: from there on
             // little is left to sync, and the entry is written before the other run's next one.
-            if log.sync_added(&log.found_for_entry().await?).await? {
-                // To write the entry first and sync afterwards would end this in any case, but a power
-                // failure in between could leave the entry above a checkpoint that is gone.
-                overtaken += 1;
-                if overtaken > MAX_OVERTAKEN {
-                    return Err(outrun(log).await?);
-                }
-            }
+            log.sync_added(&log.found_for_entry().await?).await?;
             None
         } else {
             // Listed before the look, which then sees the run behind each of these. A file that
@@ -396,6 +399,7 @@ async fn attempt<C: StartChecks + Sync>(
                 return Ok(Attempt::AlreadyStarted { expected, token });
             }
         };
+        tried = Some(look.slot);
         // The start entry must not outlive a power failure that takes back a file it rests on.
         if let Some(found) = found {
             synced = true;
@@ -470,16 +474,17 @@ async fn attempt<C: StartChecks + Sync>(
     }
 }
 
-/// The error of a start that a live run [`MAX_OVERTAKEN`] times gave new files to sync.
-async fn outrun(log: &CheckpointLog) -> Result<KrishivError, KrishivError> {
-    let newest = log.slots(None).await?.last().copied().unwrap_or_default();
-    let message = format!(
-        "another run of this query is alive and writes checkpoints faster than this start can sync \
-         them to the local disk; nothing was written. Stop that run (a lower commit rate also helps) \
-         and start again. Its newest entry is {}",
-        entry_path(newest)
-    );
-    Ok(concurrent_update(&entry_path(newest)).with_cause(InternalError { message }.into()))
+/// The error of a start that a live run overtook [`MAX_OVERTAKEN`] times, the last time at the slot
+/// `tried`. It reads nothing: a listing that waits for that run to pause might never end.
+fn outrun(tried: Option<u64>) -> KrishivError {
+    let message = "another run of this query is alive and writes checkpoints faster than this \
+                   start can sync them to the local disk, so this start gave up. Stop that run (a \
+                   lower commit rate also helps) and start again";
+    let file = tried.map_or_else(|| LOG_DIR.to_owned(), entry_path);
+    let cause = InternalError {
+        message: message.to_owned(),
+    };
+    concurrent_update(&file).with_cause(cause.into())
 }
 
 /// Every check a start can make without writing: a start refused here leaves no trace, so the

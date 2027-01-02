@@ -112,6 +112,12 @@ impl CheckpointLog {
         self.root.sync_found(&entry_path(slot)).await
     }
 
+    /// Whether the files found under the root need a sync ([`CheckpointRoot::needs_syncs`]).
+    #[must_use]
+    pub fn needs_syncs(&self) -> bool {
+        self.root.needs_syncs()
+    }
+
     /// The files under the root now ([`CheckpointRoot::found`]).
     ///
     /// # Errors
