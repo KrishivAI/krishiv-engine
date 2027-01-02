@@ -145,6 +145,14 @@ SQLSTATE `0A000`.
 The catalog <catalog> serves <relationName> with <feature>, which Krishiv does not support yet, so the table was not read.
 ~~~
 
+## KRISHIV_CLOUD_FILES_QUEUE_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The queue of file notifications could not <operation>: <reason>. Check 'cloudFiles.queueUrl' or 'cloudFiles.queueName' and that the service can be reached; the log has the details.
+~~~
+
 ## KRISHIV_COMMITTED_FILE_MISSING
 
 SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -2009,7 +2017,7 @@ The streaming query refused to start: checkpoint <file> was written by Krishiv <
 SQLSTATE `55000`.
 
 ~~~text
-Batch <batch> of streaming source <sourceId> has columns its schema does not have: <columns>. They are now part of the schema stored in <location>. Start the query again to continue: it reads the batch again with the new columns. Krishiv does not restart the query itself.
+Batch <batch> of streaming source <sourceId> has columns its schema does not have, or that need a wider type: <columns>. The schema stored in <location> now has them. Start the query again to continue: it reads the batch again with the new schema. Krishiv does not restart the query itself.
 ~~~
 
 ## KRISHIV_STREAM_COLUMNS_NOT_ADDABLE

@@ -155,15 +155,15 @@ fn context(memory: Option<usize>, key_groups: Range<u32>) -> StreamTaskContext {
     };
     StreamTaskContext {
         query: krishiv_types::stream::QueryId(1),
+        released: crate::ReleasedThrough::default(),
+        writer: crate::WriterId([1; 16]),
         task: TaskId {
             fragment: 0,
             partition: 0,
         },
         generation: 0,
-        writer: crate::WriterId([1; 16]),
         conf: Arc::default(),
         key_groups,
-        released: crate::released::ReleasedThrough::default(),
         first_epoch: krishiv_types::stream::EpochId(0),
         exec: exec.expect("a task context"),
     }
