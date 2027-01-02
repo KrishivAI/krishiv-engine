@@ -5,7 +5,7 @@
 //! Kerberos login: `KRISHIV_TEST_HDFS_SETTINGS=key=value;key=value` (without `fs.hdfs.user` when set). Everything is
 //! written under a `/krishiv-test-…` directory of this run, which the test removes, also when it fails.
 #![cfg(feature = "hdfs")]
-#![expect(clippy::unwrap_used, reason = "test code")]
+#![expect(clippy::unwrap_used, clippy::panic, reason = "test code")]
 
 use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
