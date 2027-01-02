@@ -719,7 +719,7 @@ const GIT_SOURCES_ALLOWED: &[&str] = &[
 ];
 
 /// The packages in `cargo tree --prefix none -f '{p}|{f}'` output that come from a git repository outside
-/// [`GIT_SOURCES_ALLOWED`]: what a release must not carry, such as Sarathi before it is on crates.io.
+/// [`GIT_SOURCES_ALLOWED`]: what a release must not carry, such as a dependency taken before its release.
 fn unreleased_git_crates(out: &str) -> BTreeSet<&str> {
     out.lines()
         .filter_map(|l| l.split_once('|').map(|(p, _)| p.trim()))

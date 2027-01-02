@@ -97,7 +97,6 @@ checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
  "const-random",
- "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -3348,7 +3347,7 @@ dependencies = [
  "libc",
  "log",
  "rustversion",
- "windows-link 0.1.3",
+ "windows-link 0.2.1",
  "windows-result",
 ]
 
@@ -8999,8 +8998,9 @@ dependencies = [
 
 [[package]]
 name = "sarathi"
-version = "0.1.0"
-source = "git+https://github.com/KrishivAI/sarathi?rev=10ef773c1145be7ac497f3f306ec25172f880ea0#10ef773c1145be7ac497f3f306ec25172f880ea0"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ad2a80468e0879893b977ac9eb6163a43fd552dfb344c07cc1a7f41e1fae3ec4"
 dependencies = [
  "sarathi-context",
  "sarathi-core",
@@ -9013,8 +9013,9 @@ dependencies = [
 
 [[package]]
 name = "sarathi-context"
-version = "0.1.0"
-source = "git+https://github.com/KrishivAI/sarathi?rev=10ef773c1145be7ac497f3f306ec25172f880ea0#10ef773c1145be7ac497f3f306ec25172f880ea0"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1a9a7c52ed73b93f955b7085fbbd053b8ae3666ec269085f5da97af0f4980f8c"
 dependencies = [
  "sarathi-log",
  "sarathi-protocol",
@@ -9026,8 +9027,9 @@ dependencies = [
 
 [[package]]
 name = "sarathi-core"
-version = "0.1.0"
-source = "git+https://github.com/KrishivAI/sarathi?rev=10ef773c1145be7ac497f3f306ec25172f880ea0#10ef773c1145be7ac497f3f306ec25172f880ea0"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8a3fc87d562fc290098242dc9d40de63ca40c151115d83e829691d02e489348"
 dependencies = [
  "bytes",
  "sarathi-context",
@@ -9043,8 +9045,9 @@ dependencies = [
 
 [[package]]
 name = "sarathi-log"
-version = "0.1.0"
-source = "git+https://github.com/KrishivAI/sarathi?rev=10ef773c1145be7ac497f3f306ec25172f880ea0#10ef773c1145be7ac497f3f306ec25172f880ea0"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f99681459523c74532b8b75bcc3720822ad40c21c641df007e2ab1acd2497c9a"
 dependencies = [
  "sarathi-protocol",
  "serde",
@@ -9057,8 +9060,9 @@ dependencies = [
 
 [[package]]
 name = "sarathi-protocol"
-version = "0.1.0"
-source = "git+https://github.com/KrishivAI/sarathi?rev=10ef773c1145be7ac497f3f306ec25172f880ea0#10ef773c1145be7ac497f3f306ec25172f880ea0"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e647c1a95037bbe74c62daf1e17eb0fa3e49d8f0118d99ac92d412c1a001cf7d"
 dependencies = [
  "serde",
  "serde_json",
@@ -9067,8 +9071,9 @@ dependencies = [
 
 [[package]]
 name = "sarathi-provider"
-version = "0.1.0"
-source = "git+https://github.com/KrishivAI/sarathi?rev=10ef773c1145be7ac497f3f306ec25172f880ea0#10ef773c1145be7ac497f3f306ec25172f880ea0"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac609dbe56ef06bff225dbf16fb3574295b53d1b6ecc321804b292521acdb9c6"
 dependencies = [
  "async-stream",
  "bytes",
@@ -9084,8 +9089,9 @@ dependencies = [
 
 [[package]]
 name = "sarathi-tools"
-version = "0.1.0"
-source = "git+https://github.com/KrishivAI/sarathi?rev=10ef773c1145be7ac497f3f306ec25172f880ea0#10ef773c1145be7ac497f3f306ec25172f880ea0"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "948d0140494ea4fa4fd1c68c65a0bf0a62b33e0de1c1b9c06d75b872be3147ef"
 dependencies = [
  "sarathi-protocol",
  "serde_json",
@@ -9943,7 +9949,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -10605,7 +10611,7 @@ version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 dependencies = [
- "rand 0.9.5",
+ "rand 0.10.3",
 ]
 
 [[package]]
