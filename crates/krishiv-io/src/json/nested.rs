@@ -318,8 +318,14 @@ impl JsonConverter<'_> {
                     out[i] = x;
                     first(&mut bad, cause);
                 }
-                // An earlier value of a repeated member stays.
-                Err(Fail::Whole(cause)) => first(&mut bad, cause),
+                // An earlier value of a repeated member stays, unless the
+                // failed one is rescued: the column must not show both.
+                Err(Fail::Whole(cause)) => {
+                    if self.rescuing {
+                        out[i] = NVal::Null;
+                    }
+                    first(&mut bad, cause);
+                }
                 Err(e @ Fail::Fatal(_)) => return Err(e),
             }
         }

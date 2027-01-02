@@ -661,16 +661,16 @@ fn math_kernels_match_spark_4_2() -> R {
     check("4.2.0", SparkVersion::V4_2, 30_000)
 }
 
-/// Spark 4.0 and 4.1 (JDK 17) differ from 4.2 (JDK 21) in `asinh` and `acosh`
-/// only; their fixtures hold just those groups.
+/// Spark 4.0 and 4.1 differ from 4.2 in `asinh` and `acosh` only; their
+/// fixtures hold just those groups, from the latest patch of each (ADR 0003).
 #[test]
 fn math_kernels_match_spark_4_1() -> R {
-    check("4.1.0", SparkVersion::V4_1, 500)
+    check("4.1.4", SparkVersion::V4_1, 500)
 }
 
 #[test]
 fn math_kernels_match_spark_4_0() -> R {
-    check("4.0.0", SparkVersion::V4_0, 500)
+    check("4.0.5", SparkVersion::V4_0, 500)
 }
 
 fn within_ulps(got: &Value, want: &Value, ulps: u64) -> bool {

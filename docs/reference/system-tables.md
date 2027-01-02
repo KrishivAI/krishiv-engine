@@ -18,7 +18,7 @@ Stability: experimental since 0.3 for the tables and their columns. A minor rele
 | `system.query_history` | one per ended statement, kept longer than `system.queries` ([below](#systemquery_history)) |
 | `system.usage` | what each statement used: CPU time, bytes, rows, files, spill and memory ([below](#systemusage)) |
 | `system.sessions` | one per client session, with its principal, client type, state and running queries |
-| `system.streams` | one per streaming query: its principal, state, delivery guarantee, source and watermark lag, input rate, epoch latency, checkpoint time, size and alignment, backpressure, state size and late rows dropped; a metric not measured yet is NULL. Experimental, as the other tables |
+| `system.streams` | one per streaming query: its principal, state, delivery guarantee, source and watermark lag, input rate, epoch latency, checkpoint time, size and alignment, backpressure, state size, late rows dropped, freshness, backfill progress and advice about operator state; a metric not measured yet is NULL. Experimental, as the other tables |
 | `system.ingest_streams` | one per push ingest call: its table, stream id, principal, state (`open`, `closed` or `failed`), last committed offset, rows, bytes and commits, the time of the oldest row not committed yet, and the error that ended it. A runtime remembers 1,000 calls; only ended ones are forgotten |
 | `system.operators` | one per operator of a query, with its metrics |
 | `system.catalogs` | the catalogs the caller may see |
@@ -105,10 +105,19 @@ A caller sees the materialized views they own; MANAGE on the cluster sees all. A
 none. Both tables are empty in a build without the `delta` feature.
 
 `system.materialized_views` has `name`, `pipeline`, `state` (`failed` when the newest refresh failed,
-`fresh` once a refresh defined the view, else `stale`), `refresh_mode` (`full`), `last_refresh_at`,
+`fresh` once a refresh defined the view, else `stale`), `refresh_mode`, `last_refresh_at`,
 `last_refresh_kind`, `last_refresh_reason`, `last_refresh_reason_text`, `freshness_lag_ms`, `sources`,
 `row_count`, `size_bytes`, `error_class`, `error`, `primary_key` and `serving_index`. `pipeline`,
-`freshness_lag_ms`, `size_bytes`, `error` and `serving_index` are null for now.
+`freshness_lag_ms`, `size_bytes`, `error` and `serving_index` are null for now. A source that is the table of
+another view the caller sees is given by that view's `name`; any other source is the store and the root of its
+table.
+
+- `refresh_mode` is how the next refresh runs: `incremental` when the view has saved state to go on from, else
+  `full`. A refresh can still find that it must recompute the view.
+- `last_refresh_kind`, and `kind` below, is `full` when the refresh recomputed the view, with the reason next to it.
+  It is `incremental` when the refresh applied the changes of the sources, or found none.
+- `row_count` is the number of rows a full refresh wrote. It is null once another commit has changed the view, and after
+  a full refresh that also applied newer changes because it finished an interrupted one.
 
 `system.mv_refreshes` lists the refreshes the view store keeps, newest first: `mv_name`, `refresh_id`,
 `started_at`, `finished_at`, `kind`, `reason`, `reason_text`, `rows_inserted`, `rows_deleted`,

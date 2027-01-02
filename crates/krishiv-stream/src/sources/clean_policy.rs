@@ -11,6 +11,8 @@
 
 use krishiv_types::interval_parse::parse_string;
 
+use super::cloud_files::NOT_SHOWN;
+
 const DAY_MS: i64 = 24 * 3600 * 1000;
 /// The default `cloudFiles.cleanSource.retentionDuration`.
 pub const DEFAULT_RETENTION_MS: i64 = 30 * DAY_MS;
@@ -32,7 +34,8 @@ pub const MOVE_DESTINATION: &str = "cloudFiles.cleanSource.moveDestination";
 pub struct CleanPolicyError {
     /// The option's name.
     pub option: &'static str,
-    /// The value given, empty when there was none.
+    /// The value given, empty when there was none. A destination is not shown: a URL can carry a
+    /// credential.
     pub value: String,
     /// What is wrong, in words for the user.
     pub reason: &'static str,
@@ -113,10 +116,10 @@ impl CleanPolicy {
                 CleanAction::Delete
             }
             // Deleting cannot be undone, so a pair that contradicts itself is not guessed at.
-            (true, Some(dir)) => {
+            (true, Some(_)) => {
                 return Err(CleanPolicyError::new(
                     MOVE_DESTINATION,
-                    dir,
+                    NOT_SHOWN,
                     "it needs 'cloudFiles.cleanSource' = 'MOVE'; 'DELETE' does not keep the files",
                 ));
             }
@@ -142,7 +145,7 @@ pub struct MoveTarget {
 
 impl MoveTarget {
     fn new(source: &str, destination: &str) -> Result<Self, CleanPolicyError> {
-        let refuse = |reason| CleanPolicyError::new(MOVE_DESTINATION, destination, reason);
+        let refuse = |reason| CleanPolicyError::new(MOVE_DESTINATION, NOT_SHOWN, reason);
         if destination.trim().is_empty() {
             return Err(refuse("'cloudFiles.cleanSource' = 'MOVE' needs it"));
         }
