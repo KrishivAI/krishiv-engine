@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `AUTO CDC ... STORED AS SCD TYPE 1`: one microbatch of change rows applied to a target table with two merges.
+//! AUTO CDC flows: one microbatch of change rows applied to a target table with two merges.
 //!
-//! The target holds the newest state of each key, and beside the user's columns the metadata column, a struct of the
-//! sequences of the last delete and the last upsert. An auxiliary table beside it holds a tombstone for each deleted
-//! key, so that an older change that comes later does not bring the key back. A batch is applied in this order:
+//! This file holds what both types of a flow share, and type 1. [`type2`] holds the history of `STORED AS SCD TYPE 2`.
+//!
+//! Under type 1 the target holds the newest state of each key, and beside the user's columns the metadata column, a
+//! struct of the sequences of the last delete and the last upsert. An auxiliary table beside it holds a tombstone for
+//! each deleted key, so that an older change that comes later does not bring the key back. A batch is applied in this
+//! order:
 //!
 //! 1. it is checked as a whole: a sequence that orders, and no null sequence or key. A fault fails the batch before
 //!    any write;
@@ -27,12 +30,13 @@ use arrow_schema::SchemaRef;
 use krishiv_common::error::{
     AutocdcColumnsNotFoundInSchema, AutocdcKeyNotInSelectedSchema,
     AutocdcMicrobatchValidationNonOrderableSequence, AutocdcMicrobatchValidationNullKey,
-    AutocdcMicrobatchValidationNullSequence, AutocdcReservedColumnNamePrefixConflict, KrishivError,
+    AutocdcMicrobatchValidationNullSequence, AutocdcReservedColumnNameConflict,
+    AutocdcReservedColumnNamePrefixConflict, KrishivError,
 };
 use krishiv_plan::analyzer::orderable;
 use krishiv_types::DataType;
 
-use super::analysis::{METADATA, same_name};
+use super::analysis::{END_AT, METADATA, START_AT, same_name};
 use super::plan_fields::RESERVED_PREFIX;
 use crate::catalog::quote_parts;
 use crate::column::Column;
@@ -46,12 +50,15 @@ use crate::session::Session;
 use crate::table_commands::{ClauseKind, MergeFrameAction, MergeFrameClause, MergeFrameParts};
 
 pub(crate) mod tables;
+pub(super) mod type2;
 
 pub(super) const DELETE_SEQUENCE: &str = "deleteSequence";
 pub(super) const UPSERT_SEQUENCE: &str = "upsertSequence";
 
 /// What Spark's errors call the columns of a flow's source.
 const SOURCE_SCHEMA: &str = "changeDataFeed";
+/// What they call the columns `TRACK HISTORY ON` picks from.
+const HISTORY_SCHEMA: &str = "trackHistorySelection";
 
 /// The sequence of a change row while a batch is worked on.
 const SEQUENCE: &str = "__spark_autocdc_sequence";
@@ -63,17 +70,17 @@ const ROW: &str = "__spark_autocdc_row";
 const SOURCE: &str = "__spark_autocdc_source";
 const STORED: &str = "__spark_autocdc_stored";
 
-/// An Auto CDC flow of type 1, ready to apply batches.
+/// An Auto CDC flow, ready to apply batches.
 #[derive(Debug, Clone)]
-pub(crate) struct Type1 {
+pub(crate) struct CdcFlow {
     target: Vec<String>,
     auxiliary: Vec<String>,
     spec: AutoCdcSpec,
 }
 
-impl Type1 {
+impl CdcFlow {
     /// # Errors
-    /// `KRISHIV_UNSUPPORTED_FEATURE` for type 2, case-sensitive names and an expression that is not SQL text.
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for case-sensitive names and an expression that is not SQL text.
     pub(crate) fn new(target: Vec<String>, spec: AutoCdcSpec) -> Result<Self, KrishivError> {
         supported(&spec)?;
         Ok(Self {
@@ -88,7 +95,8 @@ impl Type1 {
         [&self.target, &self.auxiliary]
     }
 
-    /// Applies the change rows of batch `batch`. Batches must be applied one after the other.
+    /// Applies the change rows of batch `batch`. Batches must be applied one after the other. A batch applied again
+    /// must have the id it had, and a new one an id no batch before it had: type 2 reads the id, see [`type2`].
     ///
     /// # Errors
     /// `AUTOCDC_MICROBATCH_VALIDATION` before anything is written, and the errors of the query and the merges.
@@ -106,23 +114,20 @@ impl Type1 {
         let rows = session.script_result(schema, rows).await?.internal();
         let typed = typed(&self.spec, &rows, &shape.source)?;
         self.validate(&typed, batch, &shape).await?;
+        if self.spec.scd_type == ScdType::Type2 {
+            return self.apply_type2(session, batch, &typed, &shape).await;
+        }
         let changes = self.changes(session, &typed, &shape);
         // The auxiliary table first: after a stop between the two, the tombstones already hold the target's deletes.
-        merge(
-            session,
-            &self.auxiliary,
-            &changes,
-            &shape.keys,
-            auxiliary_clauses(&shape.keys),
-        )
+        merge(session, &self.auxiliary, &changes, |table| {
+            let on = same_keys(&shape.keys, table, SOURCE);
+            (on, auxiliary_clauses(&shape.keys, table))
+        })
         .await?;
-        merge(
-            session,
-            &self.target,
-            &changes,
-            &shape.keys,
-            target_clauses(&shape),
-        )
+        merge(session, &self.target, &changes, |table| {
+            let on = same_keys(&shape.keys, table, SOURCE);
+            (on, target_clauses(&shape, table))
+        })
         .await
     }
 
@@ -199,16 +204,11 @@ impl Type1 {
     /// What the merges read: one row for each key that is not older than the key's tombstone.
     fn changes(&self, session: &Session, typed: &DataFrame, shape: &Shape) -> DataFrame {
         let all = || shape.source.iter().map(|name| column(&[name]));
-        // Spark's JSON text of a time ends at the millisecond, and leaves null fields out.
-        let text = to_json(
-            struct_(all()),
-            Some(&[
-                ("timestampFormat", "yyyy-MM-dd'T'HH:mm:ss.SSSSSSXXX"),
-                ("timestampNTZFormat", "yyyy-MM-dd'T'HH:mm:ss.SSSSSS"),
-                ("ignoreNullFields", "false"),
-            ]),
-        );
-        let order = struct_([col(SEQUENCE), col(DELETED).eq(lit(false)), text]);
+        let order = struct_([
+            col(SEQUENCE),
+            col(DELETED).eq(lit(false)),
+            json_text(&shape.source),
+        ]);
         let row = struct_(all().chain([col(SEQUENCE), col(DELETED)]));
         let kept = typed
             .group_by(shape.keys.iter().map(|key| column(&[key])))
@@ -239,6 +239,19 @@ impl Type1 {
     }
 }
 
+/// The JSON text of a change row: what decides between two rows of one key and sequence.
+fn json_text(source: &[String]) -> Column {
+    // Spark's JSON text of a time ends at the millisecond, and leaves null fields out.
+    to_json(
+        struct_(source.iter().map(|name| column(&[name]))),
+        Some(&[
+            ("timestampFormat", "yyyy-MM-dd'T'HH:mm:ss.SSSSSSXXX"),
+            ("timestampNTZFormat", "yyyy-MM-dd'T'HH:mm:ss.SSSSSS"),
+            ("ignoreNullFields", "false"),
+        ]),
+    )
+}
+
 /// The columns of a batch.
 struct Shape {
     source: Vec<String>,
@@ -250,16 +263,7 @@ struct Shape {
 /// The columns of a flow over a source with the columns `source`, all in the source's letter case.
 fn shape(spec: &AutoCdcSpec, source: Vec<String>) -> Result<Shape, KrishivError> {
     let same = |a: &str, b: &str| same_name(a, b, spec.case_sensitive);
-    let listed = |names: &[String], name: &str| names.iter().any(|n| same(n, name));
-    let selected: Vec<String> = source
-        .iter()
-        .filter(|name| match &spec.columns {
-            Some(CdcColumns::Only(names)) => listed(names, name),
-            Some(CdcColumns::Except(names)) => !listed(names, name),
-            None => true,
-        })
-        .cloned()
-        .collect();
+    let selected = chosen(spec, spec.columns.as_ref(), &source);
     let keys = spec
         .keys
         .iter()
@@ -281,14 +285,46 @@ fn shape(spec: &AutoCdcSpec, source: Vec<String>) -> Result<Shape, KrishivError>
     })
 }
 
+/// The names of `names` that `selection` keeps, in their order.
+fn chosen(spec: &AutoCdcSpec, selection: Option<&CdcColumns>, names: &[String]) -> Vec<String> {
+    let listed = |listed: &[String], name: &str| {
+        let mut listed = listed.iter();
+        listed.any(|other| same_name(other, name, spec.case_sensitive))
+    };
+    names
+        .iter()
+        .filter(|name| match selection {
+            Some(CdcColumns::Only(names)) => listed(names, name),
+            Some(CdcColumns::Except(names)) => !listed(names, name),
+            None => true,
+        })
+        .cloned()
+        .collect()
+}
+
+/// The columns of `names`, the user's columns of a target, whose change starts a new interval under type 2.
+///
+/// # Errors
+/// `AUTOCDC_COLUMNS_NOT_FOUND_IN_SCHEMA` when `TRACK HISTORY ON` names a column that is not there or a key.
+fn history_columns(
+    spec: &AutoCdcSpec,
+    keys: &[String],
+    names: &[String],
+) -> Result<Vec<String>, KrishivError> {
+    let is_key = |name: &String| {
+        let mut keys = keys.iter();
+        keys.any(|key| same_name(key, name, spec.case_sensitive))
+    };
+    let eligible: Vec<String> = names.iter().filter(|name| !is_key(name)).cloned().collect();
+    all_found(spec, spec.track_history.as_ref(), &eligible, HISTORY_SCHEMA)?;
+    Ok(chosen(spec, spec.track_history.as_ref(), &eligible))
+}
+
 /// Refuses a flow that nothing applies.
 ///
 /// # Errors
-/// `KRISHIV_UNSUPPORTED_FEATURE` for type 2, case-sensitive names and an expression that is not SQL text.
+/// `KRISHIV_UNSUPPORTED_FEATURE` for case-sensitive names and an expression that is not SQL text.
 pub(crate) fn supported(spec: &AutoCdcSpec) -> Result<(), KrishivError> {
-    if spec.scd_type != ScdType::Type1 {
-        return Err(super::unsupported("AUTO CDC flows stored as SCD type 2"));
-    }
     if spec.case_sensitive {
         return Err(super::unsupported(
             "AUTO CDC flows with case-sensitive names",
@@ -340,9 +376,18 @@ pub(super) async fn target_frame(
     let names: Vec<String> = schema.fields().iter().map(|f| f.name().clone()).collect();
     check_names(spec, &names)?;
     let shape = shape(spec, names)?;
+    let typed = typed(spec, source, &shape.source)?;
     let selected = shape.selected.iter().map(|name| column(&[name]));
-    let metadata = metadata(&col(SEQUENCE), &col(DELETED)).alias(METADATA);
-    Ok(typed(spec, source, &shape.source)?.select(selected.chain([metadata])))
+    Ok(match spec.scd_type {
+        ScdType::Type1 => {
+            let metadata = metadata(&col(SEQUENCE), &col(DELETED)).alias(METADATA);
+            typed.select(selected.chain([metadata]))
+        }
+        ScdType::Type2 => {
+            history_columns(spec, &shape.keys, &shape.selected)?;
+            typed.select(selected.chain(type2::target_columns()))
+        }
+    })
 }
 
 fn check_names(spec: &AutoCdcSpec, source: &[String]) -> Result<(), KrishivError> {
@@ -359,12 +404,40 @@ fn check_names(spec: &AutoCdcSpec, source: &[String]) -> Result<(), KrishivError
         }
         .into());
     }
-    let (Some(CdcColumns::Only(listed)) | Some(CdcColumns::Except(listed))) = &spec.columns else {
+    if spec.scd_type == ScdType::Type2 {
+        // In the order of the error's text.
+        let reserved = [END_AT, START_AT];
+        let taken = source.iter().find(|name| {
+            let mut reserved = reserved.iter();
+            reserved.any(|other| same_name(name, other, spec.case_sensitive))
+        });
+        if let Some(name) = taken {
+            return Err(AutocdcReservedColumnNameConflict {
+                case_sensitivity: case_sensitivity(spec),
+                column_name: name.clone(),
+                schema_name: SOURCE_SCHEMA.to_owned(),
+                scd_type: "SCD2".to_owned(),
+                reserved_column_names: reserved.join(", "),
+            }
+            .into());
+        }
+    }
+    all_found(spec, spec.columns.as_ref(), source, SOURCE_SCHEMA)
+}
+
+/// Checks that each column `selection` names is one of `available`, which the error calls `schema_name`.
+fn all_found(
+    spec: &AutoCdcSpec,
+    selection: Option<&CdcColumns>,
+    available: &[String],
+    schema_name: &str,
+) -> Result<(), KrishivError> {
+    let (Some(CdcColumns::Only(listed)) | Some(CdcColumns::Except(listed))) = selection else {
         return Ok(());
     };
     let known = |name: &String| {
-        let mut source = source.iter();
-        source.any(|other| same_name(other, name, spec.case_sensitive))
+        let mut available = available.iter();
+        available.any(|other| same_name(other, name, spec.case_sensitive))
     };
     let missing: Vec<&str> = listed
         .iter()
@@ -376,9 +449,9 @@ fn check_names(spec: &AutoCdcSpec, source: &[String]) -> Result<(), KrishivError
     }
     Err(AutocdcColumnsNotFoundInSchema {
         case_sensitivity: case_sensitivity(spec),
-        schema_name: SOURCE_SCHEMA.to_owned(),
+        schema_name: schema_name.to_owned(),
         missing_columns: missing.join(", "),
-        available_columns: source.join(", "),
+        available_columns: available.join(", "),
     }
     .into())
 }
@@ -444,78 +517,72 @@ fn clause(kind: ClauseKind, condition: Column, action: MergeFrameAction) -> Merg
     }
 }
 
-fn auxiliary_clauses(keys: &[String]) -> impl FnOnce(&str) -> Vec<MergeFrameClause> {
+fn auxiliary_clauses(keys: &[String], table: &str) -> Vec<MergeFrameClause> {
     let inserted: Vec<&str> = keys.iter().map(String::as_str).chain([METADATA]).collect();
-    let insert = MergeFrameAction::Insert(take(&inserted));
-    move |table| {
-        let stored = || column(&[table, METADATA, DELETE_SEQUENCE]);
-        vec![
-            clause(
-                ClauseKind::Matched,
-                incoming(DELETE_SEQUENCE).gt(stored()),
-                MergeFrameAction::Update(take(&[METADATA])),
-            ),
-            clause(
-                ClauseKind::Matched,
-                incoming(UPSERT_SEQUENCE).gt_eq(stored()),
-                MergeFrameAction::Delete,
-            ),
-            clause(
-                ClauseKind::NotMatched,
-                incoming(DELETE_SEQUENCE).is_not_null(),
-                insert,
-            ),
-        ]
-    }
+    let stored = || column(&[table, METADATA, DELETE_SEQUENCE]);
+    vec![
+        clause(
+            ClauseKind::Matched,
+            incoming(DELETE_SEQUENCE).gt(stored()),
+            MergeFrameAction::Update(take(&[METADATA])),
+        ),
+        clause(
+            ClauseKind::Matched,
+            incoming(UPSERT_SEQUENCE).gt_eq(stored()),
+            MergeFrameAction::Delete,
+        ),
+        clause(
+            ClauseKind::NotMatched,
+            incoming(DELETE_SEQUENCE).is_not_null(),
+            MergeFrameAction::Insert(take(&inserted)),
+        ),
+    ]
 }
 
 /// The clauses of the target's merge. A matched row keeps its key as it was first written, as in Spark.
-fn target_clauses(shape: &Shape) -> impl FnOnce(&str) -> Vec<MergeFrameClause> {
+fn target_clauses(shape: &Shape, table: &str) -> Vec<MergeFrameClause> {
     let selected = || shape.selected.iter().map(String::as_str);
     let inserted: Vec<&str> = selected().chain([METADATA]).collect();
     let updated: Vec<&str> = selected()
         .filter(|name| !shape.keys.iter().any(|key| key == name))
         .chain([METADATA])
         .collect();
-    let (insert, update) = (take(&inserted), take(&updated));
-    move |table| {
-        let stored = || column(&[table, METADATA, UPSERT_SEQUENCE]);
-        vec![
-            clause(
-                ClauseKind::Matched,
-                incoming(UPSERT_SEQUENCE).gt_eq(stored()),
-                MergeFrameAction::Update(update),
-            ),
-            clause(
-                ClauseKind::Matched,
-                incoming(DELETE_SEQUENCE).gt(stored()),
-                MergeFrameAction::Delete,
-            ),
-            clause(
-                ClauseKind::NotMatched,
-                incoming(UPSERT_SEQUENCE).is_not_null(),
-                MergeFrameAction::Insert(insert),
-            ),
-        ]
-    }
+    let stored = || column(&[table, METADATA, UPSERT_SEQUENCE]);
+    vec![
+        clause(
+            ClauseKind::Matched,
+            incoming(UPSERT_SEQUENCE).gt_eq(stored()),
+            MergeFrameAction::Update(take(&updated)),
+        ),
+        clause(
+            ClauseKind::Matched,
+            incoming(DELETE_SEQUENCE).gt(stored()),
+            MergeFrameAction::Delete,
+        ),
+        clause(
+            ClauseKind::NotMatched,
+            incoming(UPSERT_SEQUENCE).is_not_null(),
+            MergeFrameAction::Insert(take(&inserted)),
+        ),
+    ]
 }
 
-/// Merges `changes` into `table`, which the clauses know under its last name part.
+/// Merges `changes` into `table`. `plan` gives the condition and the clauses for the name the table goes by.
 async fn merge(
     session: &Session,
     table: &[String],
     changes: &DataFrame,
-    keys: &[String],
-    clauses: impl FnOnce(&str) -> Vec<MergeFrameClause>,
+    plan: impl FnOnce(&str) -> (Column, Vec<MergeFrameClause>),
 ) -> Result<(), KrishivError> {
     let name = table
         .last()
         .ok_or_else(|| internal("a table of an AUTO CDC flow has no name".to_owned()))?;
+    let (on, clauses) = plan(name);
     let parts = MergeFrameParts {
         source: changes.clone(),
         source_alias: SOURCE.to_owned(),
-        on: same_keys(keys, name, SOURCE),
-        clauses: clauses(name),
+        on,
+        clauses,
     };
     let (session, table) = (session.clone(), quote_parts(table));
     session

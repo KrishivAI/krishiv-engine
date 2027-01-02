@@ -30,12 +30,15 @@ use super::{AnalysisInputs, DatasetName, Definition, DeployRequest, MemberKind, 
 use crate::Session;
 use crate::dataframe::DataFrame;
 use crate::partitions::quote_identifier;
-use crate::pipeline_graph::{AutoCdcSpec, CdcExpr};
+use crate::pipeline_graph::{AutoCdcSpec, CdcColumns, CdcExpr, ScdType};
 use crate::run_site::sql_context;
 use crate::store::{CatalogTable, InMemoryCatalogStore, StoreColumn, TableLayout};
 
 /// The column of an Auto CDC target that holds the sequence of the change each row comes from.
 pub(super) const METADATA: &str = "__spark_autocdc_metadata";
+/// The columns of an Auto CDC target of type 2 that hold when the interval of a row starts and ends.
+pub(super) const START_AT: &str = "__START_AT";
+pub(super) const END_AT: &str = "__END_AT";
 
 pub(super) fn graph_invalid(reason: impl Into<String>) -> KrishivError {
     KrishivPipelineGraphInvalid {
@@ -462,6 +465,15 @@ fn definition_fp(definition: &Lowered, plan_fp: Fp128) -> Fp128 {
     };
     let mut parts = vec![hex(plan_fp), format!("{:?}", spec.scd_type)];
     parts.extend(spec.keys.iter().map(|key| key.to_lowercase()));
+    // The stored history is of the tracked columns: another selection makes other intervals.
+    if let Some(history) = &spec.track_history {
+        let (kind, names) = match history {
+            CdcColumns::Only(names) => ("history of", names),
+            CdcColumns::Except(names) => ("history of all but", names),
+        };
+        parts.push(kind.to_owned());
+        parts.extend(names.iter().map(|name| name.to_lowercase()));
+    }
     text_fingerprint(&parts)
 }
 
@@ -644,8 +656,10 @@ async fn analyse(
     let plan_fp = plan_fingerprint(&analyzed.plan, deploy.state.profile, &conf).into();
     Ok(Found {
         schema: StructType::new(analyzed.output.iter().map(|c| {
-            // The engine writes the metadata; Spark adds the column as nullable.
-            let nullable = c.nullable || (definition.cdc.is_some() && c.name == METADATA);
+            // The engine writes these columns; Spark adds them as nullable.
+            let cdc = definition.cdc.as_ref();
+            let of_engine = cdc.is_some_and(|spec| engine_column(spec, &c.name));
+            let nullable = c.nullable || of_engine;
             StructField::new(c.name.clone(), c.data_type.clone(), nullable)
         })),
         plan_fp: definition_fp(definition, plan_fp),
@@ -701,16 +715,23 @@ fn or_nullable(field: &StructField, nullable: bool) -> StructField {
     .with_metadata(field.metadata().clone())
 }
 
+/// Whether the Auto CDC flow `cdc` adds the column `name` to the user's columns of its target.
+fn engine_column(cdc: &AutoCdcSpec, name: &str) -> bool {
+    let is = |column: &str| same_name(column, name, cdc.case_sensitive);
+    is(METADATA) || (cdc.scd_type == ScdType::Type2 && (is(START_AT) || is(END_AT)))
+}
+
+/// Whether an Auto CDC flow into `member` adds the column `name` to it.
+fn is_engine_column(member: &MemberSpec, name: &str) -> bool {
+    cdc_flows(member).any(|cdc| engine_column(cdc, name))
+}
+
 /// The AUTO CDC flows of `member`.
 pub(super) fn cdc_flows(member: &MemberSpec) -> impl Iterator<Item = &AutoCdcSpec> {
     member_definitions(member).filter_map(|(definition, _)| match definition {
         Definition::AutoCdc(spec) => Some(&**spec),
         _ => None,
     })
-}
-
-fn is_cdc(member: &MemberSpec) -> bool {
-    cdc_flows(member).next().is_some()
 }
 
 /// The schema of `member`: the declared one, which every flow must fit, else the columns of its
@@ -770,10 +791,10 @@ fn member_schema(
     };
     let mut declared = declared.clone();
     for field in &fields {
-        if is_cdc(member) && field.name() == METADATA {
+        if is_engine_column(member, field.name()) {
             // Of the engine, not of the user's declaration. A declared one fails below when it does not fit.
             let mut known = declared.fields().iter();
-            if !known.any(|d| same_name(d.name(), METADATA, case_sensitive)) {
+            if !known.any(|d| same_name(d.name(), field.name(), case_sensitive)) {
                 let all = declared.fields().iter().cloned();
                 declared = StructType::new(all.chain([field.clone()]));
                 continue;

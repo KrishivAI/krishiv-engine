@@ -1076,7 +1076,7 @@ async fn check_auxiliary(
     pipeline_id: Option<&str>,
 ) -> Result<(), KrishivError> {
     for spec in super::analysis::cdc_flows(member) {
-        super::auto_cdc::Type1::new(member.name.clone(), spec.clone())?
+        super::auto_cdc::CdcFlow::new(member.name.clone(), spec.clone())?
             .check_owner(session, pipeline_id)
             .await?;
     }

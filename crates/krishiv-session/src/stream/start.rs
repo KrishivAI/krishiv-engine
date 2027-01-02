@@ -41,7 +41,7 @@ use super::rights::{Recheck, Rights};
 use super::run::{self, Checkpoint, SinkFactory, Starting};
 use super::table_target::{self, TableTarget};
 use crate::dataframe::Analysis;
-use crate::pipelines::auto_cdc::Type1;
+use crate::pipelines::auto_cdc::CdcFlow;
 use crate::pipelines::flow_start::FlowStart;
 use crate::stream_sinks::StreamSinkFactory;
 use crate::stream_target::StreamWrite;
@@ -58,7 +58,7 @@ pub(crate) enum Target {
     /// `to_table`, resolved when the query starts.
     Table(String),
     /// The table and the auxiliary table of an AUTO CDC flow.
-    AutoCdc(Arc<Type1>),
+    AutoCdc(Arc<CdcFlow>),
     /// `format("postgresql")`, until the start checked it and made it a [`Self::Connector`].
     #[cfg(feature = "jdbc")]
     Postgres,
@@ -139,8 +139,8 @@ async fn find(df: DataFrame, request: &Request) -> Result<Found, KrishivError> {
     if let Some(table) = &mut table {
         uses.append(&mut table.uses);
     }
-    if let Target::AutoCdc(type1) = &request.target {
-        uses.extend(cdc_sink::uses(&session, &analysis.analyzed, type1).await?);
+    if let Target::AutoCdc(cdc) = &request.target {
+        uses.extend(cdc_sink::uses(&session, &analysis.analyzed, cdc).await?);
     }
 
     let plan = session.physical_stream(&analysis.analyzed, &analysis.env)?;
@@ -638,7 +638,7 @@ fn sink(
                 "the table `{name}` of a streaming query was not opened"
             )));
         }
-        Target::AutoCdc(type1) => cdc_sink::factory(session, id, Arc::clone(schema), type1),
+        Target::AutoCdc(cdc) => cdc_sink::factory(session, id, Arc::clone(schema), cdc),
         #[cfg(feature = "jdbc")]
         Target::Postgres => {
             return Err(crate::partitions::internal(

@@ -31,7 +31,7 @@ use krishiv_plan::analyzer::AccessPolicy;
 use krishiv_stream::trigger::StreamTrigger;
 
 use super::analysis::{self, Form, Graph, flow_of};
-use super::auto_cdc::Type1;
+use super::auto_cdc::CdcFlow;
 use super::diff::quoted;
 use super::flow_start::FlowStart;
 use super::policy::OwnFolder;
@@ -83,7 +83,7 @@ enum Target {
     /// A table, its name as SQL text.
     Table(String),
     /// The table of an AUTO CDC flow, and its auxiliary table.
-    AutoCdc(Arc<Type1>),
+    AutoCdc(Arc<CdcFlow>),
     Sink {
         format: String,
         options: BTreeMap<String, String>,
@@ -95,7 +95,7 @@ impl Target {
     fn table(&self) -> Option<crate::stream::Target> {
         match self {
             Self::Table(table) => Some(crate::stream::Target::Table(table.clone())),
-            Self::AutoCdc(type1) => Some(crate::stream::Target::AutoCdc(Arc::clone(type1))),
+            Self::AutoCdc(cdc) => Some(crate::stream::Target::AutoCdc(Arc::clone(cdc))),
             Self::Sink { .. } => None,
         }
     }
@@ -189,9 +189,8 @@ pub(super) async fn check(job: &RefreshJob<'_>) -> Result<(), KrishivError> {
         StreamTrigger::AvailableNow
     };
     for flow in &defined(job).await?.flows {
-        if let Target::AutoCdc(type1) = &flow.target {
-            type1
-                .check_owner(&flow.df.session, Some(&job.run.pipeline_id))
+        if let Target::AutoCdc(cdc) = &flow.target {
+            cdc.check_owner(&flow.df.session, Some(&job.run.pipeline_id))
                 .await?;
         }
         flow.can_start(trigger).await?;
@@ -464,23 +463,22 @@ async fn prepare(job: &RefreshJob<'_>) -> Result<Vec<Flow>, KrishivError> {
                 Arc::clone(&owner.state.policy),
             );
             for flow in &flows {
-                if let Target::AutoCdc(type1) = &flow.target {
-                    type1.check_owner(&session, Some(&run.pipeline_id)).await?;
+                if let Target::AutoCdc(cdc) = &flow.target {
+                    cdc.check_owner(&session, Some(&run.pipeline_id)).await?;
                 }
             }
             empty(&session, run, member).await?;
             for flow in &flows {
-                if let Target::AutoCdc(type1) = &flow.target {
-                    type1
-                        .create_auxiliary(&session, &flow.df, TABLE_FORMAT, &run.pipeline_id)
+                if let Target::AutoCdc(cdc) = &flow.target {
+                    cdc.create_auxiliary(&session, &flow.df, TABLE_FORMAT, &run.pipeline_id)
                         .await?;
                 }
             }
         }
     } else {
         for flow in &flows {
-            if let Target::AutoCdc(type1) = &flow.target {
-                type1.check_state(&flow.df.session, &flow.df).await?;
+            if let Target::AutoCdc(cdc) = &flow.target {
+                cdc.check_state(&flow.df.session, &flow.df).await?;
             }
         }
         for (flow, known) in flows.iter_mut().zip(known) {
@@ -585,7 +583,7 @@ async fn frames(
         );
         let df = analysis::prepare_definition(&session, members, graph, definition, Form::Stream);
         let target = match &definition.cdc {
-            Some(spec) => Target::AutoCdc(Arc::new(Type1::new(
+            Some(spec) => Target::AutoCdc(Arc::new(CdcFlow::new(
                 member.ident.clone(),
                 spec.as_ref().clone(),
             )?)),

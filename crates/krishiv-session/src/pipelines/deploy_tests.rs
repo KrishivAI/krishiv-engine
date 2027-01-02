@@ -1519,7 +1519,7 @@ async fn an_auto_cdc_flow_deploys_a_table_with_its_metadata_column() {
 #[cfg(feature = "streaming")]
 #[tokio::test]
 async fn an_auto_cdc_flow_with_a_nondeterministic_expression_is_refused() {
-    use crate::pipeline_graph::CdcExpr;
+    use crate::pipeline_graph::{CdcExpr, ScdType};
 
     let f = Fixture::new().await;
     let mut deletes = applied("customers", "k", "k");
@@ -1527,9 +1527,15 @@ async fn an_auto_cdc_flow_with_a_nondeterministic_expression_is_refused() {
         spec.delete_when = Some(CdcExpr::Sql("rand() > 0.5".to_owned()));
     }
     for member in [applied("customers", "k", "k + rand()"), deletes] {
-        let request = f.request("p", vec![member]);
-        let text = refused(&f.session, request, "KRISHIV_UNSUPPORTED_FEATURE").await;
-        assert!(text.contains("nondeterministic"), "{text}");
+        for scd_type in [ScdType::Type1, ScdType::Type2] {
+            let mut member = member.clone();
+            if let Definition::AutoCdc(spec) = &mut member.flows[0].source {
+                spec.scd_type = scd_type;
+            }
+            let request = f.request("p", vec![member]);
+            let text = refused(&f.session, request, "KRISHIV_UNSUPPORTED_FEATURE").await;
+            assert!(text.contains("nondeterministic"), "{scd_type:?}: {text}");
+        }
     }
 }
 

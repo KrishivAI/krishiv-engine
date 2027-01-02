@@ -24,8 +24,8 @@ Three limits apply:
   aggregates, joins and `DISTINCT` are refused at the deploy.
 - **Members defined by Python functions are refused.** The decorators exist with PySpark's signatures and register
   the definition, but the engine does not run the function.
-- **Auto CDC flows deploy as SCD type 1 only**, and a run fails like that of any flow over `STREAM t`. `STORED AS SCD
-  TYPE 2` is refused with `KRISHIV_UNSUPPORTED_FEATURE`. See [Apply a change feed](#apply-a-change-feed).
+- **Auto CDC flows deploy**, but a run fails like that of any flow over `STREAM t`. See
+  [Apply a change feed](#apply-a-change-feed).
 
 ## A project
 
@@ -147,7 +147,8 @@ and keeps them running. It is a property of the run, not of the pipeline: in Rus
 
 ## Apply a change feed
 
-With Spark 4.3 selected, an AUTO CDC flow keeps one row per key in a streaming table: the newest by `SEQUENCE BY`.
+With Spark 4.3 selected, an AUTO CDC flow applies a feed of changes to a streaming table. Stored as SCD type 1, the table
+has one row per key: the newest by `SEQUENCE BY`. Stored as [SCD type 2](#keep-the-history), it has every version.
 
 <!-- no-run: a run cannot read a table as a stream yet -->
 ```sql
@@ -180,6 +181,36 @@ STORED AS SCD TYPE 1;
 - A table that already has the name of the second table but is not this flow's is never replaced: the deploy and the run
   fail with `KRISHIV_PIPELINE_TARGET_EXISTS`. This is also the case when a new pipeline takes over the target of a
   dropped one: drop the old second table first.
+
+### Keep the history
+
+`STORED AS SCD TYPE 2` keeps a row for each version of a key. `__START_AT` is the sequence the version begins at and
+`__END_AT` the one it ends at; the current version has a null `__END_AT`.
+
+<!-- no-run: a run cannot read a table as a stream yet -->
+```sql
+CREATE STREAMING TABLE customer_history;
+CREATE FLOW customer_history_cdc AS AUTO CDC INTO customer_history
+FROM STREAM customer_changes
+KEYS (id)
+APPLY AS DELETE WHEN op = 'DELETE'
+SEQUENCE BY changed_at
+COLUMNS * EXCEPT (op)
+STORED AS SCD TYPE 2
+TRACK HISTORY ON * EXCEPT (last_seen);
+```
+
+- `TRACK HISTORY ON` names the columns whose change begins a new version. A change of only the other columns updates the
+  version in place. Without it, every column counts. Key columns cannot be named.
+- A delete ends the current version and adds no row. A late change splits the version it falls into.
+- The points above about the target, the second table, null keys and sequences, and the source hold here too. The second
+  table also keeps rows that changed no tracked column, so that a late change gives the right history.
+- If one batch has two rows of a key with the same sequence, a delete wins over an upsert. Of two upserts, always the same one
+  wins, whatever their order. Give every change of a key its own sequence.
+- `SEQUENCE BY struct(a, b)` works. Spark 4.3.0 fails on it for type 2.
+- After a column is added to the target by hand, or `TRACK HISTORY ON` changes, run a full refresh.
+- Do not change the rows of the two tables by hand. A current version without its metadata fails the next batch that has its
+  key; Spark passes over it and can leave two current versions.
 
 ## Manage a pipeline
 

@@ -15,9 +15,15 @@ use krishiv_types::{DataType, StructField, StructType};
 
 use super::*;
 use crate::EngineRuntime;
+#[cfg(feature = "delta")]
+use crate::pipeline_graph::ScdType;
 use crate::pipelines::store::runs::tests::{abandon_in, finish_in, run_in, run_now};
 use crate::pipelines::{RunStatus, RunWriter};
 use crate::stream_sources::{BuiltStreamSource, StreamSourceDeps, StreamSourceFactory};
+
+#[cfg(all(feature = "delta", unix))]
+#[path = "cdc_crash_tests.rs"]
+mod cdc_crash;
 
 const ALWAYS: StreamTrigger = StreamTrigger::ProcessingTime { interval_ms: 0 };
 
@@ -432,8 +438,8 @@ fn a_flow_policy_allows_the_paths_below_its_folder_and_no_others() {
 
 /// The change rows `k = a % 10`, `v = a`, in the order of `v`; from 100 on a change deletes its key.
 #[cfg(feature = "delta")]
-fn changes_of_a() -> Arc<Type1> {
-    use crate::pipeline_graph::{AutoCdcSpec, CdcExpr, ScdType};
+fn changes_of_a(scd_type: ScdType) -> Arc<CdcFlow> {
+    use crate::pipeline_graph::{AutoCdcSpec, CdcExpr};
 
     let spec = AutoCdcSpec {
         source: "STREAM changes".to_owned(),
@@ -441,12 +447,36 @@ fn changes_of_a() -> Arc<Type1> {
         sequence_by: CdcExpr::Sql("v".to_owned()),
         delete_when: Some(CdcExpr::Sql("v >= 100".to_owned())),
         columns: None,
-        scd_type: ScdType::Type1,
+        scd_type,
         track_history: None,
         case_sensitive: false,
     };
     let target = ["spark_catalog", "default", "t"].map(str::to_owned);
-    Arc::new(Type1::new(target.to_vec(), spec).unwrap())
+    Arc::new(CdcFlow::new(target.to_vec(), spec).unwrap())
+}
+
+#[cfg(feature = "delta")]
+fn sql(server: &Server, text: &str) -> Vec<RecordBatch> {
+    let rows = block_on(async { server.session.sql(text).await?.collect().await });
+    rows.unwrap_or_else(|e| panic!("{text}: {e}"))
+}
+
+/// Creates the target and the auxiliary table of `cdc` with these columns, in folders under `root`.
+#[cfg(feature = "delta")]
+fn create_cdc_tables(server: &Server, cdc: &CdcFlow, root: &std::path::Path, columns: &[String]) {
+    for (n, (table, columns)) in cdc.tables().into_iter().zip(columns).enumerate() {
+        let (table, folder) = (
+            krishiv_common::names::quote_parts(table),
+            root.join(n.to_string()),
+        );
+        sql(
+            server,
+            &format!(
+                "CREATE TABLE {table} ({columns}) USING delta LOCATION '{}'",
+                folder.display()
+            ),
+        );
+    }
 }
 
 #[cfg(feature = "delta")]
@@ -456,44 +486,34 @@ fn an_auto_cdc_flow_applies_the_changes_of_its_stream_and_goes_on_from_its_check
 
     let (location, tables) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let server = Server::new();
-    let sql = |text: &str| {
-        let rows = block_on(async { server.session.sql(text).await?.collect().await });
-        rows.unwrap_or_else(|e| panic!("{text}: {e}"))
-    };
-    let type1 = changes_of_a();
+    let cdc = changes_of_a(ScdType::Type1);
     let metadata =
         "__spark_autocdc_metadata STRUCT<deleteSequence: BIGINT, upsertSequence: BIGINT>";
-    for (n, (table, columns)) in type1
-        .tables()
-        .into_iter()
-        .zip(["k BIGINT, v BIGINT", "k BIGINT"])
-        .enumerate()
-    {
-        sql(&format!(
-            "CREATE TABLE {} ({columns}, {metadata}) USING delta LOCATION '{}'",
-            quote_parts(table),
-            tables.path().join(n.to_string()).display()
-        ));
-    }
+    let columns =
+        ["k BIGINT, v BIGINT", "k BIGINT"].map(|columns| format!("{columns}, {metadata}"));
+    create_cdc_tables(&server, &cdc, tables.path(), &columns);
     let flow = || {
         let mut flow = server.flow("f", &location);
         flow.df = flow.df.select_expr(["a % 10 AS k", "a AS v"]).unwrap();
-        flow.target = Target::AutoCdc(Arc::clone(&type1));
+        flow.target = Target::AutoCdc(Arc::clone(&cdc));
         flow
     };
     // How many rows `table` has and the sum of `column`.
     let found = |table: &[String], column: &str| {
-        let rows = sql(&format!(
-            "SELECT count(*), coalesce(sum({column}), 0) FROM {}",
-            quote_parts(table)
-        ));
+        let rows = sql(
+            &server,
+            &format!(
+                "SELECT count(*), coalesce(sum({column}), 0) FROM {}",
+                quote_parts(table)
+            ),
+        );
         let value = |i: usize| {
             let values = rows[0].column(i).as_any().downcast_ref::<Int64Array>();
             values.unwrap().value(0)
         };
         (value(0), value(1))
     };
-    let [target, auxiliary] = type1.tables();
+    let [target, auxiliary] = cdc.tables();
 
     server.triggered(vec![flow()]).unwrap();
     assert_eq!(found(target, "v"), (1, 1));
@@ -511,4 +531,64 @@ fn an_auto_cdc_flow_applies_the_changes_of_its_stream_and_goes_on_from_its_check
     server.triggered(vec![flow()]).unwrap();
     assert_eq!(found(target, "v"), (1, 11));
     assert_eq!(found(auxiliary, "k"), (1, 2));
+}
+
+#[cfg(feature = "delta")]
+#[test]
+fn an_auto_cdc_flow_of_type_2_keeps_the_history_over_its_runs() {
+    use krishiv_common::names::quote_parts;
+
+    let (location, tables) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let server = Server::new();
+    let cdc = changes_of_a(ScdType::Type2);
+    let target = "k BIGINT, v BIGINT, __START_AT BIGINT, __END_AT BIGINT, \
+                  __spark_autocdc_metadata STRUCT<__RECORD_START_AT: BIGINT>";
+    let auxiliary = format!("{target}, __spark_autocdc_deleted_by_batch_id BIGINT");
+    create_cdc_tables(
+        &server,
+        &cdc,
+        tables.path(),
+        &[target.to_owned(), auxiliary],
+    );
+    let run = || {
+        let mut flow = server.flow("f", &location);
+        flow.df = flow.df.select_expr(["a % 10 AS k", "a AS v"]).unwrap();
+        flow.target = Target::AutoCdc(Arc::clone(&cdc));
+        server.triggered(vec![flow]).unwrap();
+    };
+    // The versions in the target: key, value, start, and end (0 while it is the current one).
+    let versions = || {
+        let [target, _] = cdc.tables();
+        let rows = sql(
+            &server,
+            &format!(
+                "SELECT k, v, __START_AT, coalesce(__END_AT, 0) FROM {} ORDER BY k, __START_AT",
+                quote_parts(target)
+            ),
+        );
+        let mut found = Vec::new();
+        for batch in &rows {
+            let value = |column: usize, row: usize| {
+                let values = batch.column(column).as_any().downcast_ref::<Int64Array>();
+                values.unwrap().value(row)
+            };
+            found.extend((0..batch.num_rows()).map(|row| [0, 1, 2, 3].map(|c| value(c, row))));
+        }
+        found
+    };
+
+    run();
+    assert_eq!(versions(), [[1, 1, 1, 0]]);
+
+    // A newer row of key 1, and a key 2 that comes and goes, its older change last.
+    for value in [11, 102, 2] {
+        server.fake.add(value);
+    }
+    run();
+    let expected = [[1, 1, 1, 11], [1, 11, 11, 0], [2, 2, 2, 102]];
+    assert_eq!(versions(), expected);
+
+    // Nothing new: the history stays as it is.
+    run();
+    assert_eq!(versions(), expected);
 }

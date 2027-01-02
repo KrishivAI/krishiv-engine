@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Type 1 batches against the tables of a real Spark 4.3.0 run, replays, and batches split in other ways.
+//! What the tests of both types share, and type 1: batches against the tables of a real Spark 4.3.0 run, replays, and batches split in other ways.
 
 #![cfg(feature = "delta")]
 
@@ -9,6 +9,9 @@ use arrow_schema::DataType as ArrowType;
 use serde::Deserialize;
 
 use super::*;
+
+#[path = "auto_cdc/type2_tests.rs"]
+mod history;
 
 #[derive(Deserialize)]
 struct Fixture {
@@ -22,9 +25,17 @@ struct Case {
     keys: Vec<String>,
     sequence_by: String,
     delete_when: Option<String>,
+    track_columns: Option<Vec<String>>,
+    track_except_columns: Option<Vec<String>>,
     columns: Option<Vec<String>>,
     except_columns: Option<Vec<String>>,
     batches: Vec<String>,
+    /// The id of each batch, in the cases of type 2.
+    #[serde(default)]
+    batch_ids: Vec<u64>,
+    /// The batches that stop after the auxiliary merge.
+    #[serde(default)]
+    stops: Vec<usize>,
     /// A case whose flow Spark cannot make tables for has no schemas and no rows.
     #[serde(default)]
     target_schema: String,
@@ -50,21 +61,43 @@ struct Refused {
 }
 
 impl Case {
-    fn spec(&self) -> AutoCdcSpec {
-        let columns = match (&self.columns, &self.except_columns) {
-            (Some(names), _) => Some(CdcColumns::Only(names.clone())),
-            (None, Some(names)) => Some(CdcColumns::Except(names.clone())),
-            (None, None) => None,
+    fn spec(&self, scd_type: ScdType) -> AutoCdcSpec {
+        let selection = |only: &Option<Vec<String>>, except: &Option<Vec<String>>| {
+            let only = only.clone().map(CdcColumns::Only);
+            only.or_else(|| except.clone().map(CdcColumns::Except))
         };
         AutoCdcSpec {
             source: "STREAM changes".to_owned(),
             keys: self.keys.clone(),
             sequence_by: CdcExpr::Sql(self.sequence_by.clone()),
             delete_when: self.delete_when.clone().map(CdcExpr::Sql),
-            columns,
-            scd_type: ScdType::Type1,
-            track_history: None,
+            columns: selection(&self.columns, &self.except_columns),
+            scd_type,
+            track_history: selection(&self.track_columns, &self.track_except_columns),
             case_sensitive: false,
+        }
+    }
+}
+
+impl Step {
+    /// Checks that the batch ended as in Spark, with its error if it had one.
+    fn check(&self, applied: Result<(), KrishivError>, at: &str) {
+        match (&self.error, applied) {
+            (None, applied) => applied.unwrap_or_else(|e| panic!("{at}: {e}")),
+            (Some(expected), Ok(())) => panic!("{at}: not refused, {}", expected.condition),
+            (Some(expected), Err(error)) => {
+                let text = error.to_string();
+                assert!(text.contains(&expected.condition), "{at}: {text}");
+                assert_eq!(error.sql_state(), Some(expected.sqlstate.as_str()), "{at}");
+                // The tables of the two runs have other names.
+                let values = expected
+                    .parameters
+                    .iter()
+                    .filter(|(k, _)| *k != "tableName");
+                for (_, value) in values {
+                    assert!(text.contains(value), "{at}: {value} in {text}");
+                }
+            }
         }
     }
 }
@@ -72,7 +105,7 @@ impl Case {
 /// The two tables of one flow, in a session of their own.
 struct Tables {
     session: Session,
-    flow: Type1,
+    flow: CdcFlow,
     _dir: tempfile::TempDir,
 }
 
@@ -87,7 +120,7 @@ impl Tables {
             .build()
             .unwrap();
         let name = ["spark_catalog", "default", "t"].map(str::to_owned);
-        let flow = Type1::new(name.to_vec(), spec).unwrap();
+        let flow = CdcFlow::new(name.to_vec(), spec).unwrap();
         for (table, columns) in [(&flow.target, target), (&flow.auxiliary, auxiliary)] {
             if columns.is_empty() {
                 continue;
@@ -97,7 +130,8 @@ impl Tables {
                 quote_parts(table),
                 columns_of(columns)
             );
-            session.sql(&create).await.unwrap().collect().await.unwrap();
+            let created = session.sql(&create).await.unwrap();
+            created.collect().await.unwrap();
         }
         Self {
             session,
@@ -107,14 +141,23 @@ impl Tables {
     }
 
     async fn apply(&self, batch: u64, query: &str) -> Result<(), KrishivError> {
-        let frame = self.session.sql(query).await?;
-        let schema = frame.schema().await?;
-        let rows = frame.collect().await?;
+        let (schema, rows) = self.read(query).await?;
         self.flow.apply(&self.session, batch, schema, rows).await
+    }
+
+    async fn read(&self, query: &str) -> Result<(SchemaRef, Vec<RecordBatch>), KrishivError> {
+        let frame = self.session.sql(query).await?;
+        Ok((frame.schema().await?, frame.collect().await?))
+    }
+
+    async fn run(&self, statement: &str) {
+        let frame = self.session.sql(statement).await.unwrap();
+        frame.collect().await.unwrap();
     }
 
     /// The rows of `table` as JSON texts, sorted.
     async fn rows(&self, table: &[String]) -> Vec<String> {
+        // The options of Spark's recorded rows: timestamps to the microsecond.
         let query = format!(
             "SELECT to_json(struct(*), map('ignoreNullFields', 'false', \
              'timestampNTZFormat', \"yyyy-MM-dd'T'HH:mm:ss.SSSSSS\")) FROM {}",
@@ -186,28 +229,17 @@ fn fixture() -> Fixture {
 #[tokio::test]
 async fn each_batch_gives_the_tables_of_spark() {
     for case in fixture().cases {
-        let tables = Tables::new(case.spec(), &case.target_schema, &case.auxiliary_schema).await;
+        let tables = Tables::new(
+            case.spec(ScdType::Type1),
+            &case.target_schema,
+            &case.auxiliary_schema,
+        )
+        .await;
         assert_eq!(case.batches.len(), case.steps.len(), "{}", case.name);
         for (n, (batch, step)) in case.batches.iter().zip(&case.steps).enumerate() {
             let at = format!("{}, batch {n}", case.name);
             let applied = tables.apply(n as u64, batch).await;
-            match (&step.error, applied) {
-                (None, applied) => applied.unwrap_or_else(|e| panic!("{at}: {e}")),
-                (Some(expected), Ok(())) => panic!("{at}: not refused, {}", expected.condition),
-                (Some(expected), Err(error)) => {
-                    let text = error.to_string();
-                    assert!(text.contains(&expected.condition), "{at}: {text}");
-                    assert_eq!(error.sql_state(), Some(expected.sqlstate.as_str()), "{at}");
-                    // The tables of the two runs have other names.
-                    let values = expected
-                        .parameters
-                        .iter()
-                        .filter(|(k, _)| *k != "tableName");
-                    for (_, value) in values {
-                        assert!(text.contains(value), "{at}: {value} in {text}");
-                    }
-                }
-            }
+            step.check(applied, &at);
             if case.target_schema.is_empty() {
                 continue;
             }
@@ -221,7 +253,12 @@ async fn each_batch_gives_the_tables_of_spark() {
 #[tokio::test]
 async fn a_batch_applied_again_changes_nothing() {
     for case in fixture().cases {
-        let tables = Tables::new(case.spec(), &case.target_schema, &case.auxiliary_schema).await;
+        let tables = Tables::new(
+            case.spec(ScdType::Type1),
+            &case.target_schema,
+            &case.auxiliary_schema,
+        )
+        .await;
         for (n, (batch, step)) in case.batches.iter().zip(&case.steps).enumerate() {
             if step.error.is_some() {
                 continue;
@@ -317,19 +354,36 @@ async fn a_batch_stopped_between_its_merges_is_completed_by_its_replay() {
     assert_eq!(stopped.state().await, whole.state().await);
 }
 
-/// Changes with distinct sequences end in one target, however they are cut into batches and ordered.
-#[tokio::test]
-async fn any_split_and_order_gives_the_target_of_one_batch() {
-    // A fixed linear congruential generator: the same changes on every run.
-    let mut seed = 20_270_101_u64;
-    let mut next = move |below: u64| {
+/// A fixed linear congruential generator of numbers below a bound: the same on every run.
+fn numbers(mut seed: u64) -> impl FnMut(u64) -> u64 {
+    move |below| {
         seed = seed
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1_442_695_040_888_963_407);
         (seed >> 33) % below
-    };
+    }
+}
+
+/// `changes` in another order, cut into batches of one to six.
+fn cut(mut changes: Vec<String>, next: &mut impl FnMut(u64) -> u64) -> Vec<Vec<String>> {
+    for i in (1..changes.len()).rev() {
+        let j = usize::try_from(next(i as u64 + 1)).unwrap();
+        changes.swap(i, j);
+    }
+    let mut batches = Vec::new();
+    while !changes.is_empty() {
+        let size = usize::try_from(next(6) + 1).unwrap().min(changes.len());
+        batches.push(changes.drain(..size).collect());
+    }
+    batches
+}
+
+/// Changes with distinct sequences end in one target, however they are cut into batches and ordered.
+#[tokio::test]
+async fn any_split_and_order_gives_the_target_of_one_batch() {
+    let mut next = numbers(20_270_101);
     for round in 0..6 {
-        let mut changes: Vec<String> = (0..24)
+        let changes: Vec<String> = (0..24)
             .map(|seq| {
                 let op = if next(3) == 0 { 'D' } else { 'U' };
                 format!("({}, 'v{seq}', {seq}, '{op}')", next(5))
@@ -338,22 +392,12 @@ async fn any_split_and_order_gives_the_target_of_one_batch() {
         let one = Tables::new(plain_spec(), TARGET, AUXILIARY).await;
         one.apply(0, &query(&changes)).await.unwrap();
 
-        for i in (1..changes.len()).rev() {
-            let j = usize::try_from(next(i as u64 + 1)).unwrap();
-            changes.swap(i, j);
-        }
         let many = Tables::new(plain_spec(), TARGET, AUXILIARY).await;
-        let mut rest = changes.as_slice();
-        let mut batch = 0;
-        while !rest.is_empty() {
-            let size = usize::try_from(next(6) + 1).unwrap().min(rest.len());
-            let (now, later) = rest.split_at(size);
-            many.apply(batch, &query(now)).await.unwrap();
-            batch += 1;
-            rest = later;
+        for (batch, rows) in cut(changes, &mut next).iter().enumerate() {
+            many.apply(batch as u64, &query(rows)).await.unwrap();
         }
         let (expected, _) = one.state().await;
-        assert_eq!(many.state().await.0, expected, "round {round}: {changes:?}");
+        assert_eq!(many.state().await.0, expected, "round {round}");
     }
 }
 
@@ -413,13 +457,11 @@ async fn the_target_frame_has_the_selected_columns_and_the_metadata() {
 }
 
 #[test]
-fn type_2_and_what_cannot_be_applied_is_refused() {
-    let name = vec!["t".to_owned()];
-    let refused = |change: fn(&mut AutoCdcSpec)| {
-        let mut spec = plain_spec();
-        change(&mut spec);
-        Type1::new(name.clone(), spec).unwrap_err().to_string()
+fn case_sensitive_names_are_refused() {
+    let spec = AutoCdcSpec {
+        case_sensitive: true,
+        ..plain_spec()
     };
-    assert!(refused(|s| s.scd_type = ScdType::Type2).contains("type 2"));
-    assert!(refused(|s| s.case_sensitive = true).contains("case-sensitive"));
+    let error = CdcFlow::new(vec!["t".to_owned()], spec).unwrap_err();
+    assert!(error.to_string().contains("case-sensitive"), "{error}");
 }

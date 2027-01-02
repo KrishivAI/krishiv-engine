@@ -275,9 +275,7 @@ class Runner:
             step = {}
             try:
                 handler.execute(self.batch(text), batch_id)
-            except Py4JJavaError as e:
-                step["error"] = error(convert_exception(e.java_exception))
-            except PySparkException as e:
+            except (Py4JJavaError, PySparkException) as e:
                 step["error"] = error(e)
             if shaped is not None:
                 step["target"] = self.content(target)
@@ -290,6 +288,8 @@ class Runner:
 
 
 def error(e):
+    if isinstance(e, Py4JJavaError):
+        e = convert_exception(e.java_exception)
     return {
         "condition": e.getCondition(),
         "sqlstate": e.getSqlState(),
@@ -297,7 +297,7 @@ def error(e):
     }
 
 
-def main(out):
+def session():
     spark = (
         SparkSession.builder.config(
             f"spark.sql.catalog.{CATALOG}",
@@ -309,6 +309,11 @@ def main(out):
     )
     spark.sparkContext.setLogLevel("ERROR")
     spark.sql(f"CREATE NAMESPACE {CATALOG}.ns")
+    return spark
+
+
+def main(out):
+    spark = session()
     runner = Runner(spark)
     records = [runner.run(n, case) for n, case in enumerate(CASES)]
     with open(out, "w", encoding="utf-8") as file:
