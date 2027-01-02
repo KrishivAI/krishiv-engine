@@ -156,6 +156,17 @@ fn status_error(what: &str, status: &Status) -> KrishivError {
     ))
 }
 
+/// How the receiving host words a call for an input it does not hold.
+const NO_INPUT: &str = "waits for a call";
+
+/// Whether [`connect`] failed because the receiving host has no such input:
+/// not registered yet, taken already, or dropped with its query. A caller
+/// that may come before the receiver tries again.
+#[must_use]
+pub fn no_such_input(error: &KrishivError) -> bool {
+    error.to_string().contains(NO_INPUT)
+}
+
 /// Sends `FlightData` into a call's request or response stream. The first
 /// message carries `descriptor`, if any.
 struct FlightTx<T> {
@@ -298,9 +309,7 @@ async fn serve_call(
             Status::invalid_argument("stream exchange: the first message names no input")
         })?;
     let input = inputs.take(&key).ok_or_else(|| {
-        Status::not_found(format!(
-            "stream exchange: no input {key:?} waits for a call"
-        ))
+        Status::not_found(format!("stream exchange: no input {key:?} {NO_INPUT}"))
     })?;
     let tx = FlightTx {
         tx,
