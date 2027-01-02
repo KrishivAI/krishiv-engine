@@ -603,7 +603,7 @@ pub fn owner_sessions(
     let Some(extra) = extra.filter(|e| !e.roles_decide_data) else {
         return Ok(None);
     };
-    let policy = caller_policy(config, Some(extra));
+    let policy = caller_policy(&base, config, Some(extra));
     policy(None)?;
     Ok(Some(Arc::new(move |principal: Principal| {
         // Without a role the server's own objects are refused; the provider decides the data.
