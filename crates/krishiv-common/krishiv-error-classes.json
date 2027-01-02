@@ -1140,6 +1140,12 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_PYTHON_WORKER_MEMORY" : {
+    "message" : [
+      "A Python UDF worker holding <residentBytes> bytes was stopped: its query needed <requestedBytes> more bytes and <availableBytes> were free. The memory of Python workers counts as their query's. Raise \"krishiv.session.memoryLimit\" (or \"krishiv.memory.limit\" when that is the smaller), or lower \"krishiv.python.worker.maxPerSession\" so fewer workers run at once."
+    ],
+    "sqlState" : "53200"
+  },
   "KRISHIV_PYTHON_WORKER_MODULE_MISSING" : {
     "message" : [
       "Python UDFs cannot run on this server: no interpreter for UDF workers has <modules> installed. Install pyspark-client (Spark 4.0 and later) or pyspark (3.5), of the clients' version, and pyarrow in an interpreter listed in \"krishiv.python.worker.executables\"."
@@ -1281,6 +1287,18 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_SECRET_NOT_FOUND" : {
+    "message" : [
+      "No secret `<key>` can be read in the secret scope `<scope>`: the scope is not declared for this principal, or it has no such key. Check the names, and ask an administrator which scopes the server declares (`krishiv.secrets.NAME.provider`)."
+    ],
+    "sqlState" : "42704"
+  },
+  "KRISHIV_SECRET_UNAVAILABLE" : {
+    "message" : [
+      "The secret scope `<scope>` (provider `<provider>`) could not be read. The server log has the reason."
+    ],
+    "sqlState" : "08000"
+  },
   "KRISHIV_SERVER_DRAINING" : {
     "message" : [
       "The server is shutting down and takes no new work. Reconnect once it is back, or to another server."
@@ -1308,7 +1326,7 @@
   },
   "KRISHIV_SPILL_CAP_EXCEEDED" : {
     "message" : [
-      "Spilling <requestedBytes> more bytes would exceed the spill limit of <capBytes> bytes (<usedBytes> bytes are in use). Increase \"krishiv.spill.maxBytes\" or run fewer spilling queries at once."
+      "Writing <requestedBytes> more bytes to disk would exceed the spill limit of <capBytes> bytes (<usedBytes> bytes are in use: <spillBytes> by spill files, <shuffleBytes> by shuffle files, <pythonBytes> by Python workers). Increase \"krishiv.spill.maxBytes\" or run fewer queries at once."
     ],
     "sqlState" : "53100",
     "audience" : "operator"
@@ -1356,6 +1374,18 @@
       "The statement <statementId> does not exist or belongs to another caller."
     ],
     "sqlState" : "42501"
+  },
+  "KRISHIV_STATEMENT_CHECK_LIMIT" : {
+    "message" : [
+      "The server already checks <limit> statements, the most at once. Retry when one has finished."
+    ],
+    "sqlState" : "53400"
+  },
+  "KRISHIV_STATEMENT_CHECK_TIMEOUT" : {
+    "message" : [
+      "The check of the statement took longer than <limit> and was stopped."
+    ],
+    "sqlState" : "HY008"
   },
   "KRISHIV_STATEMENT_EXPIRED" : {
     "message" : [

@@ -1592,6 +1592,15 @@ async fn start_query(
 /// `data`, a file that is not Parquet) is left out and returned with its
 /// reason: one bad entry does not take the other tables with it.
 async fn child_session(data: &Path) -> Result<(Session, Vec<Skipped>), KrishivError> {
+    let (session, lock, skipped) = unlocked_session(data).await?;
+    lock.lock();
+    Ok((session, skipped))
+}
+
+/// [`child_session`] before its lock: no client statement may reach it in this state.
+async fn unlocked_session(
+    data: &Path,
+) -> Result<(Session, Arc<SetupLock>, Vec<Skipped>), KrishivError> {
     let paths = PathPrefixPolicy::new([data], Arc::new(krishiv_session::AllowAll))?;
     let lock = Arc::new(SetupLock::new(Arc::new(paths)));
     let session = Session::builder()
@@ -1624,8 +1633,7 @@ async fn child_session(data: &Path) -> Result<(Session, Vec<Skipped>), KrishivEr
         }
     }
     skipped.sort_by(|a, b| a.name.cmp(&b.name));
-    lock.lock();
-    Ok((session, skipped))
+    Ok((session, lock, skipped))
 }
 
 /// `(view name, path)` of every parquet file and directory directly under
@@ -1789,17 +1797,25 @@ mod tests {
 #[cfg(test)]
 mod udf_runtime_tests {
     use krishiv_common::error::ErrorClass;
-    use krishiv_session::PythonUdfDef;
+    use krishiv_session::{PythonUdfDef, Session};
 
-    use super::child_session;
+    use super::unlocked_session;
+
+    async fn refusal(session: &Session) -> krishiv_common::error::KrishivError {
+        match session.sql("SELECT py_plus(id) FROM range(3)").await {
+            Ok(df) => df.collect().await.unwrap_err(),
+            Err(e) => e,
+        }
+    }
 
     /// The gate's UDTF clause is post hoc (`gate.rs`, layer 2): it holds today only because an MCP
     /// session cannot run Python code. A Python function registered on a child session (no SQL path
-    /// can do it) still finds no runtime. If this fails, move the UDTF refusal before the analysis.
+    /// can do it) finds no runtime, asked before the lock, and the locked session has no right to
+    /// run client code either. If the first fails, move the UDTF refusal before the analysis.
     #[tokio::test]
     async fn child_sessions_have_no_python_udf_runtime() {
         let dir = tempfile::tempdir().unwrap();
-        let (session, _) = child_session(dir.path()).await.unwrap();
+        let (session, lock, _) = unlocked_session(dir.path()).await.unwrap();
         session.register_python_udf(PythonUdfDef {
             name: "py_plus".to_owned(),
             eval_type: krishiv_plan::PythonEvalType::ArrowBatched,
@@ -1807,13 +1823,17 @@ mod udf_runtime_tests {
             deterministic: true,
             thread_safe: true,
         });
-        let err = match session.sql("SELECT py_plus(id) FROM range(3)").await {
-            Ok(df) => df.collect().await.unwrap_err(),
-            Err(e) => e,
-        };
+        let err = refusal(&session).await;
         assert_eq!(
             err.error_class(),
             ErrorClass::KrishivUdfNotAvailable,
+            "{err}"
+        );
+        lock.lock();
+        let err = refusal(&session).await;
+        assert_eq!(
+            err.error_class(),
+            ErrorClass::KrishivInsufficientPermissions,
             "{err}"
         );
     }

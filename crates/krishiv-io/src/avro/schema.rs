@@ -77,9 +77,10 @@ pub(crate) fn union_shape(variants: &[AvroSchema]) -> UnionShape<'_> {
     }
 }
 
-/// Whether `schema` is a union with a null branch.
-fn is_nullable_union(schema: &AvroSchema) -> bool {
-    null_branch_index(schema).is_some()
+/// Whether `schema` takes a null: a union with a null branch, or `null` itself (Spark's
+/// `SchemaConverters`: `case NULL => SchemaType(NullType, nullable = true)`).
+fn is_nullable(schema: &AvroSchema) -> bool {
+    matches!(schema, AvroSchema::Null) || null_branch_index(schema).is_some()
 }
 
 /// The Arrow type of an Avro schema.
@@ -197,11 +198,11 @@ fn arrow_of(schema: &AvroSchema) -> FormatResult<DataType> {
     })
 }
 
-/// An Arrow field of an Avro schema: nullable exactly for unions with a null
-/// branch.
+/// An Arrow field of an Avro schema: nullable exactly for `null` and unions with
+/// a null branch.
 pub(super) fn field_of(name: &str, schema: &AvroSchema) -> FormatResult<Field> {
     let dt = arrow_of(schema)?;
-    Ok(Field::new(name, dt, is_nullable_union(schema)))
+    Ok(Field::new(name, dt, is_nullable(schema)))
 }
 
 /// The Arrow fields of a top-level Avro record schema.
@@ -353,9 +354,13 @@ struct Writer {
 }
 
 impl Writer {
-    /// A nullable `inner` as a union, in the order this writer uses.
-    fn nullable(&self, inner: &str) -> String {
-        if self.null_last {
+    /// The type `inner` of `field`: for a nullable one a union with `null`, in the order this writer
+    /// uses. A `null` is its own only value, and a union can't hold it twice: it stays alone
+    /// (Spark's `toAvroType`: `nullable && catalystType != NullType`).
+    fn of_field(&self, field: &Field, inner: String) -> String {
+        if !field.is_nullable() || *field.data_type() == DataType::Null {
+            inner
+        } else if self.null_last {
             format!("[{inner},\"null\"]")
         } else {
             format!("[\"null\",{inner}]")
@@ -426,11 +431,7 @@ impl Writer {
                     _ => None,
                 };
                 let inner = self.fragment(item.data_type(), element, scope)?;
-                let items = if item.is_nullable() {
-                    self.nullable(&inner)
-                } else {
-                    inner
-                };
+                let items = self.of_field(item, inner);
                 format!(r#"{{"type":"array","items":{items}}}"#)
             }
             DataType::Map(entries, _) => {
@@ -456,11 +457,7 @@ impl Writer {
                     _ => None,
                 };
                 let inner = self.fragment(value.data_type(), value_type, scope)?;
-                let values = if value.is_nullable() {
-                    self.nullable(&inner)
-                } else {
-                    inner
-                };
+                let values = self.of_field(&value, inner);
                 format!(r#"{{"type":"map","values":{values}}}"#)
             }
             other => {
@@ -508,11 +505,7 @@ impl Writer {
                 own.as_ref(),
                 &format!("{name}_{}", avro_name(f.name())),
             )?;
-            let ty = if f.is_nullable() {
-                self.nullable(&inner)
-            } else {
-                inner
-            };
+            let ty = self.of_field(f, inner);
             out.push_str(&format!(
                 r#"{{"name":{name},"type":{ty}}}"#,
                 name = json_string(f.name())
@@ -549,16 +542,12 @@ pub(crate) fn schema_json_of_arrow(
 /// `KRISHIV_UNSUPPORTED_FEATURE` for an Arrow type with no Avro type.
 pub(super) fn schema_json_of_column(field: &Field) -> FormatResult<String> {
     let spark = SparkType::from_arrow_field(field).ok();
-    let inner = Writer {
+    let writer = Writer {
         namespace: String::new(),
         null_last: true,
-    }
-    .fragment(field.data_type(), spark.as_ref(), "topLevelRecord")?;
-    Ok(if field.is_nullable() {
-        format!("[{inner},\"null\"]")
-    } else {
-        inner
-    })
+    };
+    let inner = writer.fragment(field.data_type(), spark.as_ref(), "topLevelRecord")?;
+    Ok(writer.of_field(field, inner))
 }
 
 /// The default value of an Avro record field, for schema evolution: missing
