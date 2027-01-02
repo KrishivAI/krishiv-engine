@@ -12,11 +12,11 @@
 use std::collections::BTreeSet;
 
 use futures::StreamExt as _;
-use krishiv_common::error::{KrishivError, StreamingCheckpointMissingMetadataFile};
+use krishiv_common::error::{InternalError, KrishivError, StreamingCheckpointMissingMetadataFile};
 use krishiv_types::stream::{EpochId, EpochRecord, SourceSplit};
 
 use crate::checkpoint_file::{CheckpointFileError, WriterId, concurrent_update};
-use crate::checkpoint_root::CheckpointRoot;
+use crate::checkpoint_root::{CheckpointRoot, FoundFile};
 use crate::coordinator::retention::Inherited;
 use crate::generation::{self, GenerationEnd, GenerationFiles, GenerationRestore, GenerationStart};
 use crate::log_entry::{
@@ -69,6 +69,42 @@ fn stored_record(epoch: EpochId, bytes: &[u8]) -> Result<StoredRecord, Checkpoin
     })
 }
 
+/// How many times a caller lists `log/` while a live run adds entries: [`CheckpointLog::slots`] until two
+/// lists agree.
+pub(crate) const MAX_LISTS: u32 = 32;
+
+/// The error of a caller that a live run keeps from reading the log or from taking a slot, the last
+/// time at `slot`.
+pub(crate) fn outrun(slot: Option<u64>) -> KrishivError {
+    let message = "another run of this query is alive and writes checkpoints faster than they can \
+                   be read and synced here, so this run gave up. Stop that run (a lower commit rate \
+                   also helps) and start again";
+    let file = slot.map_or_else(|| LOG_DIR.to_owned(), entry_path);
+    let cause = InternalError {
+        message: message.to_owned(),
+    };
+    concurrent_update(&file).with_cause(cause.into())
+}
+
+/// Which of its three files a generation has under a name in `generations/`.
+enum GenerationFile {
+    Start,
+    Restore,
+    End,
+}
+
+/// The generation and the file that `name` in `generations/` stands for; `None` for a name that is not
+/// ours, as a copy someone left there (`7.bak`).
+fn generation_file(name: &str) -> Option<(u32, GenerationFile)> {
+    let (g, file) = match name.split_once('.') {
+        None => (name, GenerationFile::Start),
+        Some((g, "restore")) => (g, GenerationFile::Restore),
+        Some((g, "end")) => (g, GenerationFile::End),
+        Some(_) => return None,
+    };
+    Some((g.parse().ok()?, file))
+}
+
 /// A checkpoint root as one generation sees it: every file it creates carries `writer`.
 #[derive(Debug, Clone)]
 pub struct CheckpointLog {
@@ -112,12 +148,26 @@ impl CheckpointLog {
         self.root.sync_found(&entry_path(slot)).await
     }
 
+    /// Whether the files found under the root need a sync ([`CheckpointRoot::needs_syncs`]).
+    #[must_use]
+    pub fn needs_syncs(&self) -> bool {
+        self.root.needs_syncs()
+    }
+
     /// The files under the root now ([`CheckpointRoot::found`]).
     ///
     /// # Errors
     /// The store's error.
-    pub async fn found(&self) -> Result<Vec<String>, KrishivError> {
+    pub async fn found(&self) -> Result<Vec<FoundFile>, KrishivError> {
         self.root.found().await
+    }
+
+    /// Those a start's entry rests on ([`CheckpointRoot::found_for_entry`]).
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn found_for_entry(&self) -> Result<Vec<FoundFile>, KrishivError> {
+        self.root.found_for_entry().await
     }
 
     /// Makes durable what a start `found` under the root ([`CheckpointRoot::sync_all_found`]):
@@ -128,18 +178,19 @@ impl CheckpointLog {
     /// The store's error.
     pub async fn sync_all_found(
         &self,
-        found: Vec<String>,
+        found: Vec<FoundFile>,
         synced: bool,
     ) -> Result<bool, KrishivError> {
         self.root.sync_all_found(found, !synced).await
     }
 
-    /// For a further attempt of a start ([`CheckpointRoot::sync_added`]).
+    /// Makes those of the `found` files durable that came since ([`CheckpointRoot::sync_added`]):
+    /// `true` when there were any.
     ///
     /// # Errors
     /// The store's error.
-    pub async fn sync_added(&self, added: Vec<String>) -> Result<(), KrishivError> {
-        self.root.sync_added(added).await
+    pub async fn sync_added(&self, found: &[FoundFile]) -> Result<bool, KrishivError> {
+        self.root.sync_added(found).await
     }
 
     /// The entries' slots from `from` on (`None`: all of them), ascending. Other names in `log/`
@@ -147,16 +198,18 @@ impl CheckpointLog {
     /// is not one moment's.
     ///
     /// # Errors
-    /// The store's error.
+    /// The store's error; [`outrun`] when a live run has added an entry between any two of
+    /// [`MAX_LISTS`] lists, since a list that is not settled may miss one.
     pub async fn slots(&self, from: Option<u64>) -> Result<Vec<u64>, KrishivError> {
         let mut last = self.list_slots(from).await?;
-        loop {
+        for _ in 1..MAX_LISTS {
             let again = self.list_slots(from).await?;
             if again.last() == last.last() {
                 return Ok(again);
             }
             last = again;
         }
+        Err(outrun(last.last().copied()))
     }
 
     async fn list_slots(&self, from: Option<u64>) -> Result<Vec<u64>, KrishivError> {
@@ -519,21 +572,17 @@ impl CheckpointLog {
     ) -> Result<Vec<GenerationFiles>, KrishivError> {
         let mut seen = std::collections::BTreeMap::<u32, (bool, bool, bool)>::new();
         for name in self.root.list("generations").await? {
-            let (g, which) = match name.split_once('.') {
-                None => (name.as_str(), 0),
-                Some((g, "restore")) => (g, 1),
-                Some((g, "end")) => (g, 2),
-                Some(_) => continue,
+            let Some((g, which)) = generation_file(&name) else {
+                continue;
             };
-            let Ok(g) = g.parse::<u32>() else { continue };
             if after.is_some_and(|a| g <= a) {
                 continue;
             }
             let e = seen.entry(g).or_default();
             match which {
-                0 => e.0 = true,
-                1 => e.1 = true,
-                _ => e.2 = true,
+                GenerationFile::Start => e.0 = true,
+                GenerationFile::Restore => e.1 = true,
+                GenerationFile::End => e.2 = true,
             }
         }
         let mut out = Vec::with_capacity(seen.len());
@@ -702,7 +751,8 @@ impl CheckpointLog {
         Ok(bytes.map(|b| GenerationRestore::decode(&b)))
     }
 
-    /// The highest generation that has a record of any of its three files, from the listing only.
+    /// The highest generation that has any of its three files, from the listing only. Other names in the
+    /// directory do not count.
     ///
     /// # Errors
     /// The store's error.
@@ -712,10 +762,7 @@ impl CheckpointLog {
             .list("generations")
             .await?
             .iter()
-            .filter_map(|name| {
-                let g = name.split_once('.').map_or(name.as_str(), |(g, _)| g);
-                g.parse::<u32>().ok()
-            })
+            .filter_map(|name| Some(generation_file(name)?.0))
             .max())
     }
 

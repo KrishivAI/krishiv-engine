@@ -65,9 +65,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   identical bytes are its own create, other bytes `CONCURRENT_STREAM_LOG_UPDATE`), `create_if_free` (a taken name is `false`), list and delete,
   and `require_exclusive_create`, the check every start makes that the store refuses a second create;
   `SyncFound` / `sync_found` (a local disk: a found file is made durable before a decision rests on it) and
-  `found` / `sync_all_found` (a start lists, looks who wrote, then syncs all it listed; after that `get` syncs a file it does not know) and `sync_added` (each further attempt: only what was added, and what it reads); also the coordinator's `CheckpointStore` (D7).
+  `found` / `sync_all_found` (a start lists, looks who wrote, then syncs all it listed; after that `get` syncs a file it does not know by its tag, after those before it that it may speak of: generations, sources, epochs, log; each directory is listed until a list adds nothing before a file of the last one, so none of those is missing, with an error after 32) and `sync_added` (files that came or changed since: those of `found_for_entry`, which the start entry rests on, before the checks of a further attempt and before the entry, with an error once a live run has overtaken 32 attempts, the others once the entry has stopped the run before); also the coordinator's `CheckpointStore` (D7).
 - `checkpoint_log.rs` (+ `checkpoint_log/tests.rs`): `CheckpointLog`, the typed layer over the root (D7): log
-  entries, hints (`log-hints/<n>`) and generation files created by one writer, listed and read back; `replay_files`
+  entries (`slots` lists until two lists agree, with an error after 32), hints (`log-hints/<n>`) and generation files created by one writer, listed and read back; `replay_files`
   (what a replay is planned from), `start_writers` (the writers of the `start` entries); the newest `.restore`; the D5 check
   against the store; `open_metadata` creates or reads `metadata` (missing beside epochs is refused).
 - `metadata.rs` (+ `metadata/tests.rs`): the `metadata` file, the query's id and creation time; `new_query_id`.

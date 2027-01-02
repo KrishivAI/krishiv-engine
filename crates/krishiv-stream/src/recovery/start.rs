@@ -9,9 +9,9 @@
 //!    plan (D1, D2), `maxAncestors` (D3), the fall-back conditions and the replay. A start refused
 //!    here writes nothing. Then, on a local disk, the names of all files found are synced, and
 //!    the bytes of those of a build that did not sync them, after which the checks run again. That
-//!    happens once: each further attempt syncs only the files added since and those it reads, so
-//!    that a run that still writes cannot hold the start up with the size of its checkpoint. A store
-//!    that does not refuse a second create is refused.
+//!    happens once: after it only files that came since are synced, before the checks and again
+//!    between them and step 2, so that a run that still writes cannot hold the start up with the
+//!    size of its checkpoint. A store that does not refuse a second create is refused.
 //! 2. It creates the next log slot as a `start` entry. A slot already taken starts over; another
 //!    start above it means this one was replaced.
 //! 3. It writes `generations/<g>` with the verify depth it owes (D4), chooses again on the final
@@ -51,14 +51,14 @@ use super::sinks::PlanSinks;
 use super::token::{FormatVersions, NamedOutcome, StartReport, WriterClaim};
 use crate::checkpoint_file::{CheckpointFileError, concurrent_update, refused_file};
 use crate::checkpoint_level::{CHECKPOINT_LEVEL, SYNCED_LEVEL, level_of};
-use crate::checkpoint_log::{Above, CheckpointLog};
+use crate::checkpoint_log::{Above, CheckpointLog, outrun};
 use crate::coordinator::retention::fall_back_limit;
 use crate::generation::{
     EndReason, FallBack, GenerationEnd, GenerationFiles, GenerationRestore, GenerationStart,
     OnCorruptCheckpoint, SkippedManifest, VerifyDepth, VerifyOutcome,
 };
 use crate::log_entry::{EntryBody, EntryHeader, StartBody, entry_path};
-use crate::log_view::LogView;
+use crate::log_view::{LogHeadError, LogView};
 use crate::manifest::Manifest;
 use crate::record::record_path;
 use crate::source_ids::{PlanSources, SourceEntry, SourceMatch, match_sources};
@@ -66,6 +66,10 @@ use crate::source_ids::{PlanSources, SourceEntry, SourceMatch, match_sources};
 /// Above this ancestry depth a start warns and submits the compaction before catch-up (design
 /// D3: 4K = 32).
 pub const ANCESTRY_WARNING: u16 = 32;
+
+/// How often a start on a local disk tries again because a live run wrote files before the start had
+/// synced them and had its slot.
+const MAX_OVERTAKEN: u32 = 32;
 
 /// The effective settings a start runs with, fixed when the query starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -327,7 +331,8 @@ struct Choice {
 /// `INTERNAL_ERROR` when the sources cannot get their ids (D9): the newest epoch record or
 /// `.restore` does not read, there are checkpoints or a record but no `.restore`, or the plan's
 /// sources do not match the checkpoint's. `CONCURRENT_STREAM_LOG_UPDATE` also when a later start may
-/// have given this one's new source ids too.
+/// have given this one's new source ids too, and when, on a local disk, a live run of this root writes
+/// checkpoints faster than this start can sync them: nothing is written then.
 pub async fn start<C: StartChecks + Sync>(
     log: &CheckpointLog,
     config: &StartConfig,
@@ -378,22 +383,31 @@ async fn attempt<C: StartChecks + Sync>(
     wrote: &mut bool,
 ) -> Result<Attempt, KrishivError> {
     let claim = &config.claim;
-    // The files this start has synced or found synced, once it has.
-    let mut listed: Option<HashSet<String>> = None;
+    // Whether this start has synced what it found.
+    let mut synced = false;
     let mut exclusive = false;
+    let mut overtaken = 0;
+    let mut tried = None;
     loop {
-        // Listed before the look, which then sees the run behind each of these. A file that comes
-        // later is not in the list, so it is synced as it is read.
-        let found = log.found().await?;
-        if let Some(listed) = &mut listed {
-            // Another run took the slot, or may have while the files were synced, and it can be of a
-            // build that does not sync them. Before the look and not after it, so that every further
-            // attempt gets as far as its own entry.
-            let added = found.iter().filter(|f| !listed.contains(*f));
-            let added: Vec<String> = added.cloned().collect();
-            listed.extend(added.iter().cloned());
-            log.sync_added(added).await?;
+        // Every way back to here counts, wherever in the last attempt the other run wrote. To write the
+        // entry first and sync afterwards would end this in any case, but a power failure in between
+        // could leave the entry above a checkpoint that is gone. An object store has no syncs that
+        // hold a start up.
+        if overtaken > MAX_OVERTAKEN && log.needs_syncs() {
+            return Err(outrun(tried));
         }
+        overtaken += 1;
+        let found = if synced {
+            // Another run took the slot, or may have while the files were synced, and it can be of a
+            // build that does not sync them. Before the look, which reads the log: from there on
+            // little is left to sync, and the entry is written before the other run's next one.
+            log.sync_added(&log.found_for_entry().await?).await?;
+            None
+        } else {
+            // Listed before the look, which then sees the run behind each of these. A file that
+            // comes later is not in the list, so its bytes are synced below.
+            Some(log.found().await?)
+        };
         let look = match look(log, config, checks).await {
             Ok(look) => look,
             Err(Stop::Moved) => continue,
@@ -403,13 +417,19 @@ async fn attempt<C: StartChecks + Sync>(
                 return Ok(Attempt::AlreadyStarted { expected, token });
             }
         };
+        tried = Some(look.slot);
         // The start entry must not outlive a power failure that takes back a file it rests on.
-        if listed.is_none() {
-            listed = Some(found.iter().cloned().collect());
+        if let Some(found) = found {
+            synced = true;
             if log.sync_all_found(found, look.synced).await? {
                 continue;
             }
         }
+        // Nor one that came since and that the look had no need to read, as the restored epoch's
+        // record or its sources' entries: a run writes those before the checkpoint, so they are in
+        // this list. Only what the entry rests on: each file more gives a live run the time to take
+        // the slot once again.
+        log.sync_added(&log.found_for_entry().await?).await?;
         let body = EntryBody::Start(StartBody {
             update_id: claim.update_id.clone(),
             expected_checkpoint: claim.expected_checkpoint,
@@ -451,6 +471,12 @@ async fn attempt<C: StartChecks + Sync>(
                 VerifyOutcome::NotNeeded
             },
         };
+        // The entry has stopped the run before, so what that one added besides is synced now, before
+        // the restore relies on it: the commit markers and the hints.
+        let rest = async { log.sync_added(&log.found().await?).await };
+        if let Err(e) = rest.await {
+            return Err(refusal.failed(e).await);
+        }
         let slot = look.slot;
         return match restore_point(log, config, checks, look).await {
             Ok(started) => Ok(Attempt::Started(Box::new(started))),
@@ -473,6 +499,9 @@ async fn look<C: StartChecks + Sync>(
     config: &StartConfig,
     checks: &C,
 ) -> Result<Look, Stop> {
+    // Before the log: a live older run writes a checkpoint's entry first and then its marker, so the view has the
+    // entry of every marker in this list.
+    let marked = log.commit_epochs().await?.into_iter().max();
     let mut view = log.view().await?;
     if !log.has_metadata().await? && (view.head_slot().is_some() || log.has_epoch_records().await?)
     {
@@ -481,13 +510,23 @@ async fn look<C: StartChecks + Sync>(
         })
         .into());
     }
-    let (slot, generation) = view.next_start().map_err(KrishivError::from)?;
+    let (slot, mut generation) = view.next_start().map_err(KrishivError::from)?;
+    // A power failure can leave a run's generation files without its log entry: its number is taken.
+    let previous = log.newest_generation().await?;
+    if let Some(previous) = previous.filter(|g| *g >= generation) {
+        let next = previous.checked_add(1);
+        generation = next.ok_or_else(|| {
+            KrishivError::from(LogHeadError::Exhausted {
+                path: GenerationStart::path(previous),
+            })
+        })?;
+    }
     config.claim.check_head(&view)?;
     let head = view.head().map_err(KrishivError::from)?;
     let header = EntryHeader::start(head, config.claim.token, generation);
     let header = config.claim.named(log, &mut view, header, slot).await?;
 
-    let full_due = match log.newest_generation().await? {
+    let full_due = match previous {
         None => false,
         Some(previous) => full_due_after(log.end(previous).await?.as_ref()),
     };
@@ -498,7 +537,7 @@ async fn look<C: StartChecks + Sync>(
     };
 
     let b_max = view.highest_epoch().map_err(KrishivError::from)?;
-    if let Some(c) = log.commit_epochs().await?.into_iter().max()
+    if let Some(c) = marked
         && b_max.is_none_or(|b| c > b.0)
     {
         let newest = b_max.map_or_else(|| "none".to_owned(), |b| b.0.to_string());
