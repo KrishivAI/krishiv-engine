@@ -18,7 +18,7 @@ use super::*;
 const OUT_VAR: &str = "KRISHIV_ICEBERG_ENC_OUT";
 
 /// An empty encrypted Avro table in `wh/<name>`, its Avro files written with `codec`.
-fn create(wh: &Path, name: &str, master: &str, length: &str, codec: &str) -> Secret {
+fn create(wh: &Path, name: &str, master: &str, length: u8, codec: &str) -> Secret {
     let dir = tempfile::Builder::new()
         .prefix(name)
         .rand_bytes(0)
@@ -30,7 +30,7 @@ fn create(wh: &Path, name: &str, master: &str, length: &str, codec: &str) -> Sec
         env,
         &[
             ("encryption.key-id", master),
-            ("encryption.data-key-length", length),
+            ("encryption.data-key-length", &length.to_string()),
             ("write.format.default", "avro"),
             ("write.avro.compression-codec", codec),
         ],
@@ -44,8 +44,8 @@ fn delete(t: &Secret, condition: &str) {
 }
 
 /// Writes the last metadata where step 2 looks for it, keeps the files, and gives
-/// what we read of every snapshot.
-fn finish(t: Secret) -> Value {
+/// what we read of every snapshot, and `length`, the bytes of every data key.
+fn finish(t: Secret, length: u8) -> Value {
     let m = t.catalog.metadata();
     let mut snapshots = serde_json::Map::new();
     for s in m.snapshots() {
@@ -60,6 +60,7 @@ fn finish(t: Secret) -> Value {
     });
     let out = json!({
         "current": m.current_snapshot_id().unwrap().to_string(),
+        "data_key_length": length,
         "key_encryption_keys": kek.len(),
         "snapshots": snapshots,
     });
@@ -81,26 +82,26 @@ fn krishiv_writes_encrypted_tables() {
     // Each length of a data key, under a master key of 16 and of 32 bytes: two
     // appends and deletion vectors.
     for (name, master, length) in [
-        ("aes128", "k16", "16"),
-        ("aes192", "k16", "24"),
-        ("aes256", "k32", "32"),
+        ("aes128", "k16", 16),
+        ("aes192", "k16", 24),
+        ("aes256", "k32", 32),
     ] {
         let t = create(&wh, name, master, length, "gzip");
         t.append(0, 6);
         t.append(6, 9);
         delete(&t, "id IN (1, 7)");
-        tables.insert(name.to_owned(), finish(t));
+        tables.insert(name.to_owned(), finish(t, length));
     }
 
     // Lists under a KEK of 731 days ago and under the one that replaced it.
-    let t = create(&wh, "rotated", "k16", "16", "gzip");
+    let t = create(&wh, "rotated", "k16", 16, "gzip");
     t.append(0, 2);
     age(&t);
     t.append(2, 5);
-    tables.insert("rotated".to_owned(), finish(t));
+    tables.insert("rotated".to_owned(), finish(t, 16));
 
     // Files of more than one block of 1 MiB, and manifests written again.
-    let t = create(&wh, "maintained", "k16", "16", "uncompressed");
+    let t = create(&wh, "maintained", "k16", 16, "uncompressed");
     t.append(0, 200_000);
     for from in [200_000, 200_010, 200_020] {
         t.append(from, from + 10);
@@ -112,7 +113,7 @@ fn krishiv_writes_encrypted_tables() {
         .map(|f| std::fs::metadata(f).unwrap().len())
         .max();
     assert!(largest > Some(1 << 20), "one block only: {largest:?}");
-    tables.insert("maintained".to_owned(), finish(t));
+    tables.insert("maintained".to_owned(), finish(t, 16));
 
     let text = serde_json::to_vec(&Value::Object(tables)).unwrap();
     std::fs::write(out.join("KRISHIV.json"), text).unwrap();

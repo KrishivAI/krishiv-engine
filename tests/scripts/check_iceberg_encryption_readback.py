@@ -3,7 +3,8 @@
 
 Step 2 of ``iceberg_encryption_readback.sh``, which compiles the catalog (``KrishivEncryptedTables.java``) and the key
 service (``IcebergTestKms.java``). For every table: the rows of every snapshot, the key and the recorded length Java
-finds for every manifest, data file and deletion vector, and that each of these files is an encrypted stream.
+finds for every manifest, data file and deletion vector, that each key has the table's length and belongs to one file,
+and that each of these files is an encrypted stream.
 """
 
 import json
@@ -49,12 +50,16 @@ def main() -> None:
             counts = f"{len(read)} read, {len(rows)} written, only read and only written: {differ}"
             check(sorted(read) == sorted(rows), f"{name}: the rows of snapshot {snapshot}: {counts}")
         kinds: dict[str, int] = {}
+        keys: dict[str, str] = {}  # the file each data key belongs to: a manifest is listed once for every snapshot
         for line in jvm.org.apache.iceberg.encryption.IcebergTestKms.files(table):
             kind, location, key, prefix, length = line.split("|")
             data = Path(location.removeprefix("file://").removeprefix("file:")).read_bytes()
             check(data[:4] == b"AGS1", f"{name}: {location} is not encrypted")
             if kind != "manifest-list":  # its key is in the metadata, and Java just opened it
                 check(key != "" and prefix != "", f"{name}: {location} has no key or AAD prefix")
+                bits = f"{name}: {location} has a key of {len(key) * 4} bits"
+                check(len(key) == 2 * ours["data_key_length"], f"{bits}, not {ours['data_key_length'] * 8}")
+                check(keys.setdefault(key, location) == location, f"{name}: {location} shares a key with {keys[key]}")
                 check(length in ("", str(len(data))), f"{name}: {location} has {len(data)} bytes, recorded {length}")
             kinds[kind] = kinds.get(kind, 0) + 1
         check(name == "rotated" or kinds.get("position_deletes", 0) > 0, f"{name}: has deletion vectors")
