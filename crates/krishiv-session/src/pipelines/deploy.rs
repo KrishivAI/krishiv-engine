@@ -9,8 +9,8 @@ use krishiv_common::config::{
     ConfigEntry, ConfigValue, PIPELINE_DEPLOYMENT_RETENTION, PIPELINE_ON_DEFINITION_CHANGE,
 };
 use krishiv_common::error::{
-    KrishivError, KrishivPipelineConcurrentDeploy, KrishivPipelineDatasetOwned,
-    KrishivPipelineDefinitionChanged, KrishivPipelineIdentityConflict,
+    KrishivError, KrishivPipelineCheckInvalid, KrishivPipelineConcurrentDeploy,
+    KrishivPipelineDatasetOwned, KrishivPipelineDefinitionChanged, KrishivPipelineIdentityConflict,
     KrishivPipelineSessionScopedReference, KrishivPipelineStaleParent,
     KrishivPipelineStorageAccessDenied, KrishivPipelineStorageNotEmpty,
     KrishivPipelineStorageRequired, KrishivPipelineTargetExists,
@@ -29,9 +29,10 @@ use super::analysis::{
     lower_graph, schema_columns, text_fingerprint,
 };
 use super::assemble::{Analysed, Shape, Stamp, deployment, display_name, duplicate_member, plan};
+use super::checks::{self, CheckAction};
 use super::conf::{check_conf, check_options};
 use super::diff::{OnChange, Progress, Rules, SavedState, diff, quoted};
-use super::plan_fields::{Facts, check_checks};
+use super::plan_fields::Facts;
 use super::record::{
     DefFp, Member, OwnerIdentity, OwnerKind, PipelineDeployment, StoredDecision, StoredFormat,
 };
@@ -348,7 +349,7 @@ fn check_member(
     }
     check_options(&name, "sink option", &member.sink_options)?;
     check_options(&name, "table property", &member.table_properties)?;
-    check_checks(&name, &member.table_properties)?;
+    check_member_checks(member, declared)?;
     if !persisted(member) {
         return Ok(None);
     }
@@ -364,6 +365,28 @@ fn check_member(
             "a pipeline table in a format other than delta or iceberg",
         )),
     }
+}
+
+/// Refuses a member whose checks are not declared in full, or cannot be applied where the member is.
+/// Their expressions are analysed with the graph (`analysis::analyse_graph`).
+pub(super) fn check_member_checks(member: &MemberSpec, declared: bool) -> Result<(), KrishivError> {
+    let dataset = member.name.join(".");
+    let found = checks::declared(&dataset, &member.table_properties, false)?;
+    if let (false, Some(check)) = (persisted(member), found.first()) {
+        return Err(KrishivPipelineCheckInvalid {
+            check: check.name.clone(),
+            dataset,
+            reason: "only materialized views and streaming tables take checks".to_owned(),
+        }
+        .into());
+    }
+    // The quarantine table is a Delta table of the session catalog, not one beside the dataset.
+    if declared && found.iter().any(|c| c.action == CheckAction::Quarantine) {
+        return Err(super::unsupported(
+            "quarantine checks on a pipeline dataset of a declared catalog",
+        ));
+    }
+    Ok(())
 }
 
 /// A session of the caller with nothing of this one's settings.

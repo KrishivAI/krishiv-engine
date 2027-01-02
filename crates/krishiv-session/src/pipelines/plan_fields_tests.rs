@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use krishiv_common::secret::OptionValue;
-use krishiv_plan::analyzer::{BuiltinFunctions, FunctionLookup, FunctionRegistry, SparkProfile};
+use krishiv_plan::analyzer::{
+    BuiltinFunctions, FunctionLookup, FunctionRegistry, Privilege, SparkProfile,
+};
 use krishiv_plan::{FunctionId, LogicalPlan, PlanNode, ReadSource};
 
 use super::{CHECKS_NOT_EVALUATED, Facts, connections};
@@ -15,7 +17,7 @@ use crate::pipelines::{
     Definition, DeployPlan, FlowSpec, MemberClass, MemberKind, MemberPlan, MemberSpec,
 };
 
-const INVALID: &str = "KRISHIV_PIPELINE_GRAPH_INVALID";
+const INVALID: &str = "KRISHIV_PIPELINE_CHECK_INVALID";
 
 fn member<'a>(plan: &'a DeployPlan, name: &str) -> &'a MemberPlan {
     plan.members
@@ -165,7 +167,7 @@ fn a_secret_is_reported_by_its_scope_only() {
 }
 
 #[tokio::test]
-async fn declared_checks_are_reported_and_said_not_to_be_evaluated() {
+async fn declared_checks_are_reported() {
     let f = Fixture::new().await;
     let checked = with_properties(
         mv("checked", "SELECT k FROM src"),
@@ -184,15 +186,67 @@ async fn declared_checks_are_reported_and_said_not_to_be_evaluated() {
     let plan = deploy(&f.session, f.request("p", graph)).await;
     let checked = member(&plan, "checked");
     assert_eq!(checked.check_actions, ["fail", "warn"]);
-    assert!(
-        checked
-            .lints
-            .iter()
-            .any(|lint| lint == CHECKS_NOT_EVALUATED)
-    );
     let plain = member(&plan, "plain");
     assert!(plain.check_actions.is_empty());
-    assert!(!plain.lints.iter().any(|lint| lint == CHECKS_NOT_EVALUATED));
+}
+
+/// A run does not refresh a streaming table yet, so its checks test nothing, and the plan says so.
+#[tokio::test]
+async fn only_checks_no_run_applies_are_said_not_to_be_evaluated() {
+    let f = Fixture::new().await;
+    let check = [
+        ("krishiv.check.known.expr", "k IS NOT NULL"),
+        ("krishiv.check.known.action", "drop"),
+    ];
+    let graph = vec![
+        with_properties(mv("view", "SELECT k FROM src"), &check),
+        with_properties(table("stream", "SELECT * FROM src"), &check),
+        table("plain", "SELECT * FROM src"),
+    ];
+    let plan = deploy(&f.session, f.request("p", graph)).await;
+    let said = |name| {
+        let lints = &member(&plan, name).lints;
+        lints.iter().any(|lint| lint == CHECKS_NOT_EVALUATED)
+    };
+    assert!(said("stream"));
+    // A run refuses a materialized view of the session catalog.
+    assert!(said("view"));
+    assert!(!said("plain"));
+}
+
+/// A check's expression is analysed as the deployer, as the dataset's query is.
+#[tokio::test]
+async fn a_check_uses_only_what_the_deployer_may() {
+    let f = Fixture::new().await;
+    f.session
+        .sql("CREATE FUNCTION guarded(x BIGINT) RETURNS BOOLEAN RETURN x > 0")
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let graph = |name: &str, check: &str| {
+        vec![with_properties(
+            mv(name, "SELECT CAST(k AS BIGINT) AS k FROM src"),
+            &[
+                ("krishiv.check.c.expr", check),
+                ("krishiv.check.c.action", "drop"),
+            ],
+        )]
+    };
+    let user = f.as_user("bob", &[("guarded", Privilege::Select)]);
+    let pipelines = user.pipelines();
+    let error = pipelines
+        .deploy(f.request("p", graph("m", "guarded(k)")))
+        .await
+        .unwrap_err();
+    assert_eq!(error.sql_state(), Some("42501"), "{error}");
+    pipelines
+        .deploy(f.request("p", graph("m", "k > 0")))
+        .await
+        .unwrap();
+    // One who may call it may use it.
+    deploy(&f.session, f.request("q", graph("other", "guarded(k)"))).await;
 }
 
 #[tokio::test]
@@ -250,7 +304,6 @@ async fn a_removed_member_has_every_field() {
     let gone = member(&plan, "gone");
     assert_eq!(gone.class, MemberClass::Removed);
     assert_eq!(fields(gone), (false, false, vec!["drop"], vec![]));
-    assert!(!gone.lints.iter().any(|lint| lint == CHECKS_NOT_EVALUATED));
 }
 
 /// The built-ins and `my_udf`, a function a user wrote.

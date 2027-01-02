@@ -4614,7 +4614,7 @@ connections: string[]
 - `downstream`: Whether it is refreshed only because it reads a selected dataset.
 - `userCode`: Whether it runs a function or a data source a user wrote, directly or in a view it reads.
 - `autoCdc`: Whether an AUTO CDC flow writes it.
-- `checkActions`: The actions of the checks its table properties declare. The checks are not evaluated yet.
+- `checkActions`: The actions of its declared checks. A run applies them, but not yet those of a streaming table.
 - `connections`: What it uses outside the catalog: formats read by path, the format of a sink, scopes of secrets.
 
 ### `MemberRun`

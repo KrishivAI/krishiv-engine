@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use arrow_schema::Schema;
 use krishiv_common::config::{lookup, resolve_alternative};
 use krishiv_common::error::{KrishivError, KrishivPipelineGraphInvalid};
 use krishiv_common::principal::Principal;
@@ -16,6 +17,7 @@ use krishiv_plan::analyzer::{AccessPolicy, SecurableUse};
 use krishiv_plan::{LogicalPlan, SourceId, SqlArgs, key_fingerprint, plan_fingerprint};
 use krishiv_types::{StructField, StructType};
 
+use super::checks;
 use super::conf::check_plan;
 use super::diff::quoted;
 use super::plan_fields::connections;
@@ -332,7 +334,9 @@ pub(super) async fn analyse_graph(
             continue;
         };
         let mut outputs = Vec::new();
+        let mut first = None;
         for (position, definition) in graph.of_member(index) {
+            first.get_or_insert((position, definition));
             let analysed = {
                 let deploy = session.deploy_session(
                     Arc::clone(&store),
@@ -349,6 +353,22 @@ pub(super) async fn analyse_graph(
             continue;
         }
         let schema = member_schema(member, &outputs, case_sensitive).map_err(at)?;
+        if member.kind != MemberKind::TemporaryView {
+            // As a refresh applies them: with the settings of the first definition.
+            let inputs = first.map_or_else(
+                || effective_inputs(&request.analysis, member.analysis.as_ref()),
+                |(_, definition)| definition.inputs.clone(),
+            );
+            let deploy =
+                session.deploy_session(Arc::clone(&store), principal.clone(), Arc::clone(&policy));
+            let used = analyse_checks(&deploy, member, &inputs, &schema)
+                .await
+                .map_err(at)?;
+            if let Some(query) = first.and_then(|(position, _)| found.get_mut(&position)) {
+                query.securables.extend(used.securables);
+                query.user_code |= used.user_code;
+            }
+        }
         // A table of a declared catalog exists already (`deploy::check_targets`).
         let stored = member
             .name
@@ -434,6 +454,39 @@ async fn analyse(
             || krishiv_plan::user_function(analyzed.plan.root()).is_some()
             || catalog.loaded_user_code(),
         connections: connections(analyzed.plan.root(), &catalog.loaded_view_files()),
+    })
+}
+
+/// What the checks of one member use besides its query.
+#[derive(Default)]
+struct ChecksUse {
+    securables: Vec<SecurableUse>,
+    user_code: bool,
+}
+
+/// Analyses the checks `member` declares over `schema`, its columns, in the clean session `deploy`.
+async fn analyse_checks(
+    deploy: &Session,
+    member: &MemberSpec,
+    inputs: &AnalysisInputs,
+    schema: &StructType,
+) -> Result<ChecksUse, KrishivError> {
+    let dataset = member.name.join(".");
+    let checks = checks::declared(&dataset, &member.table_properties, false)?;
+    if checks.is_empty() {
+        return Ok(ChecksUse::default());
+    }
+    apply(deploy, None, inputs).await?;
+    let columns: Vec<_> = schema
+        .fields()
+        .iter()
+        .map(|f| f.data_type().to_arrow_field(f.name(), f.nullable()))
+        .collect();
+    let rows = deploy.batches_frame(Arc::new(Schema::new(columns)), &[])?;
+    let found = checks::resolve(&rows, &dataset, &checks, &deploy.parser_options()).await?;
+    Ok(ChecksUse {
+        securables: found.securables,
+        user_code: found.user_code,
     })
 }
 

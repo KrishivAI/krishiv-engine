@@ -6,21 +6,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use krishiv_common::error::KrishivError;
 use krishiv_common::secret::{OptionValue, SecretValue};
 use krishiv_plan::{LogicalPlan, ReadSource};
 
-use super::analysis::graph_invalid;
+use super::checks::CHECK_PROPERTY_PREFIX;
 use super::record::{Member, StoredDefinition};
 use super::{DatasetName, Definition, MemberKind, MemberSpec};
 
-const CHECK_PREFIX: &str = "krishiv.check.";
-/// What a check can do with a row that fails it.
-const CHECK_ACTIONS: [&str; 4] = ["drop", "fail", "quarantine", "warn"];
 /// Stands for a value a record or a caller leaves out.
 pub(super) const UNKNOWN: &str = "unknown";
 
-/// The lint of a member that declares checks.
+/// The lint of a dataset that declares checks and that no run refreshes yet: see `refresh::check`.
 pub(super) const CHECKS_NOT_EVALUATED: &str = "the declared checks are not evaluated";
 
 /// What a plan says of one member that does not come from the comparison.
@@ -140,12 +136,12 @@ pub(super) fn connections(plan: &LogicalPlan, view_files: &[ReadSource]) -> BTre
 
 /// The name and the last part of the key of a check property; `None` for any other property. The
 /// prefix is compared without case, so that a misspelled check is refused instead of ignored.
-fn check_property(key: &str) -> Option<(&str, &str)> {
-    let prefix = key.get(..CHECK_PREFIX.len())?;
-    if !prefix.eq_ignore_ascii_case(CHECK_PREFIX) {
+pub(super) fn check_property(key: &str) -> Option<(&str, &str)> {
+    let prefix = key.get(..CHECK_PROPERTY_PREFIX.len())?;
+    if !prefix.eq_ignore_ascii_case(CHECK_PROPERTY_PREFIX) {
         return None;
     }
-    let rest = key.get(CHECK_PREFIX.len()..)?;
+    let rest = key.get(CHECK_PROPERTY_PREFIX.len()..)?;
     Some(rest.rsplit_once('.').unwrap_or((rest, "")))
 }
 
@@ -164,45 +160,6 @@ fn check_actions(properties: &BTreeMap<String, String>) -> BTreeSet<String> {
         .into_values()
         .map(|action| action.unwrap_or_else(|| UNKNOWN.to_owned()))
         .collect()
-}
-
-/// Refuses a check that is not `krishiv.check.<name>.expr` with `krishiv.check.<name>.action`.
-/// `member` is the quoted name of the dataset.
-pub(super) fn check_checks(
-    member: &str,
-    properties: &BTreeMap<String, String>,
-) -> Result<(), KrishivError> {
-    let mut parts: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for (key, value) in properties {
-        let Some((name, part)) = check_property(key) else {
-            continue;
-        };
-        let known = key.starts_with(CHECK_PREFIX) && matches!(part, "expr" | "action");
-        if name.is_empty() || !known {
-            return Err(graph_invalid(format!(
-                "{member} has the table property `{key}`, which is neither \
-                 `krishiv.check.<name>.expr` nor `krishiv.check.<name>.action`"
-            )));
-        }
-        let value = value.trim().to_ascii_lowercase();
-        if part == "action" && !CHECK_ACTIONS.contains(&value.as_str()) {
-            return Err(graph_invalid(format!(
-                "the check `{name}` of {member} has an unknown action; the actions are {}",
-                CHECK_ACTIONS.join(", ")
-            )));
-        }
-        parts.entry(name).or_default().insert(part);
-    }
-    for (name, found) in parts {
-        for part in ["expr", "action"] {
-            if !found.contains(part) {
-                return Err(graph_invalid(format!(
-                    "the check `{name}` of {member} has no `krishiv.check.{name}.{part}`"
-                )));
-            }
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

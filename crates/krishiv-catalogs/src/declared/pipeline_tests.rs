@@ -85,9 +85,26 @@ fn key() -> PipelineKey {
 
 /// Deploys the pipeline `p`: the materialized view `lake.db.t` over `query`.
 fn deploy(s: &Session, query: &str) -> Result<(), KrishivError> {
+    deploy_checked(s, query, &[])
+}
+
+/// Deploys the dataset with checks, each a name, an expression and an action.
+fn deploy_checked(
+    s: &Session,
+    query: &str,
+    checks: &[(&str, &str, &str)],
+) -> Result<(), KrishivError> {
     let name = ["lake", "db", "t"].map(str::to_owned).to_vec();
     let mut member = MemberSpec::new(name, MemberKind::MaterializedView);
     member.source = Some(Definition::Sql(query.to_owned()));
+    for (check, expr, action) in checks {
+        for (part, value) in [("expr", expr), ("action", action)] {
+            let property = format!("krishiv.check.{check}.{part}");
+            member
+                .table_properties
+                .insert(property, (*value).to_owned());
+        }
+    }
     let mut graph = PipelineGraph::default();
     graph.members.push(member);
     let request = DeployRequest::new(key(), Surface::Api, graph);
@@ -313,4 +330,120 @@ fn a_not_null_column_is_refused_before_the_query_runs() {
         "{error}"
     );
     assert_eq!(snapshots(&server), 0);
+}
+
+#[test]
+fn warn_writes_every_row_and_drop_leaves_the_failing_rows_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let warehouse = tempfile::tempdir().unwrap();
+    let (server, _lake) = catalog(&optional_table(dir.path()), &[]);
+    let s = session(&server, warehouse.path(), "true");
+    sql(
+        &s,
+        "CREATE TABLE src (id BIGINT, name STRING) USING parquet",
+    );
+    sql(&s, "INSERT INTO src VALUES (10, 'x'), (11, 'y')");
+    let query = "SELECT id, name FROM src";
+    deploy_checked(&s, query, &[("big", "id > 10", "warn")]).unwrap();
+    assert_eq!(run(&s).unwrap(), RunStatus::Succeeded);
+    assert_eq!(rows(&s, TARGET), pairs(&[(10, "x"), (11, "y")]));
+    // A row whose check is NULL fails it.
+    sql(&s, "INSERT INTO src VALUES (NULL, 'z')");
+    deploy_checked(&s, query, &[("big", "id > 10", "drop")]).unwrap();
+    assert_eq!(run(&s).unwrap(), RunStatus::Succeeded);
+    assert_eq!(rows(&s, TARGET), pairs(&[(11, "y")]));
+    assert_eq!(snapshots(&server), 2);
+}
+
+#[test]
+fn a_failed_fail_check_commits_nothing_and_a_passing_one_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let warehouse = tempfile::tempdir().unwrap();
+    let (server, _lake) = catalog(&optional_table(dir.path()), &[]);
+    let s = session(&server, warehouse.path(), "true");
+    sql(
+        &s,
+        "CREATE TABLE src (id BIGINT, name STRING) USING parquet",
+    );
+    sql(&s, "INSERT INTO src VALUES (10, 'x'), (11, 'y')");
+    let checks = [("small", "id < 12", "fail"), ("big", "id > 10", "drop")];
+    deploy_checked(&s, "SELECT id, name FROM src", &checks).unwrap();
+    assert_eq!(run(&s).unwrap(), RunStatus::Succeeded);
+    assert_eq!(rows(&s, TARGET), pairs(&[(11, "y")]));
+    sql(&s, "INSERT INTO src VALUES (12, 'secret')");
+    let error = run(&s).unwrap_err();
+    assert_eq!(error.error_class().name(), "KRISHIV_PIPELINE_CHECK_FAILED");
+    assert!(!error.to_string().contains("secret"), "{error}");
+    assert_eq!(rows(&s, TARGET), pairs(&[(11, "y")]));
+    assert_eq!(snapshots(&server), 1);
+}
+
+#[test]
+fn a_check_that_cannot_run_is_refused_at_deploy() {
+    let dir = tempfile::tempdir().unwrap();
+    let warehouse = tempfile::tempdir().unwrap();
+    let (server, _lake) = catalog(&optional_table(dir.path()), &[]);
+    let s = session(&server, warehouse.path(), "true");
+    for (action, class) in [
+        ("ignore", "KRISHIV_PIPELINE_CHECK_INVALID"),
+        ("quarantine", "KRISHIV_UNSUPPORTED_FEATURE"),
+    ] {
+        let checks = [("big", "id > 10", action)];
+        let error = deploy_checked(&s, "SELECT 1L AS id, 'a' AS name", &checks).unwrap_err();
+        assert_eq!(error.error_class().name(), class, "{action}: {error}");
+    }
+    sql(
+        &s,
+        "CREATE FUNCTION known(x BIGINT) RETURNS BOOLEAN RETURN EXISTS (SELECT 1 WHERE x > 0)",
+    );
+    for text in [
+        "missing > 0",
+        "count(*) > 1",
+        "id",
+        "known(id)",
+        "TIMESTAMP 'now' IS NOT NULL",
+        "CURRENT_TIMESTAMP IS NOT NULL",
+    ] {
+        let checks = [("c", text, "warn")];
+        let error = deploy_checked(&s, "SELECT 1L AS id, 'a' AS name", &checks).unwrap_err();
+        let class = error.error_class().name();
+        assert_eq!(class, "KRISHIV_PIPELINE_CHECK_INVALID", "{text}: {error}");
+    }
+}
+
+/// A check is read with the settings its dataset's query is read with.
+#[test]
+fn a_check_is_parsed_with_the_settings_of_its_dataset() {
+    let dir = tempfile::tempdir().unwrap();
+    let warehouse = tempfile::tempdir().unwrap();
+    let (server, _lake) = catalog(&optional_table(dir.path()), &[]);
+    let quoted = [
+        ("spark.sql.ansi.enabled", "true"),
+        ("spark.sql.ansi.doubleQuotedIdentifiers", "true"),
+    ];
+    let s = session_with(&server, warehouse.path(), "true", &quoted);
+    let query =
+        "SELECT CAST(id AS BIGINT) AS id, name FROM VALUES (1, 'a'), (2, 'b') AS t(id, name)";
+    // As a string, "name" equals 'b' in no row.
+    deploy_checked(&s, query, &[("b", "\"name\" = 'b'", "drop")]).unwrap();
+    run(&s).unwrap();
+    assert_eq!(rows(&s, TARGET), pairs(&[(2, "b")]));
+}
+
+/// The checks read the rows the run writes, not a second run of the query: every run that commits
+/// commits a row its check let through.
+#[test]
+fn the_rows_written_are_the_rows_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let warehouse = tempfile::tempdir().unwrap();
+    let (server, _lake) = catalog(&optional_table(dir.path()), &[]);
+    let s = session(&server, warehouse.path(), "true");
+    let query = "SELECT CAST(rand() * 2 AS BIGINT) AS id, 'a' AS name";
+    deploy_checked(&s, query, &[("zero", "id = 0", "fail")]).unwrap();
+    for _ in 0..24 {
+        match run(&s) {
+            Ok(_) => assert_eq!(rows(&s, TARGET), pairs(&[(0, "a")])),
+            Err(e) => assert_eq!(e.error_class().name(), "KRISHIV_PIPELINE_CHECK_FAILED"),
+        }
+    }
 }

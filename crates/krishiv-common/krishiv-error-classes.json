@@ -913,6 +913,18 @@
     ],
     "sqlState" : "55000"
   },
+  "KRISHIV_PIPELINE_CHECK_FAILED" : {
+    "message" : [
+      "The pipeline check <check> of dataset <dataset> failed for <failed> of <total> rows. Nothing was written. Fix the rows or change the action of the check."
+    ],
+    "sqlState" : "23514"
+  },
+  "KRISHIV_PIPELINE_CHECK_INVALID" : {
+    "message" : [
+      "The pipeline check <check> of dataset <dataset> is not valid: <reason>."
+    ],
+    "sqlState" : "42000"
+  },
   "KRISHIV_PIPELINE_CONCURRENT_DEPLOY" : {
     "message" : [
       "The pipeline <pipeline> was deployed by someone else while this deploy was being prepared: it is now at version <version>. Nothing was changed. Deploy again."

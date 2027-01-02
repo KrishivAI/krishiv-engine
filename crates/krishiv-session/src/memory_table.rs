@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `batches` as an in-memory table: the part of [`Session::register_batches`] that a script's result
-//! shares.
+//! shares, and batches as a frame without a table ([`Session::batches_frame`]).
 
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
@@ -16,10 +16,12 @@ use krishiv_exec::{
 };
 use krishiv_memory::{MemoryPool, Reservation};
 use krishiv_plan::analyzer::TableColumn;
+use krishiv_plan::{LocalRelation, LogicalPlan, PlanNode, ReadSource};
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
 
 use crate::catalog::{SourceCode, TempTable};
+use crate::dataframe::DataFrame;
 use crate::partitioned_source::{self, PartitionedSource, PlannedPartitions, SourceRead};
 use crate::session::{Session, internal};
 
@@ -61,6 +63,31 @@ impl Session {
             columns,
             krishiv_exec::planner::MemoryTable::from_lease(schema, rows, lease),
         ))
+    }
+
+    /// A frame over `batches` (of `schema`) that no name reaches. They are in the relation store
+    /// until the last frame made from it is dropped.
+    pub(crate) fn batches_frame(
+        &self,
+        schema: SchemaRef,
+        batches: &[RecordBatch],
+    ) -> Result<DataFrame, KrishivError> {
+        let schema = crate::carrier::canonical_schema(schema);
+        let batches = batches
+            .iter()
+            .map(|b| crate::carrier::recarried(b, &schema))
+            .collect::<Result<Vec<_>, KrishivError>>()?;
+        let (schema, batches) = crate::carrier::as_views(&schema, batches)?;
+        let rows: u64 = batches.iter().map(|b| b.num_rows() as u64).sum();
+        let bytes: u64 = batches
+            .iter()
+            .map(|b| b.get_array_memory_size() as u64)
+            .sum();
+        let batches: Vec<Batch> = batches.into_iter().map(Batch::new).collect();
+        let lease = self.state.relations.insert(&schema, &batches)?;
+        let local = LocalRelation::from_lease(schema, &lease, rows, bytes);
+        let plan = LogicalPlan::new(PlanNode::Read(ReadSource::Local(local)));
+        Ok(DataFrame::new(self.clone(), Arc::new(plan)))
     }
 }
 

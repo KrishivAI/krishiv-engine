@@ -523,6 +523,8 @@ mod pipe_boundary;
 mod pipe_set;
 #[path = "pipe_syntax_profile.rs"]
 mod pipe_syntax_profile;
+#[path = "pipeline_checks.rs"]
+mod pipeline_checks;
 #[path = "pipeline_statements.rs"]
 mod pipeline_statements;
 #[path = "pivot_empty_cells.rs"]

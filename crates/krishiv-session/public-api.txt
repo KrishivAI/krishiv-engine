@@ -3012,6 +3012,83 @@ pub fn krishiv_session::pipeline_graph::parse_name(&str, &krishiv_sql::ParserOpt
 pub fn krishiv_session::pipeline_graph::parse_schema(&str, &krishiv_sql::ParserOptions) -> core::result::Result<krishiv_types::nested::StructType, krishiv_common::error::KrishivError>
 pub fn krishiv_session::pipeline_graph::register_sql(&mut krishiv_session::pipeline_graph::PipelineGraphBuilder, &str, &str, &krishiv_sql::ParserOptions) -> core::result::Result<(), krishiv_common::error::KrishivError>
 pub mod krishiv_session::pipelines
+pub mod krishiv_session::pipelines::checks
+#[non_exhaustive] pub enum krishiv_session::pipelines::checks::CheckAction
+pub krishiv_session::pipelines::checks::CheckAction::Drop
+pub krishiv_session::pipelines::checks::CheckAction::Fail
+pub krishiv_session::pipelines::checks::CheckAction::Quarantine
+pub krishiv_session::pipelines::checks::CheckAction::Warn
+impl core::clone::Clone for krishiv_session::pipelines::checks::CheckAction
+pub fn krishiv_session::pipelines::checks::CheckAction::clone(&self) -> krishiv_session::pipelines::checks::CheckAction
+impl core::cmp::Eq for krishiv_session::pipelines::checks::CheckAction
+impl core::cmp::PartialEq for krishiv_session::pipelines::checks::CheckAction
+pub fn krishiv_session::pipelines::checks::CheckAction::eq(&self, &krishiv_session::pipelines::checks::CheckAction) -> bool
+impl core::fmt::Debug for krishiv_session::pipelines::checks::CheckAction
+pub fn krishiv_session::pipelines::checks::CheckAction::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::pipelines::checks::CheckAction
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::checks::CheckAction
+#[non_exhaustive] pub enum krishiv_session::pipelines::checks::Checked
+pub krishiv_session::pipelines::checks::Checked::Failed(krishiv_session::pipelines::checks::FailedChecks)
+pub krishiv_session::pipelines::checks::Checked::Passed(alloc::boxed::Box<krishiv_session::pipelines::checks::PassedRows>)
+impl core::fmt::Debug for krishiv_session::pipelines::checks::Checked
+pub fn krishiv_session::pipelines::checks::Checked::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+#[non_exhaustive] pub struct krishiv_session::pipelines::checks::CheckContext<'a>
+pub krishiv_session::pipelines::checks::CheckContext::dataset: &'a str
+pub krishiv_session::pipelines::checks::CheckContext::run_id: &'a str
+impl<'a> krishiv_session::pipelines::checks::CheckContext<'a>
+pub fn krishiv_session::pipelines::checks::CheckContext<'a>::new(&'a str, &'a str) -> Self
+impl<'a> core::clone::Clone for krishiv_session::pipelines::checks::CheckContext<'a>
+pub fn krishiv_session::pipelines::checks::CheckContext<'a>::clone(&self) -> krishiv_session::pipelines::checks::CheckContext<'a>
+impl<'a> core::fmt::Debug for krishiv_session::pipelines::checks::CheckContext<'a>
+pub fn krishiv_session::pipelines::checks::CheckContext<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Copy for krishiv_session::pipelines::checks::CheckContext<'a>
+#[non_exhaustive] pub struct krishiv_session::pipelines::checks::CheckDef
+pub krishiv_session::pipelines::checks::CheckDef::action: krishiv_session::pipelines::checks::CheckAction
+pub krishiv_session::pipelines::checks::CheckDef::expr: alloc::string::String
+pub krishiv_session::pipelines::checks::CheckDef::name: alloc::string::String
+impl krishiv_session::pipelines::checks::CheckDef
+pub fn krishiv_session::pipelines::checks::CheckDef::new(&str, &str, krishiv_session::pipelines::checks::CheckAction) -> Self
+impl core::clone::Clone for krishiv_session::pipelines::checks::CheckDef
+pub fn krishiv_session::pipelines::checks::CheckDef::clone(&self) -> krishiv_session::pipelines::checks::CheckDef
+impl core::cmp::Eq for krishiv_session::pipelines::checks::CheckDef
+impl core::cmp::PartialEq for krishiv_session::pipelines::checks::CheckDef
+pub fn krishiv_session::pipelines::checks::CheckDef::eq(&self, &krishiv_session::pipelines::checks::CheckDef) -> bool
+impl core::fmt::Debug for krishiv_session::pipelines::checks::CheckDef
+pub fn krishiv_session::pipelines::checks::CheckDef::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::checks::CheckDef
+#[non_exhaustive] pub struct krishiv_session::pipelines::checks::CheckRun
+pub krishiv_session::pipelines::checks::CheckRun::action: krishiv_session::pipelines::checks::CheckAction
+pub krishiv_session::pipelines::checks::CheckRun::failed: u64
+pub krishiv_session::pipelines::checks::CheckRun::name: alloc::string::String
+pub krishiv_session::pipelines::checks::CheckRun::passed: u64
+impl core::clone::Clone for krishiv_session::pipelines::checks::CheckRun
+pub fn krishiv_session::pipelines::checks::CheckRun::clone(&self) -> krishiv_session::pipelines::checks::CheckRun
+impl core::cmp::Eq for krishiv_session::pipelines::checks::CheckRun
+impl core::cmp::PartialEq for krishiv_session::pipelines::checks::CheckRun
+pub fn krishiv_session::pipelines::checks::CheckRun::eq(&self, &krishiv_session::pipelines::checks::CheckRun) -> bool
+impl core::fmt::Debug for krishiv_session::pipelines::checks::CheckRun
+pub fn krishiv_session::pipelines::checks::CheckRun::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::checks::CheckRun
+#[non_exhaustive] pub struct krishiv_session::pipelines::checks::FailedChecks
+pub krishiv_session::pipelines::checks::FailedChecks::checks: alloc::vec::Vec<krishiv_session::pipelines::checks::CheckRun>
+pub krishiv_session::pipelines::checks::FailedChecks::error: krishiv_common::error::KrishivError
+pub krishiv_session::pipelines::checks::FailedChecks::sample: alloc::vec::Vec<arrow_array::record_batch::RecordBatch>
+impl core::fmt::Debug for krishiv_session::pipelines::checks::FailedChecks
+pub fn krishiv_session::pipelines::checks::FailedChecks::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+#[non_exhaustive] pub struct krishiv_session::pipelines::checks::PassedRows
+pub krishiv_session::pipelines::checks::PassedRows::checks: alloc::vec::Vec<krishiv_session::pipelines::checks::CheckRun>
+pub krishiv_session::pipelines::checks::PassedRows::rows: krishiv_session::DataFrame
+impl krishiv_session::pipelines::checks::PassedRows
+pub async fn krishiv_session::pipelines::checks::PassedRows::release(self) -> core::result::Result<(), krishiv_common::error::KrishivError>
+impl core::fmt::Debug for krishiv_session::pipelines::checks::PassedRows
+pub fn krishiv_session::pipelines::checks::PassedRows::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub const krishiv_session::pipelines::checks::CHECK_PROPERTY_PREFIX: &str
+pub const krishiv_session::pipelines::checks::FAILED_CHECKS_COLUMN: &str
+pub const krishiv_session::pipelines::checks::FAILING_SAMPLE_ROWS: i32
+pub const krishiv_session::pipelines::checks::QUARANTINE_SUFFIX: &str
+pub const krishiv_session::pipelines::checks::RUN_ID_COLUMN: &str
+pub async fn krishiv_session::pipelines::checks::apply(krishiv_session::DataFrame, krishiv_session::pipelines::checks::CheckContext<'_>, &[krishiv_session::pipelines::checks::CheckDef]) -> core::result::Result<krishiv_session::pipelines::checks::Checked, krishiv_common::error::KrishivError>
+pub fn krishiv_session::pipelines::checks::checks_from_properties(&str, &alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>, bool) -> core::result::Result<alloc::vec::Vec<krishiv_session::pipelines::checks::CheckDef>, krishiv_common::error::KrishivError>
 #[non_exhaustive] pub enum krishiv_session::pipelines::Decision
 pub krishiv_session::pipelines::Decision::FullRefresh
 pub krishiv_session::pipelines::Decision::Keep

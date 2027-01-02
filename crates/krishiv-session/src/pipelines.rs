@@ -57,6 +57,8 @@ pub(crate) mod store;
 mod system_tests;
 mod writer;
 
+pub mod checks;
+
 /// The parts of a dataset's name, catalog first.
 pub type DatasetName = Vec<String>;
 
@@ -476,7 +478,8 @@ pub struct MemberPlan {
     /// Whether an AUTO CDC flow writes it.
     pub auto_cdc: bool,
     /// The actions of the checks its table properties declare (`krishiv.check.<name>.action`),
-    /// each once, in lower case. The checks are not evaluated yet, which a lint says.
+    /// each once, in lower case. A run applies them to the rows it writes
+    /// ([`checks`]), but not yet those of a streaming table, which a lint says.
     pub check_actions: Vec<String>,
     /// What it uses outside the catalog, each name once: the format of a source read by path or of
     /// a sink, in lower case, and the scope of each secret the options of a read refer to. Never
@@ -663,9 +666,11 @@ impl Pipelines<'_> {
     /// Deploys a pipeline, or plans it when `dry_run` is set.
     ///
     /// # Errors
-    /// `KRISHIV_PIPELINE_*` for a graph, a location or a change that is refused, the errors of the analysis
-    /// of its definitions, `INSUFFICIENT_PERMISSIONS`, and `KRISHIV_UNSUPPORTED_FEATURE` for definitions
-    /// given as Spark Connect relations or with client code. A dry run fails as the deploy would.
+    /// `KRISHIV_PIPELINE_CHECK_INVALID` for a member with a check that is not valid,
+    /// `KRISHIV_PIPELINE_*` for a graph, a location or a change that is refused, the errors of the
+    /// analysis of its definitions, `INSUFFICIENT_PERMISSIONS`, and `KRISHIV_UNSUPPORTED_FEATURE`
+    /// for definitions given as Spark Connect relations or with client code, and for `quarantine`
+    /// checks on a dataset of a declared catalog. A dry run fails as the deploy would.
     pub async fn deploy(&self, request: DeployRequest) -> Result<DeployPlan, KrishivError> {
         deploy::deploy(self.session, request).await
     }
@@ -810,6 +815,7 @@ fn unsupported(feature: &str) -> KrishivError {
 mod shared_tests;
 #[cfg(test)]
 mod tests {
+    use super::deploy::check_member_checks;
     use super::*;
 
     #[test]
@@ -864,5 +870,29 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn a_member_check_that_is_not_valid_is_refused() {
+        let member = |kind, action: &str| {
+            let mut member = MemberSpec::new(vec!["d".to_owned()], kind);
+            member.table_properties = BTreeMap::from([
+                ("krishiv.check.c.expr".to_owned(), "id > 0".to_owned()),
+                ("krishiv.check.c.action".to_owned(), action.to_owned()),
+            ]);
+            member
+        };
+        for (kind, action) in [
+            (MemberKind::MaterializedView, "ignore"),
+            (MemberKind::TemporaryView, "warn"),
+            (MemberKind::Sink, "warn"),
+        ] {
+            let error = check_member_checks(&member(kind, action), false).unwrap_err();
+            assert_eq!(
+                error.error_class(),
+                krishiv_common::error::ErrorClass::KrishivPipelineCheckInvalid
+            );
+        }
+        check_member_checks(&member(MemberKind::StreamingTable, "warn"), false).unwrap();
     }
 }

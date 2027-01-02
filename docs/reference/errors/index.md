@@ -1958,6 +1958,8 @@ Krishiv raises.
 | [`KRISHIV_OBSERVATION_REUSED`](krishiv.md#krishiv_observation_reused) | `42K0E` |
 | [`KRISHIV_OPERATION_LIMIT`](krishiv.md#krishiv_operation_limit) | `53400` |
 | [`KRISHIV_PIPELINE_AWAITING_OWNER`](krishiv.md#krishiv_pipeline_awaiting_owner) | `55000` |
+| [`KRISHIV_PIPELINE_CHECK_FAILED`](krishiv.md#krishiv_pipeline_check_failed) | `23514` |
+| [`KRISHIV_PIPELINE_CHECK_INVALID`](krishiv.md#krishiv_pipeline_check_invalid) | `42000` |
 | [`KRISHIV_PIPELINE_CONCURRENT_DEPLOY`](krishiv.md#krishiv_pipeline_concurrent_deploy) | `40001` |
 | [`KRISHIV_PIPELINE_CONF_NOT_SETTABLE`](krishiv.md#krishiv_pipeline_conf_not_settable) | `42501` |
 | [`KRISHIV_PIPELINE_DATASET_OWNED`](krishiv.md#krishiv_pipeline_dataset_owned) | `42710` |

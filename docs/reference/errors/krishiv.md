@@ -1204,6 +1204,22 @@ SQLSTATE `55000`.
 The pipeline <pipeline> has a new owner who has not accepted it yet, so no run starts. The new owner accepts it by resuming or starting the pipeline.
 ~~~
 
+## KRISHIV_PIPELINE_CHECK_FAILED
+
+SQLSTATE `23514`.
+
+~~~text
+The pipeline check <check> of dataset <dataset> failed for <failed> of <total> rows. Nothing was written. Fix the rows or change the action of the check.
+~~~
+
+## KRISHIV_PIPELINE_CHECK_INVALID
+
+SQLSTATE `42000`.
+
+~~~text
+The pipeline check <check> of dataset <dataset> is not valid: <reason>.
+~~~
+
 ## KRISHIV_PIPELINE_CONCURRENT_DEPLOY
 
 SQLSTATE `40001`.
