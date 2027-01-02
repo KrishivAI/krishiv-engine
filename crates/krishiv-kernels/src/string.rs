@@ -1038,7 +1038,10 @@ mod tests {
         for &(first, last, step) in &mask_table::DIGIT {
             assert_eq!((last.checked_sub(first), step), (Some(9), 1), "{first:#x}");
         }
-        for cp in 0..=0xffff_u32 {
+        // Miri interprets every step, so it covers only the blocks below U+1000,
+        // which hold digit runs of one to three UTF-8 bytes.
+        let last = if cfg!(miri) { 0x0fff } else { 0xffff_u32 };
+        for cp in 0..=last {
             let Some(c) = char::from_u32(cp) else {
                 continue;
             };
