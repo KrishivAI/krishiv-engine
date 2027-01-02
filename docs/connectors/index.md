@@ -17,7 +17,7 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 | Iceberg REST catalog | yes | no | n/a | yes (0.3.1) | yes | yes | [Iceberg REST catalog](iceberg-rest-catalog.md) |
 | Hive metastore catalog | declared, not served (source builds: `catalog-hive`) | no | n/a | no | no | no | [Hive metastore](hive-metastore.md) |
 | AWS Glue catalog | declared, not served (source builds: `catalog-glue`) | no | n/a | no | no | no | [AWS Glue](aws-glue.md) |
-| Unity Catalog | yes (through a declared catalog) | not yet (the write path exists behind `option.write = true`, but `INSERT` is not routed to declared tables) | n/a | yes | yes | yes | [Unity Catalog](unity-catalog.md) |
+| Unity Catalog | yes (through a declared catalog) | `INSERT INTO` external Delta tables (`option.write = true`) | n/a | yes | yes | yes | [Unity Catalog](unity-catalog.md) |
 | Object stores: S3, GCS, Azure | yes | yes | batch | yes | yes | yes | [Object stores](object-stores.md) |
 | `hf://` Hugging Face datasets | yes | no | batch | yes | yes | yes | [Object stores](object-stores.md#hugging-face-datasets-hf) |
 | `http://`, `https://` | limited | no | batch | yes | yes | yes | [Object stores](object-stores.md#http-and-https) |
@@ -42,6 +42,8 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
   [Python data source](python-data-sources.md) for a database, or export the table to Parquet.
 - **Kafka and CDC.** No artifact has them. From 0.4 a Rust program can read Kafka as a stream (source builds); the CDC
   crate has a PostgreSQL source that `readStream` does not reach yet. See [Kafka](kafka.md) and [CDC](cdc.md).
+- **`cloudFiles` notifications.** The code to read new files from a queue exists, but no session can use it yet; see
+  [cloudFiles: file notifications](cloud-files.md).
 - **Apache Fluss.** The connector's code exists, but no session can use it yet; see [Fluss](fluss.md).
 - **Amazon Kinesis.** The connector's code exists, but no session can use it yet; see [Kinesis](kinesis.md).
 - **Apache Pulsar.** The connector's code exists, but no session can use it yet; see [Pulsar](pulsar.md).

@@ -59,6 +59,7 @@ mod held_reads;
 pub mod key_bounds;
 pub mod partition;
 mod request;
+mod rescued;
 pub mod runtime_filter;
 mod scan;
 mod scan_gate;
@@ -127,6 +128,7 @@ pub use options::{
 };
 pub use orc::{IcebergOrcCodec, IcebergOrcOptions, iceberg_orc_encoder};
 pub use registry::{FormatRegistry, SPARK_FILE_SOURCES, is_spark_file_source};
+pub use rescued::{FILE_PATH_FIELD, RescuedData};
 pub use table_files::{IcebergFiles, TableFileKind};
 pub use take::{RowFile, TakeRequest, TakeStream, take};
 

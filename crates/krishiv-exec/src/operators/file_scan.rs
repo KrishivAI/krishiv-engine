@@ -1290,9 +1290,16 @@ impl FileScanSource {
                 } else {
                     Arc::clone(&req.table_schema)
                 };
-                let file_req = SchemaMapper::new(&req, file_schema, "")
-                    .ok()?
-                    .file_request(&req);
+                let file_req = SchemaMapper::for_read(
+                    self.format.as_ref(),
+                    &req,
+                    Arc::clone(&file_schema),
+                    file_schema,
+                    "",
+                    &self.format_options,
+                )
+                .ok()?
+                .file_request(&req);
                 let plan = self
                     .format
                     .plan_units(meta.as_ref(), &s.range, &file_req)

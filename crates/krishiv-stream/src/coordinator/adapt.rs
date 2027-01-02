@@ -79,7 +79,9 @@ pub struct EpochCost {
 impl EpochCost {
     /// The task's own part of its cost in the epoch between two readings of its meter (at the
     /// previous barrier and at this one): the barrier step's time and the time it waited to send.
-    /// The barrier ack adds the alignment wait and the sink's prepare (S2's `AckBuilder`). A
+    /// The barrier ack adds the alignment wait and the sink's prepare (S2's `AckBuilder`);
+    /// `TaskTimes::align_ns` measures that wait and is left out here: no caller adds it yet, so
+    /// the policy sizes epochs without it. A
     /// counter that went back (a restarted task's fresh meter) counts as zero, never as a wrap.
     pub fn between(before: &TaskTimes, now: &TaskTimes) -> Self {
         let delta = |a: u64, b: u64| Duration::from_nanos(b.saturating_sub(a));

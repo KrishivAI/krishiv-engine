@@ -13,14 +13,16 @@ use crate::physical::scan_filter;
 
 impl<'a> Planner<'a> {
     /// Offers every conjunct of `predicate` to a scan that decides once, and binds the read it planned.
+    /// Without a predicate it offers nothing (`ScanPushdown::decides_without_filter`).
     /// The residual is Spark's: the conjuncts the scan did not take that translate, then those that do
-    /// not, then those holding a subquery.
+    /// not, then those holding a subquery. A scan that is offered the filter whole
+    /// (`ScanPushdown::decides_whole_filter`) leaves it as written.
     pub(super) fn decide_scan(
         &mut self,
         factory: &dyn crate::operators::ScanPushdown,
         table: &SchemaRef,
         scan: &krishiv_plan::Scan,
-        predicate: &Arc<Expr>,
+        predicate: Option<&Expr>,
         projection: &[ColumnPath],
     ) -> Result<Decision> {
         use crate::operators::{DecidedScan, OfferedConjunct, SourceConjunct};
@@ -38,8 +40,15 @@ impl<'a> Planner<'a> {
         let mut group: Vec<usize> = Vec::new();
         let mut groups = 0usize;
         let mut subqueries = Vec::new();
-        let written: Vec<&Expr> = krishiv_plan::conjuncts(predicate)
-            .into_iter()
+        let whole = factory.decides_whole_filter();
+        let all = match predicate {
+            Some(p) if whole => vec![p],
+            Some(p) => krishiv_plan::conjuncts(p),
+            None => Vec::new(),
+        };
+        let written: Vec<&Expr> = all
+            .iter()
+            .copied()
             .filter(|c| !krishiv_plan::has_subquery(c))
             .collect();
         // Spark infers `IsNotNull` of the columns the comparisons reject nulls of, all ahead of the
@@ -47,7 +56,7 @@ impl<'a> Planner<'a> {
         // The written conjuncts' keys, formatted once; each inferred one joins them as it is offered.
         let mut known: std::collections::HashSet<String> =
             written.iter().map(ToString::to_string).collect();
-        for c in &written {
+        for c in written.iter().filter(|_| !whole) {
             for inferred in super::source_filter::inferred_not_null(c, &scan.output) {
                 if known.insert(inferred.to_string()) {
                     offered.push(OfferedConjunct {
@@ -61,7 +70,7 @@ impl<'a> Planner<'a> {
                 }
             }
         }
-        for c in krishiv_plan::conjuncts(predicate) {
+        for c in all {
             if krishiv_plan::has_subquery(c) {
                 subqueries.push(c);
                 continue;
@@ -71,6 +80,7 @@ impl<'a> Planner<'a> {
             // A split `LIKE` is two leaves plus Spark's `length(x) >= n` guard, which is no leaf: the
             // `LIKE` itself stays above the scan as that guard.
             let mut sources = match super::source_filter::split_like(c, &scan.output) {
+                _ if whole => vec![SourceConjunct::Untranslated],
                 Some(two) => two.to_vec(),
                 None => vec![super::source_filter::classify(c, &scan.output)],
             };
