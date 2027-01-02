@@ -92,6 +92,9 @@ fn ddl_type(t: &str) -> DataType {
                 s.trim().parse().expect("s"),
             ))
         }
+        d if d.starts_with("struct<") => krishiv_types::parse_data_type(d)
+            .expect("struct type")
+            .to_arrow(),
         other => panic!("unknown type {other}"),
     }
 }
