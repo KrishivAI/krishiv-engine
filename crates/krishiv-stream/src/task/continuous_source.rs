@@ -88,6 +88,8 @@ struct Queued {
     frame: StreamFrame,
     /// An `EpochStart`'s: the units read from it on.
     units: Vec<(SourceSplit, ReadUnit)>,
+    /// An `EpochStart`'s: the splits of the task without rows in it (a replayed epoch).
+    empty: Vec<SourceSplit>,
     /// A `Barrier`'s: it waits for the epoch's units to end.
     at_units_end: bool,
 }
@@ -107,6 +109,8 @@ pub struct ContinuousSourceInput<C> {
     idle_backoff: Duration,
     units: Vec<OpenUnit>,
     to_open: VecDeque<(SourceSplit, ReadUnit)>,
+    /// The splits without rows in the first epoch, until it starts.
+    empty: Vec<SourceSplit>,
     opening: Option<Opening>,
     started: bool,
     first: usize,
@@ -153,6 +157,7 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
             idle_backoff: DEFAULT_IDLE_BACKOFF,
             units: Vec::new(),
             to_open: units.into(),
+            empty: Vec::new(),
             opening: None,
             started: false,
             first: 0,
@@ -174,6 +179,14 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
     #[must_use]
     pub fn with_watermark(mut self, assigner: WatermarkAssigner) -> Self {
         self.watermark = Some(assigner);
+        self
+    }
+
+    /// The same input, whose task also has the splits `empty`, without rows in the first epoch: they
+    /// count for its watermark ([`SourceControl::BarrierRequest`](super::SourceControl)).
+    #[must_use]
+    pub fn with_empty_splits(mut self, empty: Vec<SourceSplit>) -> Self {
+        self.empty = empty;
         self
     }
 
@@ -226,6 +239,7 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
         };
         let mut queued = Queued {
             units: Vec::new(),
+            empty: Vec::new(),
             at_units_end: false,
             frame,
         };
@@ -233,6 +247,7 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
             StreamFrame::EpochStart(_) => {
                 queued.units = self.control.take_assigned();
                 check_units(self.source.id(), &queued.units)?;
+                queued.empty = self.control.take_empty();
             }
             StreamFrame::Barrier(_) => queued.at_units_end = self.control.at_units_end(),
             _ => {}
@@ -258,9 +273,14 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
         let first = self.queue.pop_front()?;
         if let StreamFrame::EpochStart(context) = &first.frame {
             self.to_open.extend(first.units);
+            self.empty.extend(first.empty);
+            let empty = std::mem::take(&mut self.empty);
             if let Some(watermark) = &mut self.watermark {
                 let assigned = self.to_open.iter().map(|(split, _)| split);
-                watermark.start_epoch(context.batch_timestamp_us, assigned);
+                watermark.start_epoch(
+                    (context.epoch, context.batch_timestamp_us),
+                    assigned.chain(&empty),
+                );
             }
             self.started = true;
         }

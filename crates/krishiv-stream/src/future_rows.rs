@@ -13,6 +13,11 @@
 //! the run's totals as it does late rows.
 //!
 //! Rows without an event time are never future rows.
+//!
+//! The policy is fixed for a run, and every epoch record of a query with a watermark holds the two
+//! confs of its run ([`record_policy`]). A restart replays an epoch under the policy in its record
+//! ([`recorded_policy`]), so it judges the rows as the first run did, and runs its new epochs under
+//! the session's.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -110,6 +115,62 @@ impl FutureRowsPolicy {
     pub fn limit_us(&self, epoch_time_us: i64) -> i64 {
         let ahead = i64::try_from(self.max_ahead.as_micros()).unwrap_or(i64::MAX);
         epoch_time_us.saturating_add(ahead)
+    }
+}
+
+/// Puts the two future-row confs of `settings`, the session's, into `conf`, a record's, in place of
+/// those it has from an older record. The action is there also when it is the default: it tells a
+/// record without a limit from one that does not say.
+pub(crate) fn record_policy(
+    conf: &mut BTreeMap<String, String>,
+    settings: &BTreeMap<String, String>,
+) {
+    let (ahead, action) = (
+        STREAM_FUTURE_ROWS_MAX_AHEAD.key,
+        STREAM_FUTURE_ROWS_ACTION.key,
+    );
+    match settings.get(ahead) {
+        Some(value) => conf.insert(ahead.to_owned(), value.clone()),
+        None => conf.remove(ahead),
+    };
+    let value = settings.get(action).map_or("ignore", String::as_str);
+    conf.insert(action.to_owned(), value.to_owned());
+}
+
+/// The policy a record with the confs `conf` ran under: `None` when the record does not say, and
+/// `Some(None)` for a run without a limit.
+///
+/// # Errors
+/// `KRISHIV_INVALID_CONFIG_VALUE` for a value this build does not take.
+pub(crate) fn recorded_policy(
+    conf: &BTreeMap<String, String>,
+) -> Result<Option<Option<FutureRowsPolicy>>, KrishivError> {
+    if !conf.contains_key(STREAM_FUTURE_ROWS_ACTION.key) {
+        return Ok(None);
+    }
+    let policy = FutureRowsPolicy::resolve(conf, None)?;
+    refuse_side_output(policy.as_ref())?;
+    Ok(Some(policy))
+}
+
+/// The future-row policy of each epoch of a run.
+#[derive(Debug, Clone)]
+pub(crate) struct EpochPolicies {
+    run: Option<FutureRowsPolicy>,
+    replayed: BTreeMap<EpochId, Option<FutureRowsPolicy>>,
+}
+
+impl EpochPolicies {
+    /// `run` for every epoch that `replayed` does not name.
+    pub(crate) fn new(
+        run: Option<FutureRowsPolicy>,
+        replayed: BTreeMap<EpochId, Option<FutureRowsPolicy>>,
+    ) -> Self {
+        Self { run, replayed }
+    }
+
+    pub(crate) fn of(&self, epoch: EpochId) -> Option<FutureRowsPolicy> {
+        self.replayed.get(&epoch).copied().unwrap_or(self.run)
     }
 }
 

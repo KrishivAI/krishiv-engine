@@ -398,6 +398,7 @@ fn barrier_request(epoch: u64) -> SourceControl {
         kind: BarrierKind::EpochOnly,
         next: context(epoch + 1),
         units: Vec::new(),
+        empty: Vec::new(),
         at_units_end: false,
     }
 }
@@ -440,6 +441,7 @@ async fn continuous_control_follows_a_planned_replay_gap() {
         kind: BarrierKind::EpochOnly,
         next: context(4),
         units: Vec::new(),
+        empty: Vec::new(),
         at_units_end: true,
     };
     let mut control = ContinuousControl::new(Messages(
@@ -472,6 +474,7 @@ async fn continuous_control_protocol_violations_are_internal_errors() {
                 kind: BarrierKind::Checkpoint,
                 next: context(1),
                 units: Vec::new(),
+                empty: Vec::new(),
                 at_units_end: false,
             }],
             "(next EpochId(1))",
@@ -840,6 +843,7 @@ async fn r2_a_continuous_input_reads_its_units_and_opens_an_assigned_one_at_the_
         kind: BarrierKind::Checkpoint,
         next: context(2),
         units: vec![c.clone()],
+        empty: Vec::new(),
         at_units_end: false,
     };
     let script = after(8, request)
@@ -920,6 +924,7 @@ async fn a_slow_open_does_not_hold_up_the_open_units_and_the_next_barrier_waits_
         kind: BarrierKind::Checkpoint,
         next: context(2),
         units: vec![c],
+        empty: Vec::new(),
         at_units_end: false,
     };
     let script = after(0, request)
@@ -1008,6 +1013,7 @@ async fn continuous_input_protocol_violations_are_internal_errors() {
         kind: BarrierKind::EpochOnly,
         next: context(2),
         units: vec![foreign],
+        empty: Vec::new(),
         at_units_end: false,
     };
     let (mut input, _) = continuous_input(Vec::new(), after(0, assigning));
@@ -1050,6 +1056,7 @@ fn assigning_request(epoch: u64, units: Vec<(SourceSplit, ReadUnit)>, ends: bool
         kind: BarrierKind::EpochOnly,
         next: context(epoch + 1),
         units,
+        empty: Vec::new(),
         at_units_end: ends,
     }
 }
@@ -1169,6 +1176,7 @@ async fn r10_a_replay_barrier_waits_for_the_epochs_units_to_end() {
         kind: BarrierKind::EpochOnly,
         next: context(2),
         units: vec![c.clone()],
+        empty: Vec::new(),
         at_units_end: true,
     };
     // The waits also run while the first barrier is held; the second comes after `c` ended.

@@ -88,6 +88,25 @@ fn side_rows(tables: &MemoryTables) -> Vec<(i64, i64, i64, i64)> {
     rows
 }
 
+/// A replayed epoch whose record has no limit is judged without one; the run's limit holds after it.
+#[tokio::test]
+async fn a_replayed_epoch_is_judged_as_its_record_says() {
+    let replayed = [(EpochId(1), None)].into();
+    let mut s = judged(FutureRowsAction::Ignore, None).with_replayed_policies(replayed);
+    for (epoch, max_us, future) in [(1, YEAR_2099, vec![]), (2, 100 * S, vec![(ID, 1)])] {
+        feed(&mut s, start(epoch, 100 * S, 0)).await.unwrap();
+        feed(&mut s, timed(&[(1, 100 * S), (2, YEAR_2099)]))
+            .await
+            .unwrap();
+        feed(&mut s, barrier(epoch, BarrierKind::Checkpoint))
+            .await
+            .unwrap();
+        let ack = s.take_ack().unwrap();
+        assert_eq!(ack.future_rows, future, "epoch {epoch}");
+        assert_eq!(ack.event_time[0].1.max_us, max_us, "epoch {epoch}");
+    }
+}
+
 #[tokio::test]
 async fn a_2099_row_is_counted_once_and_stays_out_of_the_event_times() {
     for (action, max_us, count) in [

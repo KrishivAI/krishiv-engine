@@ -47,15 +47,18 @@
 //! The continuous profile has no `foreachBatch` (Spark refuses it with a continuous trigger at
 //! analysis): a query that reaches this loop with a hook is a planner bug, `INTERNAL_ERROR`.
 //!
-//! The loop's time is its count of ticks times the interval, so a replay of the same events picks
-//! the same kinds; a record's `batch_timestamp_us` is the start's timestamp plus that time.
+//! Checkpoint kinds follow the count of ticks times the interval, so a replay of the same events
+//! picks the same kinds. A record's `batch_timestamp_us` is the start's timestamp plus the time that
+//! passed on the run's clock since, never less than the epoch's before it: ticks leave out the time
+//! the loop spends listing splits or waiting for a write, and a row on time would then look as if
+//! it came from the future.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::poll_fn;
 use std::sync::Arc;
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
@@ -92,6 +95,9 @@ pub struct ContinuousStart {
     pub context: Arc<EpochContext>,
     /// Per task, its units in split order.
     pub units: BTreeMap<TaskId, Vec<(SourceSplit, ReadUnit)>>,
+    /// Per task, the splits it takes on that have no rows in e0, a replayed epoch: see
+    /// [`SourceControl::BarrierRequest`]'s `empty`.
+    pub empty: BTreeMap<TaskId, Vec<SourceSplit>>,
 }
 
 /// What a driver does around the epochs of a [`ContinuousLoop`]. The calls come from the loop's own
@@ -169,6 +175,10 @@ pub struct ContinuousLoop<'a> {
     /// The loop's time: ticks times `interval`.
     elapsed: Duration,
     start_timestamp_us: i64,
+    /// The run's clock when `start_timestamp_us` was read.
+    started_at: Option<Instant>,
+    /// The timestamp of the last epoch opened or replayed here.
+    last_timestamp_us: i64,
     /// The next epoch to open.
     next: EpochId,
     /// The epoch the next record follows (its `prev_epoch`): the last one opened or replayed here,
@@ -196,6 +206,8 @@ pub struct ContinuousLoop<'a> {
     /// Per open epoch, the units of the splits its record starts, per task: sent with the
     /// request that opens the epoch (R2).
     assigning: BTreeMap<EpochId, BTreeMap<TaskId, Vec<(SourceSplit, ReadUnit)>>>,
+    /// Per replayed epoch, the splits without rows in it, per task: sent as `assigning` is.
+    empty: BTreeMap<EpochId, BTreeMap<TaskId, Vec<SourceSplit>>>,
     /// Per split, its newest known position: its start, then each cut (R10).
     positions: Offsets,
     /// Splits of an ended task that had not ended, with where the next owner reads from (R15):
@@ -289,6 +301,8 @@ impl<'a> ContinuousLoop<'a> {
             watermarks,
             elapsed: Duration::ZERO,
             start_timestamp_us: 0,
+            started_at: None,
+            last_timestamp_us: i64::MIN,
             next: first,
             prev_epoch: None,
             contexts: BTreeMap::new(),
@@ -301,6 +315,7 @@ impl<'a> ContinuousLoop<'a> {
             starts: Offsets::new(),
             recorded: false,
             assigning: BTreeMap::new(),
+            empty: BTreeMap::new(),
             positions: Offsets::new(),
             moved: Offsets::new(),
             due: false,
@@ -715,6 +730,7 @@ impl<'a> ContinuousLoop<'a> {
             ));
         }
         self.start_timestamp_us = start_timestamp_us;
+        self.started_at = Some(io.now());
         match self.ask().await? {
             Some(allowed) => allowed?,
             None => return Ok(None),
@@ -815,6 +831,7 @@ impl<'a> ContinuousLoop<'a> {
             }
             self.positions.extend(at.clone());
             let mut units: BTreeMap<TaskId, Vec<(SourceSplit, ReadUnit)>> = BTreeMap::new();
+            let mut empty: BTreeMap<TaskId, Vec<SourceSplit>> = BTreeMap::new();
             match self.cuts.remove(&epoch) {
                 Some(cut) => {
                     for (split, from) in &at {
@@ -823,6 +840,12 @@ impl<'a> ContinuousLoop<'a> {
                             let task = self.core.assignment.assign(split.clone())?;
                             let read =
                                 raced!(self.core, io.read_units(split, from, Some(to)), Ok(None));
+                            // It was assigned in the first run and held the watermark back. One that
+                            // ended in this epoch holds nothing back after it, and no reader would
+                            // say here that it ended.
+                            if read.is_empty() && !cut.ended.contains(split) {
+                                empty.entry(task).or_default().push(split.clone());
+                            }
                             for unit in read {
                                 units.entry(task).or_default().push((split.clone(), unit));
                             }
@@ -854,9 +877,18 @@ impl<'a> ContinuousLoop<'a> {
                 for task in self.core.assignment.tasks() {
                     let _units = units.entry(task).or_default();
                 }
-                start = Some(ContinuousStart { context, units });
-            } else if !units.is_empty() {
-                let _old = self.assigning.insert(epoch, units);
+                start = Some(ContinuousStart {
+                    context,
+                    units,
+                    empty,
+                });
+            } else {
+                if !units.is_empty() {
+                    let _old = self.assigning.insert(epoch, units);
+                }
+                if !empty.is_empty() {
+                    let _old = self.empty.insert(epoch, empty);
+                }
             }
             if epoch >= live {
                 break;
@@ -1024,12 +1056,17 @@ impl<'a> ContinuousLoop<'a> {
         if checkpoint && self.needs_checkpoint() {
             self.first_checkpoint = Some(epoch);
         }
-        let since_start = i64::try_from(self.elapsed.as_micros()).unwrap_or(i64::MAX);
+        let since_start = (self.started_at).map_or(Duration::ZERO, |at| {
+            self.core.io.now().saturating_duration_since(at)
+        });
+        let since_start = i64::try_from(since_start.as_micros()).unwrap_or(i64::MAX);
+        let now_us = self.start_timestamp_us.saturating_add(since_start);
+        self.last_timestamp_us = self.last_timestamp_us.max(now_us);
         let record = EpochRecord {
             profile: krishiv_types::stream::ProfileKind::Continuous,
             context: EpochContext {
                 epoch,
-                batch_timestamp_us: self.start_timestamp_us.saturating_add(since_start),
+                batch_timestamp_us: self.last_timestamp_us,
                 watermark: self.watermarks.next_record_view(),
             },
             sources: self.core.config.sources.clone(),
@@ -1066,6 +1103,7 @@ impl<'a> ContinuousLoop<'a> {
             self.first_checkpoint = Some(epoch);
         }
         self.core.tracker.open(epoch, checkpoint)?;
+        self.last_timestamp_us = (self.last_timestamp_us).max(record.context.batch_timestamp_us);
         self.prev_epoch = Some(epoch);
         self.next = self.following(epoch)?;
         let context = Arc::new(record.context);
@@ -1259,6 +1297,7 @@ impl<'a> ContinuousLoop<'a> {
             self.due = false;
         }
         let mut assigning = self.assigning.remove(&following).unwrap_or_default();
+        let mut empty = self.empty.remove(&following).unwrap_or_default();
         let io = self.core.io;
         for task in tasks {
             let request = SourceControl::BarrierRequest {
@@ -1266,6 +1305,7 @@ impl<'a> ContinuousLoop<'a> {
                 kind,
                 next: Arc::clone(&next),
                 units: assigning.remove(&task).unwrap_or_default(),
+                empty: empty.remove(&task).unwrap_or_default(),
                 at_units_end: replay,
             };
             raced!(self.core, io.send(task, request), Ok(false));

@@ -21,7 +21,7 @@ use std::fmt;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::future::BoxFuture;
@@ -45,7 +45,7 @@ use crate::coordinator::io::{
 };
 use crate::coordinator::store::{CheckpointStore, PutOutcome};
 use crate::data_loss::SourceGap;
-use crate::future_rows::EventTimeGuard;
+use crate::future_rows::{EventTimeGuard, FutureRowsPolicy};
 use crate::manifest::{ENGINE_VERSION, Manifest, SinkManifest};
 use crate::plan_check::StoredOperator;
 use crate::record::{decode_record, record_path};
@@ -153,6 +153,9 @@ pub struct LocalStart {
     /// The query's watermark in that manifest, microseconds: what the operators of a continuous run
     /// take for late from the first row on.
     pub watermark_us: Option<i64>,
+    /// The future-row limit of each replayed epoch whose record says what it ran under; the guards
+    /// of the tasks hold that of every other epoch.
+    pub replayed_policies: BTreeMap<EpochId, Option<FutureRowsPolicy>>,
 }
 
 /// A query to run in this process.
@@ -312,6 +315,7 @@ impl LocalQuery {
             if let Some(us) = self.start.watermark_us.filter(|_| continuous) {
                 step = step.with_watermark(us);
             }
+            step = step.with_replayed_policies(self.start.replayed_policies.clone());
             for (stage, guard) in guards {
                 step = step.with_event_time(stage, guard, None)?;
             }
@@ -326,6 +330,7 @@ impl LocalQuery {
                 watermark: watermark.filter(|_| continuous).map(|source| {
                     WatermarkAssigner::new(source.guard, source.delay_ms)
                         .with_seeds(self.start.split_watermarks.clone())
+                        .with_replayed_policies(self.start.replayed_policies.clone())
                 }),
             });
         }
@@ -444,8 +449,15 @@ struct ControlQueue {
 
 impl ControlQueue {
     fn check_units(&self, units: &[(SourceSplit, ReadUnit)]) -> Result<(), KrishivError> {
-        match units.iter().find(|(split, _)| split.source != self.source) {
-            Some((split, _)) => Err(internal(format!(
+        self.check_splits(units.iter().map(|(split, _)| split))
+    }
+
+    fn check_splits<'a>(
+        &self,
+        mut splits: impl Iterator<Item = &'a SourceSplit>,
+    ) -> Result<(), KrishivError> {
+        match splits.find(|split| split.source != self.source) {
+            Some(split) => Err(internal(format!(
                 "a streaming task of source {} was given a split of source {}",
                 self.source.0, split.source.0
             ))),
@@ -467,8 +479,9 @@ impl ControlInput for ControlQueue {
                     self.assigned.store(!units.is_empty(), Ordering::Release);
                 }
                 // A continuous task keeps its units, so this only ever turns on.
-                Some(SourceControl::BarrierRequest { units, .. }) => {
+                Some(SourceControl::BarrierRequest { units, empty, .. }) => {
                     self.check_units(units)?;
+                    self.check_splits(empty.iter())?;
                     self.assigned_next = !units.is_empty();
                 }
                 _ => {}
@@ -659,10 +672,13 @@ impl LocalIo {
                 "the start of the run leaves out streaming task {id:?}"
             ))
         })?;
+        let empty = start.empty.remove(&id).unwrap_or_default();
         queue.check_units(&units)?;
+        queue.check_splits(empty.iter())?;
         queue.assigned.store(!units.is_empty(), Ordering::Release);
         let control = ContinuousControl::new(queue).starting_at(Arc::clone(&start.context));
-        let mut input = ContinuousSourceInput::new(source, control, units, clock)?;
+        let mut input =
+            ContinuousSourceInput::new(source, control, units, clock)?.with_empty_splits(empty);
         if let Some(assigner) = watermark {
             input = input.with_watermark(assigner);
         }
@@ -908,6 +924,10 @@ impl CoordinatorIo for LocalIo {
             Some(Err(_)) => Box::pin(std::future::ready(())),
             None => Box::pin(std::future::pending()),
         }
+    }
+
+    fn now(&self) -> Instant {
+        self.clock.now()
     }
 }
 

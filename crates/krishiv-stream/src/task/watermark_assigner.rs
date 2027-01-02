@@ -8,7 +8,7 @@
 //! `krishiv-exec`):
 //! - A split counts until it is idle or has ended. A split without an event time yet counts
 //!   with `i64::MIN`, so it holds the watermark back. That includes a split that is assigned but
-//!   not open yet.
+//!   not open yet, and one without rows in a replayed epoch, which no reader is opened for.
 //! - With no counted split the forwarded value is the highest of all, with the state `Idle`, so
 //!   the task does not hold others back.
 //! - The forwarded value never goes down. A split assigned late can be behind it.
@@ -33,16 +33,18 @@ use std::time::{Duration, Instant};
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::exchange::stream::{InputState, WatermarkFrame};
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::{SourceSplit, WatermarkId};
+use krishiv_types::stream::{EpochId, SourceSplit, WatermarkId};
 
 use crate::ack::BarrierAck;
-use crate::future_rows::{EventTimeGuard, FutureRowsAction};
+use crate::future_rows::{EpochPolicies, EventTimeGuard, FutureRowsAction, FutureRowsPolicy};
 use crate::watermark::floor_to_ms;
 
 /// The watermark of a continuous source task over its splits (see the module docs).
 #[derive(Debug)]
 pub struct WatermarkAssigner {
+    /// Its policy is the open epoch's.
     guard: EventTimeGuard,
+    policies: EpochPolicies,
     delay_us: i64,
     idle_after: Option<Duration>,
     /// The values of a checkpoint, each used when its split is assigned.
@@ -62,15 +64,11 @@ impl WatermarkAssigner {
     /// for the guard in the operator chain to handle.
     #[must_use]
     pub fn new(mut guard: EventTimeGuard, delay_ms: i64) -> Self {
-        // `Ignore` has the statistics of `SideOutput` without building the batches.
-        if let Some(policy) = &mut guard.policy
-            && policy.action == FutureRowsAction::SideOutput
-        {
-            policy.action = FutureRowsAction::Ignore;
-        }
+        guard.policy = guard.policy.map(counted);
         let start = (i64::MIN, InputState::Active);
         Self {
             guard,
+            policies: EpochPolicies::new(guard.policy, BTreeMap::new()),
             delay_us: delay_ms.saturating_mul(1_000),
             idle_after: None,
             seeds: BTreeMap::new(),
@@ -91,6 +89,19 @@ impl WatermarkAssigner {
         self
     }
 
+    /// The same assigner, where the epochs in `replayed` have a future-row limit of their own.
+    #[must_use]
+    pub(crate) fn with_replayed_policies(
+        mut self,
+        replayed: BTreeMap<EpochId, Option<FutureRowsPolicy>>,
+    ) -> Self {
+        let replayed = (replayed.into_iter())
+            .map(|(epoch, policy)| (epoch, policy.map(counted)))
+            .collect();
+        self.policies = EpochPolicies::new(self.guard.policy, replayed);
+        self
+    }
+
     /// The same assigner, where a split without rows for `after` no longer holds the watermark
     /// back. Its next rows may be late.
     #[must_use]
@@ -99,13 +110,14 @@ impl WatermarkAssigner {
         self
     }
 
-    /// An epoch stamped `epoch_time_us` starts, and the task reads `assigned` too from here on.
+    /// The epoch `id` stamped `epoch_time_us` starts, and the task reads `assigned` too from here on.
     pub(super) fn start_epoch<'a>(
         &mut self,
-        epoch_time_us: i64,
+        (id, epoch_time_us): (EpochId, i64),
         assigned: impl IntoIterator<Item = &'a SourceSplit>,
     ) {
         self.epoch_time_us = epoch_time_us;
+        self.guard.policy = self.policies.of(id);
         for split in assigned {
             if !self.splits.contains_key(split) {
                 let start = self
@@ -201,6 +213,18 @@ impl WatermarkAssigner {
             }
         };
         self.forwarded = (self.forwarded.0.max(value), state);
+    }
+}
+
+/// `policy` as far as the statistics go: `Ignore` has those of `SideOutput` without building the
+/// batches.
+fn counted(policy: FutureRowsPolicy) -> FutureRowsPolicy {
+    match policy.action {
+        FutureRowsAction::SideOutput => FutureRowsPolicy {
+            action: FutureRowsAction::Ignore,
+            ..policy
+        },
+        FutureRowsAction::Ignore | FutureRowsAction::Cap => policy,
     }
 }
 

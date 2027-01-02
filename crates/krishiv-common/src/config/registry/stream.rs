@@ -135,7 +135,8 @@ pub static STREAM_FUTURE_ROWS_MAX_AHEAD: ConfigEntry = ConfigEntry {
           the watermark past every open window. Unset, the default, there is no such limit, as \
           in Spark. The epoch's recorded timestamp is used, so a replayed epoch judges its rows \
           alike. In the continuous profile the value must be at least \
-          `krishiv.stream.maxEpochInterval`. Fixed for a run when it starts.",
+          `krishiv.stream.maxEpochInterval`. Fixed for a run when it starts; a restart takes the \
+          session's value, and replays an epoch of the last run under the value that run had.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     group: ConfigGroup::General,

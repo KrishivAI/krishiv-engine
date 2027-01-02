@@ -342,7 +342,10 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `maxAhead` ahead of the epoch record's timestamp, never of the wall clock, so a replay judges it the same. It is counted
   under every action: `ignore` keeps the row but leaves its time out of the watermark, `cap` lets it move the watermark to
   the limit at most, `side_output` takes it out of the stream and writes it to `<target>__future` (`FutureRowsWriter`).
-  The continuous profile refuses a `maxAhead` below its longest epoch.
+  The continuous profile refuses a `maxAhead` below its longest epoch. Every record of a query with a watermark holds both
+  confs of its run (`record_policy`; the action also when it is the default, so a record without a limit says so), and a
+  restart judges a replayed epoch by its record (`recorded_policy`, `LocalStart::replayed_policies`), the new ones by the
+  session's confs.
 - `bad_records.rs` (+ `task/barrier_tests/bad.rs`; STREAM-SAFE): `onBadRecord` in a stream. Decoders and operators put what
   they leave out into the task's `BadRecords` (krishiv-types), which `BarrierStep::with_bad_records` also holds: it counts
   them per epoch into `BarrierAck::bad_records` (one count per query, for `skip` and `dead_letter`) and gives the kept ones to

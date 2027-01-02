@@ -32,6 +32,7 @@ use crate::coordinator::run::{EpochBatchedLoop, LoopConfig, Resume};
 use crate::coordinator::store::CheckpointStore;
 use crate::coordinator::sweep::{RunSweep, Sweeper};
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
+use crate::future_rows::{FutureRowsPolicy, record_policy, recorded_policy};
 use crate::generation::{EndReason, GenerationEnd, VerifyDepth};
 use crate::local::{LocalCancel, LocalInput, LocalIo, LocalQuery, LocalStart, ManifestFacts};
 use crate::lower::{LoweredQuery, TaskRun};
@@ -336,13 +337,19 @@ async fn run_generation(
         env.warn(&removed_source_warning(removed, replayed));
     }
     let conf_record = started.conf_record.as_ref().map(|r| &r.record);
-    let conf = stored.conf(conf_record, &run.spark_line, &run.settings);
+    let mut conf = stored.conf(conf_record, &run.spark_line, &run.settings);
+    let mut replayed_policies = BTreeMap::new();
+    if !run.lowered.delays_ms().is_empty() {
+        replayed_policies = stored.replayed_policies(restored.map(|m| m.epoch))?;
+        record_policy(&mut conf, &run.settings);
+    }
     // What the epochs run under: the session's settings with the checkpoint's pinned ones on top.
     let mut settings = run.settings.clone();
     settings.extend(conf.iter().map(|(k, v)| (k.clone(), v.clone())));
     run.lowered.check_at_start(&settings, profile)?;
 
-    let start = local_start(restored, &run.sink_id);
+    let mut start = local_start(restored, &run.sink_id);
+    start.replayed_policies = replayed_policies;
     // No task runs yet and no transaction of an older run is kept: this drops the rows that a
     // failed run of the same sink object staged, before their epochs are replayed.
     let writers = log.start_writers().await?;
@@ -668,6 +675,23 @@ impl Stored {
         Some((first, epochs.next_back().unwrap_or(first)))
     }
 
+    /// The future-row limit of each epoch past the `durable` one whose record says it.
+    fn replayed_policies(
+        &self,
+        durable: Option<EpochId>,
+    ) -> Result<BTreeMap<EpochId, Option<FutureRowsPolicy>>, KrishivError> {
+        let mut policies = BTreeMap::new();
+        for record in &self.records {
+            let epoch = record.context.epoch;
+            if durable.is_none_or(|d| epoch > d)
+                && let Some(policy) = recorded_policy(&record.conf)?
+            {
+                policies.insert(epoch, policy);
+            }
+        }
+        Ok(policies)
+    }
+
     pub(crate) fn newest(&self) -> Option<&EpochRecord> {
         self.records.last()
     }
@@ -772,6 +796,7 @@ pub(crate) fn local_start(restored: Option<&Manifest>, sink_id: &SinkId) -> Loca
         restored: Some(manifest.epoch),
         split_watermarks: switch::split_watermarks(manifest),
         watermark_us: manifest.watermarks.values().copied().max(),
+        replayed_policies: BTreeMap::new(),
     }
 }
 

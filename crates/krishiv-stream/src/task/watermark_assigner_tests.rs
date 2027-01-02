@@ -66,7 +66,7 @@ fn reading(names: &[&str]) -> WatermarkAssigner {
 
 fn assign(assigner: &mut WatermarkAssigner, names: &[&str]) {
     let splits: Vec<_> = names.iter().map(|name| split(name)).collect();
-    assigner.start_epoch(0, &splits);
+    assigner.start_epoch((EpochId(0), 0), &splits);
 }
 
 /// `name` gives a row at `seconds`.
@@ -204,9 +204,23 @@ fn a_future_row_counts_as_the_policy_says() {
         (Some(FutureRowsAction::Cap), now + 60 * S - S),
     ] {
         let mut w = assigner(action);
-        w.start_epoch(now, &[split("a")]);
+        w.start_epoch((EpochId(0), now), &[split("a")]);
         w.observe(&split("a"), &mixed).unwrap();
         assert_eq!(w.take_frame(), frame(expected, Active), "{action:?}");
+    }
+}
+
+/// A replayed epoch is judged as its record says, the next one as the run does.
+#[test]
+fn a_replayed_epoch_has_its_own_future_row_policy() {
+    let now = 1_798_156_800 * S;
+    let replayed = BTreeMap::from([(EpochId(3), None), (EpochId(4), None)]);
+    let mut w = assigner(Some(FutureRowsAction::Ignore)).with_replayed_policies(replayed);
+    for (epoch, ahead, expected) in [(3, 100, 99), (4, 200, 199), (5, 300, 199), (6, 60, 199)] {
+        w.start_epoch((EpochId(epoch), now), &[split("a")]);
+        w.observe(&split("a"), &rows(&[Some(now + ahead * S)]))
+            .unwrap();
+        assert_eq!(w.watermark().1, now + expected * S, "epoch {epoch}");
     }
 }
 
@@ -252,6 +266,8 @@ enum Step {
     SplitEnd(&'static str),
     /// The open epoch ends; the next one also reads these splits.
     Barrier(&'static [&'static str]),
+    /// The same, and the next epoch has no rows of these splits (a replay).
+    BarrierWithout(&'static [&'static str]),
     Stop,
 }
 
@@ -279,19 +295,27 @@ impl ControlInput for StepControl {
             let step = {
                 let mut steps = self.steps.lock().unwrap();
                 match steps.front() {
-                    Some(Step::Barrier(_) | Step::Stop) => steps.pop_front(),
+                    Some(Step::Barrier(_) | Step::BarrierWithout(_) | Step::Stop) => {
+                        steps.pop_front()
+                    }
                     _ => None,
                 }
             };
+            let (units, empty): (&[&str], &[&str]) = match step {
+                Some(Step::Barrier(assigned)) => (assigned, &[]),
+                Some(Step::BarrierWithout(empty)) => (&[], empty),
+                _ => (&[], &[]),
+            };
             match step {
-                Some(Step::Barrier(assigned)) => {
+                Some(Step::Barrier(_) | Step::BarrierWithout(_)) => {
                     let epoch = self.epoch;
                     self.epoch += 1;
                     Ok(Some(SourceControl::BarrierRequest {
                         epoch: EpochId(epoch),
                         kind: BarrierKind::Checkpoint,
                         next: context(self.epoch),
-                        units: assigned.iter().map(|name| unit(name)).collect(),
+                        units: units.iter().map(|name| unit(name)).collect(),
+                        empty: empty.iter().map(|name| split(name)).collect(),
                         at_units_end: false,
                     }))
                 }
@@ -420,6 +444,17 @@ async fn run(
     assigner: WatermarkAssigner,
     steps: &[Step],
 ) -> (Vec<String>, Vec<BarrierAck>) {
+    run_without(partition, epoch, (splits, &[]), assigner, steps).await
+}
+
+/// As [`run`], where the first epoch has no rows of the splits `empty`.
+async fn run_without(
+    partition: u32,
+    epoch: u64,
+    (splits, empty): (&[&str], &[&str]),
+    assigner: WatermarkAssigner,
+    steps: &[Step],
+) -> (Vec<String>, Vec<BarrierAck>) {
     let steps: Steps = Arc::new(Mutex::new(steps.iter().cloned().collect()));
     let control = StepControl {
         steps: Arc::clone(&steps),
@@ -433,6 +468,7 @@ async fn run(
     )
     .unwrap()
     .with_idle_backoff(Duration::from_millis(1))
+    .with_empty_splits(empty.iter().map(|name| split(name)).collect())
     .with_watermark(assigner);
     let (frames, acks) = run_source_task(input, partition).await;
     assert!(steps.lock().unwrap().is_empty(), "every step was taken");
@@ -458,6 +494,36 @@ fn name(frame: &StreamFrame) -> String {
         StreamFrame::EpochStart(c) => format!("start {}", c.epoch.0),
         StreamFrame::End => "end".into(),
     }
+}
+
+/// A replayed epoch without rows of `b` opens no reader for it. `b` was read in the first run and
+/// held the watermark back, so its rows in the next epoch are not late.
+#[tokio::test]
+async fn a_split_without_rows_in_a_replayed_epoch_holds_the_watermark_back() {
+    use Step::{Barrier, BarrierWithout, Row, Stop};
+    let late = |frames: &[String]| {
+        let at = |what: &str| frames.iter().position(|f| f.starts_with(what));
+        at("watermark").unwrap() < at("row 50").unwrap()
+    };
+    let seeds = || BTreeMap::from([(split("b"), (40 * S, Active))]);
+    let rest = [Row("a", 100), Barrier(&["b"]), Row("b", 50), Stop];
+    let w = assigner(None);
+    let (frames, acks) = run_without(0, 5, (&["a"], &["b"]), w, &rest).await;
+    assert!(!late(&frames), "{frames:?}");
+    let first = [(split("a"), 99 * S, Active), (split("b"), NONE, Active)];
+    assert_eq!(acks[0].split_watermarks, first);
+
+    // The same for an epoch that is not the first one of the run.
+    let mut steps = vec![BarrierWithout(&["b"])];
+    steps.extend(rest.iter().cloned());
+    let (frames, acks) = run(0, 5, &["a"], assigner(None), &steps).await;
+    assert!(!late(&frames), "{frames:?}");
+    assert_eq!(acks[1].split_watermarks, first);
+
+    // The split has the value of the checkpoint.
+    let w = assigner(None).with_seeds(seeds());
+    let (_, acks) = run_without(0, 5, (&["a"], &["b"]), w, &rest).await;
+    assert_eq!(acks[0].watermarks, [(ID, 40 * S, Active)]);
 }
 
 /// The frame follows the rows that changed the value and precedes the barrier that closes their

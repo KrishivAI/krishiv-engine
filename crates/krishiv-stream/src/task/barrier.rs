@@ -66,7 +66,7 @@ use crate::ack::{BarrierAck, EventTimeStats};
 use crate::bad_records::BadRecordsWriter;
 use crate::context::StreamTaskContext;
 use crate::data_loss::SourceGap;
-use crate::future_rows::{EventTimeGuard, FutureRowsAction, FutureRowsWriter};
+use crate::future_rows::{EventTimeGuard, FutureRowsAction, FutureRowsPolicy, FutureRowsWriter};
 use crate::key_load::KeyLoad;
 use crate::late_rows::LateRowsWriter;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
@@ -243,6 +243,8 @@ pub struct BarrierStep {
     /// The epoch late and future rows belong to, and its recorded timestamp. Unlike `epoch` it
     /// stays set during the barrier's drains, where a later stage may still find such rows.
     rows_of: Option<(EpochId, i64)>,
+    /// The future-row limits of replayed epochs that have their own, in place of the guards'.
+    replayed_policies: BTreeMap<EpochId, Option<FutureRowsPolicy>>,
     /// Where the task's decoder and operators put the records they leave out.
     bad: Option<Arc<BadRecords>>,
     /// The dead-letter table; `None` only counts.
@@ -332,6 +334,7 @@ impl BarrierStep {
             side: None,
             event_times: Vec::new(),
             rows_of: None,
+            replayed_policies: BTreeMap::new(),
             bad: None,
             bad_side: None,
             bad_records: 0,
@@ -430,6 +433,17 @@ impl BarrierStep {
         Ok(self)
     }
 
+    /// The same step, where the epochs in `replayed` have a future-row limit of their own. None of
+    /// them may be [`FutureRowsAction::SideOutput`]: the step has no table for it.
+    #[must_use]
+    pub(crate) fn with_replayed_policies(
+        mut self,
+        replayed: BTreeMap<EpochId, Option<FutureRowsPolicy>>,
+    ) -> Self {
+        self.replayed_policies = replayed;
+        self
+    }
+
     /// Reads the event times of `p`, the input of stage `s`, once. Future rows that leave the
     /// query are taken out of the batch.
     async fn read_event_times(&mut self, s: usize, p: &mut Pending) -> Result<(), KrishivError> {
@@ -442,7 +456,11 @@ impl BarrierStep {
         let (epoch, epoch_time_us) = self
             .rows_of
             .ok_or_else(|| internal("event times before the first epoch".to_owned()))?;
-        let judged = time.guard.judge(p.batch.clone(), epoch_time_us)?;
+        let mut guard = time.guard;
+        if let Some(policy) = self.replayed_policies.get(&epoch) {
+            guard.policy = *policy;
+        }
+        let judged = guard.judge(p.batch.clone(), epoch_time_us)?;
         p.batch = judged.rows;
         time.stats.merge(&judged.stats);
         if let Some(future) = judged.future {

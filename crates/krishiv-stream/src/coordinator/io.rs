@@ -6,7 +6,7 @@
 //! read even while a `foreachBatch` call runs (R14, S0 §2.7).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
@@ -294,6 +294,9 @@ pub trait CoordinatorIo: Send + Sync {
     /// Resolves once `duration` has passed on the run's clock; the loop's timeouts (R16 (a))
     /// race it. Cancel safe.
     fn sleep(&self, duration: Duration) -> BoxFuture<'_, ()>;
+
+    /// The run's clock now: the one [`sleep`](Self::sleep) waits on.
+    fn now(&self) -> Instant;
 }
 
 /// The `foreachBatch` call between "all acks of e" and `Aligned` (R14): one call at a time, in

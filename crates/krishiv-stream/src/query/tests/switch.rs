@@ -318,3 +318,70 @@ async fn a_stop_between_two_checkpoints_keeps_the_kind_of_trigger_until_one_is_m
     let end = run_query(run, &process.checks(), &Env::default(), |_| {}).await;
     assert_eq!(end.unwrap(), DriveEnd::Terminated);
 }
+
+/// A failed batch is replayed under the future-row limit in its record, by every loop; the epochs
+/// after it have the session's.
+#[tokio::test]
+async fn a_restart_replays_an_epoch_under_its_own_future_row_limit() {
+    // What `Env::now_ms` says, in seconds.
+    const NOW: i64 = 1_765_000_000;
+    const HOUR: i64 = 3_600;
+    let limited = |mut run: QueryRun, limit: bool| {
+        if limit {
+            let key = "krishiv.stream.futureRows.maxAhead";
+            run.settings.insert(key.to_owned(), "1h".to_owned());
+        }
+        run
+    };
+    for (before, real_time) in [(false, false), (false, true), (true, false), (true, true)] {
+        let what = format!("limit before: {before}, real time: {real_time}");
+        let query = timed();
+        let plan = || watermark(0, leaf(), 10_000);
+        let batch = |sink: Arc<dyn StreamSink>| {
+            let mut run = query.run(sink, StreamTrigger::AvailableNow);
+            let source: Arc<dyn StreamSource> = Arc::<MemorySource>::clone(&query.source);
+            run.lowered = lowered(plan(), source, vec![0]).unwrap();
+            run
+        };
+        let sink = |fails: bool| -> Arc<dyn StreamSink> {
+            let call = move |_: u64, _: &[RecordBatch]| match fails {
+                true => Err("the function failed".to_owned()),
+                false => Ok(()),
+            };
+            Arc::new(ForeachBatchSink::new(sink_id(), Arc::new(call)))
+        };
+        query.add_seconds(&[NOW, NOW + 2 * HOUR]);
+        let run = limited(batch(sink(true)), before);
+        let failed = run_query(run, &Checks, &Env::default(), |_| {}).await;
+        failed.unwrap_err();
+
+        query.add_seconds(&[NOW + 3 * HOUR]);
+        if real_time {
+            let env = Reports::default();
+            let run = limited(with_plan(&query, plan()), !before);
+            let done = || env.rows_read() == 3;
+            let ended = run_until(run, &env, "all rows", done, LocalCancel::stop).await;
+            ended.unwrap_or_else(|e| panic!("{what}: {e}"));
+        } else {
+            let run = limited(batch(sink(false)), !before);
+            let ended = run_query(run, &Checks, &Env::default(), |_| {}).await;
+            ended.unwrap_or_else(|e| panic!("{what}: {e}"));
+        }
+        // Without a limit before, the replay takes the row two hours ahead and the next epoch leaves
+        // out the one three hours ahead. With one before, it is the other way round.
+        let hours = if before { 3 } else { 2 };
+        let manifest = newest_manifest(&query).await;
+        let value = (NOW + hours * HOUR - 10) * SECOND_US;
+        assert_eq!(manifest.watermarks[&WatermarkId(0)], value, "{what}");
+        let replayed = &manifest_record(&query, EpochId(0)).await.conf;
+        let newest = &manifest_record(&query, manifest.epoch).await.conf;
+        let key = "krishiv.stream.futureRows.maxAhead";
+        assert_eq!(replayed.contains_key(key), before, "{what}");
+        assert_eq!(newest.contains_key(key), !before, "{what}");
+    }
+}
+
+async fn manifest_record(query: &Query, epoch: EpochId) -> EpochRecord {
+    let log = CheckpointLog::new(query.root.clone(), WriterId::random());
+    log.record(epoch).await.unwrap().unwrap().unwrap().record
+}
