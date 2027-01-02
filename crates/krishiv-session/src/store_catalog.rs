@@ -1651,7 +1651,9 @@ mod tests {
 
     #[test]
     fn the_contract_tells_a_catalog_that_is_not_what_it_says() {
-        use krishiv_plan::analyzer::contract::{capabilities_agree, write_contract};
+        use krishiv_plan::analyzer::contract::{
+            Differences, capabilities_agree, write_contract, write_contract_except,
+        };
         let f = fixture();
         let liar = Wrapped {
             inner: &f.catalog,
@@ -1690,6 +1692,20 @@ mod tests {
             why.starts_with("alter_table:") && why.contains("not declared"),
             "{why}"
         );
+
+        // A difference a catalog names and does not have is a failure too.
+        let named = |names_as_written, no_cascade| Differences {
+            names_as_written,
+            no_cascade,
+        };
+        for (differences, case, says) in [
+            (named(true, false), "tables:", "letter case"),
+            (named(false, true), "drop:", "without CASCADE"),
+        ] {
+            let f = fixture();
+            let why = block_on(write_contract_except(&f.catalog, differences)).unwrap_err();
+            assert!(why.starts_with(case) && why.contains(says), "{why}");
+        }
     }
 
     fn rename(c: &StoreCatalog, from: &str, to: &str) -> Result<(), KrishivError> {

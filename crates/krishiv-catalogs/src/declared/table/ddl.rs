@@ -23,8 +23,13 @@ use crate::iceberg_rest::Ddl;
 /// Drops what a change makes stale when it is dropped. It moves into the blocking call, so it
 /// runs after the request returns, also when the statement's future was dropped while the
 /// request ran.
+///
+/// The epoch stays where it is only when the catalog answered that it changed nothing
+/// ([`Self::answered`]): a failed request may have been applied.
 struct Changed {
     epoch: Arc<AtomicU64>,
+    /// The catalog's answer; `None` when the request failed or did not return.
+    answer: Option<Ddl>,
     /// The table changed; `None` for a namespace change.
     table: Option<StaleTable>,
 }
@@ -41,6 +46,7 @@ impl Changed {
     fn namespace(catalog: &RestCatalog) -> Self {
         Self {
             epoch: Arc::clone(&catalog.epoch),
+            answer: None,
             table: None,
         }
     }
@@ -48,6 +54,7 @@ impl Changed {
     fn table(catalog: &RestCatalog, id: &TableIdent) -> Self {
         Self {
             epoch: Arc::clone(&catalog.epoch),
+            answer: None,
             table: Some(StaleTable {
                 cache: Arc::clone(&catalog.cache),
                 vended: Arc::clone(&catalog.vended),
@@ -56,18 +63,44 @@ impl Changed {
             }),
         }
     }
+
+    /// Notes the catalog's answer and passes it on.
+    fn answered<E>(mut self, answer: Result<Ddl, E>) -> Result<Ddl, E> {
+        self.answer = answer.as_ref().ok().copied();
+        answer
+    }
+}
+
+impl StaleTable {
+    /// Drops the answers about the table; whether a cached one was there.
+    fn forget(&self) -> bool {
+        let id = &self.id;
+        self.vended
+            .drop_table(self.instance, &id.namespace, &id.name);
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = cache.len();
+        cache.retain(|(_, ns, name, _), _| !(ns == &id.namespace && name == &id.name));
+        cache.len() < before
+    }
 }
 
 impl Drop for Changed {
     fn drop(&mut self) {
-        if let Some(t) = &self.table {
-            t.vended.drop_table(t.instance, &t.id.namespace, &t.id.name);
-            t.cache
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .retain(|(_, ns, name, _), _| !(ns == &t.id.namespace && name == &t.id.name));
+        let moved = match self.answer {
+            // The object is there as it was.
+            Some(Ddl::Exists | Ddl::NotEmpty) => false,
+            // Nothing was changed here, but a cached table is gone: somebody else dropped it.
+            Some(Ddl::Missing) => self.table.as_ref().is_some_and(StaleTable::forget),
+            Some(Ddl::Done) | None => {
+                if let Some(table) = &self.table {
+                    table.forget();
+                }
+                true
+            }
+        };
+        if moved {
+            self.epoch.fetch_add(1, Ordering::SeqCst);
         }
-        self.epoch.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -110,8 +143,7 @@ impl CallerWrite for RestCatalog {
             let changed = Changed::namespace(self);
             match self
                 .blocking(move |c| {
-                    let _changed = changed;
-                    c.create_namespace_as(&who, &owned, &properties)
+                    changed.answered(c.create_namespace_as(&who, &owned, &properties))
                 })
                 .await?
             {
@@ -141,10 +173,7 @@ impl CallerWrite for RestCatalog {
             let changed = Changed::namespace(self);
             // Iceberg's Spark catalog drops only an empty namespace, CASCADE or not.
             match self
-                .blocking(move |c| {
-                    let _changed = changed;
-                    c.drop_namespace_as(&who, &owned)
-                })
+                .blocking(move |c| changed.answered(c.drop_namespace_as(&who, &owned)))
                 .await?
             {
                 Ddl::Done => Ok(()),
@@ -182,8 +211,7 @@ impl CallerWrite for RestCatalog {
             let changed = Changed::namespace(self);
             match self
                 .blocking(move |c| {
-                    let _changed = changed;
-                    c.update_namespace_as(&who, &owned, &updates, &removals)
+                    changed.answered(c.update_namespace_as(&who, &owned, &updates, &removals))
                 })
                 .await?
             {
@@ -220,8 +248,7 @@ impl CallerWrite for RestCatalog {
             let changed = Changed::table(self, id);
             match self
                 .blocking(move |c| {
-                    let _changed = changed;
-                    c.create_table_as(&who, &namespace, &table, &body)
+                    changed.answered(c.create_table_as(&who, &namespace, &table, &body))
                 })
                 .await?
             {
@@ -251,8 +278,7 @@ impl CallerWrite for RestCatalog {
             let changed = Changed::table(self, id);
             let answer = self
                 .blocking(move |c| {
-                    let _changed = changed;
-                    c.drop_table_as(&who, &namespace, &table, purge)
+                    changed.answered(c.drop_table_as(&who, &namespace, &table, purge))
                 })
                 .await?;
             Ok(answer == Ddl::Done)

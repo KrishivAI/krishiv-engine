@@ -4,7 +4,7 @@
 //! what it supports and never in how it answers what it does. A catalog's own tests call these functions with a
 //! catalog that is empty of the names used here; a failure is a `String` that names the case, never a panic.
 //!
-//! A write catalog runs [`write_contract`]; a read-only one (Unity in P3, and the read half of any catalog) runs
+//! A write catalog runs [`write_contract`] (or [`write_contract_except`], naming what it does otherwise); a read-only one (Unity in P3, and the read half of any catalog) runs
 //! [`read_only_contract`]. Both run [`capabilities_agree`].
 
 use std::future::Future;
@@ -93,16 +93,34 @@ fn names(meta: &TableMeta) -> Vec<String> {
 /// # Errors
 /// The first case that fails, named.
 pub async fn write_contract(catalog: &dyn Catalog) -> Check {
+    write_contract_except(catalog, Differences::default()).await
+}
+
+/// What a catalog does otherwise than [`write_contract`] asks, because the system behind it does. Each is checked
+/// as the opposite answer, so a catalog that names a difference it does not have fails.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Differences {
+    /// Names reach the catalog as written: another letter case is another name.
+    pub names_as_written: bool,
+    /// A namespace that holds a table is not dropped, with CASCADE either.
+    pub no_cascade: bool,
+}
+
+/// [`write_contract`] for a catalog with the named `differences`.
+///
+/// # Errors
+/// The first case that fails, named.
+pub async fn write_contract_except(catalog: &dyn Catalog, differences: Differences) -> Check {
     capabilities_agree(catalog).await?;
     let write = catalog
         .as_write()
         .ok_or_else(|| "a write contract needs a catalog with a write half".to_owned())?;
     let cases: Vec<(&str, Case<'_>)> = vec![
         ("namespaces", Box::pin(namespaces(catalog, write))),
-        ("tables", Box::pin(tables(catalog, write))),
+        ("tables", Box::pin(tables(catalog, write, differences))),
         ("alter_table", Box::pin(alter_table(catalog, write))),
         ("rename_table", Box::pin(rename_table(catalog, write))),
-        ("drop", Box::pin(drop(catalog, write))),
+        ("drop", Box::pin(drop(catalog, write, differences))),
     ];
     for (name, case) in cases {
         case.await.map_err(|why| format!("{name}: {why}"))?;
@@ -205,7 +223,11 @@ async fn namespaces(catalog: &dyn Catalog, write: &dyn CatalogWrite) -> Check {
     Ok(())
 }
 
-async fn tables(catalog: &dyn Catalog, write: &dyn CatalogWrite) -> Check {
+async fn tables(
+    catalog: &dyn Catalog,
+    write: &dyn CatalogWrite,
+    differences: Differences,
+) -> Check {
     let before = catalog.epoch();
     let created = write
         .create_table(info(catalog, "t"), CreateMode::ErrorIfExists)
@@ -225,10 +247,18 @@ async fn tables(catalog: &dyn Catalog, write: &dyn CatalogWrite) -> Check {
     if catalog.capabilities().alter_columns {
         version(&meta)?;
     }
-    ensure!(
-        load(catalog, "T").await?.is_some(),
-        "a name is matched case-insensitively when the form says so"
-    );
+    let other_case = load(catalog, "T").await?.is_some();
+    if differences.names_as_written {
+        ensure!(
+            !other_case,
+            "a name in another letter case was found, where names are as written"
+        );
+    } else {
+        ensure!(
+            other_case,
+            "a name is matched case-insensitively when the form says so"
+        );
+    }
     let epoch = catalog.epoch();
     ensure!(
         write
@@ -393,7 +423,7 @@ async fn rename_table(catalog: &dyn Catalog, write: &dyn CatalogWrite) -> Check 
     Ok(())
 }
 
-async fn drop(catalog: &dyn Catalog, write: &dyn CatalogWrite) -> Check {
+async fn drop(catalog: &dyn Catalog, write: &dyn CatalogWrite, differences: Differences) -> Check {
     // `rename_table` moved `t`, when the catalog renames.
     let name = if catalog.capabilities().alter_columns {
         "renamed"
@@ -428,11 +458,28 @@ async fn drop(catalog: &dyn Catalog, write: &dyn CatalogWrite) -> Check {
         catalog.epoch() == epoch,
         "dropping nothing bumped the epoch"
     );
-    // A namespace that holds a table is not dropped without CASCADE; with it, the tables go too.
+    // A namespace that holds a table is not dropped without CASCADE; with it, the tables go too, or the catalog
+    // refuses that as well and keeps them.
     ensure!(
         write.drop_namespace(&ns(), false).await.is_err(),
         "dropping a namespace that holds a table succeeded without CASCADE"
     );
+    if differences.no_cascade {
+        let epoch = catalog.epoch();
+        ensure!(
+            write.drop_namespace(&ns(), true).await.is_err(),
+            "a catalog without CASCADE dropped a namespace that holds a table"
+        );
+        ensure!(
+            catalog.epoch() == epoch,
+            "a refused drop_namespace bumped the epoch"
+        );
+        must_load(catalog, "other").await?;
+        write
+            .drop_table(&id(catalog, "other"), false)
+            .await
+            .map_err(|e| format!("drop_table failed: {e}"))?;
+    }
     write
         .drop_namespace(&ns(), true)
         .await

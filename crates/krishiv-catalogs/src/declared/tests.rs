@@ -809,6 +809,14 @@ fn fixture_passes_the_shared_catalog_contracts() {
         .unwrap();
     rt.block_on(contract::read_only_contract(declared(false).as_ref()))
         .unwrap();
-    rt.block_on(contract::write_contract(declared(true).as_ref()))
-        .unwrap();
+    // Names reach a REST catalog as written, and Iceberg's Spark catalog drops only an empty namespace.
+    let differences = contract::Differences {
+        names_as_written: true,
+        no_cascade: true,
+    };
+    rt.block_on(contract::write_contract_except(
+        declared(true).as_ref(),
+        differences,
+    ))
+    .unwrap();
 }
