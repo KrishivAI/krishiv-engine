@@ -279,7 +279,8 @@ impl Session {
             before,
             pins: &BTreeMap::new(),
         };
-        self.refresh_entry(&home, stored, query, mode, told).await
+        // Boxed: its future is large, and every caller's would hold it.
+        Box::pin(self.refresh_entry(&home, stored, query, mode, told)).await
     }
 
     /// Refreshes the view `stored`, which lives in `home`, with its analyzed `query`: the one path of every view.

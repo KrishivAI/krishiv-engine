@@ -131,9 +131,8 @@ impl Session {
     ) -> Result<(Ran, Option<i64>), KrishivError> {
         let name = quoted(&stored.entry.name);
         let mut told = Told::new(&stored.entry, mode);
-        let refreshed = self
-            .refresh_entry(home, stored, query, mode, &mut told)
-            .await;
+        // Boxed: its future is large, and every caller's would hold it.
+        let refreshed = Box::pin(self.refresh_entry(home, stored, query, mode, &mut told)).await;
         if let Some(error) = &told.plan_error {
             // A run's record has no place for it.
             tracing::warn!(target: "krishiv::mv", view = %name, class = %error.class, error = %error.message,
