@@ -18,6 +18,12 @@ fn query_start_micros() -> i64 {
         .unwrap_or_default()
 }
 
+/// The query start of each plan made, with the address of its session's state (the tests that
+/// compare the clocks of one statement's queries).
+#[cfg(test)]
+pub(crate) static PLAN_STARTS: std::sync::Mutex<Vec<(usize, i64)>> =
+    std::sync::Mutex::new(Vec::new());
+
 /// What a plan is made for.
 #[derive(Clone, Copy, Debug, Default)]
 #[expect(
@@ -40,6 +46,20 @@ struct PlanFor {
 }
 
 impl Session {
+    /// This session with its query start fixed (now, unless it is already): the queries of one
+    /// statement read one clock, so `current_timestamp()` holds for the same rows in each.
+    pub(crate) fn at_one_start(&self) -> Self {
+        let mut fixed = self.clone();
+        fixed.query_start = Some(self.query_start.unwrap_or_else(query_start_micros));
+        fixed
+    }
+
+    /// `frame`, which a statement made [`Self::at_one_start`], on this session and its clock.
+    pub(crate) fn hand_back(&self, mut frame: crate::DataFrame) -> crate::DataFrame {
+        frame.session = self.clone();
+        frame
+    }
+
     /// The physical plan of `analyzed`, once the files it scans are
     /// listed and their footers read.
     pub(crate) async fn physical(
@@ -262,6 +282,11 @@ impl Session {
     ) -> Result<(Plan, Planned, Vec<krishiv_optimizer::RuleStep>), KrishivError> {
         let began = std::time::Instant::now();
         let start = self.query_start.unwrap_or_else(query_start_micros);
+        #[cfg(test)]
+        PLAN_STARTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((Arc::as_ptr(&self.state) as usize, start));
         // Of the plan as analyzed: before the cache or the file-metadata binding rewrite it.
         if !inspected && !env.command_rows {
             env.planning

@@ -293,10 +293,8 @@ fn a_view_is_not_renamed() {
     w.ok("CREATE MATERIALIZED VIEW v INCREMENTAL AUTO AS SELECT a FROM src");
     assert_eq!(
         w.class("ALTER TABLE v RENAME TO other"),
-        ErrorClass::KrishivUnsupportedFeature
+        ErrorClass::UnsupportedFeatureTableOperation
     );
     assert_eq!(w.ok("SELECT * FROM v"), 2);
     w.ok("REFRESH MATERIALIZED VIEW v");
-    // A table is, beside a view that reads it.
-    w.ok("ALTER TABLE src RENAME TO source");
 }

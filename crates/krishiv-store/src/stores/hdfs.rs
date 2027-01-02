@@ -380,6 +380,23 @@ fn refuse_attributes(attributes: &Attributes, operation: &str) -> Result<()> {
     })
 }
 
+/// Removes the temporary file of a write that was dropped before it ended.
+struct DiscardOnDrop {
+    store: HdfsStore,
+    temp: Option<String>,
+}
+
+impl Drop for DiscardOnDrop {
+    fn drop(&mut self) {
+        let (Some(temp), Ok(runtime)) = (self.temp.take(), tokio::runtime::Handle::try_current())
+        else {
+            return;
+        };
+        let store = self.store.clone();
+        runtime.spawn(async move { store.discard(&temp).await });
+    }
+}
+
 /// What identifies a finished temporary file after its rename, which keeps both.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Written {
@@ -440,15 +457,23 @@ impl HdfsStore {
         overwrite: bool,
     ) -> Result<PutResult> {
         let temp = temporary_beside(path);
+        // A cancelled write drops this future with the temporary file in place.
+        let mut guard = DiscardOnDrop {
+            store: self.clone(),
+            temp: Some(temp.clone()),
+        };
         // Boxed: the client's writer makes this future about 19 KB.
         let written = match Box::pin(self.fill(&temp, content)).await {
             Ok(written) => written,
             Err(e) => {
                 self.discard(&temp).await;
+                guard.temp = None;
                 return Err(e);
             }
         };
-        self.publish(&temp, path, written, overwrite).await?;
+        let published = self.publish(&temp, path, written, overwrite).await;
+        guard.temp = None;
+        published?;
         Ok(put_result(written))
     }
 
@@ -596,7 +621,17 @@ impl ObjectStore for HdfsStore {
     async fn get_opts(&self, location: &Path, options: GetOptions) -> Result<GetResult> {
         let path = absolute(location);
         let client = self.client().await?;
-        let status = self.stat(&path).await.map_err(|e| failed(&path, e))?;
+        let info = (client.get_file_info(&path).await).map_err(|e| failed(&path, e))?;
+        if info.isdir {
+            return Err(Error::NotFound {
+                path,
+                source: Box::new(crate::IsDirectory),
+            });
+        }
+        let status = Written {
+            size: info.length as u64,
+            modified_ms: info.modification_time,
+        };
         let meta = object_meta(location.clone(), status.size, status.modified_ms)?;
         options.check_preconditions(&meta)?;
         let range = match &options.range {
@@ -607,9 +642,12 @@ impl ObjectStore for HdfsStore {
             stream::empty().boxed()
         } else {
             let reader = client.read(&path).await.map_err(|e| failed(&path, e))?;
-            // Replaced between the two calls. Also the client's guard: it panics on a range
-            // past the end of the file it opened.
-            if reader.file_length() as u64 != meta.size {
+            // Replaced between the two calls, also by a file of the same length (the reader
+            // tells no modification time, so ask again). Also the client's guard: it panics
+            // on a range past the end of the file it opened.
+            if reader.file_length() as u64 != meta.size
+                || self.stat(&path).await.map_err(|e| failed(&path, e))? != status
+            {
                 return Err(generic(format!("{path} changed while it was opened")));
             }
             let offset = usize::try_from(range.start).map_err(generic)?;

@@ -145,6 +145,14 @@ SQLSTATE `0A000`.
 The catalog <catalog> serves <relationName> with <feature>, which Krishiv does not support yet, so the table was not read.
 ~~~
 
+## KRISHIV_CLOUD_FILES_QUEUE_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The queue of file notifications could not <operation>: <reason>. Check 'cloudFiles.queueUrl' or 'cloudFiles.queueName' and that the service can be reached; the log has the details.
+~~~
+
 ## KRISHIV_COMMITTED_FILE_MISSING
 
 SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -1660,6 +1668,22 @@ SQLSTATE `0A000`.
 The table has no data column other than the corrupt record column. If the schema was inferred, no line of the files is a JSON record: check that the files are JSON and not another format, such as CSV.
 ~~~
 
+## KRISHIV_SECRET_NOT_FOUND
+
+SQLSTATE `42704`.
+
+~~~text
+No secret `<key>` can be read in the secret scope `<scope>`: the scope is not declared for this principal, or it has no such key. Check the names, and ask an administrator which scopes the server declares (`krishiv.secrets.NAME.provider`).
+~~~
+
+## KRISHIV_SECRET_UNAVAILABLE
+
+SQLSTATE `08000`.
+
+~~~text
+The secret scope `<scope>` (provider `<provider>`) could not be read. The server log has the reason.
+~~~
+
 ## KRISHIV_SERVER_DRAINING
 
 SQLSTATE `08004`.
@@ -1969,7 +1993,7 @@ The streaming query refused to start: checkpoint <file> was written by Krishiv <
 SQLSTATE `55000`.
 
 ~~~text
-Batch <batch> of streaming source <sourceId> has columns its schema does not have: <columns>. They are now part of the schema stored in <location>. Start the query again to continue: it reads the batch again with the new columns. Krishiv does not restart the query itself.
+Batch <batch> of streaming source <sourceId> has columns its schema does not have, or that need a wider type: <columns>. The schema stored in <location> now has them. Start the query again to continue: it reads the batch again with the new schema. Krishiv does not restart the query itself.
 ~~~
 
 ## KRISHIV_STREAM_COLUMNS_NOT_ADDABLE

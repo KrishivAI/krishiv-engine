@@ -26,6 +26,7 @@ pub(crate) mod deletes;
 pub(crate) mod dynamic;
 pub(crate) mod eq_deletes;
 pub(crate) mod filter;
+mod geo_bounds;
 pub(crate) mod lazy;
 pub(crate) mod lineage;
 pub(crate) mod maintenance;
@@ -53,10 +54,12 @@ pub(crate) mod rolling;
 pub(crate) mod row_delta;
 pub(crate) mod row_level;
 pub(crate) mod scan;
+pub(crate) mod server_read;
 pub(crate) mod sink;
 pub(crate) mod statistics_file;
 pub(crate) mod stats;
 pub(crate) mod storage;
+mod stored;
 pub(crate) mod stream_source;
 #[cfg(test)]
 #[cfg(unix)]
@@ -117,6 +120,8 @@ mod expire_marks_tests;
 mod file_format_tests;
 #[cfg(test)]
 mod filter_tests;
+#[cfg(test)]
+mod geo_golden_tests;
 #[cfg(test)]
 mod lineage_tests;
 #[cfg(test)]
@@ -201,6 +206,8 @@ mod tests;
 mod type_golden_tests;
 #[cfg(test)]
 mod type_write_tests;
+#[cfg(test)]
+mod unknown_write_tests;
 #[cfg(test)]
 mod validate_prop_tests;
 #[cfg(test)]

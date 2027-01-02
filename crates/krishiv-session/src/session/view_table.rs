@@ -3,7 +3,9 @@
 //! the securables of the views themselves. Also the right to run a client's data source, asked at each read.
 
 use krishiv_plan::analyzer::views::{MetricSource, ViewExpansion, locate_views, view_reads};
-use krishiv_plan::analyzer::{Privilege, Securable, SecurableUse, TableIdent, authorize};
+use krishiv_plan::analyzer::{
+    AnalysisMode, Privilege, Securable, SecurableUse, TableIdent, authorize,
+};
 
 use super::*;
 
@@ -34,18 +36,26 @@ pub(super) fn record_views(
 }
 
 impl Session {
-    /// `Usage` on `System("udf")` when the query `analyzed` reads a table over a client's data source: that
-    /// source's code runs from physical planning on, also through a view made while the right still held.
+    /// `Usage` on `System("udf")` when the query `analyzed` runs a client's code: a Python or WebAssembly
+    /// function it calls, or a client's data source it reads, whose code runs from physical planning on. Asked
+    /// also for a call by name and through a view, both made while the right still held.
+    /// A metadata analysis only types a function's call from its declared type, which needs no right: it asks
+    /// for a data source alone, whose own code gave the schema. What plans such an analysis asks for the
+    /// functions first (`authorize_planned_functions`).
     /// The use joins the securables, so a running stream asks it again between its epochs and
-    /// [`crate::Analysis::check_read_only`] refuses the query. A source of the embedder needs no right
-    /// ([`SourceCode`](crate::catalog::SourceCode)).
-    pub(super) async fn authorize_client_sources(
+    /// [`crate::Analysis::check_read_only`] refuses the query. The embedder's own
+    /// sources and native functions need no right ([`SourceCode`](crate::catalog::SourceCode)).
+    pub(super) async fn authorize_client_code(
         &self,
         env: &QueryEnv,
         analyzed: &mut AnalyzedPlan,
     ) -> Result<(), KrishivError> {
-        // A session of built-ins only refuses the source as such (`analyze_in_keyed`).
-        if env.refused.is_some() || !env.catalog.loaded_client_code() {
+        // A session of built-ins only refuses the source or function as such (`analyze_in_keyed`).
+        if env.refused.is_some()
+            || !(env.catalog.loaded_client_code()
+                || (env.analysis.mode != AnalysisMode::Metadata
+                    && krishiv_plan::runs_client_function(analyzed.plan.root())))
+        {
             return Ok(());
         }
         let securable = Securable::System(crate::auth::SYSTEM_UDF.to_owned());

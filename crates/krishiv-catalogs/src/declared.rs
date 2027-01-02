@@ -510,6 +510,8 @@ mod default_tests;
 mod delta_test_tables;
 #[cfg(test)]
 mod dml_tests;
+#[cfg(test)]
+mod dml_v3_tests;
 #[cfg(all(test, feature = "glue-session"))]
 mod glue_tests;
 #[cfg(all(test, feature = "hive-session"))]
@@ -549,6 +551,8 @@ mod time_travel_tests;
 mod unity_ddl_tests;
 #[cfg(all(test, feature = "unity-session"))]
 mod unity_iceberg_tests;
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_live_tests;
 #[cfg(all(test, feature = "unity-session"))]
 mod unity_read_tests;
 #[cfg(all(test, feature = "unity-session"))]
