@@ -29,12 +29,12 @@
 //! or change one.
 
 mod admin;
+mod reload;
 mod signals;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use krishiv_common::config::{
@@ -42,7 +42,7 @@ use krishiv_common::config::{
     IO_EGRESS_PRIVATE_ADDRESSES, MCP_HTTP_ENABLED, METRICS_ENABLED, SERVER_ALLOW_CORE_DUMPS,
     SERVER_METRICS_PUBLIC, SERVER_READINESS_FAILURE_THRESHOLD, SERVER_READINESS_INTERVAL,
     SERVER_READINESS_REQUIRED, SERVER_READINESS_TIMEOUT, SERVER_ROLE, SERVER_SHUTDOWN_TIMEOUT,
-    STATEMENT_ALLOWED_ORIGINS_FILE, STATEMENT_ENABLED, UI_ENABLED,
+    STATEMENT_ENABLED, UI_ENABLED,
 };
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connect_server::cors::STATEMENT_PREFIX as STATEMENT_CORS_PREFIX;
@@ -60,13 +60,14 @@ use krishiv_session::auth::{
 };
 use krishiv_session::catalog_decl::{DeclMode, is_declaration_key};
 use krishiv_session::catalog_registry::CatalogSetup;
-use krishiv_session::{EngineRuntime, Session};
+use krishiv_session::{EngineRuntime, Session, check_server_secrets, is_secret_declaration_key};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
+use self::reload::{Hangups, reload_on_hangup, statement_origins};
 use self::signals::Signals;
 use crate::tls_watch::{SharedWatch, TlsWatch};
-use crate::{server_telemetry, stderr_report};
+use crate::{coordinator_dir, server_telemetry, stderr_report};
 use admin::{LateMetrics, admin_router};
 
 mod gate;
@@ -344,6 +345,11 @@ pub(crate) fn load_settings(conf: &[(String, String)]) -> Result<Settings, Strin
             catalogs = catalogs.setting(k, v);
             continue;
         }
+        // A secret scope is the runtime's; no session configuration lists it.
+        if is_secret_declaration_key(k) {
+            engine.push((k.clone(), v.clone()));
+            continue;
+        }
         // Spark's default-catalog key in any letter case, like the declaration keys (review
         // 58a2 N3): it names the default to the registry and stays engine configuration under
         // its one spelling.
@@ -375,6 +381,7 @@ pub(crate) fn load_settings(conf: &[(String, String)]) -> Result<Settings, Strin
         engine.push((METRICS_ENABLED.key.to_owned(), "true".to_owned()));
     }
     check_confirmed_programs(&auth, &config)?;
+    check_server_secrets(conf, &config, &auth).map_err(|e| e.to_string())?;
     Ok(Settings {
         config,
         auth,
@@ -441,7 +448,6 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
     for (k, v) in &engine {
         builder = builder.config(k, v);
     }
-    builder = builder.catalogs(catalogs);
     builder = with_mv_store(builder, &config)?;
     // The egress policy (design P3-T067 §5.1): a server allows only globally routable
     // destinations unless the admin chose otherwise.
@@ -473,6 +479,9 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
             .and_then(|p| u16::try_from(p).ok())
             .ok_or("krishiv.connect.port is not a port number")?,
     };
+    // Held until the engine is gone: the folder's lock ends with this value.
+    let coordinator = coordinator_dir::open(&config, &catalogs, auth.is_enabled())?;
+    builder = builder.catalogs(catalogs);
     refuse_one_port_twice(args.port, connect_port)?;
     // Declared before the tokio runtime, so that it drops after it and sends the last spans.
     let telemetry = server_telemetry::install(&config)?;
@@ -504,6 +513,7 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
     // Every handle on the engine runtime went with the async block; dropping
     // the tokio runtime ends the tasks that were left.
     drop(tokio);
+    drop(coordinator);
     result
 }
 
@@ -789,7 +799,8 @@ struct ListenAddrs {
 
 #[expect(
     clippy::print_stdout,
-    reason = "CLI binary: the addresses and the token are its output"
+    clippy::print_stderr,
+    reason = "CLI binary: the addresses, the token and its warnings are its output"
 )]
 async fn run_listeners(
     runtime: Arc<EngineRuntime>,
@@ -855,6 +866,16 @@ async fn run_listeners(
             .await
             .map_err(|e| format!("cannot start the Python UDF worker pool: {e}"))?
             .map_err(|e| format!("cannot start the Python UDF worker pool: {e}"))?;
+        // Leased workers count in their query's memory, idle ones in the server's.
+        pool.attach_memory(runtime.external_memory("python-idle"));
+        let monitor = pool.monitor();
+        runtime
+            .add_gauge("krishiv.python.workers.resident", move || {
+                monitor
+                    .snapshot()
+                    .and_then(|s| u64::try_from(s.resident).ok())
+            })
+            .map_err(|e| e.to_string())?;
         // The console's Resources page lists the workers through a view that does not keep the pool.
         let udf_workers = Some(udf_workers_of(pool.monitor()));
         tokio::spawn(report_udf_refusal(pool.monitor()));
@@ -946,10 +967,13 @@ async fn run_listeners(
     });
     let ops = Arc::new(drainer.ops(Arc::clone(&readiness), grace));
     let late_metrics = LateMetrics::default();
+    // The SQL editor's own gate, with its own 30 s cache; it is kept here to close its sessions' grants at the end.
+    let editor_gate = open_gate(config)?;
     #[cfg_attr(
         not(feature = "mcp-http"),
         expect(unused_mut, reason = "MCP adds its template")
     )]
+    // Each session kept only as a starting point, which `system.sessions` and the UI do not list.
     let mut templates = vec![template];
     #[cfg(feature = "mcp-http")]
     let mcp = mcp.map(|endpoint| {
@@ -968,6 +992,7 @@ async fn run_listeners(
         Arc::clone(&late_metrics),
         udf_workers,
         templates,
+        editor_gate.clone(),
     )?;
     #[cfg(feature = "mcp-http")]
     let app = match mcp {
@@ -1127,6 +1152,20 @@ async fn run_listeners(
         sweeper.abort();
         api.shutdown(grace).await;
     }
+    let editor_grants = async {
+        match &editor_gate {
+            Some(gate) => gate.close_grants(GRANT_CLOSE_LIMIT).await,
+            None => true,
+        }
+    };
+    let (connect_done, editor_done) =
+        tokio::join!(manager.close_grants(GRANT_CLOSE_LIMIT), editor_grants);
+    if !(connect_done && editor_done) {
+        eprintln!(
+            "krishiv server: the platform did not confirm the close of every session's grant; \
+             those end by themselves"
+        );
+    }
     signals.abort();
     if let Some(checker) = checker {
         checker.abort();
@@ -1240,103 +1279,11 @@ fn metrics_need_token(config: &Config, bound: SocketAddr) -> bool {
 /// Spark's default-catalog key (`krishiv.catalog.default` is a declaration key).
 const SPARK_DEFAULT_CATALOG: &str = "spark.sql.defaultCatalog";
 
+/// How long a stopping server waits for the platform to confirm that its sessions' grants are closed.
+const GRANT_CLOSE_LIMIT: Duration = Duration::from_secs(3);
+
 /// How long admin requests in flight may take once the server stops.
 const ADMIN_DRAIN: Duration = Duration::from_secs(2);
-
-/// SIGHUP, registered when installed (tokio registers a handler only when its stream is
-/// created). `None` elsewhere than Unix, or when it cannot be installed.
-struct Hangups {
-    #[cfg(unix)]
-    signal: Option<tokio::signal::unix::Signal>,
-}
-
-impl Hangups {
-    #[expect(clippy::print_stderr, reason = "CLI binary: stderr is its interface")]
-    fn install() -> Self {
-        #[cfg(unix)]
-        {
-            use tokio::signal::unix::{SignalKind, signal};
-            let signal = signal(SignalKind::hangup()).ok();
-            if signal.is_none() {
-                eprintln!(
-                    "krishiv server: cannot install the SIGHUP handler; TLS and origins reload is off"
-                );
-            }
-            Self { signal }
-        }
-        #[cfg(not(unix))]
-        {
-            Self {}
-        }
-    }
-}
-
-/// The statement API's cross-origin list (`krishiv.statement.allowedOriginsFile`, HQ-E3) and its file, when set.
-///
-/// # Errors
-/// The file cannot be read or holds a line that is not an origin.
-fn statement_origins(config: &Config) -> Result<Option<(PathBuf, AllowedOrigins)>, String> {
-    let Some(path) = config
-        .get(&STATEMENT_ALLOWED_ORIGINS_FILE)
-        .and_then(ConfigValue::as_str)
-        .filter(|p| !p.is_empty())
-    else {
-        return Ok(None);
-    };
-    let path = PathBuf::from(path);
-    let origins = AllowedOrigins::from_file(&path).map_err(|e| e.to_string())?;
-    Ok(Some((path, origins)))
-}
-
-/// On every SIGHUP (Unix; elsewhere it waits forever), reads the TLS certificate, key and client CA again, and the
-/// statement API's origins file. New handshakes get the new material and new requests the new list; a failed read is
-/// logged and the old material or list serves on.
-#[expect(clippy::print_stderr, reason = "CLI binary: stderr is its interface")]
-async fn reload_on_hangup(
-    tls: Option<(ServerTls, SharedWatch)>,
-    origins: Option<(PathBuf, AllowedOrigins)>,
-    hangups: Hangups,
-) {
-    #[cfg(unix)]
-    {
-        let Some(mut hangups) = hangups.signal else {
-            return;
-        };
-        while hangups.recv().await.is_some() {
-            if let Some((tls, watch)) = tls.clone() {
-                let load = move || {
-                    let mut watch = watch.lock().unwrap_or_else(PoisonError::into_inner);
-                    watch.load_now(|| tls.reload())
-                };
-                match tokio::task::spawn_blocking(load).await {
-                    Ok(Ok(())) => eprintln!("krishiv server: TLS files reloaded"),
-                    Ok(Err(e)) => {
-                        eprintln!(
-                            "krishiv server: TLS reload failed, the old files stay in use: {e}"
-                        );
-                    }
-                    Err(e) => eprintln!("krishiv server: TLS reload did not finish: {e}"),
-                }
-            }
-            if let Some((path, origins)) = origins.clone() {
-                match tokio::task::spawn_blocking(move || origins.reload(&path)).await {
-                    Ok(Ok(n)) => eprintln!("krishiv server: statement origins reloaded ({n})"),
-                    Ok(Err(e)) => eprintln!(
-                        "krishiv server: statement origins reload failed, the old list serves on: {e}"
-                    ),
-                    Err(e) => {
-                        eprintln!("krishiv server: statement origins reload did not finish: {e}");
-                    }
-                }
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (tls, origins, hangups);
-        std::future::pending::<()>().await;
-    }
-}
 
 /// The first SIGTERM or SIGINT starts the drain (`Drain { grace_period = shutdownTimeout,
 /// exit_when_drained = true }`, design P3-T066 §5.1a); a second exits at once.

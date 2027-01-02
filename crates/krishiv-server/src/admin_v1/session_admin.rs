@@ -19,8 +19,6 @@ use std::time::Duration;
 
 use futures::future::{BoxFuture, FutureExt};
 use krishiv_session::auth::{Authenticated, DeniedCounts, Role, RolePolicy, ServerAuth, Surface};
-
-use crate::session_source::CallerSessions;
 use krishiv_session::{
     CancelReason, EngineRuntime, PolicyVersion, Principal, PrincipalKind, Privilege, QueryId,
     QueryInfo, RunningStatements, Securable, SessionInfo,
@@ -31,11 +29,11 @@ use super::action::{self, Action};
 use super::page::Page;
 use super::{
     ADMIN_V1_REVISION, AdminApi, AdminError, AdminResult, Call, CancelQueriesByTagRequest,
-    CancelQueriesByTagResponse, CancelQueryRequest, CancelQueryResponse, Capability, ErrorKind,
-    GetCapabilitiesResponse, GetVersionResponse, KillSessionRequest, KillSessionResponse,
-    ListQueriesRequest, ListQueriesResponse, ListSessionsRequest, ListSessionsResponse, PREVIEW,
-    PausePipelineRequest, PipelineStateResponse, Query, RefreshPipelineRequest,
-    RefreshPipelineResponse, ResumePipelineRequest, Session,
+    CancelQueriesByTagResponse, CancelQueryRequest, CancelQueryResponse, Capability,
+    CheckStatementRequest, CheckStatementResponse, ErrorKind, GetCapabilitiesResponse,
+    GetVersionResponse, KillSessionRequest, KillSessionResponse, ListQueriesRequest,
+    ListQueriesResponse, ListSessionsRequest, ListSessionsResponse, PREVIEW, Query,
+    RefreshPipelineRequest, RefreshPipelineResponse, Session,
 };
 use super::{
     DrainRequest, DrainResponse, DrainStatus, GetConfigRequest, GetConfigResponse,
@@ -50,8 +48,16 @@ use super::{
     ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
 };
 use super::{GetDiagnosticBundleRequest, GetDiagnosticBundleResponse};
+use super::{
+    GetPipelineRequest, GetPipelineResponse, GetPipelineRunRequest, GetPipelineRunResponse,
+    ListPipelineRunsRequest, ListPipelineRunsResponse, ListPipelinesRequest, ListPipelinesResponse,
+    PausePipelineRequest, PausePipelineResponse, ResumePipelineRequest, ResumePipelineResponse,
+    RunPipelineRequest, RunPipelineResponse, StopPipelineRequest, StopPipelineResponse,
+    TransferPipelineRequest, TransferPipelineResponse,
+};
 use crate::drain::{DrainController, DrainState, Exiting, MAX_GRACE, MIN_GRACE};
 use crate::readiness::{CheckState, Readiness};
+use crate::session_source::{CallerSessions, SessionAdmission};
 
 /// What the drain and readiness RPCs act on (design P3-T066 §5.1, §5.2). The closures belong to the
 /// process that owns the engine and the listeners: `start` begins (or shortens) a drain and makes
@@ -91,12 +97,14 @@ pub struct SessionAdmin {
     ops: Option<Arc<DrainOps>>,
     /// The `krishiv.auth.*` settings as the operator wrote them (references, never resolved).
     pub(super) startup_auth: Arc<[(String, String)]>,
-    /// Builds the session an authenticated caller's pipeline operations run in.
-    pub(super) caller_sessions: Option<Arc<CallerSessions>>,
+    /// `CheckStatement`; `None` without authentication, which refuses every call.
+    pub(super) checks: Option<Arc<super::session_admin_check::StatementChecks>>,
     /// `krishiv.server.memberId`; empty when none was given.
     member_id: Arc<str>,
     /// The authentication whose revocation list the revocation RPCs change.
     pub(super) auth: Option<Arc<ServerAuth>>,
+    sessions: Option<Arc<CallerSessions>>,
+    admission: Option<Arc<SessionAdmission>>,
     /// Names this process in answers that hold for it alone.
     instance: String,
     /// Bounds the calls that wait for statements to end.
@@ -128,13 +136,37 @@ impl std::fmt::Debug for SessionAdmin {
 }
 
 impl SessionAdmin {
-    /// The runtime, to build a session over.
+    pub(super) fn runtime(&self) -> &EngineRuntime {
+        &self.runtime
+    }
+
     pub(super) fn shared_runtime(&self) -> Arc<EngineRuntime> {
         Arc::clone(&self.runtime)
     }
 
-    pub(super) fn runtime(&self) -> &EngineRuntime {
-        &self.runtime
+    pub(super) fn sessions(&self) -> Option<&Arc<CallerSessions>> {
+        self.sessions.as_ref()
+    }
+
+    pub(super) fn admission(&self) -> Option<&Arc<SessionAdmission>> {
+        self.admission.as_ref()
+    }
+
+    /// The same, opening the session a pipeline call of an authenticated caller works in with
+    /// `sessions`: the policy, path rules and settings every other surface gives that caller.
+    /// Without it the session has the caller's role and nothing else.
+    #[must_use]
+    pub fn with_sessions(mut self, sessions: Arc<CallerSessions>) -> Self {
+        self.sessions = Some(sessions);
+        self
+    }
+
+    /// The same, asking `admit` before such a session is used. A caller without an identity then
+    /// reaches no pipeline.
+    #[must_use]
+    pub fn with_session_admission(mut self, admit: Arc<SessionAdmission>) -> Self {
+        self.admission = Some(admit);
+        self
     }
 
     /// The admin API over `runtime`; registers the `admin.v1` capability row.
@@ -150,11 +182,13 @@ impl SessionAdmin {
             denials: None,
             ops: None,
             startup_auth: Arc::from([]),
+            checks: None,
             instance: process_instance(),
             waiting: Arc::new(tokio::sync::Semaphore::new(MAX_WAITING)),
-            caller_sessions: None,
             member_id: Arc::from(""),
             auth: None,
+            sessions: None,
+            admission: None,
         }
     }
 
@@ -350,6 +384,16 @@ pub(super) fn not_found(class: &str, what: &str, id: &str) -> AdminError {
     .with_parameter("handle", id)
 }
 
+/// The right a refused call lacks.
+pub(super) struct Refused<'a> {
+    /// The privilege the denial counter files it under.
+    pub(super) counted: Privilege,
+    /// The right, as the audit record names it.
+    pub(super) privilege: &'a (dyn std::fmt::Display + Sync),
+    /// Why, for the audit record only.
+    pub(super) reason: Option<&'a str>,
+}
+
 impl SessionAdmin {
     /// A refusal that looks like a missing id, written as the denial it is.
     pub(super) fn denied(
@@ -361,18 +405,37 @@ impl SessionAdmin {
         target: &str,
         error: AdminError,
     ) -> AdminError {
+        let refused = Refused {
+            counted: privilege,
+            privilege: &privilege,
+            reason: None,
+        };
+        self.refused(call, &refused, rpc, securable, target, error)
+    }
+
+    /// [`Self::denied`] for a right that need not be a [`Privilege`].
+    pub(super) fn refused(
+        &self,
+        call: &Call,
+        refused: &Refused<'_>,
+        rpc: &str,
+        securable: &str,
+        target: &str,
+        error: AdminError,
+    ) -> AdminError {
         tracing::warn!(
             target: "krishiv::audit",
             principal = %call.caller.principal,
             role = call.caller.role.as_deref().unwrap_or("none"),
             surface = "admin",
             securable = %Securable::System(securable.to_owned()),
-            privilege = %privilege,
+            privilege = %refused.privilege,
+            reason_code = refused.reason,
             error_class = "KRISHIV_INSUFFICIENT_PERMISSIONS",
             "access denied"
         );
         if let Some(d) = &self.denials {
-            d.record(Surface::Admin, privilege);
+            d.record(Surface::Admin, refused.counted);
         }
         self.log(call, rpc, target, false, "denied", &error.error_class);
         error.disguised_denial()
@@ -559,11 +622,101 @@ impl AdminApi for SessionAdmin {
         async move { self.do_list_streams(&call, &request) }.boxed()
     }
 
+    fn check_statement(
+        &self,
+        call: &Call,
+        request: CheckStatementRequest,
+    ) -> BoxFuture<'_, AdminResult<CheckStatementResponse>> {
+        let call = call.clone();
+        async move { self.do_check_statement(&call, request).await }.boxed()
+    }
+
+    fn list_pipelines(
+        &self,
+        call: &Call,
+        request: ListPipelinesRequest,
+    ) -> BoxFuture<'_, AdminResult<ListPipelinesResponse>> {
+        let call = call.clone();
+        async move { self.do_list_pipelines(&call, &request).await }.boxed()
+    }
+
+    fn get_pipeline(
+        &self,
+        call: &Call,
+        request: GetPipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<GetPipelineResponse>> {
+        let call = call.clone();
+        async move { self.do_get_pipeline(&call, &request).await }.boxed()
+    }
+
+    fn list_pipeline_runs(
+        &self,
+        call: &Call,
+        request: ListPipelineRunsRequest,
+    ) -> BoxFuture<'_, AdminResult<ListPipelineRunsResponse>> {
+        let call = call.clone();
+        async move { self.do_list_pipeline_runs(&call, &request).await }.boxed()
+    }
+
+    fn get_pipeline_run(
+        &self,
+        call: &Call,
+        request: GetPipelineRunRequest,
+    ) -> BoxFuture<'_, AdminResult<GetPipelineRunResponse>> {
+        let call = call.clone();
+        async move { self.do_get_pipeline_run(&call, &request).await }.boxed()
+    }
+
+    fn run_pipeline(
+        &self,
+        call: &Call,
+        request: RunPipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<RunPipelineResponse>> {
+        let call = call.clone();
+        async move { self.do_run_pipeline(&call, &request).await }.boxed()
+    }
+
+    fn stop_pipeline(
+        &self,
+        call: &Call,
+        request: StopPipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<StopPipelineResponse>> {
+        let call = call.clone();
+        async move { self.do_stop_pipeline(&call, &request).await }.boxed()
+    }
+
+    fn pause_pipeline(
+        &self,
+        call: &Call,
+        request: PausePipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<PausePipelineResponse>> {
+        let call = call.clone();
+        async move { self.do_pause_pipeline(&call, &request).await }.boxed()
+    }
+
+    fn resume_pipeline(
+        &self,
+        call: &Call,
+        request: ResumePipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<ResumePipelineResponse>> {
+        let call = call.clone();
+        async move { self.do_resume_pipeline(&call, &request).await }.boxed()
+    }
+
+    fn transfer_pipeline(
+        &self,
+        call: &Call,
+        request: TransferPipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<TransferPipelineResponse>> {
+        let call = call.clone();
+        async move { self.do_transfer_pipeline(&call, &request).await }.boxed()
+    }
+
     fn idempotency_scope(&self, call: &Call) -> String {
         let p = Who::of(call).principal;
         format!(
-            "{:?}|{:?}|{}|{:?}|{:?}",
-            p.kind, p.tenant, p.name, p.delegated_by, p.actor
+            "{:?}|{:?}|{}|{:?}|{:?}|{:?}",
+            p.kind, p.tenant, p.name, p.delegated_by, p.actor, p.acting_app
         )
     }
 
@@ -718,39 +871,13 @@ impl AdminApi for SessionAdmin {
         .boxed()
     }
 
-    fn pause_pipeline(
-        &self,
-        call: &Call,
-        request: PausePipelineRequest,
-    ) -> BoxFuture<'_, AdminResult<PipelineStateResponse>> {
-        let call = call.clone();
-        async move {
-            self.change_pipeline(&call, "PausePipeline", request.pipeline, false)
-                .await
-        }
-        .boxed()
-    }
-
-    fn resume_pipeline(
-        &self,
-        call: &Call,
-        request: ResumePipelineRequest,
-    ) -> BoxFuture<'_, AdminResult<PipelineStateResponse>> {
-        let call = call.clone();
-        async move {
-            self.change_pipeline(&call, "ResumePipeline", request.pipeline, true)
-                .await
-        }
-        .boxed()
-    }
-
     fn refresh_pipeline(
         &self,
         call: &Call,
         request: RefreshPipelineRequest,
     ) -> BoxFuture<'_, AdminResult<RefreshPipelineResponse>> {
         let call = call.clone();
-        async move { self.run_pipeline(&call, request).await }.boxed()
+        async move { self.do_refresh_pipeline(&call, &request).await }.boxed()
     }
 
     fn cancel_query(

@@ -107,6 +107,12 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_CLOUD_FILES_QUEUE_ERROR" : {
+    "message" : [
+      "The queue of file notifications could not <operation>: <reason>. Check 'cloudFiles.queueUrl' or 'cloudFiles.queueName' and that the service can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
+  },
   "KRISHIV_COMMITTED_FILE_MISSING" : {
     "message" : [
       "<root> was not read, because <count> data file(s) that its commit log lists are not there; the first is <path>. Another tool may have deleted or moved them. Put the files back from a copy, or write the directory again with mode overwrite; if Krishiv was overwriting it at that moment, run the read again."
@@ -182,6 +188,12 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_COORDINATOR_START_REFUSED" : {
+    "message" : [
+      "The server cannot use its cluster record (`krishiv.coordinator.dir`): <reason>"
+    ],
+    "sqlState" : "55000"
+  },
   "KRISHIV_DECIMAL_REMAINDER_IMPOSSIBLE" : {
     "message" : [
       "The remainder of <dividend> divided by <divisor> needs an integral quotient of more than 39 significant digits, so it cannot be computed (Spark raises `ArithmeticException: Division impossible` here in every mode)."
@@ -199,6 +211,12 @@
       "The feature <feature> is experimental and off. Set \"<key>\" to \"true\" to use it."
     ],
     "sqlState" : "0A000"
+  },
+  "KRISHIV_DELTA_COMMIT_STATE_UNKNOWN" : {
+    "message" : [
+      "The commit of write <writeId> to the Delta table <table> may or may not have been applied at version <version>: <reason>. No data file was deleted. Before you write the data again, look for <writeId> in the \"commitInfo\" of version <version> in \"_delta_log\". If the version is another writer's, this write was not applied; if there is no such version yet, it may still appear."
+    ],
+    "sqlState" : "40003"
   },
   "KRISHIV_FILE_CHANGED_DURING_READ" : {
     "message" : [
@@ -278,6 +296,12 @@
       "The Arrow Flight SQL statement is <bytes> bytes long, over the limit of <limit> bytes. Shorten it, or raise \"krishiv.flightSql.maxStatementBytes\"."
     ],
     "sqlState" : "54000"
+  },
+  "KRISHIV_FLUSS_CLIENT_ERROR" : {
+    "message" : [
+      "The Fluss client could not <operation>: <reason>. Check the options of the table and that the servers can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
   },
   "KRISHIV_GRANTS_STORE_FAILURE" : {
     "message" : [
@@ -416,6 +440,24 @@
     ],
     "sqlState" : "40003"
   },
+  "KRISHIV_ICEBERG_VIEW_COMMIT_FAILED" : {
+    "message" : [
+      "The change of the Iceberg view <view> was not applied in any of <attempts> requests: other commits changed the view each time. Nothing was changed. Run the statement again."
+    ],
+    "sqlState" : "40001"
+  },
+  "KRISHIV_ICEBERG_VIEW_COMMIT_STATE_UNKNOWN" : {
+    "message" : [
+      "The change of the Iceberg view <view> may or may not have been applied: <reason>. Look at the view before running the statement again."
+    ],
+    "sqlState" : "40003"
+  },
+  "KRISHIV_ICEBERG_VIEW_UNSUPPORTED" : {
+    "message" : [
+      "Unsupported change of the Iceberg view <view>: <message>"
+    ],
+    "sqlState" : "0A000"
+  },
   "KRISHIV_IDEMPOTENCY_KEY_REUSED" : {
     "message" : [
       "The request id <requestId> was already used for another request. Send a new request id for a different request."
@@ -429,9 +471,69 @@
     ],
     "sqlState" : "42501"
   },
+  "KRISHIV_INGEST_CONNECTION_LOST" : {
+    "message" : [
+      "The connection of the ingest stream <streamId> broke: <reason>. Every row up to the last answered offset is in the table. Open the stream again and send what follows the offset it answers."
+    ],
+    "sqlState" : "08006"
+  },
+  "KRISHIV_INGEST_FENCED" : {
+    "message" : [
+      "Another call has taken over the ingest stream <streamId> of the table <tableName>: the table holds the offset <found>, this call expected <expected>. Nothing of this group was written. If no other program uses this stream id, open the stream again and go on after the offset it answers."
+    ],
+    "sqlState" : "55000"
+  },
   "KRISHIV_INGEST_HISTORY_GAP" : {
     "message" : [
       "The stream from <source> cannot go on in the table <table>: <reason>. Changes in between may be lost. Copy the table again."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_INGEST_IDLE" : {
+    "message" : [
+      "No record batch came on the ingest stream <streamId> for <timeout>; the call was ended. Every row up to the last answered offset is in the table. Open the stream again when there is more to send."
+    ],
+    "sqlState" : "HY008"
+  },
+  "KRISHIV_INGEST_INVALID_MESSAGE" : {
+    "message" : [
+      "The ingest stream <streamId> was ended by a message the server cannot take: <reason>. Every row up to the last answered offset is in the table. Correct the client, then open the stream again."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_INGEST_LIMIT" : {
+    "message" : [
+      "Cannot use another ingest stream: at most <limit> <limitName> are allowed. Nothing was written. End a stream that is no longer needed, or go on with a stream id that is already in use there."
+    ],
+    "sqlState" : "53400"
+  },
+  "KRISHIV_INGEST_MARK_EXPIRES" : {
+    "message" : [
+      "The table <tableName> cannot take an ingest stream: its property <property> lets a checkpoint drop the stream's offset while the rows stay, so rows could be written twice. Nothing was written. Remove the property with Spark (ALTER TABLE ... UNSET TBLPROPERTIES; Krishiv does not change it), then resume a stream that has written to the table before, instead of opening it as new."
+    ],
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_INGEST_MARK_LOST" : {
+    "message" : [
+      "The table <tableName> holds no offset for the ingest stream <streamId>, although the call asked to resume it. Nothing was written: what the table already has of the stream is unknown. Compare the table with the source, then open the stream as new."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_INGEST_OFFSET" : {
+    "message" : [
+      "A batch of the ingest stream <streamId> covers the offsets after <prev> up to <last>, but the last accepted offset is <seen>. The batch was not written. Open the stream again and send what follows the offset it answers."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_INGEST_STREAM_ID" : {
+    "message" : [
+      "An ingest stream id has 1 to <maxLength> characters, each a letter A-Z or a-z, a digit, \"_\" or \"-\"."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_INGEST_TABLE_CHANGED" : {
+    "message" : [
+      "The table <tableName> changed while the ingest stream <streamId> was open: <change>. The rows after the offset <committed> were not written. Open the stream again; it is checked against the table as it is now."
     ],
     "sqlState" : "55000"
   },
@@ -440,6 +542,12 @@
       "The table <table> has rows, but its history has no position of the stream from <source>. A first load would repeat rows that are already there. Copy the table again, which replaces its rows, or use an empty table."
     ],
     "sqlState" : "55000"
+  },
+  "KRISHIV_INGEST_UNSUPPORTED_TABLE" : {
+    "message" : [
+      "The table <tableName> cannot take an ingest stream: it has no place to keep the stream's offset with the rows. Delta and Iceberg tables have."
+    ],
+    "sqlState" : "0A000"
   },
   "KRISHIV_INSUFFICIENT_PERMISSIONS" : {
     "message" : [
@@ -593,11 +701,22 @@
     "sqlState" : "58030",
     "audience" : "operator"
   },
+  "KRISHIV_LOOKUP_FAILED" : {
+    "message" : [
+      "The lookup join could not read <relation> after <attempts> attempt(s) within the timeout <timeout>: <cause>. The query stops rather than emit rows without their lookup values; check the source, or raise the hint's 'timeout' or 'retry'."
+    ],
+    "sqlState" : "58030"
+  },
   "KRISHIV_LOOKUP_JOIN_UNSUPPORTED" : {
     "message" : [
       "The LOOKUP hint on the join with <relation> cannot be a lookup join:"
     ],
     "subClass" : {
+      "CHECKPOINT_TIMEOUT" : {
+        "message" : [
+          "the checkpoint timeout <checkpointTimeout> is not above the lookup timeout <timeout>, so one slow lookup would fail every checkpoint. Lower the hint's 'timeout', or raise the checkpoint timeout."
+        ]
+      },
       "JOIN_TYPE" : {
         "message" : [
           "a lookup join is an inner or left outer join, not <joinType>. Remove the hint, or change the join type."
@@ -611,6 +730,11 @@
       "NO_KEY_EQUALITY" : {
         "message" : [
           "the join condition has no equality on the lookup key <key> of <relation>. Add one, or remove the hint."
+        ]
+      },
+      "OUTPUT_MODE" : {
+        "message" : [
+          "the 'unordered' output mode needs an upsert key on an input that updates or deletes rows, and this input has none. Use 'ordered', or give the input a primary key."
         ]
       }
     },
@@ -657,6 +781,12 @@
       "The metric view <viewName> has <columnCount> dimensions and measures; its catalog keeps at most <limit> for one metric view. Split it into several metric views."
     ],
     "sqlState" : "54000"
+  },
+  "KRISHIV_MQTT_CLIENT_ERROR" : {
+    "message" : [
+      "The MQTT client could not <operation>: <reason>. Check the options of the topics and that the service can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
   },
   "KRISHIV_MV_CATALOG_UNREADABLE" : {
     "message" : [
@@ -738,6 +868,13 @@
       "The object store denied access to a request. Check the credentials and permissions in the store settings; the server log names the path."
     ],
     "sqlState" : "42501"
+  },
+  "KRISHIV_OBJECT_STORE_CREATE_NOT_EXCLUSIVE" : {
+    "message" : [
+      "Krishiv cannot commit safely to <location>: a second \"create if absent\" of one object was <answer> there, so two writers could both win the same commit and data would be lost. Nothing was committed. Use a store that honours `If-None-Match: *` on writes (Amazon S3, MinIO, Google Cloud Storage, Azure Storage), or a version or setting of this store that does."
+    ],
+    "sqlState" : "0A000",
+    "audience" : "operator"
   },
   "KRISHIV_OBJECT_STORE_REQUEST_FAILED" : {
     "message" : [
@@ -887,7 +1024,7 @@
   },
   "KRISHIV_PIPELINE_TARGET_EXISTS" : {
     "message" : [
-      "The dataset <member> cannot be created: a table or view with this name exists and does not belong to this pipeline. Nothing was changed. Drop it or give the dataset another name."
+      "The dataset <member> cannot be created: a view, or a table of another pipeline, has this name. Nothing was changed. Drop it or give the dataset another name."
     ],
     "sqlState" : "42P07"
   },
@@ -928,6 +1065,12 @@
     "sqlState" : "58030",
     "audience" : "operator"
   },
+  "KRISHIV_PUBSUB_CLIENT_ERROR" : {
+    "message" : [
+      "The Google Pub/Sub client could not <operation>: <reason>. Check the options of the subscription and that the service can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
+  },
   "KRISHIV_PULSAR_CLIENT_ERROR" : {
     "message" : [
       "The Pulsar client could not <operation>: <reason>. Check the options of the topic and that the service can be reached; the log has the details."
@@ -942,7 +1085,7 @@
   },
   "KRISHIV_PYTHON_DATA_SOURCE_LIMIT" : {
     "message" : [
-      "The Python data source <source> returned <bytes> bytes, over the <limit> byte limit of a read, whose rows are held in memory. Read less of it per query (narrow the source's options or split it into smaller sources)."
+      "The Python data source <source> has <bytes> bytes, over the <limit> byte limit for rows held in memory or waiting on disk. Read or write less per query or batch (narrow the source's options or split it into smaller sources)."
     ],
     "sqlState" : "53400"
   },
@@ -969,6 +1112,12 @@
       "<operation> needs <needed> Python UDF workers at once, and at most <available> can serve it: \"<setting>\" is <value>, and one of those workers is kept for scalar Python UDFs when there are 2 or more. Raise \"<setting>\", or call fewer Python UDFs in one operator."
     ],
     "sqlState" : "54000"
+  },
+  "KRISHIV_PYTHON_WORKER_MEMORY" : {
+    "message" : [
+      "A Python UDF worker holding <residentBytes> bytes was stopped: its query needed <requestedBytes> more bytes and <availableBytes> were free. The memory of Python workers counts as their query's. Raise \"krishiv.session.memoryLimit\" (or \"krishiv.memory.limit\" when that is the smaller), or lower \"krishiv.python.worker.maxPerSession\" so fewer workers run at once."
+    ],
+    "sqlState" : "53200"
   },
   "KRISHIV_PYTHON_WORKER_MODULE_MISSING" : {
     "message" : [
@@ -1016,6 +1165,12 @@
   "KRISHIV_NATS_CLIENT_ERROR" : {
     "message" : [
       "The NATS client could not <operation>: <reason>. Check the options of the stream and that the server can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
+  },
+  "KRISHIV_RABBITMQ_CLIENT_ERROR" : {
+    "message" : [
+      "The RabbitMQ client could not <operation>: <reason>. Check the options of the broker and that the service can be reached; the log has the details."
     ],
     "sqlState" : "08000"
   },
@@ -1105,6 +1260,18 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_SECRET_NOT_FOUND" : {
+    "message" : [
+      "No secret `<key>` can be read in the secret scope `<scope>`: the scope is not declared for this principal, or it has no such key. Check the names, and ask an administrator which scopes the server declares (`krishiv.secrets.NAME.provider`)."
+    ],
+    "sqlState" : "42704"
+  },
+  "KRISHIV_SECRET_UNAVAILABLE" : {
+    "message" : [
+      "The secret scope `<scope>` (provider `<provider>`) could not be read. The server log has the reason."
+    ],
+    "sqlState" : "08000"
+  },
   "KRISHIV_SERVER_DRAINING" : {
     "message" : [
       "The server is shutting down and takes no new work. Reconnect once it is back, or to another server."
@@ -1132,7 +1299,7 @@
   },
   "KRISHIV_SPILL_CAP_EXCEEDED" : {
     "message" : [
-      "Spilling <requestedBytes> more bytes would exceed the spill limit of <capBytes> bytes (<usedBytes> bytes are in use). Increase \"krishiv.spill.maxBytes\" or run fewer spilling queries at once."
+      "Writing <requestedBytes> more bytes to disk would exceed the spill limit of <capBytes> bytes (<usedBytes> bytes are in use: <spillBytes> by spill files, <shuffleBytes> by shuffle files, <pythonBytes> by Python workers). Increase \"krishiv.spill.maxBytes\" or run fewer queries at once."
     ],
     "sqlState" : "53100",
     "audience" : "operator"
@@ -1180,6 +1347,18 @@
       "The statement <statementId> does not exist or belongs to another caller."
     ],
     "sqlState" : "42501"
+  },
+  "KRISHIV_STATEMENT_CHECK_LIMIT" : {
+    "message" : [
+      "The server already checks <limit> statements, the most at once. Retry when one has finished."
+    ],
+    "sqlState" : "53400"
+  },
+  "KRISHIV_STATEMENT_CHECK_TIMEOUT" : {
+    "message" : [
+      "The check of the statement took longer than <limit> and was stopped."
+    ],
+    "sqlState" : "HY008"
   },
   "KRISHIV_STATEMENT_EXPIRED" : {
     "message" : [
@@ -1271,6 +1450,12 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_STATE_SLOTS_EXHAUSTED" : {
+    "message" : [
+      "The streaming query cannot add another state: over the life of its checkpoint it has had <limit> of them, the most a checkpoint can number. Start the query with a new checkpoint location."
+    ],
+    "sqlState" : "54000"
+  },
   "KRISHIV_STATE_TTL_CHANGELOG_INPUT" : {
     "message" : [
       "A state time-to-live (krishiv.stream.stateTtl) cannot be used in this query: <source> delivers updates and deletes, and one that arrives after its key expired could not be applied. Say what such a change should do by setting krishiv.ivm.lateRetraction, or unset krishiv.stream.stateTtl."
@@ -1321,7 +1506,7 @@
   },
   "KRISHIV_STREAM_COLUMNS_ADDED" : {
     "message" : [
-      "Batch <batch> of streaming source <sourceId> has columns its schema does not have: <columns>. They are now part of the schema stored in <location>. Start the query again to continue: it reads the batch again with the new columns. Krishiv does not restart the query itself."
+      "Batch <batch> of streaming source <sourceId> has columns its schema does not have, or that need a wider type: <columns>. The schema stored in <location> now has them. Start the query again to continue: it reads the batch again with the new schema. Krishiv does not restart the query itself."
     ],
     "sqlState" : "55000"
   },
@@ -1333,7 +1518,7 @@
   },
   "KRISHIV_STREAM_COMMIT_MARK_LOST" : {
     "message" : [
-      "The table <table> no longer holds the commit mark of sink <sink> of query <query>: the mark is at <stored>, and the checkpoint says group <expected> was committed. Group <group> was not committed, because its rows may be in the table already. The table or its mark row was restored, replaced or changed by hand. Check the table, then set the option onLostCommitMark to skip (leave the group out) or, with an upsertKey, to commit (write it again)."
+      "The table <table> no longer holds the commit mark of sink <sink> of query <query>: the mark is at <stored>, and the checkpoint says group <expected> was committed. The sink did not commit group <group>, because its rows may be in the table already. The table, its history or its mark was restored, replaced, removed or changed by hand. Check the table, then set the sink option onLostCommitMark to skip (leave the group out; its rows are lost if they are not in the table) or to commit (write it again; rows can be duplicated, so the JDBC sink allows this only with an upsertKey)."
     ],
     "sqlState" : "55000",
     "audience" : "operator"
@@ -1344,11 +1529,35 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_STREAM_DYNAMIC_PAYLOAD_INVALID" : {
+    "message" : [
+      "The streaming query cannot read the payload of a row for table <table>: <reason>. Fix the row's payload or its schema at the source, or set the option dynamicDeadLetterTable to send such rows to another table."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_STREAM_DYNAMIC_SCHEMA_CONFLICT" : {
+    "message" : [
+      "The streaming query cannot write its rows to table <table>: for column <column> the table has <tableType> and the rows have <inputType>. Change the query or the table, or set the option dynamicDeadLetterTable to send such rows to another table."
+    ],
+    "sqlState" : "42K09"
+  },
+  "KRISHIV_STREAM_DYNAMIC_TABLE_FAILED" : {
+    "message" : [
+      "The dynamic streaming sink stopped at table <tableName>: <reason>"
+    ],
+    "sqlState" : "58030"
+  },
   "KRISHIV_STREAM_FAILED_STARTS_LIMIT" : {
     "message" : [
       "The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count."
     ],
     "sqlState" : "54000"
+  },
+  "KRISHIV_STREAM_INBOX_DATA_LOSS" : {
+    "message" : [
+      "The inbox of the streaming source <source> lost data: segment <segment> <problem>. Its messages were already confirmed to the sender, which does not send them again. Restore the file from a backup of the checkpoint, or start the query with a new checkpoint to continue without them."
+    ],
+    "sqlState" : "22000"
   },
   "KRISHIV_STREAM_KEY_HASH_MISMATCH" : {
     "message" : [
@@ -1425,6 +1634,12 @@
     ],
     "sqlState" : "55000"
   },
+  "KRISHIV_STREAM_STAGED_FILE_MISSING" : {
+    "message" : [
+      "The streaming query cannot commit epoch <epoch> to <table>: <count> files that the query wrote before it stopped are gone, for example <path>. Another program may have deleted them as orphan files. Restore the files, or start the query with a new checkpoint, which reads the source again from its start position. A query must not stay stopped for longer than the age at which such a cleanup deletes files."
+    ],
+    "sqlState" : "58030"
+  },
   "KRISHIV_STREAM_STATE_ANCESTRY_LIMIT" : {
     "message" : [
       "The streaming query refused to start: state <instance> would read files through <depth> instances, and <key> is <limit>. The query restarted faster than the compaction of this state finishes. Let one compaction and one checkpoint complete between restarts, or start once with <key> set to <depth> or more (or to 0)."
@@ -1483,6 +1698,12 @@
     },
     "sqlState" : "40001"
   },
+  "KRISHIV_SUBSCRIPTION_EXPIRED" : {
+    "message" : [
+      "Cannot subscribe to <table> from this position: <reason>. Subscribe again from the latest position. If the missed changes matter, read the table after subscribing, or subscribe from the version after the one you read."
+    ],
+    "sqlState" : "55000"
+  },
   "KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE" : {
     "message" : [
       "requirement failed: Circular reference in <text>: <reference>"
@@ -1540,6 +1761,12 @@
     ],
     "sqlState" : "42K0E"
   },
+  "KRISHIV_UDF_LANGUAGE_DISABLED" : {
+    "message" : [
+      "Functions written in <language> are not allowed on this server. The operator can allow them with \"krishiv.udf.wasm.enabled\"."
+    ],
+    "sqlState" : "0A000"
+  },
   "KRISHIV_UDF_NOT_AVAILABLE" : {
     "message" : [
       "The user-defined function <name>@<version> is not available on this worker: register it on the executing session before running the plan."
@@ -1577,6 +1804,18 @@
       "The feature <feature> is not supported by Krishiv yet."
     ],
     "sqlState" : "0A000"
+  },
+  "KRISHIV_WEBHOOK_ADDRESS_REFUSED" : {
+    "message" : [
+      "A webhook cannot be sent to <host>: <reason>"
+    ],
+    "sqlState" : "42501"
+  },
+  "KRISHIV_WEBHOOK_SIGNATURE_INVALID" : {
+    "message" : [
+      "The webhook signature is not valid: <reason>"
+    ],
+    "sqlState" : "28000"
   },
   "KRISHIV_WRITE_COMMIT_STATE_UNKNOWN" : {
     "message" : [

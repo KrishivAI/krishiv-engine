@@ -9,8 +9,9 @@ use krishiv_common::error::KrishivError;
 use krishiv_plan::{Expr, ExprNode, LogicalPlan, PlanNode, ReadSource, Scan};
 
 use super::global_views::is_global_pin;
-use super::{SessionCatalog, TempTable, is_hidden_name};
+use super::{NAMESPACE, SessionCatalog, TempTable, is_hidden_name, key_of};
 use crate::cache::is_cache_name;
+use crate::store::CatalogStore;
 
 /// The pinned plan, the hidden names it reads (the new view owns them,
 /// see [`TempTable::View`]) and the hidden entries to store with it.
@@ -28,11 +29,11 @@ fn own_handle(table: &Arc<TempTable>) -> Arc<TempTable> {
         TempTable::Provider {
             columns,
             table,
-            user_code,
+            code,
         } => Arc::new(TempTable::Provider {
             columns: columns.clone(),
             table: Arc::clone(table),
-            user_code: *user_code,
+            code: *code,
         }),
         _ => Arc::clone(table),
     }
@@ -115,7 +116,21 @@ impl Pinner<'_> {
             if crate::system::is_system_table(name) {
                 return Ok(Arc::clone(plan));
             }
-            let key = krishiv_types::fold_name(last);
+            // Only a scan of a temporary table is pinned. `default.t` beside a temporary `t`
+            // is the stored table: a temporary table of a stored name is analyzed under the
+            // shadowing namespace.
+            if let [.., namespace, _] = name.as_slice()
+                && namespace != krishiv_plan::SHADOWING_TEMPORARY_NAMESPACE
+                && (namespace != NAMESPACE
+                    || self
+                        .catalog
+                        .store
+                        .table(NAMESPACE, &key_of(last, self.case_sensitive))
+                        .is_some())
+            {
+                return Ok(Arc::clone(plan));
+            }
+            let key = key_of(last, self.case_sensitive).into_owned();
             if !self.pins.contains_key(&key) {
                 let pin = match self.catalog.get(last, self.case_sensitive) {
                     Some(table)

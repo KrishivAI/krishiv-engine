@@ -14,10 +14,11 @@ use arrow_array::{Array, RecordBatch};
 use arrow_schema::{DataType, TimeUnit};
 use krishiv_common::error::KrishivError;
 use krishiv_common::principal::{Principal, PrincipalKind};
-use krishiv_session::{CancelReason, EngineRuntime, QueryId, Session};
+use krishiv_session::{CancelReason, EngineRuntime, QueryId, QueryOptions, Session};
 use serde_json::{Number, Value};
 
 use krishiv_session::auth::{Authenticated, Role};
+use krishiv_session::session_grant::GrantGuard;
 
 use crate::guard::Caller;
 use crate::internal::{InboundTrace, Row, SystemTable, UiError, UiFuture, UiSource};
@@ -30,11 +31,12 @@ pub const UI_PRINCIPAL: &str = "krishiv-ui";
 pub type CallerSessions = dyn Fn(&Authenticated) -> Result<Session, KrishivError> + Send + Sync;
 
 /// Asked before the editor's new session of a caller (the caller, the new session's id) is used: the platform's
-/// session-open check of a compute the platform runs (MCP-E3), as Connect's session manager asks it.
+/// session-open check of a compute the platform runs (MCP-E3), as Connect's session manager asks it. The session keeps
+/// the guard of the platform's grant, if there is one.
 pub type SessionAdmission = dyn for<'a> Fn(
         &'a Authenticated,
         &'a str,
-    ) -> futures::future::BoxFuture<'a, Result<(), KrishivError>>
+    ) -> futures::future::BoxFuture<'a, Result<Option<GrantGuard>, KrishivError>>
     + Send
     + Sync;
 
@@ -242,6 +244,27 @@ impl SessionSource {
             .collect())
     }
 
+    /// The `query_id` and `session_id` of the last query tagged `tag`; `None` when no query carries it or the
+    /// queries cannot be read (the run's result is still answered).
+    async fn query_tagged(&self, tag: &str) -> Option<Row> {
+        let sql = "SELECT query_id, session_id, tags FROM system.queries";
+        let batches = self
+            .session
+            .sql_boxed(sql)
+            .await
+            .ok()?
+            .collect_boxed()
+            .await
+            .ok()?;
+        let mut row = batches_to_rows(&batches).into_iter().rfind(|r| {
+            r.get("tags")
+                .and_then(Value::as_object)
+                .is_some_and(|t| t.contains_key(tag))
+        })?;
+        row.remove("tags");
+        Some(row)
+    }
+
     /// The session `caller` runs statements in, built on first use (and admitted, when
     /// [`Self::with_session_admission`] is set, before anyone may use it).
     async fn session_of(&self, caller: &Caller) -> Result<(String, Session), UiError> {
@@ -262,11 +285,16 @@ impl SessionSource {
         // Built and admitted without the lock: a racing first statement of the same caller builds its own, and the
         // later insert keeps the first and closes the other.
         let session = factory(who).map_err(ui_error)?;
-        if let Some(admit) = &self.admission
-            && let Err(e) = admit(who, session.id()).await
-        {
-            session.close();
-            return Err(ui_error(e));
+        if let Some(admit) = &self.admission {
+            match admit(who, session.id()).await {
+                // Closing the session, here or later, closes the grant.
+                Ok(Some(guard)) => session.attach_grant(guard),
+                Ok(None) => {}
+                Err(e) => {
+                    session.close();
+                    return Err(ui_error(e));
+                }
+            }
         }
         let mut sessions = lock(&self.sessions);
         if let Some((role, s)) = sessions.get(&key)
@@ -374,13 +402,15 @@ async fn run_to_end(
     tag: String,
     trace: InboundTrace,
 ) {
-    supervise(&run, execute(editor, Arc::clone(&run), sql, tag, trace)).await;
+    let statement = execute(editor, Arc::clone(&run), sql.clone(), tag, trace);
+    supervise(&run, &sql, statement).await;
     drop(runtime);
 }
 
 /// Awaits `statement` on a task of its own and records its end in `run`; a panic is a failed run.
 async fn supervise(
     run: &Mutex<Run>,
+    sql: &str,
     statement: impl std::future::Future<Output = Result<Option<RunOutput>, KrishivError>>
     + Send
     + 'static,
@@ -395,7 +425,7 @@ async fn supervise(
         }));
         return;
     };
-    finish(run, result);
+    finish(run, sql, result);
 }
 
 async fn execute(
@@ -412,7 +442,7 @@ async fn execute(
     let df = editor
         .sql_with_boxed(
             &sql,
-            krishiv_session::QueryOptions::new()
+            QueryOptions::new()
                 .tags([tag.as_str()])
                 .inbound_trace(trace.traceparent.as_deref(), trace.baggage.as_deref()),
         )
@@ -450,7 +480,7 @@ async fn execute(
 /// How often a running editor statement looks for a cancel that found no registered query to stop.
 const CANCEL_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
-fn finish(run: &Mutex<Run>, result: Result<Option<RunOutput>, KrishivError>) {
+fn finish(run: &Mutex<Run>, sql: &str, result: Result<Option<RunOutput>, KrishivError>) {
     let mut r = lock(run);
     match result {
         Ok(Some((columns, batches))) => {
@@ -475,12 +505,24 @@ fn finish(run: &Mutex<Run>, result: Result<Option<RunOutput>, KrishivError>) {
             );
             r.state = if cancelled { "cancelled" } else { "failed" };
             r.outcome = Some(serde_json::json!({
-                "error": krishiv_common::redact::redact(e.message()).into_owned(),
+                "error": error_text(sql, &e),
                 "error_class": class,
                 "sql_state": e.sql_state(),
             }));
         }
     }
+}
+
+/// A failed run's message; a syntax error also carries its line, position and the marked statement.
+fn error_text(sql: &str, error: &KrishivError) -> String {
+    let mut text = krishiv_common::redact::redact(error.message()).into_owned();
+    let redacted = krishiv_sql::redact_sql(sql);
+    text.push_str(&krishiv_sql::parse_exception_suffix(
+        redacted.as_str(),
+        0,
+        error,
+    ));
+    text
 }
 
 /// The engine's error with its Spark class and SQLSTATE kept.
@@ -502,6 +544,8 @@ fn table_name(table: SystemTable) -> &'static str {
         SystemTable::ResourceGroups => "resource_groups",
         SystemTable::PartitionAdvice => "partition_advice",
         SystemTable::Streams => "streams",
+        SystemTable::MaterializedViews => "materialized_views",
+        SystemTable::MvRefreshes => "mv_refreshes",
     }
 }
 
@@ -672,6 +716,18 @@ fn only_temporary(listing: &[Row], t: &str) -> bool {
 const QUERIES_WITH_CLIENT: &str = "SELECT q.*, s.client_type FROM system.queries q \
      LEFT JOIN system.sessions s ON q.session_id = s.session_id";
 
+/// The statement that reads `table` in the caller's session, for a table whose rows are their owners'.
+///
+/// A page repeats it every few seconds, so it runs unlisted: recorded, it would push the caller's own
+/// queries out of their history.
+fn caller_read(table: SystemTable) -> Option<&'static str> {
+    match table {
+        SystemTable::MaterializedViews => Some("SELECT * FROM system.materialized_views"),
+        SystemTable::MvRefreshes => Some("SELECT * FROM system.mv_refreshes"),
+        _ => None,
+    }
+}
+
 impl UiSource for SessionSource {
     fn udf_workers(&self) -> UiFuture<'_, Option<crate::udf_workers::UdfWorkers>> {
         let pool = self.udf_workers.as_ref().and_then(|read| read());
@@ -738,6 +794,36 @@ impl UiSource for SessionSource {
                 live
             };
             Ok(self.with_stored(table, rows, &live))
+        })
+    }
+
+    fn rows_for<'a>(
+        &'a self,
+        table: SystemTable,
+        caller: Option<&'a Caller>,
+    ) -> UiFuture<'a, Vec<Row>> {
+        // The views are their owners', and the console's own session would be shown all of them.
+        let Some(sql) = caller_read(table) else {
+            return self.rows(table);
+        };
+        Box::pin(async move {
+            let session = match identified(caller)? {
+                Some(c) => self.session_of(c).await?.1,
+                // As in the editor: on a compute the platform runs, nothing is read unchecked.
+                None if self.admission.is_some() => {
+                    return Err(UiError::new(
+                        "only an authenticated caller's rows are shown on this compute",
+                    ));
+                }
+                None => self.session.clone(),
+            };
+            let options = QueryOptions::new().unlisted_system_read();
+            let df = session
+                .sql_with_boxed(sql, options)
+                .await
+                .map_err(ui_error)?;
+            let batches = df.collect_boxed().await.map_err(ui_error)?;
+            Ok(batches_to_rows(&batches))
         })
     }
 
@@ -849,26 +935,8 @@ impl UiSource for SessionSource {
         trace: &'a InboundTrace,
     ) -> UiFuture<'a, String> {
         Box::pin(async move {
-            // The statement runs as the caller, under the caller's policy. Only the local administrator (a server
-            // with no authentication, whoever holds its start-up token) runs in the ordinary session; a caller no
-            // guard identified holds no rights and is refused.
-            let caller = match caller {
-                Some(c) if authenticated(c).is_some() => Some(c),
-                Some(c)
-                    if c.identity.as_deref().is_some_and(
-                        <dyn std::any::Any + Send + Sync>::is::<crate::guard::LocalAdmin>,
-                    ) =>
-                {
-                    None
-                }
-                Some(_) => {
-                    return Err(UiError::new(
-                        "the caller's identity is not one this source knows",
-                    ));
-                }
-                None => None,
-            };
-            let (owner, session, principal) = match caller {
+            // The statement runs as the caller, under the caller's policy.
+            let (owner, session, principal) = match identified(caller)? {
                 Some(c) => {
                     let (key, session) = self.session_of(c).await?;
                     (
@@ -955,10 +1023,21 @@ impl UiSource for SessionSource {
             let Some(run) = self.run_of(run_id, caller) else {
                 return Ok(None);
             };
-            let r = lock(&run);
-            let mut body = r.outcome.clone().unwrap_or_else(|| serde_json::json!({}));
-            if let Value::Object(m) = &mut body {
-                m.insert("state".into(), Value::String(r.state.to_owned()));
+            let (mut body, ended) = {
+                let r = lock(&run);
+                let mut body = r.outcome.clone().unwrap_or_else(|| serde_json::json!({}));
+                if let Value::Object(m) = &mut body {
+                    m.insert("state".into(), Value::String(r.state.to_owned()));
+                }
+                (body, (r.state != "running").then(|| r.tag.clone()))
+            };
+            // An ended run names its query, so the page can link to it. A statement that never became a query (a
+            // parse error) names none.
+            if let Some(tag) = ended
+                && let Some(query) = self.query_tagged(&tag).await
+                && let Value::Object(m) = &mut body
+            {
+                m.extend(query);
             }
             Ok(Some(body))
         })
@@ -1007,15 +1086,38 @@ impl SessionSource {
         // What a Connect session is bound to (`SessionOwner`): the method, the principal's kind, tenant and name, so
         // a static token and an OIDC subject of the same name share neither a session nor a run.
         Some(format!(
-            "{:?}/{:?}/{:?}/{}/{:?}/{:?}",
+            "{:?}/{:?}/{:?}/{}/{:?}/{:?}/{:?}",
             who.method,
             who.principal.kind,
             who.principal.tenant,
             who.principal.name,
             who.principal.delegated_by,
-            who.principal.actor
+            who.principal.actor,
+            who.principal.acting_app
         ))
     }
+}
+
+/// The caller whose session a statement runs in; `None` for the ordinary session, which only the local
+/// administrator uses (a server with no authentication, whoever holds its start-up token).
+///
+/// # Errors
+/// A caller no guard identified holds no rights and is refused.
+fn identified(caller: Option<&Caller>) -> Result<Option<&Caller>, UiError> {
+    let Some(c) = caller else { return Ok(None) };
+    if authenticated(c).is_some() {
+        return Ok(Some(c));
+    }
+    let local = c
+        .identity
+        .as_deref()
+        .is_some_and(<dyn std::any::Any + Send + Sync>::is::<crate::guard::LocalAdmin>);
+    if local {
+        return Ok(None);
+    }
+    Err(UiError::new(
+        "the caller's identity is not one this source knows",
+    ))
 }
 
 /// The session guard's record of `caller`; `None` for a caller a guard let through without identifying a principal
@@ -1158,7 +1260,7 @@ fn newest_per_query<'a>(
     newest
 }
 
-/// Whether `profile` is of a query a console's own session ran.
+/// Whether `profile` is of a query a console ran for a page, in its own session or the caller's.
 fn of_console(profile: &krishiv_session::StoredProfile) -> bool {
     profile.principal == UI_PRINCIPAL
 }
@@ -1178,7 +1280,9 @@ impl UiSource for ProfilesSource {
                 | SystemTable::Sessions
                 | SystemTable::ResourceGroups
                 | SystemTable::PartitionAdvice
-                | SystemTable::Streams => Vec::new(),
+                | SystemTable::Streams
+                | SystemTable::MaterializedViews
+                | SystemTable::MvRefreshes => Vec::new(),
             })
         })
     }
@@ -1491,7 +1595,7 @@ mod tests {
     #[tokio::test]
     async fn a_panicking_statement_ends_failed() {
         let run = new_run();
-        supervise(&run, async { panic!("boom") }).await;
+        supervise(&run, "SELECT 1", async { panic!("boom") }).await;
         let r = lock(&run);
         assert_eq!(r.state, "failed");
         let outcome = r.outcome.clone().unwrap();

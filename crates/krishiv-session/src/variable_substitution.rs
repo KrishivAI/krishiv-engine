@@ -15,17 +15,23 @@
 //! In a served session (`krishiv server`) `${env:..}` and `${system:..}` stay as written unless
 //! `krishiv.server.sql.substituteEnvironment` is on (a recorded difference from Spark: a client must not read the
 //! server's secrets), and so does a setting that `SET` and Connect `Config.get` hide (a secret-like key, or a value
-//! holding a credential, `krishiv_common::redact::is_redacted_setting`).
+//! holding a credential, `krishiv_common::redact::is_redacted_setting`). In every session, also a library one,
+//! `${env:..}` and `${system:..}` of a variable under the prefix of a declared `env` secret scope stay as written:
+//! only `secret()` reads it, which asks for `USAGE`.
 //!
 //! An unset key that the profile's Spark release registers is read as Spark's `getConfString(key, "")` reads it
 //! (`conf::substitution_text`): a fallback entry reads its parent, and an entry whose converter refuses the empty
 //! text (`spark.sql.ansi.enabled`, `spark.sql.shuffle.partitions`, `spark.sql.session.timeZone`) fails the
 //! statement with Spark's `INVALID_CONF_VALUE.*` (Spark 3.5's classless `IllegalArgumentException` is raised with
 //! the 4.x class, a known difference). Not yet as Spark: `${system:..}` reads the environment (no JVM).
+//!
+//! The dollar-quoted body of a `CREATE FUNCTION .. LANGUAGE <not SQL> AS $$..$$` is never substituted: it is
+//! program text, and `${name}` is JavaScript's template syntax. Spark has no such statement.
 
 use std::borrow::Cow;
 
 use krishiv_common::error::KrishivError;
+use krishiv_sql::lexer::{Sym, TokenKind, is_keyword, tokenize};
 
 impl crate::Session {
     /// `query` as this session's parser reads it: its `${name}` references replaced from the
@@ -111,7 +117,10 @@ impl crate::Session {
                             _ => crate::conf::registered_default(k),
                         }
                     },
-                    environment: self.reads_environment(config),
+                    environment: &|name| {
+                        self.reads_environment(config)
+                            && !self.runtime().secrets.holds_variable(name)
+                    },
                 },
             )
         } else {
@@ -142,8 +151,12 @@ impl crate::Session {
 
     /// Whether `${env:..}` and `${system:..}` read the process environment: always outside a served
     /// session; in one only when the operator turned `krishiv.server.sql.substituteEnvironment` on at
-    /// startup (a cluster key: no `SET` or session builder changes it).
+    /// startup (a cluster key: no `SET` or session builder changes it). Never in a check session, whose caller
+    /// would learn the values.
     pub(crate) fn reads_environment(&self, config: &krishiv_common::config::Config) -> bool {
+        if self.state.mode == crate::session::SessionMode::Check {
+            return false;
+        }
         !self.serves_others()
             || config
                 .get(&krishiv_common::config::SERVER_SQL_SUBSTITUTE_ENVIRONMENT)
@@ -161,9 +174,9 @@ pub(crate) struct Sources<'l> {
     /// The default of the registered entry named so, for an `${env:..}` or `${system:..}` that finds no
     /// variable (Spark's `ConfigReader.getOrDefault`).
     pub(crate) default: &'l dyn Fn(&str) -> Option<String>,
-    /// Whether `${env:..}` and `${system:..}` read the process environment; when not, they stay
-    /// as written.
-    pub(crate) environment: bool,
+    /// Whether `${env:..}` and `${system:..}` of this name read the process environment; when not,
+    /// they stay as written.
+    pub(crate) environment: &'l dyn Fn(&str) -> bool,
 }
 
 /// The most nested values a substitution follows (a chain of values that name each other, no key twice).
@@ -195,7 +208,60 @@ pub(crate) fn substitute<'a>(
     if !text.contains("${") {
         return Ok(Cow::Borrowed(text));
     }
-    go(text, sources, &mut Vec::new(), &mut Spent { references: 0 }).map(Cow::Owned)
+    let (used, spent) = (&mut Vec::new(), &mut Spent { references: 0 });
+    let mut out = String::new();
+    let mut at = 0;
+    for body in foreign_bodies(text) {
+        out.push_str(&go(&text[at..body.start], sources, used, spent)?);
+        out.push_str(&text[body.clone()]);
+        at = body.end;
+    }
+    out.push_str(&go(&text[at..], sources, used, spent)?);
+    // `go` checks each piece; the limit is on the whole text.
+    if spent.references > 0 && out.len() > MAX_OUTPUT {
+        return Err(limit("length", format!("{MAX_OUTPUT} bytes")));
+    }
+    Ok(Cow::Owned(out))
+}
+
+/// Where the dollar-quoted bodies of functions in a language other than SQL are in `text`: each
+/// `AS $tag$..$tag$` with `CREATE` and `LANGUAGE <not SQL>` before it in the same statement.
+fn foreign_bodies(text: &str) -> Vec<std::ops::Range<usize>> {
+    // Most texts with a `${` have no such function: they are not lexed.
+    if !text
+        .as_bytes()
+        .windows(8)
+        .any(|w| w.eq_ignore_ascii_case(b"language"))
+    {
+        return Vec::new();
+    }
+    let (mut create, mut foreign, mut after_language, mut after_as) = (false, false, false, false);
+    let mut found = Vec::new();
+    for token in tokenize(text) {
+        let range = token.span.range();
+        match token.kind {
+            TokenKind::Comment => continue,
+            TokenKind::Sym(Sym::Semi) => (create, foreign) = (false, false),
+            TokenKind::DollarString if create && foreign && after_as => found.push(range.clone()),
+            _ => {}
+        }
+        let word = match token.kind {
+            TokenKind::Word => &text[range],
+            _ => "",
+        };
+        create |= is_keyword(word, "CREATE");
+        // The language may be a quoted name.
+        let language = match token.kind {
+            TokenKind::QuotedIdent | TokenKind::DoubleQuoted | TokenKind::String => {
+                text[token.span.range()].trim_matches(['`', '"', '\''])
+            }
+            _ => word,
+        };
+        foreign |= after_language && !language.is_empty() && !is_keyword(language, "SQL");
+        after_language = is_keyword(word, "LANGUAGE");
+        after_as = is_keyword(word, "AS");
+    }
+    found
 }
 
 /// `text` substituted, `used` the references whose values it came from (Spark's `usedRefs`).
@@ -318,7 +384,7 @@ fn value(
 ) -> Result<Option<String>, KrishivError> {
     Ok(match prefix {
         None | Some("spark" | "sparkconf" | "hivevar" | "hiveconf") => (sources.conf)(name)?,
-        Some("env" | "system") if !sources.environment => None,
+        Some("env" | "system") if !(sources.environment)(name) => None,
         Some("env" | "system") => std::env::var(name).ok().or_else(|| (sources.default)(name)),
         Some(_) => None,
     })

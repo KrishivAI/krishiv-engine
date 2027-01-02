@@ -133,7 +133,7 @@ pub(crate) fn with_conf_distribution_mode(
 /// A column of the statement's `SET` list: the column and the value's SQL text (`None`:
 /// `DEFAULT`).
 #[derive(Debug, Clone)]
-pub(crate) struct Assignment {
+pub(crate) struct Assignment<V = String> {
     /// The column's name parts joined by `.` (one part for a top-level column, whose name may
     /// itself hold a `.` when it was quoted).
     pub(crate) column: String,
@@ -141,10 +141,10 @@ pub(crate) struct Assignment {
     pub(crate) parts: Vec<String>,
     /// The value is the `DEFAULT` the column declares, not one the statement spells.
     pub(crate) declared_default: bool,
-    pub(crate) value: Option<String>,
+    pub(crate) value: Option<V>,
 }
 
-impl Assignment {
+impl<V> Assignment<V> {
     /// The key names a nested field (more than one name part).
     pub(crate) fn nested(&self) -> bool {
         self.parts.len() > 1
@@ -238,7 +238,24 @@ impl Session {
     /// Runs `op` on the table `quoted` if its provider offers a row-level table for it; `None`
     /// leaves the statement to the caller's refusal. `alias` is the statement's alias, else the
     /// table's own last name part; `condition` and the assignments are SQL text of the statement.
+    /// Its queries (find, rewrite) share one query start.
     pub(crate) async fn run_row_level(
+        &self,
+        op: RowLevelOperation,
+        quoted: &str,
+        alias: &str,
+        condition: Option<&str>,
+        assignments: &[Assignment],
+    ) -> Result<Option<DataFrame>, KrishivError> {
+        let done = self
+            .at_one_start()
+            .run_row_level_queries(op, quoted, alias, condition, assignments)
+            .await?;
+        Ok(done.map(|frame| self.hand_back(frame)))
+    }
+
+    /// [`Self::run_row_level`] on a session whose query start is fixed.
+    async fn run_row_level_queries(
         &self,
         op: RowLevelOperation,
         quoted: &str,
@@ -256,13 +273,14 @@ impl Session {
         else {
             return Ok(None);
         };
-        let physical = match plain.physical_probe(&probe.analyzed, &probe.env).await {
-            Ok((_, physical)) => physical,
+        match plain.physical_probe(&probe.analyzed, &probe.env).await {
+            Ok(_) => {}
             // A catalog that refuses the write is the statement's error, not a missing ability.
             Err(e) if e.error_class() == ErrorClass::KrishivCatalogFailure => return Err(e),
             Err(_) => return Ok(None),
-        };
-        let Some(scan) = first_scan(physical.root()) else {
+        }
+        // The logical scan: a physical plan may read one table in parts, which take no writes.
+        let Some(scan) = logical_scan(probe.analyzed.plan.root()) else {
             return Ok(None);
         };
         let Ok(provider) = probe.env.catalog.provider(&scan) else {
@@ -339,19 +357,7 @@ impl Session {
                 .into());
             }
         }
-        let mut with_row_id = columns.clone();
-        with_row_id.push(TableColumn {
-            name: ROW_FILE_COLUMN.to_owned(),
-            data_type: DataType::Binary,
-            nullable: false,
-            char_varchar: None,
-        });
-        with_row_id.push(TableColumn {
-            name: ROW_POSITION_COLUMN.to_owned(),
-            data_type: DataType::Long,
-            nullable: false,
-            char_varchar: None,
-        });
+        let with_row_id = hidden_columns::with_row_id(&columns, &*table);
         // A table may refuse a subquery in the condition (delta-spark does, after resolution:
         // `PreprocessTableDelete.scala:35-45`, `PreprocessTableUpdate.scala:44`).
         let subquery = match condition {
@@ -492,6 +498,13 @@ impl Session {
                 };
                 select.push(value.alias(&c.name));
             }
+            let changed = Some(crate::functions::lit(true));
+            select.extend(hidden_columns::carried(
+                caps.row_lineage,
+                alias,
+                changed,
+                false,
+            )?);
             select.push(column_of(ROW_FILE_COLUMN)?.alias(ROW_FILE_COLUMN));
             select.push(column_of(ROW_POSITION_COLUMN)?.alias(ROW_POSITION_COLUMN));
             select.push(
@@ -546,6 +559,17 @@ impl Session {
             };
             select.push(value.alias(&c.name));
         }
+        // The rows a `DELETE` writes are the ones it keeps.
+        let changed = match op {
+            RowLevelOperation::Delete => None,
+            _ => Some(crate::functions::expr_with(&hit, parser)?),
+        };
+        select.extend(hidden_columns::carried(
+            caps.row_lineage,
+            alias,
+            changed,
+            false,
+        )?);
         let mut rewrite = self
             .hidden_frame(&part, part_entry, &with_row_id)
             .alias(alias);
@@ -604,7 +628,7 @@ impl Session {
         let analysis = rewrite.action_analysis().await?;
         crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
-        let target = first_scan(physical.root())
+        let target = logical_scan(analysis.analyzed.plan.root())
             .ok_or_else(|| internal("a row-level rewrite that reads no table".to_owned()))?;
         // The rewrite's own read is the hidden provider: a scan of the target in it is a subquery's
         // (or a view's) read of the table. A Delta target is compared by its resolved root, so
@@ -775,7 +799,7 @@ pub(super) fn note_target_read(target: &dyn TableProvider) {
 }
 
 /// The first table scan of the logical plan `plan`, depth first.
-fn logical_scan(plan: &krishiv_plan::LogicalPlan) -> Option<krishiv_plan::Scan> {
+pub(super) fn logical_scan(plan: &krishiv_plan::LogicalPlan) -> Option<krishiv_plan::Scan> {
     if let krishiv_plan::PlanNode::Scan(s) = &plan.node {
         return Some(s.clone());
     }
@@ -792,7 +816,7 @@ fn logical_scan(plan: &krishiv_plan::LogicalPlan) -> Option<krishiv_plan::Scan> 
 /// of the binding query. `None` for any other plan (a join, a second filter): a predicate found
 /// elsewhere is not the statement's condition, and a metadata-only `DELETE` by it removes rows
 /// the statement keeps.
-fn target_filter(plan: &krishiv_plan::LogicalPlan) -> Option<Arc<krishiv_plan::Expr>> {
+pub(super) fn target_filter(plan: &krishiv_plan::LogicalPlan) -> Option<Arc<krishiv_plan::Expr>> {
     use krishiv_plan::PlanNode;
     fn is_target(plan: &krishiv_plan::LogicalPlan) -> bool {
         match &plan.node {
@@ -959,6 +983,12 @@ impl Session {
                 };
                 select.push(value.alias(&c.name));
             }
+            select.extend(hidden_columns::carried(
+                table.capabilities().row_lineage,
+                alias,
+                Some(crate::functions::lit(true)),
+                false,
+            )?);
         }
         select.push(column_of(ROW_FILE_COLUMN)?.alias(ROW_FILE_COLUMN));
         select.push(column_of(ROW_POSITION_COLUMN)?.alias(ROW_POSITION_COLUMN));
@@ -984,7 +1014,7 @@ impl Session {
         let analysis = frame.action_analysis().await?;
         crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
-        let target = first_scan(physical.root())
+        let target = logical_scan(analysis.analyzed.plan.root())
             .ok_or_else(|| internal("a row-level change that reads no table".to_owned()))?;
         let mut request =
             RowLevelWrite::new(op, quoted, Arc::clone(physical.schema()), Vec::new(), None)
@@ -1229,7 +1259,7 @@ fn read_filter(
 }
 
 /// Whether `e` holds a subquery anywhere.
-fn has_subquery(e: &krishiv_plan::Expr) -> bool {
+pub(super) fn has_subquery(e: &krishiv_plan::Expr) -> bool {
     let mut stack: Vec<&krishiv_plan::Expr> = vec![e];
     while let Some(x) = stack.pop() {
         if matches!(x.node, krishiv_plan::ExprNode::Subquery { .. }) {
@@ -1371,6 +1401,7 @@ fn the_delta_connector_reads_the_same_option_keys() {
     assert_eq!("userMetadata", d::USER_METADATA_OPTION);
 }
 
+pub(super) mod hidden_columns;
 mod nested;
 pub(crate) mod rewrite_files;
 pub(super) mod rewrite_scan;

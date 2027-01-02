@@ -26,6 +26,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/interrupt.rs` `Interrupt`: `ALL` and `OPERATION_ID` through the session's operations and `Session::cancel` per reported id
 - `src/auth.rs` `ConnectAuth`; `src/auth/layer.rs` `AuthLayer`, the tower layer in front of the router
 - `src/auth/session_open.rs` the platform's session-open check
+- `src/auth/app.rs` the Connect commands and catalog calls an app session may not send; tests `src/auth/app_tests.rs`
+- `src/auth/session_grant.rs` the tasks that renew and close the grants of admitted sessions
 - `src/cors.rs` `AllowedOrigins` and `CorsLayer`, the tower layer the statement router is wrapped in, keyed by a path prefix
 - `src/operation.rs` `Operation` and `Operations`, the per-session map in `SessionEntry`
 - `src/operation/replay.rs` `Replay`: responses numbered from 1, the retry-buffer eviction, `release_until`, every response id kept, attach generations
@@ -33,6 +35,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/execute.rs` `ExecutePlan` for ROOT relations
 - `src/execute/pipeline_command.rs` `pipeline_command`: the dataflow graph commands of `pyspark.pipelines` and `start_run`
 - `src/udf.rs` Python UDFs: `UdfHost` and `SessionPython`, each session's UDFs
+- `src/data_source.rs` Python data sources (`spark.dataSource.register`): registering, and loading on the UDF pool
 - `src/codec.rs` `WireCodec`: requests decode only through `wire::decode_request`
 - `src/trace_errors.rs` `TraceErrorLayer` (OB4): the request's trace id on a failed call that sent a `traceparent`
 - `src/status.rs` `status_of`: a `KrishivError` as Spark's gRPC status
@@ -42,6 +45,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/server.rs` `ConnectServer::serve`: HTTP/2 limits, connection cap, sweeper and abandon tasks, shutdown order
 - `src/statement.rs` the SQL statement API v1: `StatementApi::new(manager, auth, draining, StatementConfig)`, `router()`, `sweep`/`spawn_sweeper`
 - `src/local.rs` `LocalServer`: a Connect server on `127.0.0.1:0` and `[::1]` on a thread of its own, authenticated by a token made for each start
+- `src/loopback.rs` what serves a `foreachBatch` function's requests
 - `tests/server.rs`, `tests/execute.rs`, `tests/rpcs.rs`, `tests/analyze_access.rs`, `tests/reattach.rs`, `tests/auth.rs`, `tests/tls.rs`
 
 ## Invariants
@@ -100,7 +104,10 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
   every byte is counted against the quota before it is written. A released, swept or shut-down session removes its
   directory; the root goes with the service.
 - **Client code runs only after its `Usage` check on `System("udf")`** (ADR 0046 §3b, N1): a session that never
-  passed one has no Python UDF runtime, so no plan of it starts a worker.
+  passed one has no Python UDF runtime, so no plan of it starts a worker. A temporary view over a Python data source
+  keeps the loaded source, so the session asks again at every analysis that reads one, and before
+  every run or plan that calls a registered function by name (`krishiv-session` `authorize_client_code`); typing
+  such a call (`AnalyzePlan` schema) needs no right.
 - `#![forbid(unsafe_code)]`; no `unwrap`/`expect`/`panic` in library code; errors carry a Spark error class + SQLSTATE.
 
 ## ADRs (in `../krishiv-internal/adr/`)

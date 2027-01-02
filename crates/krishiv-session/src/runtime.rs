@@ -123,8 +123,12 @@ pub struct EngineRuntime {
     pub(crate) sessions: Arc<crate::sessions::SessionRegistry>,
     /// The streaming queries (`system.streams`).
     pub(crate) streams: Arc<crate::streams::StreamRegistry>,
+    /// The push ingest calls (`system.ingest_streams`).
+    pub(crate) ingest_streams: Arc<crate::ingest_streams::IngestStreams>,
     /// The session actions running now, cancellable before their query exists.
     pub(crate) actions: Arc<crate::action::Actions>,
+    /// The push ingest streams by table, which share commits.
+    pub(crate) pushes: Arc<crate::table_commands::push_group::PushGroups>,
     /// When the runtime last had work, and the queries waiting for admission.
     pub(crate) work: Arc<crate::work_clock::WorkClock>,
     /// The I/O scheduler: pacing, the file-metadata and block caches and
@@ -138,6 +142,8 @@ pub struct EngineRuntime {
     egress: Arc<krishiv_io::egress::EgressPolicy>,
     /// The declared catalogs (design P3-T067 §2.3), shared by every session.
     pub(crate) catalogs: Arc<crate::catalog_registry::CatalogRegistry>,
+    /// The declared secret scopes (`krishiv.secrets.<scope>.*`), shared by every session.
+    pub(crate) secrets: Arc<crate::secrets::SecretScopes>,
     /// The connectors' streaming sources, by `readStream` format.
     #[cfg(feature = "streaming")]
     pub(crate) stream_sources: crate::stream_sources::StreamSources,
@@ -236,6 +242,7 @@ pub struct EngineRuntimeBuilder {
     executor: Option<Arc<dyn Executor>>,
     catalogs: Option<crate::catalog_registry::CatalogSetup>,
     sinks: Vec<Arc<dyn crate::events::EventSink>>,
+    secret_providers: Vec<Arc<dyn crate::secrets::SecretProviderFactory>>,
     #[cfg(feature = "streaming")]
     stream_sources: Vec<Arc<dyn crate::stream_sources::StreamSourceFactory>>,
     #[cfg(feature = "delta")]
@@ -295,12 +302,23 @@ impl EngineRuntimeBuilder {
         self
     }
 
+    /// Registers a provider of secret values under its own name, which a scope then declares with
+    /// `krishiv.secrets.<scope>.provider` (a later one of the same name replaces it).
+    pub fn secret_provider(
+        mut self,
+        factory: Arc<dyn crate::secrets::SecretProviderFactory>,
+    ) -> Self {
+        self.secret_providers.push(factory);
+        self
+    }
+
     /// The runtime.
     ///
     /// # Errors
     /// Configuration errors; `INTERNAL_ERROR` if the executor's runtimes
     /// cannot start; every startup refusal of a catalog declaration
-    /// ([`Self::catalogs`]); `KRISHIV_CONNECTOR_DUPLICATE` for a stream source whose name is taken.
+    /// ([`Self::catalogs`]) or a secret scope (`krishiv.secrets.<scope>.*`);
+    /// `KRISHIV_CONNECTOR_DUPLICATE` for a stream source whose name is taken.
     pub fn build(self) -> Result<Arc<EngineRuntime>, KrishivError> {
         EngineRuntime::new(self, false)
     }
@@ -375,6 +393,25 @@ impl EngineRuntime {
         }
     }
 
+    /// The store registry of one query over `config`. The only place that lets a registry open
+    /// `hdfs://`: an embedded runtime, whose one caller is the process owner. A server
+    /// ([`DeclMode::Server`](crate::catalog_decl::DeclMode)) refuses it whatever its egress
+    /// settings say (ADR 0080).
+    pub(crate) fn query_stores(&self, config: Arc<Config>) -> krishiv_io::StoreRegistry {
+        let registry = krishiv_io::query_registry(config, &self.io);
+        #[cfg(feature = "hdfs")]
+        if self.opens_hdfs() {
+            return registry.with_local_hdfs();
+        }
+        registry
+    }
+
+    /// Whether this runtime's registries may open `hdfs://` (see [`Self::query_stores`]).
+    #[cfg(feature = "hdfs")]
+    pub(crate) fn opens_hdfs(&self) -> bool {
+        self.catalogs.mode() == crate::catalog_decl::DeclMode::Embedded
+    }
+
     /// The egress policy fixed at startup (design P3-T067 §5): catalog clients scope it to
     /// their own declared hosts.
     #[must_use]
@@ -389,6 +426,7 @@ impl EngineRuntime {
             executor: None,
             catalogs: None,
             sinks: Vec::new(),
+            secret_providers: Vec::new(),
             #[cfg(feature = "streaming")]
             stream_sources: Vec::new(),
             #[cfg(feature = "delta")]
@@ -444,6 +482,13 @@ impl EngineRuntime {
         &self.catalogs
     }
 
+    /// The secret scopes declared with `minRole = operator`, whose `USAGE` the operator role holds
+    /// ([`crate::auth::RolePolicy::with_operator_scopes`]).
+    #[must_use]
+    pub fn operator_secret_scopes(&self) -> Arc<std::collections::BTreeSet<String>> {
+        Arc::clone(self.secrets.operator_scopes())
+    }
+
     /// The private runtime of a session built without one.
     pub(crate) fn private(
         pairs: Vec<(String, String)>,
@@ -461,6 +506,7 @@ impl EngineRuntime {
             executor,
             catalogs,
             sinks,
+            secret_providers,
             #[cfg(feature = "streaming")]
             stream_sources,
             #[cfg(feature = "delta")]
@@ -483,8 +529,20 @@ impl EngineRuntime {
             }
             .into());
         }
+        // The secret scopes are not configuration: taken out here, no session lists them.
+        let (scopes, pairs): (Vec<_>, Vec<_>) = pairs
+            .into_iter()
+            .partition(|(k, _)| crate::secrets::is_secret_declaration_key(k));
         crate::conf::check_pairs(&pairs)?;
         let (config, _) = Config::from_pairs(pairs.iter().cloned())?;
+        let mut others = pairs.clone();
+        others.extend(catalogs.iter().flat_map(|c| c.settings().iter().cloned()));
+        let secrets = Arc::new(crate::secrets::SecretScopes::build(
+            &scopes,
+            &config,
+            &others,
+            &secret_providers,
+        )?);
         let executor: Arc<dyn Executor> = match executor {
             Some(e) => e,
             None => TokioExecutor::new(&ExecutorConfig::default().with_config(&config))?,
@@ -639,13 +697,16 @@ impl EngineRuntime {
             streams: Arc::new(crate::streams::StreamRegistry::with_clock(Arc::clone(
                 &work,
             ))),
+            ingest_streams: Arc::default(),
             admission,
             resource_groups,
             actions: Arc::new(crate::action::Actions::with_clock(Arc::clone(&work))),
             work,
+            pushes: Arc::default(),
             io,
             egress,
             catalogs,
+            secrets,
             #[cfg(feature = "streaming")]
             stream_sources,
             private,
@@ -683,6 +744,28 @@ impl EngineRuntime {
         Arc::<TreePool>::clone(&self.memory_tree)
     }
 
+    /// A pool under the memory root for memory no query owns, such as a
+    /// server's idle Python workers; bounded by the root alone.
+    #[must_use]
+    pub fn external_memory(&self, name: &str) -> Arc<dyn MemoryPool> {
+        let cap = self.memory_tree.effective_limit().unwrap_or(usize::MAX);
+        self.memory_tree.external(name, cap)
+    }
+
+    /// Adds a gauge the embedding program reads for the runtime's metrics
+    /// (`/metrics` and OTLP); `None` reads emit no sample.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for a name that is not an unlabelled gauge of the
+    /// metric catalogue.
+    pub fn add_gauge(
+        &self,
+        metric: &str,
+        read: impl Fn() -> Option<u64> + Send + Sync + 'static,
+    ) -> Result<(), KrishivError> {
+        self.metrics.add_gauge(metric, Vec::new(), read)
+    }
+
     /// The executor every query of the runtime runs on.
     #[must_use]
     pub fn executor(&self) -> &Arc<dyn Executor> {
@@ -717,7 +800,9 @@ impl EngineRuntime {
         // In server mode a session never declares a catalog (decision 7).
         let server = self.catalogs.mode() == crate::catalog_decl::DeclMode::Server;
         if let Some((key, _)) = session_pairs.iter().find(|(k, _)| {
-            runtime_owned(k) || (server && crate::catalog_decl::is_declaration_key(k))
+            runtime_owned(k)
+                || crate::secrets::is_secrets_key(k)
+                || (server && crate::catalog_decl::is_declaration_key(k))
         }) {
             return Err(CannotModifyStaticConfig {
                 key: format!("\"{key}\""),
@@ -1092,6 +1177,7 @@ impl EngineRuntime {
             registry: Arc::clone(&self.sessions),
             running: Box::new(move || runtime.running_counts()),
             streams: Arc::clone(&self.streams),
+            ingest_streams: Arc::clone(&self.ingest_streams),
         })
     }
 
@@ -1105,16 +1191,27 @@ impl EngineRuntime {
         reason: CancelReason,
         end: crate::sessions::End,
     ) -> Option<usize> {
-        let (number, state) = self.sessions.find(session_id)?;
+        let (_, state) = self.sessions.find(session_id)?;
+        self.end_state(&state, reason, end)
+    }
+
+    /// [`Self::end_session`] for the session `state` is of; `None` when it already ended.
+    pub(crate) fn end_state(
+        &self,
+        state: &crate::session::SessionState,
+        reason: CancelReason,
+        end: crate::sessions::End,
+    ) -> Option<usize> {
         // One caller ends it: a second kill, expire or `close` finds the flag set.
         if state.closed.swap(true, std::sync::atomic::Ordering::AcqRel) {
             return None;
         }
+        state.grant.end();
         #[cfg(feature = "streaming")]
         state.streams.request_close();
-        let n = self.cancel_session(number, reason);
-        self.sessions.retire(number, || {
-            crate::sessions::SessionRow::of(&state, Some(end), 0)
+        let n = self.cancel_session(state.number, reason);
+        self.sessions.retire(state.number, || {
+            crate::sessions::SessionRow::of(state, Some(end), 0)
         });
         Some(n)
     }
@@ -1297,6 +1394,7 @@ impl EngineRuntime {
     /// gauge holds the runtime itself, so the runtime can end.
     fn register_gauges(&self) -> Result<(), KrishivError> {
         let metrics = &self.metrics;
+        crate::streams::register_gauges(metrics, &self.streams)?;
         if let Some(history) = &self.profile_history {
             let history = Arc::clone(history);
             metrics.add_gauge("krishiv.history.write_failures", Vec::new(), move || {
@@ -1365,6 +1463,9 @@ impl EngineRuntime {
                 Some(slot.as_ref().map_or(0, SpillManager::used_bytes))
             })?;
         }
+        metrics.add_gauge("krishiv.iceberg.signer.calls", Vec::new(), || {
+            Some(krishiv_io::signer_calls::total())
+        })?;
         #[cfg(feature = "delta")]
         {
             use krishiv_connectors_delta::engine::pool::LogPool;

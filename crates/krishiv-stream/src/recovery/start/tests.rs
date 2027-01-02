@@ -208,6 +208,7 @@ fn manifest(epoch: u64, generation: u32) -> Manifest {
             *s = StateSnapshot::new(
                 s.namespace.clone(),
                 s.groups.clone(),
+                EpochId(epoch),
                 "memory",
                 1,
                 handle.as_bytes(),
@@ -387,6 +388,18 @@ async fn epochs_or_manifests_without_metadata_are_refused_before_a_generation_is
         );
         assert_eq!(log.newest_generation().await.unwrap(), None);
     }
+}
+
+#[tokio::test]
+async fn a_store_that_ignores_create_if_absent_is_refused_before_a_generation_is_taken() {
+    let root = crate::checkpoint_root::tests::root_ignoring_create();
+    let log = CheckpointLog::new(root, W);
+    let r = start(&log, &config(), &Fake::default()).await;
+    assert_eq!(
+        class(&r),
+        Some(ErrorClass::KrishivObjectStoreCreateNotExclusive)
+    );
+    assert_eq!(log.newest_generation().await.unwrap(), None);
 }
 
 #[tokio::test]
@@ -1014,7 +1027,7 @@ fn newer_body_edits() -> Vec<BodyEdit> {
         (
             "unknown data type",
             Box::new(|b| {
-                let s = b["operators"][0]["states"][0]["value_schema"]
+                let s = b["operators"][0]["states"][0]["value_schemas"][0]["schema"]
                     .as_str()
                     .unwrap()
                     .to_owned();
@@ -1022,7 +1035,7 @@ fn newer_body_edits() -> Vec<BodyEdit> {
                     .replace("\"long\"", "\"type_of_a_newer_build\"")
                     .replace("\"integer\"", "\"type_of_a_newer_build\"");
                 assert_ne!(s, changed, "{s}");
-                b["operators"][0]["states"][0]["value_schema"] = changed.into();
+                b["operators"][0]["states"][0]["value_schemas"][0]["schema"] = changed.into();
             }),
         ),
     ]
@@ -1109,6 +1122,7 @@ fn resnapshot(s: &mut StateSnapshot, backend: &str, format_version: u16) {
     *s = StateSnapshot::new(
         s.namespace.clone(),
         s.groups.clone(),
+        s.epoch,
         backend,
         format_version,
         &Arc::clone(&s.handle),

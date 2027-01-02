@@ -124,6 +124,34 @@ async fn an_empty_sink_log_marker_in_a_bucket_hides_the_files() {
     assert!(read.is_empty(), "{read:?}");
 }
 
+/// A streaming sink's compaction may delete a log batch that the read has already listed: the
+/// read lists again and takes its files from the compacted log.
+#[tokio::test(start_paused = true)]
+async fn a_log_batch_compacted_away_during_the_read_is_listed_again() {
+    let files = ["d/a.csv".to_owned(), "d/b.csv".to_owned()];
+    let (reads, store) = reads_over(&files).await;
+    let entry = |name: &str| format!(r#"{{"path":"file:///d/{name}","size":2,"isDir":false}}"#);
+    let batch = Path::from("d/_spark_metadata/0");
+    let first = format!("v1\n{}", entry("a.csv"));
+    store.put(&batch, first.into()).await.unwrap();
+
+    // The clock moves only in the loop below, in steps shorter than the latency: the requests
+    // before the batch's finish, and the batch's stays open until the compaction is done.
+    store.set_latency(LATENCY);
+    let read = tokio::spawn(async move { list(&reads, &["/d".to_owned()]).await });
+    while !store.take_get_log().iter().any(|get| get.path == batch) {
+        assert!(!read.is_finished(), "the read never asked for the batch");
+        tokio::time::advance(Duration::from_millis(1)).await;
+    }
+    store.set_latency(Duration::ZERO);
+    let compacted = format!("v1\n{}\n{}", entry("a.csv"), entry("b.csv"));
+    let compaction = Path::from("d/_spark_metadata/9.compact");
+    store.put(&compaction, compacted.into()).await.unwrap();
+    store.delete(&batch).await.unwrap();
+
+    assert_eq!(read.await.unwrap().unwrap(), files);
+}
+
 /// What lies beside a table in a bucket is not asked about: neither its name nor its number
 /// changes the requests of a read, and a path that is not there is still not found.
 #[tokio::test]

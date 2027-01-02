@@ -35,19 +35,24 @@ pub(crate) mod checkpoint;
 mod fill_stream;
 mod generators;
 mod geo_gate;
+mod input_files;
+mod keeping;
 mod observe;
 mod python_relations;
 mod refreshing;
 pub use observe::ObservedSink;
 pub(crate) use observe::{Observers, PendingObservations, deliver};
 mod boxed;
+mod changes;
 mod count;
 mod metadata;
 mod methods;
+mod pairs;
 mod pivot;
 mod relist;
 pub(crate) mod show;
 mod stat;
+mod subquery;
 mod summary;
 mod temp_view;
 mod traced;
@@ -699,15 +704,7 @@ impl DataFrame {
     /// frame's first action.
     fn pair(&self, other: &Self, node: PlanNode) -> Self {
         let mut out = self.derive(node);
-        if out.invalid.is_none() {
-            out.invalid.clone_from(&other.invalid);
-        }
-        // A handle both frames hold (a join of a frame with one derived from it) is kept once.
-        for k in &other.keep {
-            if !out.keep.iter().any(|have| Arc::ptr_eq(have, k)) {
-                out.keep.push(Arc::clone(k));
-            }
-        }
+        out.hold(other);
         out
     }
 
@@ -1264,8 +1261,10 @@ impl DataFrame {
         &self,
         a: &Arc<Analysis>,
     ) -> Result<(Option<AnalyzedPlan>, SnapshotLease), KrishivError> {
-        // A cached subplan may hold other versions of its tables than the pinned ones.
-        if crate::cache::reads_pinned() {
+        // A cached subplan may hold other versions of its tables than the pinned ones. An
+        // unlisted read (a console page's) reads the system tables as they are: a cached one
+        // would be stale, and its scan of a snapshot would be recorded as any query.
+        if self.session.unlisted || crate::cache::reads_pinned() {
             return self.pin_substituted(a, &a.analyzed, None);
         }
         let sub = self.session.state.cache.substitute(&a.analyzed);
@@ -1314,10 +1313,9 @@ impl DataFrame {
         // planned must not fail it, nor free memory it still reads.
         let mut lease = SnapshotLease::pin(&a.env.catalog, cache, sub.tables);
         lease.scans = sub.scans;
-        let plan = AnalyzedPlan {
-            plan: krishiv_plan::Plan::try_new(sub.plan)?,
-            ..analyzed.clone()
-        };
+        let plan = analyzed
+            .clone()
+            .with_plan(krishiv_plan::Plan::try_new(sub.plan)?);
         Ok((Some(plan), lease))
     }
 
@@ -1990,3 +1988,5 @@ pub use reader::DataFrameReader;
 pub(crate) use reader::parse_schema_ddl;
 mod writer;
 pub use writer::{DataFrameWriter, DataFrameWriterV2};
+mod merge;
+pub use merge::{MergeIntoWriter, WhenMatched, WhenNotMatched, WhenNotMatchedBySource};

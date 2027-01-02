@@ -1,0 +1,31 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+TopN 100, [w_substr#48 ASC NULLS FIRST, sm_type#51 ASC NULLS FIRST, web_name#59 ASC NULLS FIRST]
++- Exchange SinglePartition
+   +- LocalTopN 100, [w_substr#48 ASC NULLS FIRST, sm_type#51 ASC NULLS FIRST, web_name#59 ASC NULLS FIRST]
+      +- Project [w_substr#48, sm_type#51, web_name#59, sum(CASE WHEN (krishiv_cse_0#4294967296 <= 30) THEN 1 ELSE 0 END)#4611686018427387999 AS 30 days#109, sum(CASE WHEN ((krishiv_cse_0#4294967296 > 30) and (krishiv_cse_0#4294967296 <= 60)) THEN 1 ELSE 0 END)#4611686018427388000 AS 31-60 days#110, sum(CASE WHEN ((krishiv_cse_0#4294967296 > 60) and (krishiv_cse_0#4294967296 <= 90)) THEN 1 ELSE 0 END)#4611686018427388001 AS 61-90 days#111, sum(CASE WHEN ((krishiv_cse_0#4294967296 > 90) and (krishiv_cse_0#4294967296 <= 120)) THEN 1 ELSE 0 END)#4611686018427388002 AS 91-120 days#112, sum(CASE WHEN (krishiv_cse_0#4294967296 > 120) THEN 1 ELSE 0 END)#4611686018427388003 AS >120 days#113]
+         +- HashAggregate keys=[w_substr#48, sm_type#51, web_name#59], functions=[sum(CASE WHEN (krishiv_cse_0#4294967296 <= 30) THEN 1 ELSE 0 END), sum(CASE WHEN ((krishiv_cse_0#4294967296 > 30) and (krishiv_cse_0#4294967296 <= 60)) THEN 1 ELSE 0 END), sum(CASE WHEN ((krishiv_cse_0#4294967296 > 60) and (krishiv_cse_0#4294967296 <= 90)) THEN 1 ELSE 0 END), sum(CASE WHEN ((krishiv_cse_0#4294967296 > 90) and (krishiv_cse_0#4294967296 <= 120)) THEN 1 ELSE 0 END), sum(CASE WHEN (krishiv_cse_0#4294967296 > 120) THEN 1 ELSE 0 END)]
+            +- Exchange hashpartitioning(w_substr#48, sm_type#51, web_name#59)
+               +- PartialHashAggregate keys=[w_substr#48, sm_type#51, web_name#59], functions=[sum(CASE WHEN (krishiv_cse_0#4294967296 <= 30) THEN 1 ELSE 0 END), sum(CASE WHEN ((krishiv_cse_0#4294967296 > 30) and (krishiv_cse_0#4294967296 <= 60)) THEN 1 ELSE 0 END), sum(CASE WHEN ((krishiv_cse_0#4294967296 > 60) and (krishiv_cse_0#4294967296 <= 90)) THEN 1 ELSE 0 END), sum(CASE WHEN ((krishiv_cse_0#4294967296 > 90) and (krishiv_cse_0#4294967296 <= 120)) THEN 1 ELSE 0 END), sum(CASE WHEN (krishiv_cse_0#4294967296 > 120) THEN 1 ELSE 0 END)]
+                  +- Project [w_substr#48, sm_type#51, web_name#59, CASE WHEN (krishiv_cse_0#4294967296 <= 30) THEN 1 ELSE 0 END, CASE WHEN ((krishiv_cse_0#4294967296 > 30) and (krishiv_cse_0#4294967296 <= 60)) THEN 1 ELSE 0 END, CASE WHEN ((krishiv_cse_0#4294967296 > 60) and (krishiv_cse_0#4294967296 <= 90)) THEN 1 ELSE 0 END, CASE WHEN ((krishiv_cse_0#4294967296 > 90) and (krishiv_cse_0#4294967296 <= 120)) THEN 1 ELSE 0 END, CASE WHEN (krishiv_cse_0#4294967296 > 120) THEN 1 ELSE 0 END]
+                     +- Project [w_substr#48, web_name#59, sm_type#51, (ws_ship_date_sk#2 - ws_sold_date_sk#0) AS krishiv_cse_0#4294967296]
+                        +- HashJoin Inner, [w_warehouse_sk#34] = [ws_warehouse_sk#15], RuntimeFilter #4: w_warehouse_sk#34 -> spark_catalog.default.warehouse.w_warehouse_sk
+                           :- Project [substring(w_warehouse_name#36, 1, 20) AS w_substr#48, w_warehouse_sk#34]
+                           :  +- Scan spark_catalog.default.warehouse [w_warehouse_sk#34, w_warehouse_name#36], PushedFilters: [isnotnull(w_warehouse_sk#34)]
+                           +- BroadcastExchange
+                              +- Project [ws_sold_date_sk#0, ws_ship_date_sk#2, ws_warehouse_sk#15, web_name#59, sm_type#51]
+                                 +- HashJoin Inner, [d_date_sk#81] = [ws_ship_date_sk#2], RuntimeFilter #3: d_date_sk#81 -> spark_catalog.default.date_dim.d_date_sk
+                                    :- Project [d_date_sk#81]
+                                    :  +- Scan spark_catalog.default.date_dim [d_date_sk#81, d_month_seq#84], PushedFilters: [(((d_month_seq#84 >= 1200) and (d_month_seq#84 <= 1211)) and isnotnull(d_date_sk#81))]
+                                    +- BroadcastExchange
+                                       +- Project [ws_sold_date_sk#0, ws_ship_date_sk#2, ws_warehouse_sk#15, web_name#59, sm_type#51]
+                                          +- HashJoin Inner, [ws_ship_mode_sk#14] = [sm_ship_mode_sk#49], RuntimeFilter #2: ws_ship_mode_sk#14 -> spark_catalog.default.web_sales.ws_ship_mode_sk (bloom)
+                                             :- Project [ws_sold_date_sk#0, ws_ship_date_sk#2, ws_ship_mode_sk#14, ws_warehouse_sk#15, web_name#59]
+                                             :  +- HashJoin Inner, [ws_web_site_sk#13] = [web_site_sk#55], RuntimeFilter #1: ws_web_site_sk#13 -> spark_catalog.default.web_sales.ws_web_site_sk (bloom)
+                                             :     :- Scan spark_catalog.default.web_sales [ws_sold_date_sk#0, ws_ship_date_sk#2, ws_web_site_sk#13, ws_ship_mode_sk#14, ws_warehouse_sk#15], PushedFilters: [(((isnotnull(ws_warehouse_sk#15) and isnotnull(ws_ship_mode_sk#14)) and isnotnull(ws_web_site_sk#13)) and isnotnull(ws_ship_date_sk#2))]
+                                             :     +- BroadcastExchange
+                                             :        +- Scan spark_catalog.default.web_site [web_site_sk#55, web_name#59], PushedFilters: [isnotnull(web_site_sk#55)]
+                                             +- BroadcastExchange
+                                                +- Scan spark_catalog.default.ship_mode [sm_ship_mode_sk#49, sm_type#51], PushedFilters: [isnotnull(sm_ship_mode_sk#49)]

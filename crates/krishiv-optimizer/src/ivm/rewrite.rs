@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_plan::ivm::reason::{NonIncrementalOp, RecomputeCause, RefreshReason, Retention};
-use krishiv_plan::ivm::{IvmOp, IvmPlan, is_constant_relation, is_linear};
+use krishiv_plan::ivm::{IvmOp, IvmPlan, counts_matches, is_constant_relation, is_linear};
 use krishiv_plan::{Builtin, Expr, JoinCondition, JoinKind, LogicalPlan, Plan, PlanNode};
 
 use super::classify::{
@@ -163,6 +163,8 @@ enum Exit<'a> {
     Loop,
     /// An [`IvmOp::DeltaJoin`] over the flattened inner-join tree: each leaf with its join keys.
     Join(Vec<Leaf<'a>>),
+    /// An [`IvmOp::DeltaMatchJoin`] over its left and right inputs, each with its join keys (none without an equality).
+    Match([Leaf<'a>; 2]),
 }
 
 /// An input of a flattened inner-join tree with its equi-join keys.
@@ -181,7 +183,7 @@ fn build(root: &Arc<LogicalPlan>) -> Result<Result<IvmPlan, NonIncrementalOp>, K
                 PlanNode::Scan(scan) => done.push(IvmPlan::try_new(
                     IvmOp::DeltaScan {
                         from: None,
-                        to: scan.version,
+                        to: scan.version.map(|pin| pin.version),
                     },
                     Arc::clone(p),
                     Vec::new(),
@@ -216,6 +218,20 @@ fn build(root: &Arc<LogicalPlan>) -> Result<Result<IvmPlan, NonIncrementalOp>, K
                         leaves.iter().map(|(leaf, _)| *leaf).collect();
                     stack.push(Frame::Exit(p, Exit::Join(leaves)));
                     stack.extend(inputs.into_iter().rev().map(Frame::Enter));
+                }
+                PlanNode::Join {
+                    left,
+                    right,
+                    kind,
+                    condition,
+                } if counts_matches(*kind) => {
+                    let Some(pairs) = equi_pairs(left, right, &join_conjuncts(condition)) else {
+                        return other("unresolved_join");
+                    };
+                    let (l, r) = pairs.into_iter().unzip();
+                    stack.push(Frame::Exit(p, Exit::Match([(left, l), (right, r)])));
+                    stack.push(Frame::Enter(right));
+                    stack.push(Frame::Enter(left));
                 }
                 PlanNode::Aggregate {
                     input,
@@ -331,18 +347,12 @@ fn build(root: &Arc<LogicalPlan>) -> Result<Result<IvmPlan, NonIncrementalOp>, K
                     }
                     Exit::Join(leaves) => {
                         let inputs = take(&mut done, leaves.len())?;
-                        let arranged = leaves
-                            .into_iter()
-                            .zip(inputs)
-                            .map(|((leaf, keys), input)| {
-                                IvmPlan::try_new(
-                                    IvmOp::Arrange { keys },
-                                    Arc::clone(leaf),
-                                    vec![input],
-                                )
-                            })
-                            .collect::<Result<Vec<_>, _>>()?;
-                        IvmPlan::try_new(IvmOp::DeltaJoin, Arc::clone(p), arranged)?
+                        IvmPlan::try_new(IvmOp::DeltaJoin, Arc::clone(p), arrange(leaves, inputs)?)?
+                    }
+                    Exit::Match(sides) => {
+                        let inputs = take(&mut done, 2)?;
+                        let arranged = arrange(sides, inputs)?;
+                        IvmPlan::try_new(IvmOp::DeltaMatchJoin, Arc::clone(p), arranged)?
                     }
                 };
                 done.push(node);
@@ -371,92 +381,32 @@ fn take(done: &mut Vec<IvmPlan>, n: usize) -> Result<Vec<IvmPlan>, KrishivError>
     Ok(done.split_off(at))
 }
 
-/// The inputs of the n-way join under `top`, left to right, each with its equi-join keys: the side of every
-/// equality conjunct of the merged joins' conditions that reads only that input, when the other side reads only the
-/// other inputs. An inner or cross join directly below a merged one is merged only when it joins on the same key
-/// tuple (`A.x = B.x = C.x`); any other child join is an input of its own, a 2-way link of a chain (design §2 r6
-/// R9). `None` when an output is unresolved.
+/// The inputs of the n-way join under `top`, left to right, each with its equi-join key tuple. Slot `i` of every
+/// input's tuple is that input's side of the `i`-th equality of `top`'s condition, so rows of two inputs join when
+/// their tuples are equal position by position, whatever order or repetition the conditions were written with. An
+/// inner or cross join directly below a merged one is merged only when it joins on the same key tuple
+/// (`A.x = B.x = C.x`), its equalities matched to the slots one to one; any other child join is an input of its own,
+/// a 2-way link of a chain (design §2 r6 R9). `None` when an output is unresolved.
 fn join_leaves(top: &Arc<LogicalPlan>) -> Option<Vec<Leaf<'_>>> {
-    enum Visit<'a> {
-        Merge(&'a Arc<LogicalPlan>),
-        Leaf(&'a Arc<LogicalPlan>),
-    }
-    let mut leaves: Vec<&Arc<LogicalPlan>> = Vec::new();
-    let mut conds: Vec<Arc<Expr>> = Vec::new();
-    let mut stack = vec![Visit::Merge(top)];
-    while let Some(visit) = stack.pop() {
-        let p = match visit {
-            Visit::Leaf(p) => {
-                leaves.push(p);
-                continue;
-            }
-            Visit::Merge(p) => p,
+    let Some((left, right, on)) = inner_join(top) else {
+        return Some(vec![(top, Vec::new())]);
+    };
+    let (l, r) = equi_pairs(left, right, &on)?.into_iter().unzip();
+    let mut leaves = Vec::new();
+    // Inputs still to visit, the leftmost last, each with its side of every slot.
+    let mut stack: Vec<Leaf<'_>> = vec![(right, r), (left, l)];
+    while let Some((p, slots)) = stack.pop() {
+        let merged = match inner_join(p) {
+            Some((left, right, on)) => same_key_tuple(&slots, equi_pairs(left, right, &on)?)
+                .map(|(l, r)| [(right, r), (left, l)]),
+            None => None,
         };
-        let Some((left, right, on)) = inner_join(p) else {
-            leaves.push(p);
-            continue;
-        };
-        let pairs = equi_pairs(left, right, &on)?;
-        conds.extend(on);
-        let mut children = Vec::with_capacity(2);
-        for (child, side) in [(left, Side::Left), (right, Side::Right)] {
-            let merge = match inner_join(child) {
-                Some((l, r, child_on)) => {
-                    let mine: Vec<&Arc<Expr>> = pairs
-                        .iter()
-                        .map(|(x, y)| if side == Side::Left { x } else { y })
-                        .collect();
-                    same_key_tuple(&mine, &equi_pairs(l, r, &child_on)?)
-                }
-                None => false,
-            };
-            children.push(if merge {
-                Visit::Merge(child)
-            } else {
-                Visit::Leaf(child)
-            });
+        match merged {
+            Some(children) => stack.extend(children),
+            None => leaves.push((p, slots)),
         }
-        stack.extend(children.into_iter().rev());
     }
-    let attrs: Vec<Attrs> = leaves
-        .iter()
-        .map(|l| Some(l.resolved_output()?.into_iter().map(|c| c.id).collect()))
-        .collect::<Option<_>>()?;
-    let mut out = Vec::with_capacity(leaves.len());
-    for (i, leaf) in leaves.iter().enumerate() {
-        let others: Attrs = attrs
-            .iter()
-            .enumerate()
-            .filter(|(j, _)| *j != i)
-            .flat_map(|(_, a)| a.iter().copied())
-            .collect();
-        let within = |e: &Expr, side: &Attrs| {
-            let refs = expr::references(e);
-            !refs.is_empty() && refs.is_subset(side)
-        };
-        let mut keys: Vec<Arc<Expr>> = Vec::new();
-        for c in &conds {
-            let Some((Builtin::Eq | Builtin::EqNullSafe, [x, y], _)) = expr::builtin(c) else {
-                continue;
-            };
-            for (mine, theirs) in [(x, y), (y, x)] {
-                if within(mine, &attrs[i])
-                    && within(theirs, &others)
-                    && !keys.iter().any(|k| expr::same(k, mine))
-                {
-                    keys.push(Arc::clone(mine));
-                }
-            }
-        }
-        out.push((*leaf, keys));
-    }
-    Some(out)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Side {
-    Left,
-    Right,
+    Some(leaves)
 }
 
 /// An inner or cross join's left and right inputs and the conjuncts of its condition.
@@ -473,11 +423,28 @@ fn inner_join(p: &LogicalPlan) -> Option<InnerJoin<'_>> {
     else {
         return None;
     };
-    let on = match condition {
+    Some((left, right, join_conjuncts(condition)))
+}
+
+fn join_conjuncts(condition: &JoinCondition) -> Vec<Arc<Expr>> {
+    match condition {
         JoinCondition::On(on) => expr::conjuncts(on),
         _ => Vec::new(),
-    };
-    Some((left, right, on))
+    }
+}
+
+/// The rewritten inputs of a join, each arranged by its keys.
+fn arrange<'a>(
+    leaves: impl IntoIterator<Item = Leaf<'a>>,
+    inputs: Vec<IvmPlan>,
+) -> Result<Vec<IvmPlan>, KrishivError> {
+    leaves
+        .into_iter()
+        .zip(inputs)
+        .map(|((leaf, keys), input)| {
+            IvmPlan::try_new(IvmOp::Arrange { keys }, Arc::clone(leaf), vec![input])
+        })
+        .collect()
 }
 
 /// The equality conjuncts of `conds` joining `left` to `right`, each as (left side, right side). `None` when an
@@ -509,23 +476,25 @@ fn equi_pairs(
     Some(out)
 }
 
-/// Whether the parent's key on a child join's side, `mine` (one expression per equality of the parent), is the
-/// child's own key tuple: as many equalities, each parent key one side of a distinct child equality.
-fn same_key_tuple(mine: &[&Arc<Expr>], child: &[(Arc<Expr>, Arc<Expr>)]) -> bool {
+/// The two sides of a child join's equalities.
+type KeySides = (Vec<Arc<Expr>>, Vec<Arc<Expr>>);
+
+/// The child join's equalities `child` as (left keys, right keys) in the order of the parent's slots, when the
+/// parent's key on the child's side, `mine` (one expression per slot), is the child's own key tuple: as many
+/// equalities, each parent key one side of a distinct child equality. `None` when it is another key.
+fn same_key_tuple(mine: &[Arc<Expr>], mut child: Vec<(Arc<Expr>, Arc<Expr>)>) -> Option<KeySides> {
     if mine.len() != child.len() {
-        return false;
+        return None;
     }
-    let mut used = vec![false; child.len()];
-    mine.iter().all(|k| {
-        let found = child
-            .iter()
-            .enumerate()
-            .position(|(j, (x, y))| !used[j] && (expr::same(k, x) || expr::same(k, y)));
-        found.is_some_and(|j| {
-            used[j] = true;
-            true
+    mine.iter()
+        .map(|k| {
+            let at = child
+                .iter()
+                .position(|(x, y)| expr::same(k, x) || expr::same(k, y))?;
+            Some(child.remove(at))
         })
-    })
+        .collect::<Option<Vec<_>>>()
+        .map(|pairs| pairs.into_iter().unzip())
 }
 
 fn internal(message: &str) -> KrishivError {

@@ -659,6 +659,31 @@ async fn deleted_records_are_data_loss_when_read() {
     assert!(lenient.may_lose());
 }
 
+/// A restart with another `subscribe`: a topic that joined is read from its start, one that left is data loss.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_with_other_topics_reads_new_ones_and_refuses_to_drop_one() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 1);
+    broker.create_topic("u", 1);
+    fill(&broker, "u", 0, 3).await;
+    let stored = BTreeMap::from([(split("t-0"), offset(0))]);
+
+    let more = source(&broker, &[("subscribe", "t,u")]);
+    assert_eq!(
+        more.splits().await.expect("splits"),
+        vec![split("t-0"), split("u-0")]
+    );
+    let start = more.initial_offset(split("u-0"), false).await.expect("o");
+    assert_eq!(decode(&start), 0);
+
+    let other = source(&broker, &[("subscribe", "u")]);
+    let e = other
+        .latest_offset(&stored, &ReadLimit::All)
+        .await
+        .expect_err("data loss");
+    assert_eq!(class(&e), ErrorClass::KafkaDataLossPartitionsDeleted);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn added_partitions_start_from_earliest() {
     let broker = FakeBroker::start().await.expect("broker");
@@ -1088,18 +1113,28 @@ async fn a_partition_without_initial_offsets_is_data_loss() {
 ///
 /// A fetch answered `FencedLeaderEpoch` makes the client check its position against the epoch of
 /// the records it read. A real broker also reports the cut on the fetch itself; the fake one does
-/// not, so a client that checked before the cut and has new metadata since would never see it.
-/// Fetches therefore stay fenced until the client has checked its position after the refill.
+/// not, and the client also fetches a position it has not checked yet, so a fetch passes only
+/// after an accepted check. A check made with metadata from before the cut is refused, and one
+/// made before the client asks for metadata again may or may not be. Checks are therefore refused
+/// here until the client has asked for metadata after the refill: a refusal makes it ask.
 async fn cut_and_refill(broker: &FakeBroker, reader: &mut Box<dyn SplitReader>, written: usize) {
     const CUTTING: u8 = 0;
     const REFILLED: u8 = 1;
-    const CHECKED: u8 = 2;
+    const REFRESHED: u8 = 2;
+    const CHECKED: u8 = 3;
     let stage = Arc::new(AtomicU8::new(CUTTING));
+    let metadata = Arc::clone(&stage);
+    broker.inject(Fault::new(ApiKey::Metadata).then_with(move |_| {
+        let _ = metadata.compare_exchange(REFILLED, REFRESHED, Ordering::SeqCst, Ordering::SeqCst);
+        Control::Pass
+    }));
     let checks = Arc::clone(&stage);
     broker.inject(
         Fault::new(ApiKey::OffsetForLeaderEpoch).then_with(move |_| {
-            let _ = checks.compare_exchange(REFILLED, CHECKED, Ordering::SeqCst, Ordering::SeqCst);
-            Control::Pass
+            match checks.compare_exchange(REFRESHED, CHECKED, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) | Err(CHECKED) => Control::Pass,
+                Err(_) => Control::Error(ErrorCode::FencedLeaderEpoch),
+            }
         }),
     );
     let now = Arc::clone(&stage);

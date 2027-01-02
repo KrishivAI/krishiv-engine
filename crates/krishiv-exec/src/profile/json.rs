@@ -74,6 +74,12 @@ impl QueryProfile {
                 "arch": std::env::consts::ARCH,
             },
         });
+        if let (Some(e), Some(o)) = (&self.memory_estimate, doc["query"].as_object_mut()) {
+            o.insert(
+                "memory_estimate".to_owned(),
+                super::facts_json::memory_json(e),
+            );
+        }
         if let (Some(p), Some(o)) = (&self.planning, doc.as_object_mut()) {
             o.insert("planning".to_owned(), p.clone());
         }
@@ -175,6 +181,11 @@ impl QueryProfile {
                             .collect()
                     })
                     .unwrap_or_default(),
+                resource_group: usage
+                    .get("resource_group")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                queued_ns: usage.get("queued_ns").and_then(Value::as_u64),
             }),
             _ => None,
         };
@@ -195,7 +206,11 @@ impl QueryProfile {
             None | Some(Value::Null) => Vec::new(),
             Some(v) => scans_of(v)?,
         };
+        let memory_estimate = q
+            .get("memory_estimate")
+            .and_then(super::facts_json::memory_of);
         Ok(Self {
+            memory_estimate,
             plan,
             metrics,
             detailed,
@@ -315,6 +330,12 @@ fn usage_json(
     if let (Some(w), Some(o)) = (who, v.as_object_mut()) {
         o.insert("principal".to_owned(), w.principal.clone().into());
         o.insert("tags".to_owned(), json!(w.tags));
+        if let Some(g) = &w.resource_group {
+            o.insert("resource_group".to_owned(), g.clone().into());
+        }
+        if let Some(q) = w.queued_ns {
+            o.insert("queued_ns".to_owned(), q.into());
+        }
     }
     if let (Some(p), Some(o)) = (planning_ns, v.as_object_mut()) {
         o.insert("planning_ns".to_owned(), p.into());
@@ -523,7 +544,8 @@ fn operator_of(v: &Value) -> R<(OperatorId, OperatorEntry)> {
     ))
 }
 
-/// The query's memory; the scan decode members only when not 0.
+/// The query's memory; the scan decode and Python worker members only when
+/// not 0.
 fn memory_json(m: &QueryMemory) -> Value {
     let mut v = json!({
         "limit_bytes": m.limit,
@@ -533,6 +555,7 @@ fn memory_json(m: &QueryMemory) -> Value {
         for (key, n) in [
             ("scan_unreserved_peak_bytes", m.scan_unreserved_peak),
             ("scan_revoked_bytes", m.scan_revoked),
+            ("python_worker_peak_bytes", m.python_worker_peak),
         ] {
             if n > 0 {
                 o.insert(key.to_owned(), n.into());
@@ -553,6 +576,7 @@ fn memory_of(q: &Map<String, Value>) -> R<QueryMemory> {
         peak_reserved: u64_of(m, "peak_reserved_bytes")?,
         scan_unreserved_peak: opt_u64(m, "scan_unreserved_peak_bytes")?.unwrap_or(0),
         scan_revoked: opt_u64(m, "scan_revoked_bytes")?.unwrap_or(0),
+        python_worker_peak: opt_u64(m, "python_worker_peak_bytes")?.unwrap_or(0),
     })
 }
 

@@ -26,6 +26,8 @@ use krishiv_types::batch::Batch;
 use super::Assignment;
 use crate::session::Session;
 
+mod clock;
+
 /// Each rewrite's target and whether its request kept a `read_filter` (the partitions read) and a
 /// `conflict_filter`, in order: the end-to-end side of the re-read rule (review 681c2e038 nit 1).
 pub(crate) static READ_FILTERS: Mutex<Vec<(String, bool, bool)>> = Mutex::new(Vec::new());
@@ -345,7 +347,7 @@ fn put_table(
     session.state.catalog.put(
         "t",
         crate::catalog::TempTable::Provider {
-            user_code: false,
+            code: crate::catalog::SourceCode::Engine,
             columns,
             table: Arc::new(Table {
                 files: Arc::clone(files),
@@ -1141,32 +1143,47 @@ fn a_delta_update_reads_the_whole_table_only_when_a_subquery_reads_the_target() 
 
 mod merge {
     use super::*;
-    use crate::table_commands::merge::{ClauseAction, ClauseKind, MergeClause, MergeStatement};
+    use crate::table_commands::merge::{
+        ClauseAction, ClauseKind, MergeClause, MergeExpr, MergeStatement,
+    };
+
+    pub(super) fn set(column: &str, value: &str) -> Assignment<MergeExpr> {
+        Assignment {
+            parts: vec![column.to_owned()],
+            column: column.to_owned(),
+            declared_default: false,
+            value: Some(value.into()),
+        }
+    }
 
     const SOURCE: &str =
         "SELECT CAST(id AS BIGINT) AS id, s FROM VALUES (2, 'u2'), (10, 'n10') AS v(id, s)";
 
-    fn clause(kind: ClauseKind, condition: Option<&str>, action: ClauseAction) -> MergeClause {
+    pub(super) fn clause(
+        kind: ClauseKind,
+        condition: Option<&str>,
+        action: ClauseAction,
+    ) -> MergeClause {
         MergeClause {
             kind,
-            condition: condition.map(str::to_owned),
+            condition: condition.map(MergeExpr::from),
             action,
         }
     }
 
-    fn statement(source: &str, clauses: Vec<MergeClause>) -> MergeStatement {
+    pub(super) fn statement(source: &str, clauses: Vec<MergeClause>) -> MergeStatement {
         MergeStatement {
             target: "`t`".to_owned(),
             target_alias: "t".to_owned(),
             with_schema_evolution: false,
-            source: source.to_owned(),
+            source: source.to_owned().into(),
             source_alias: "src".to_owned(),
-            on: "t.id = src.id".to_owned(),
+            on: "t.id = src.id".into(),
             clauses,
         }
     }
 
-    fn try_merge(
+    pub(super) fn try_merge(
         session: &Session,
         m: MergeStatement,
     ) -> Result<Option<crate::dataframe::DataFrame>, krishiv_common::error::KrishivError> {
@@ -1246,7 +1263,7 @@ mod merge {
         let out = merge(
             &session,
             MergeStatement {
-                on: "t.id = src.id".to_owned(),
+                on: "t.id = src.id".into(),
                 ..statement(
                     "SELECT CAST(id AS BIGINT) AS id, s FROM VALUES (1, 'a'), (4, 'b'), (7, 'c') AS v(id, s)",
                     vec![clause(
@@ -1796,7 +1813,7 @@ mod merge {
         e.error_class()
     }
 
-    fn update(assignments: Vec<Assignment>) -> MergeClause {
+    fn update(assignments: Vec<Assignment<MergeExpr>>) -> MergeClause {
         clause(ClauseKind::Matched, None, ClauseAction::Update(assignments))
     }
 
@@ -1821,7 +1838,7 @@ mod merge {
             parts: vec!["s".to_owned(), "x".to_owned()],
             declared_default: false,
             column: "s.x".to_owned(),
-            value: Some("'x'".to_owned()),
+            value: Some("'x'".into()),
         };
         assert_eq!(
             refused_class(vec![update(vec![nested])]),
@@ -1913,7 +1930,7 @@ mod merge {
         session.state.catalog.put(
             "src_table",
             crate::catalog::TempTable::Provider {
-                user_code: false,
+                code: crate::catalog::SourceCode::Engine,
                 columns: vec![
                     TableColumn {
                         name: "id".to_owned(),

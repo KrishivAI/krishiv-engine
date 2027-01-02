@@ -37,13 +37,20 @@ confine paths. `catalog` is refused for now.
 
 | A caller with the role | May |
 |---|---|
-| `viewer` | see metadata; read `system.queries`, `system.sessions` and `system.streams` (own rows), `system.capabilities` and `system.metrics`. It cannot read your tables. |
-| `operator` | also read every table, view, function and path, use secrets and connections, see others' queries and stop them |
-| `admin` | also write, create and drop, change cluster-wide settings, and run client code such as Python UDFs |
+| `viewer` | see metadata; read `system.queries`, `system.sessions`, `system.streams` and `system.ingest_streams` (own rows), `system.capabilities` and `system.metrics`. It cannot read your tables. |
+| `operator` | also read every table, view, function and path, use connections and the [secret scopes](../guides/secret-scopes.md) opened to it (`minRole`), see others' queries and stop them |
+| `admin` | also write, create and drop, use every secret scope, change cluster-wide settings, and run client code such as Python UDFs |
 
 A principal with no role is denied everything. The matrix has no per-table rules: for allow or deny per object on a
 server, use the `external` provider. For authentication and token roles see
 [Securing a single-node server](single-node-server-security.md).
+
+### Views over a table you may not read
+
+A permanent view is an object of its own: anyone who may see metadata sees its name, its column names and its text, also when the text
+names a table of a [declared catalog](../connectors/iceberg-rest-catalog.md) that this user may not read. Its rows stay protected: reading
+the view asks that catalog for the user who runs the query, also with `SQL SECURITY DEFINER`. Keep names and constants that should stay
+private out of view text, or use the `external` provider to decide who sees which view.
 
 ## Row filters and column masks
 
@@ -122,7 +129,8 @@ When the Krishiv platform runs this server as one of its computes, it sets `kris
 `krishiv.platform.accessCheck.tokenFile`, the compute's member token, and `krishiv.compute.id`). The server then asks
 the platform before it opens any new Spark Connect, Flight SQL or statement-API session, a `CloneSession` copy or a
 console editor session, whatever credential the caller presented: the session opens only when the platform answers that the caller holds `RUN` on this compute.
-Requests on a session that is already open are not asked again.
+Requests on a session that is already open are not asked again; the server asks about the session itself in the
+background ([below](#while-a-session-is-open)).
 
 | What the client sees | Why |
 | --- | --- |
@@ -163,6 +171,23 @@ token file is read for every check, and the CA file is read again when it change
 reads keeps the last good roots, with a warning in the log). A `401` or `403` from the platform is logged as this
 compute's member token refused, apart from a platform that did not answer; clients see
 `KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE` in both cases.
+
+### While a session is open
+
+With `krishiv.platform.accessCheck.grants` set to `true` (it is off by default; turn it on only when the platform
+supports it) the server asks the platform for a grant with each session: a secret that proves for at most 15 minutes
+that this person has this session open. Without the setting nothing in this section applies. The server renews it every 3 minutes and reports it closed when the session
+ends, whichever way it ends. The grant stays in the server's memory: it is in no log, error, configuration or
+query, and Python UDFs cannot reach it.
+
+| What happens at the platform | What happens to the open session |
+| --- | --- |
+| The person may no longer run on the compute | It ends at the next renewal, within about 3 minutes. The next request gets `INVALID_HANDLE.SESSION_CLOSED`. |
+| The platform does not answer | It goes on. What needs a live grant is refused until the platform is back. |
+| The platform does not answer for 24 hours | A session opened with a program certificate ends. Any other goes on, and the platform is asked as for a new session once it is back. |
+| The platform no longer knows the session | The server asks as for a new session, and ends the session when the platform still does not know it at the fourth answer. |
+
+Every end is one `session_grant` event in the `krishiv::audit` log, with the reason and without the grant.
 
 ### Program certificates
 
@@ -241,6 +266,33 @@ allow a read or write by path". A statement the caller's grants refuse is still 
 must be exactly `true`, as for read-only. If a request sends both headers, the session is read-only. Every response to a
 request whose header was applied carries `x-krishiv-no-paths: applied`; a server that does not support the header
 ignores it, so a client must check for `applied` and discard the answer when it is missing.
+
+## App sessions
+
+An app on the platform signs in with its own client and acts for the person who uses it. Its token names the person as
+the subject and the app in `azp`, as `app:<name>`. The session has the person's grants and row filters, and these limits
+on top of them, whatever the person's role, an administrator's too. An app session can read, insert, and, in tables whose
+format supports it, update, delete and merge rows. It cannot:
+
+- create, change or drop a catalog object (`CREATE`, `ALTER`, `DROP`, `TRUNCATE TABLE`, `ANALYZE TABLE`, `saveAsTable` in
+  every mode, a global temporary view, a stored Python function);
+- grant or revoke;
+- change a table's schema by writing to it (`mergeSchema`, `overwriteSchema`, `MERGE WITH SCHEMA EVOLUTION`,
+  `spark.databricks.delta.schema.autoMerge.enabled`, which counts as off when it is a server default);
+- write to files by path, also through a temporary view over files;
+- use the administration API or the console's routes.
+
+Settings, variables and temporary views of the session itself are allowed. A refusal is
+`KRISHIV_SESSION_MODE_NOT_ALLOWED` and names the mode, `app`; the administration API and the console answer with
+`KRISHIV_INSUFFICIENT_PERMISSIONS`. `system.queries`, `system.sessions` and the query events show the app in
+`acting_app`, next to the person. An app cannot act for another user through the impersonation headers.
+
+A token can name the surfaces it is for in its `scope` claim: `connect`, `flight_sql`, `endpoints` or `gateway`; a token
+with none of these words is not restricted. `krishiv.auth.oidc.scopeCheck` says what happens when a token is used on
+another surface: `off`, `log` (the default: the request runs and an audit record says that `enforce` would refuse it) or
+`enforce` (the request is refused).
+
+A client whose id starts with `app:` is always treated as an app.
 
 ## Query tags
 

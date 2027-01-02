@@ -19,25 +19,35 @@ workspace = true
 default = []
 # Durable state for checkpointed stateful queries (ADR 0019).
 slatedb = ["krishiv-state/slatedb"]
-# Tests over an in-memory durable store; never in a shipped build.
-test-store = ["slatedb", "krishiv-state/test-store"]
+# Tests over an in-memory store, for whichever durable backend is on; never in a shipped build.
+test-store = ["krishiv-state/test-store"]
 
 [dependencies]
 arrow-array.workspace = true
 arrow-buffer.workspace = true
 arrow-cast.workspace = true
+# The inbox segments' bodies.
+arrow-ipc = { workspace = true, features = ["zstd"] }
 arrow-data.workspace = true
+# The lookup join's distinct keys (0.4 S18 part B).
+arrow-row.workspace = true
 arrow-schema.workspace = true
+# One batch per inbox segment.
 arrow-select.workspace = true
 bytes.workspace = true
 futures = { workspace = true, features = ["alloc", "std"] }
 krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
+# `LookupSource`, the lookup join's source (0.4 S18 part B).
+krishiv-connector-sdk = { path = "../krishiv-connector-sdk", version = "=0.0.2" }
 krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0" }
 # Spark's `_spark_metadata` sink log, which the file source reads through.
 krishiv-io = { path = "../krishiv-io", version = "=0.3.0" }
 # The key-group hash versions a checkpoint names (design gap 5).
+# Also the key group of an empty key (`StreamLimit`, a `StreamTopN` without partition columns).
 krishiv-kernels = { path = "../krishiv-kernels", version = "=0.3.0" }
 krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0" }
+# `TableVersion`, the version bounds of a delta scan (0.4 M1).
+krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0" }
 # The plan features a manifest records and a restore checks (ADR 0040, E22).
 krishiv-plan-codec = { path = "../krishiv-plan-codec", version = "=0.3.0" }
 # `Memory` state only; the `slatedb` feature adds the durable backend.
@@ -58,6 +68,7 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 # The TTL state against a reference model (S14, T11), among others.
 proptest = { workspace = true, features = ["std"] }
 arrow-array.workspace = true

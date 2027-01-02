@@ -26,15 +26,19 @@ pub mod anchored_dir;
 pub mod beneath;
 pub mod block_cache;
 pub mod cache;
+mod cached_secrets;
 mod coalesce;
+mod conditional;
 #[cfg(unix)]
 mod confined;
 mod directories;
 pub mod distinct_samples;
 pub mod fault;
+mod held;
 pub mod inferred;
 pub mod key_facts;
 pub mod latency;
+mod listing;
 pub mod local_dirs;
 #[cfg(unix)]
 pub mod local_listing;
@@ -81,10 +85,12 @@ pub use self::block_cache::{
     ObjectSize,
 };
 pub use self::cache::{CacheKey, CacheStats, MetadataCache};
+use self::cached_secrets::CachedSecrets;
+pub use self::cached_secrets::SecretRefresh;
 pub use self::coalesce::{Coalesced, Waste, coalesce, coalesce_with};
-use self::directories::without_markers;
 pub use self::distinct_samples::{DistinctSample, DistinctSamples, SampleKey};
 pub use self::fault::{FaultStats, FaultStore, GetRecord, ScheduledRequest, TransientError};
+pub use self::held::{Held, HeldIntoIter};
 pub use self::inferred::{InferKey, InferredSchemas, infer_schema_cached};
 pub use self::key_facts::{KeyFact, KeyFactKey, KeyFacts};
 pub use self::latency::{LATENCY_BUCKETS, LatencyHistogram};
@@ -467,6 +473,8 @@ pub struct IoScheduler {
     /// options for the life of the runtime, so a query does not build its client and TLS roots
     /// again (see `krishiv_store::SharedHttpClients`).
     http_clients: krishiv_store::SharedHttpClients,
+    /// The stores seen to refuse a second create ([`IoContext::require_exclusive_create`]).
+    exclusive_create: conditional::Proven,
     /// The runtime's memory root ([`Self::attach_memory`]): what work no query owns (a
     /// detached Delta checkpoint) reserves from.
     memory: std::sync::OnceLock<Arc<dyn MemoryPool>>,
@@ -534,6 +542,7 @@ impl IoScheduler {
             runtime,
             totals: IoCounters::default(),
             http_clients,
+            exclusive_create: conditional::Proven::default(),
             memory: std::sync::OnceLock::new(),
         })
     }
@@ -690,10 +699,11 @@ impl IoScheduler {
             sched: Arc::clone(self),
             counters: Arc::new(IoCounters::default()),
             locations: Arc::default(),
-            secrets: Arc::new(CachedSecrets::new(Arc::new(NoSecrets))),
+            secrets: Arc::new(CachedSecrets::new(Arc::new(NoSecrets), None)),
             principal: Arc::new(Principal::unset()),
             memory: Arc::default(),
             read_budget: None,
+            kept: None,
         }
     }
 
@@ -822,84 +832,9 @@ pub struct IoContext {
     /// The read budget (`krishiv.query.maxScanBytes`) of the one query execution this context is a
     /// fork for ([`IoContext::charging`]); `None` on a shared context, which charges nobody.
     read_budget: Option<Arc<ReadBudget>>,
-}
-
-/// Secrets resolved once per query: a later request for the same reference
-/// costs no provider round trip. The plaintext stays in [`SecretString`]s
-/// (zeroed on drop) and dies with the query's context.
-#[derive(Debug)]
-struct CachedSecrets {
-    inner: Arc<dyn SecretResolver>,
-    resolved: std::sync::Mutex<HashMap<(String, String, String), SecretString>>,
-}
-
-impl CachedSecrets {
-    fn new(inner: Arc<dyn SecretResolver>) -> Self {
-        Self {
-            inner,
-            resolved: std::sync::Mutex::new(HashMap::new()),
-        }
-    }
-
-    /// Keyed by principal too: a value resolved for one principal is never
-    /// answered to another.
-    fn cache_key(principal: &Principal, scope: &str, key: &str) -> (String, String, String) {
-        (principal.id(), scope.to_owned(), key.to_owned())
-    }
-
-    fn cached(&self, principal: &Principal, scope: &str, key: &str) -> Option<SecretString> {
-        self.resolved
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&Self::cache_key(principal, scope, key))
-            .cloned()
-    }
-}
-
-impl SecretResolver for CachedSecrets {
-    fn resolve<'a>(
-        &'a self,
-        principal: &'a Principal,
-        scope: &'a str,
-        key: &'a str,
-    ) -> BoxFuture<'a, Result<SecretString>> {
-        Box::pin(async move {
-            // A context nobody told who it acts for resolves nothing: fail closed.
-            if principal.is_unset() {
-                return Err(krishiv_common::error::KrishivInsufficientPermissions {
-                    principal: "(none)".to_owned(),
-                    privilege: "USAGE".to_owned(),
-                    securable: format!("SECRET {scope}"),
-                }
-                .into());
-            }
-            if let Some(s) = self.cached(principal, scope, key) {
-                return Ok(s);
-            }
-            let s = self.inner.resolve(principal, scope, key).await?;
-            self.resolved
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(Self::cache_key(principal, scope, key), s.clone());
-            Ok(s)
-        })
-    }
-}
-
-/// Bytes read for file metadata, with the memory they hold reserved from
-/// the query's pool (when the context has one, [`IoContext::with_memory`]);
-/// released when dropped. Data reads are reserved by the scan instead.
-#[derive(Debug)]
-pub struct Held<T> {
-    value: T,
-    _reservation: Option<Reservation>,
-}
-
-impl<T> std::ops::Deref for Held<T> {
-    type Target = T;
-    fn deref(&self) -> &T {
-        &self.value
-    }
+    /// Held, never read: what the stores this context reads from need to stay registered
+    /// ([`IoContext::keeping`]).
+    kept: Option<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 /// A speculative footer read: the offset of its first byte and the bytes.
@@ -924,7 +859,20 @@ impl IoContext {
     /// reference once per context).
     #[must_use]
     pub fn with_secrets(mut self, secrets: Arc<dyn SecretResolver>) -> Self {
-        self.secrets = Arc::new(CachedSecrets::new(secrets));
+        self.secrets = Arc::new(CachedSecrets::new(secrets, None));
+        self
+    }
+
+    /// [`Self::with_secrets`], asking `secrets` again for a value older than
+    /// [`SecretRefresh::interval`], so that a long query sees a rotated or a
+    /// revoked secret.
+    #[must_use]
+    pub fn with_refreshed_secrets(
+        mut self,
+        secrets: Arc<dyn SecretResolver>,
+        refresh: SecretRefresh,
+    ) -> Self {
+        self.secrets = Arc::new(CachedSecrets::new(secrets, Some(refresh)));
         self
     }
 
@@ -997,6 +945,17 @@ impl IoContext {
     pub fn charging(&self, budget: Option<&Arc<ReadBudget>>) -> IoContext {
         IoContext {
             read_budget: budget.cloned(),
+            ..self.clone()
+        }
+    }
+
+    /// A clone of this context that keeps `value` until it and every clone of it are gone: the owner of a
+    /// store registered for one query (its path placement), so that the store lives as long as a scan that
+    /// reads through the clone. What this context keeps already is kept too.
+    #[must_use]
+    pub fn keeping(&self, value: impl Send + Sync + 'static) -> IoContext {
+        IoContext {
+            kept: Some(Arc::new((self.kept.clone(), value))),
             ..self.clone()
         }
     }
@@ -1076,10 +1035,7 @@ impl IoContext {
             let held = usize::try_from(bytes).unwrap_or(usize::MAX);
             r.shrink(r.size().saturating_sub(held));
         }
-        Ok(Held {
-            value,
-            _reservation: reservation,
-        })
+        Ok(Held::new(value, reservation))
     }
 
     /// The query's counters.
@@ -1254,10 +1210,7 @@ impl IoContext {
         let reservation = self.reserve(len).await?;
         self.count(|c| &c.tail_reads, 1);
         let bytes = self.get_one(file, start..file.size).await?;
-        Ok(Held {
-            value: Tail { start, bytes },
-            _reservation: reservation,
-        })
+        Ok(Held::new(Tail { start, bytes }, reservation))
     }
 
     async fn get_one(&self, file: &FileRef, range: Range<u64>) -> Result<Bytes> {
@@ -1536,104 +1489,6 @@ impl IoContext {
             };
             if attempt >= cfg.max_retries {
                 return Err(write_failed(display, "gave up after retries"));
-            }
-            self.count(|c| &c.retries, 1);
-            tokio::time::sleep(self.sched.backoff(attempt, retry_after)).await;
-            attempt += 1;
-        }
-    }
-
-    /// Every object under the directory `prefix` of `store`, at any depth. The markers an object
-    /// store keeps for directories (empty `dir/` objects) are not among them.
-    ///
-    /// # Errors
-    /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries.
-    pub async fn list(&self, store: &StoreId, prefix: &Path) -> Result<Vec<ObjectMeta>> {
-        let listed = self.list_after(store, prefix, None).await?;
-        Ok(if store.is_remote() {
-            without_markers(prefix, listed)
-        } else {
-            listed
-        })
-    }
-
-    /// Every object under the directory `prefix` of `store`, at any depth,
-    /// whose path sorts strictly after `offset` (UTF-8 byte order), sorted
-    /// by path: object_store's `list_with_offset`, the listing a Delta log
-    /// replay starts from. Stores that do not list in order are sorted here.
-    /// Unlike [`Self::list`], it keeps the markers of directories: a log has none.
-    ///
-    /// # Errors
-    /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries.
-    pub async fn list_from(
-        &self,
-        store: &StoreId,
-        prefix: &Path,
-        offset: &Path,
-    ) -> Result<Vec<ObjectMeta>> {
-        let mut out = self.list_after(store, prefix, Some(offset)).await?;
-        // The default `list_with_offset` filters but does not sort, and
-        // neither does the local file system's walk.
-        out.retain(|m| m.location.as_ref() > offset.as_ref());
-        out.sort_unstable_by(|a, b| a.location.as_ref().cmp(b.location.as_ref()));
-        Ok(out)
-    }
-
-    /// [`Self::list`], or [`Self::list_from`] when `offset` is given.
-    async fn list_after(
-        &self,
-        store: &StoreId,
-        prefix: &Path,
-        offset: Option<&Path>,
-    ) -> Result<Vec<ObjectMeta>> {
-        let (s, lane) = self.sched.store(store)?;
-        let cfg = &self.sched.config;
-        let display = format!("{store}/{prefix}");
-        let object_wait = if lane.whole_listing {
-            Duration::MAX
-        } else {
-            cfg.request_timeout
-        };
-        let mut attempt = 0;
-        loop {
-            // The timeout bounds the wait for each object (and so each
-            // page), not the whole listing, which may take many pages. A
-            // failed listing starts again: resuming after the last object
-            // would assume a lexicographic order not every store keeps.
-            let (retry_after, reason) = {
-                let _permit = lane.admit(Direction::Read, prefix).await?;
-                self.count(|c| &c.requests, 1);
-                let mut listed = match offset {
-                    Some(offset) => s.list_with_offset(Some(prefix), offset),
-                    None => s.list(Some(prefix)),
-                };
-                let mut out = Vec::new();
-                loop {
-                    match tokio::time::timeout(object_wait, futures::StreamExt::next(&mut listed))
-                        .await
-                    {
-                        Ok(None) => return Ok(out),
-                        Ok(Some(Ok(m))) => out.push(m),
-                        Ok(Some(Err(e))) if is_refusal(&e) => {
-                            return Err(self.refused(prefix, "SELECT", &e));
-                        }
-                        Ok(Some(Err(e))) => match transient(&e) {
-                            Some(ra) => break (ra, store_reason(&e)),
-                            None => {
-                                return Err(request_error(
-                                    &display,
-                                    attempt + 1,
-                                    &e,
-                                    &store_reason(&e),
-                                ));
-                            }
-                        },
-                        Err(_elapsed) => break (None, "the listing timed out".to_owned()),
-                    }
-                }
-            };
-            if attempt >= cfg.max_retries {
-                return Err(store_failed(&display, attempt + 1, &reason));
             }
             self.count(|c| &c.retries, 1);
             tokio::time::sleep(self.sched.backoff(attempt, retry_after)).await;

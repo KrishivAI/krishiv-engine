@@ -133,6 +133,16 @@ pub struct DeleteIndex {
     /// The schema's primitive fields by id with their metrics modes, for the
     /// equality-delete metrics check (empty: every equality delete may match).
     types: HashMap<i32, FieldMetrics>,
+    /// The deletes a REST catalog's own plan names for each data file, when it
+    /// planned the scan: nothing is assigned here then.
+    assigned: Option<Assigned>,
+}
+
+/// The deletes of a scan a REST catalog planned ([`super::server_plan`]).
+#[derive(Debug)]
+struct Assigned {
+    by_path: HashMap<String, Arc<TaskDeletes>>,
+    equality: bool,
 }
 
 /// Java's `ContentFileUtil.dvDesc`.
@@ -164,6 +174,21 @@ pub(crate) fn referenced_data_file(d: &DeleteFileEntry) -> Option<String> {
 }
 
 impl DeleteIndex {
+    /// The index of a scan whose catalog named the deletes of each data file:
+    /// `any` when it named one at all, `equality` when one is an equality
+    /// delete.
+    pub(crate) fn assigned(
+        by_path: HashMap<String, Arc<TaskDeletes>>,
+        any: bool,
+        equality: bool,
+    ) -> Self {
+        Self {
+            empty: !any,
+            assigned: Some(Assigned { by_path, equality }),
+            ..Self::default()
+        }
+    }
+
     /// The index of `files` (a snapshot's live delete files).
     ///
     /// # Errors
@@ -269,7 +294,9 @@ impl DeleteIndex {
     /// Whether the snapshot has a live equality delete file.
     #[must_use]
     pub fn has_equality_deletes(&self) -> bool {
-        !self.equality_global.is_empty() || !self.equality_by_partition.is_empty()
+        !self.equality_global.is_empty()
+            || !self.equality_by_partition.is_empty()
+            || self.assigned.as_ref().is_some_and(|a| a.equality)
     }
 
     /// The deletes that apply to `data` (see the module docs).
@@ -286,6 +313,18 @@ impl DeleteIndex {
             return Ok(TaskDeletes::default());
         }
         let file = &data.file;
+        if let Some(assigned) = &self.assigned {
+            return assigned
+                .by_path
+                .get(&file.path)
+                .map(|d| d.as_ref().clone())
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "Data file {} is not in the catalog's scan plan: its deletes are not known",
+                        file.path
+                    ))
+                });
+        }
         let seq = data.data_sequence_number.ok_or_else(|| {
             invalid(format!(
                 "Data file {} has no data sequence number: deletes cannot be assigned to it",

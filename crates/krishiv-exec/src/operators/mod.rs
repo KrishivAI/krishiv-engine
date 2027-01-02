@@ -28,13 +28,14 @@
 mod bad_rows;
 mod expand;
 mod expr;
-mod file_scan;
+pub(crate) mod file_scan;
 mod file_write;
 mod filter;
 mod generate;
 mod late_fetch;
 mod limit;
 mod partition_prune;
+mod partitioned_scan;
 mod project;
 mod range;
 mod repartition;
@@ -65,6 +66,7 @@ pub(crate) use filter::compact_sparse_views;
 pub use generate::Generate;
 pub use late_fetch::{FetchSlot, LateFetch};
 pub use limit::Limit;
+pub use partitioned_scan::{PartitionedRead, PartitionedScan};
 pub use project::{Project, ProjectItem};
 pub(crate) use range::Range;
 pub(crate) use repartition::Repartition;
@@ -85,7 +87,9 @@ pub use scan_decide::{
     SourceConjunct, SourceFilter,
 };
 pub use sort::{DEFAULT_MAX_MERGE_FAN_IN, Sort, SortKey, SortMetrics, TopN};
-pub(crate) use sort::{KeyEncoder, TopBound, counted, data_bytes, owned_rows};
+pub(crate) use sort::{
+    KeyEncoder, TopBound, counted, data_bytes, owned_rows, sort_estimate, topn_estimate,
+};
 pub use sorted_bounds::{BoundsRefusal, SortedBounds, SortedBoundsTarget};
 pub use spilled_scan::SpilledScan;
 pub(crate) use tail::Tail;

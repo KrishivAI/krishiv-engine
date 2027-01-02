@@ -50,10 +50,11 @@ use crate::output_spill::{OutputSpill, SpillUnread, Unfinished, refused};
 use crate::sync::{Event, Mutex, lock};
 pub(super) use counting::set_pair_counter;
 use held::{
-    charged_to_writer, lend_headroom, regrow, reserve_shortfall, reserve_to, shrink_to, take_bytes,
+    LentHeadroom, charged_to_writer, lend_headroom, regrow, reserve_shortfall, reserve_to,
+    shrink_to, take_bytes,
 };
 use runs::tasks_of;
-pub(crate) use sorted_runs::SortedRuns;
+pub(crate) use sorted_runs::{SortedRuns, copies_large_groups};
 
 mod admission;
 mod chunking;
@@ -62,6 +63,7 @@ mod counting;
 mod disk;
 mod held;
 mod metrics;
+mod output;
 mod parallel;
 mod parts;
 mod runs;
@@ -80,7 +82,8 @@ const CHUNK: usize = 1024;
 /// buffer). A table of more than 16 state columns (32 IPC buffers,
 /// `SpillWriter::BOUND_BUFFERS`) needs about 142 bytes a buffer more, which
 /// its writes take from the pool's spill-scratch floor.
-const HEADROOM: usize = krishiv_memory::SpillWriter::scratch_bound(chunking::SPILL_FRAME);
+pub(crate) const HEADROOM: usize =
+    krishiv_memory::SpillWriter::scratch_bound(chunking::SPILL_FRAME);
 /// Fewest rows of an input batch applied at once: a batch whose worst case
 /// (every row a new group) the pool refuses is applied in halves down to
 /// this size, so a driver's reservation is a slice's worst case, not a
@@ -545,6 +548,7 @@ impl HashAggregate {
         let bits = self.spill_bits.unwrap_or(bits);
         Some(Spiller {
             level0_bits: bits,
+            lent_credit: None,
             core: Arc::clone(&self.core),
             counters: Arc::clone(&self.counters),
             query: Arc::clone(ctx.query()),
@@ -566,6 +570,10 @@ struct Spiller {
     batch_size: usize,
     /// Width in bits of level 0 of the runs it writes (3..=6).
     level0_bits: u32,
+    /// Set while a table's headroom is lent ([`held::LentHeadroom`]): the
+    /// run writers' scratch stays the consumer's credit between frames, up
+    /// to this much credit.
+    lent_credit: Option<usize>,
 }
 
 impl Spiller {
@@ -578,10 +586,7 @@ impl Spiller {
     /// scratch may use the pool's spill-scratch floor, so a spill of a full
     /// pool does not fail for want of its writer's buffers.
     fn run_writer(&self) -> Result<SpillWriter> {
-        let schema = Arc::clone(&self.core.state_schema);
-        let scratch = self.consumer.reservation().for_spill_scratch();
-        let w = self.scope.writer(schema, scratch);
-        w.map_err(KrishivError::from)
+        self.floor_writer().map_err(KrishivError::from)
     }
 
     fn finish(&self, w: SpillWriter) -> Result<SpillFile> {
@@ -603,39 +608,6 @@ impl Spiller {
             &|ids| table.state_batch(ids),
             partition,
         )
-    }
-
-    /// Writes `chunks` of an in-memory result to one output file
-    /// (blocking I/O); the writer's scratch may use the pool's
-    /// spill-scratch floor.
-    fn write_chunks(&self, mem: &InMemory, chunks: std::ops::Range<usize>) -> Result<SpillFile> {
-        let schema = Arc::clone(&self.core.output_schema);
-        let scratch = self.consumer.reservation().for_spill_scratch();
-        let mut w = self.scope.writer(schema, scratch)?;
-        for chunk in chunks {
-            self.query.check_cancelled()?;
-            // In slices whose scratch fits a table's spill headroom, as the
-            // table's own spills: a compressed write's scratch is about four
-            // times what it encodes, and the pool may be full.
-            crate::join::write_in_slices(&mut w, &mem.batch(chunk)?, chunking::SPILL_FRAME)?;
-        }
-        self.finish(w)
-    }
-
-    /// Writes the final output of `table` to `out` (blocking I/O).
-    fn write_output(&self, table: &Table, out: &mut SpillWriter) -> Result<()> {
-        let n = u32::try_from(table.len()).map_err(|_| internal("too many groups".to_owned()))?;
-        let ids = table.ids(0..table.len());
-        let size = out_chunk(table.memory_size(), table.len(), self.batch_size);
-        for chunk in chunks(&ids, size, table) {
-            self.query.check_cancelled()?;
-            let b = Batch::new(table.output_batch(chunk)?);
-            out.write(&b).map_err(KrishivError::from)?;
-        }
-        bump(&self.counters.groups, u64::from(n));
-        bump(&self.counters.hash_entries, u64::from(n));
-        bump(&self.counters.hash_buckets, table.buckets() as u64);
-        Ok(())
     }
 }
 
@@ -795,12 +767,6 @@ impl InMemory {
     fn ends_piece(&self, chunk: usize) -> bool {
         let piece = self.chunks.get(chunk).map(|(p, _)| *p);
         self.chunks.get(chunk + 1).map(|(p, _)| *p) != piece
-    }
-
-    /// Reads `chunk`, an unread one (its piece is still in its slot).
-    fn batch(&self, chunk: usize) -> Result<Batch> {
-        let (piece, range) = self.piece(chunk, false)?;
-        piece.batch(range)
     }
 
     /// The bytes of the pieces not yet handed to a reader.
@@ -1143,8 +1109,8 @@ impl HashAggregate {
         Some(Box::new(move || {
             let mut runs = Vec::new();
             for (i, (p, t, mut r)) in tables.into_iter().enumerate() {
-                lend_headroom(&mut r);
-                runs.push(s.write_run(&t, if i == 1 { merged } else { 0 }, 0, p)?);
+                let from = if i == 1 { merged } else { 0 };
+                runs.push(s.write_run_lent(&t, &mut r, from, 0, p)?);
             }
             // Every table's memory is back in the pool.
             drop(writing);
@@ -1206,10 +1172,11 @@ impl HashAggregate {
                     ctx.consumer().reservation(),
                 ),
             };
-            // A global aggregate's group exists with no input: no batch has reserved what its output builds.
+            // A global aggregate's group exists with no input, and its output can be as large as its state: no
+            // batch has reserved what the output builds.
             if self.core.keys() == 0
                 && let Err(need) =
-                    reserve_shortfall(&mut reservation, &inner.granted, table.memory_size())
+                    reserve_shortfall(&mut reservation, &inner.granted, table.size_with_output())
             {
                 tables.push((partition, table, reservation));
                 return Ok(Step::Grow(need));
@@ -1231,10 +1198,10 @@ impl HashAggregate {
         }
         let ids = src.state_ids(inner.merged..(inner.merged + CHUNK).min(src.len()));
         let end = inner.merged + ids.len();
-        // The states a sketch builds (the serialized rows and the column's copy) are reserved before they are built.
+        // The states a sketch builds are reserved before they are built.
         // What arbitration granted a retry pays for them first; the destination's check below gets the rest.
         let granted: usize = inner.granted.iter().map(Reservation::size).sum();
-        let building_bytes = src.state_bound(&ids).saturating_mul(2);
+        let building_bytes = src.build_bound(&ids);
         let credit = granted.min(building_bytes);
         let mut building = ctx.consumer().reservation();
         if let Err(need) = reserve_to(&mut building, building_bytes - credit) {
@@ -1286,12 +1253,13 @@ impl HashAggregate {
         }
         let mut chunks = Vec::new();
         for (i, t) in pieces.iter().enumerate() {
-            let len = t.len();
-            chunks.extend(
-                (0..len)
-                    .step_by(batch)
-                    .map(|s| (i, s..(s + batch).min(len))),
-            );
+            let (mut at, len) = (0, t.len());
+            while at < len {
+                // Large sketches cut a chunk by bytes: its rows are written beside the table.
+                let rows = t.state_ids(at..(at + batch).min(len)).len().max(1);
+                chunks.push((i, at..at + rows));
+                at += rows;
+            }
         }
         self.publish_memory(g, ctx, pieces, chunks, held)
     }
@@ -1324,7 +1292,7 @@ impl HashAggregate {
         let pieces = pieces
             .into_iter()
             .map(|table| {
-                let held = take_bytes(&mut held, table.memory_size());
+                let held = take_bytes(&mut held, table.size_with_output());
                 Mutex::new(Some(Arc::new(Piece { table, held })))
             })
             .collect();
@@ -1763,15 +1731,14 @@ impl Sink for HashAggregate {
                         if let Some(r) = report.as_mut() {
                             t.record_exchange(r);
                         }
-                        if let Some(h) = held.as_mut() {
-                            lend_headroom(h);
-                        }
-                        runs.push(s.write_run(t, 0, 0, own_partition)?);
+                        runs.push(match held.as_mut() {
+                            Some(h) => s.write_run_lent(t, h, 0, 0, own_partition)?,
+                            None => s.write_run(t, 0, 0, own_partition)?,
+                        });
                     }
                     drop((own, held));
                     for (p, t, mut r) in combined {
-                        lend_headroom(&mut r);
-                        runs.push(s.write_run(&t, 0, 0, p)?);
+                        runs.push(s.write_run_lent(&t, &mut r, 0, 0, p)?);
                     }
                     Ok((runs, report))
                 })
@@ -1780,7 +1747,9 @@ impl Sink for HashAggregate {
                 mine.merge(&r);
             }
             lock(&g.inner).runs.extend(runs);
-            l.signal.set_spillable_bytes(0);
+            // What the next step holds again stays on offer: arbitration fails at
+            // once when a full pool shows nothing to ask (#1150).
+            self.publish_spillable(l)?;
             Ok(pre + freed_own + freed_combined)
         })
     }
@@ -1919,14 +1888,18 @@ impl Source for HashAggregate {
                 match out.claim(std::mem::take(&mut finished), &l.consumer) {
                     // It may wait for another reader: never on a worker.
                     Claim::Chunk(piece, range) if piece.table.takes_turns() => {
+                        let room = piece.room(&range, &l.consumer).await?;
                         let guard = l.query.blocking_started();
                         let made = run_blocking(&*l.executor, move || {
-                            let _guard = guard;
+                            let _held = (guard, room);
                             piece.batch(range)
                         });
                         return made.await.map(Some);
                     }
-                    Claim::Chunk(piece, range) => return piece.batch(range).map(Some),
+                    Claim::Chunk(piece, range) => {
+                        let _room = piece.room(&range, &l.consumer).await?;
+                        return piece.batch(range).map(Some);
+                    }
                     Claim::Done => return Ok(None),
                     Claim::Failed(e) => return Err(e),
                     Claim::File(file, reserved) => {

@@ -317,6 +317,7 @@ fn every_node_and_expression_form_hashes_distinctly() {
                 name: vec!["t".into(), "a".into()],
                 plan_id: Some(PlanId(3)),
                 by_identifier: false,
+                metadata: false,
             })),
         ),
         (
@@ -661,7 +662,7 @@ fn every_node_and_expression_form_hashes_distinctly() {
             ("scan-versioned", {
                 let mut s = scan(&[1], &["a"]);
                 if let PlanNode::Scan(sc) = &mut s.node {
-                    sc.version = Some(crate::TableVersion(4));
+                    sc.version = Some(crate::TableVersion(4).into());
                 }
                 s
             }),
@@ -815,7 +816,7 @@ fn the_unversioned_hash_leaves_out_scan_versions_only() {
     let versioned = |v: Option<i64>| {
         let mut s = scan(&[1], &["a"]);
         if let PlanNode::Scan(sc) = &mut s.node {
-            sc.version = v.map(crate::TableVersion);
+            sc.version = v.map(|v| crate::TableVersion(v).into());
         }
         filter(s, gt(rcol(1, "a"), 1))
     };
@@ -828,7 +829,7 @@ fn the_unversioned_hash_leaves_out_scan_versions_only() {
     );
     let mut other = scan(&[1], &["a"]);
     if let PlanNode::Scan(sc) = &mut other.node {
-        sc.version = Some(crate::TableVersion(3));
+        sc.version = Some(crate::TableVersion(3).into());
     }
     assert_ne!(
         unversioned_subtree_hash(&filter(other, gt(rcol(1, "a"), 2))),
@@ -853,6 +854,7 @@ fn cache_keys_separate_principals_policies_and_pins() {
         policy: PolicyVersion(7),
         files: false,
         variables: 0,
+        wap_branch: None,
         mode: crate::analyzer::AnalysisMode::Execute,
     };
     let analyzed = |principal: &str, policy: u64| crate::analyzer::AnalyzedPlan {
@@ -860,6 +862,7 @@ fn cache_keys_separate_principals_policies_and_pins() {
         output: vec![bound(1, "a")],
         output_declared: Vec::new(),
         output_comments: Vec::new(),
+        output_metadata: Vec::new(),
         pins: BTreeMap::new(),
         securables: Vec::new(),
         found: std::collections::BTreeSet::new(),
@@ -875,18 +878,23 @@ fn cache_keys_separate_principals_policies_and_pins() {
         warnings: Vec::new(),
         single_partition: false,
         views: Vec::new(),
+        view_reads: Vec::new(),
     };
     let base = CacheKey::of(&analyzed("a", 7));
     assert_ne!(CacheKey::of(&analyzed("b", 7)), base, "principals");
     assert_ne!(CacheKey::of(&analyzed("a", 8)), base, "policy version");
     let mut pinned = analyzed("a", 7);
     pinned.pins.insert(
-        TableIdent {
-            catalog: "spark_catalog".to_owned(),
-            namespace: vec!["default".to_owned()],
-            name: "t".to_owned(),
+        crate::analyzer::PinKey {
+            table: crate::analyzer::TableIdent {
+                catalog: "spark_catalog".to_owned(),
+                namespace: vec!["default".to_owned()],
+                name: "t".to_owned(),
+            },
+            canonical: crate::Canonical::Current,
+            schema_id: None,
         },
-        TableVersion(3),
+        crate::TableVersion(3).into(),
     );
     assert_ne!(CacheKey::of(&pinned), base, "pins");
     assert_eq!(CacheKey::of(&analyzed("a", 7)), base, "same inputs");
@@ -1008,7 +1016,7 @@ fn the_shape_of_a_plan_ignores_literals_names_and_table_versions() {
     let PlanNode::Scan(s) = &mut pinned.node else {
         unreachable!()
     };
-    s.version = Some(crate::TableVersion(3));
+    s.version = Some(crate::TableVersion(3).into());
     assert_eq!(shape(&pinned), shape(&scan(&[1], &["a"])));
 }
 

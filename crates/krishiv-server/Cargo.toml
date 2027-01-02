@@ -48,7 +48,7 @@ tracing.workspace = true
 # enables it, and the route additionally needs `krishiv.metrics.enabled`.
 metrics-prometheus = ["dep:krishiv-exec"]
 # `SessionSource`: the UI backend over an engine runtime (embedded mode), reading the system tables.
-session = ["dep:krishiv-session", "dep:krishiv-exec", "dep:arrow-array", "dep:arrow-cast", "dep:arrow-schema"]
+session = ["dep:krishiv-session", "dep:krishiv-exec", "dep:krishiv-sql", "dep:arrow-array", "dep:arrow-cast", "dep:arrow-schema"]
 # `krishiv.admin.v1` (design P3-T066): the control API over gRPC and REST, from one descriptor.
 admin-api = ["dep:prost", "dep:prost-types", "dep:prost-reflect", "dep:tonic", "dep:tonic-prost", "axum/http2"]
 # The `external` access-policy provider (ADR 0049 §3): a `krishiv.access.v1` gRPC client (HTTPS through
@@ -82,10 +82,13 @@ mcp-http = [
 tls = ["dep:tokio-rustls", "krishiv-session?/tls"]
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 # Turns on `session` for this package's own test targets, so the UI page tests (`tests/ui_pages.rs`) run
 # under default features too (the coverage gate runs them; without this they were compiled out).
 krishiv-server = { path = ".", features = ["session", "access-external", "access-check", "mcp-http"] }
 krishiv-session = { path = "../krishiv-session" }
+# The catalog types of the stuck catalog in the `CheckStatement` timeout test.
+krishiv-plan = { path = "../krishiv-plan" }
 # The end-to-end test of the `external` provider builds sessions through `provider_sessions`.
 krishiv-connect-server = { path = "../krishiv-connect-server" }
 krishiv-exec = { path = "../krishiv-exec" }

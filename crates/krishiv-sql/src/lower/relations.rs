@@ -443,13 +443,8 @@ impl Lowerer {
     }
 
     /// `left [INNER | LEFT OUTER] JOIN right (APPROX | EXACT) NEAREST [k] BY (DISTANCE | SIMILARITY) ranking`:
-    /// the `k` right rows nearest to each left row. Spark rewrites it to a `max_by`/`min_by` of
-    /// `k` rows over a cross join (`RewriteNearestByJoin`); here the same rows are the first `k`
-    /// of a `row_number()` over the left row's id, ordered by the ranking (largest first for
-    /// `SIMILARITY`, smallest first for `DISTANCE`, nulls last), over the cross join. A left
-    /// outer join keeps a left row with no right row as one row of NULLs (the join's padding).
-    /// The two internal columns are dropped again. `k` and the join type were checked by
-    /// `validate`.
+    /// the `k` right rows nearest to each left row ([`krishiv_plan::nearest_by_join`]). `k` and the
+    /// join type were checked by `validate`.
     fn nearest_by_join(
         &mut self,
         left: LogicalPlan,
@@ -458,115 +453,26 @@ impl Lowerer {
         n: &crate::ast::NearestBy,
         span: Span,
     ) -> R<LogicalPlan> {
-        const QID: &str = krishiv_plan::NEAREST_BY_ID_COLUMN;
-        const RANK: &str = "__nearest_rank__";
         // `validate` has checked the range; a count that still fails to read is refused, never read as 1.
-        let k: i64 = match n.num_results.as_deref() {
+        let num_results: i64 = match n.num_results.as_deref() {
             None => 1,
             Some(k) => k
                 .parse()
                 .map_err(|_| unsupported("this NEAREST BY result count", span))?,
         };
-        let star = |this: &Self, except: Vec<Vec<String>>| {
-            arc(this.ex(
-                ExprNode::Star(Star {
-                    qualifier: Vec::new(),
-                    except,
-                    replace: Vec::new(),
-                    position: None,
-                    regex: None,
-                    plan_id: None,
-                }),
-                span,
-            ))
+        let by = krishiv_plan::NearestBy {
+            outer: matches!(kind, IrJoin::LeftOuter),
+            similarity: matches!(n.direction, crate::ast::NearestDirection::Similarity),
+            num_results,
         };
-        let id = self
-            .call("monotonically_increasing_id", Vec::new(), span)
-            .alias(QID);
-        let left = self.node(
-            PlanNode::Project {
-                input: arc(left),
-                exprs: vec![star(self, Vec::new()), arc(id)],
-            },
-            span,
-        );
-        // Spark's `MaxMinByK` skips a NULL ranking, so a right row ranked NULL is never a match. An inner
-        // join drops those rows in a filter (a filter may hold a non-deterministic ranking, `rand() + x`).
-        // A left outer join drops them in its condition, so a left row left with none is still padded; a
-        // join condition refuses a non-deterministic ranking, so `LEFT OUTER ... NEAREST BY rand()` fails.
         let ranking = arc(self.expr(&n.ranking)?);
-        let not_null = arc(self.call("isnotnull", vec![Arc::clone(&ranking)], span));
-        let outer = matches!(kind, IrJoin::LeftOuter);
-        let crossed = self.node(
-            PlanNode::Join {
-                left: arc(left),
-                right: arc(right),
-                kind,
-                condition: if outer {
-                    JoinCondition::On(Arc::clone(&not_null))
-                } else {
-                    JoinCondition::None
-                },
-            },
-            span,
-        );
-        let joined = if outer {
-            crossed
-        } else {
-            self.node(
-                PlanNode::Filter {
-                    input: arc(crossed),
-                    predicate: not_null,
-                },
-                span,
-            )
-        };
-        let order = match n.direction {
-            crate::ast::NearestDirection::Similarity => SortOrder::desc(ranking),
-            _ => SortOrder {
-                nulls: krishiv_plan::NullOrdering::NullsLast,
-                ..SortOrder::asc(ranking)
-            },
-        };
-        let qid = arc(self.column(vec![QID.to_owned()], span));
-        let row_number = self.call("row_number", Vec::new(), span);
-        let windowed = self.ex(
-            ExprNode::Window(WindowExpr {
-                function: arc(row_number),
-                window: WindowSpecRef::Spec(IrWindowSpec {
-                    partition_by: vec![qid],
-                    order_by: vec![order],
-                    frame: None,
-                }),
-            }),
-            span,
-        );
-        let ranked = self.node(
-            PlanNode::Project {
-                input: arc(joined),
-                exprs: vec![star(self, Vec::new()), arc(windowed.alias(RANK))],
-            },
-            span,
-        );
-        let limit = arc(self.ex(ExprNode::Literal(IrLiteral::Long(k)), span));
-        let rank = arc(self.column(vec![RANK.to_owned()], span));
-        let predicate = arc(self.call("<=", vec![rank, limit], span));
-        let kept = self.node(
-            PlanNode::Filter {
-                input: arc(ranked),
-                predicate,
-            },
-            span,
-        );
-        Ok(self.node(
-            PlanNode::Project {
-                input: arc(kept),
-                exprs: vec![star(
-                    self,
-                    vec![vec![QID.to_owned()], vec![RANK.to_owned()]],
-                )],
-            },
-            span,
+        let origin = self.origin(span);
+        Ok(krishiv_plan::nearest_by_join(
+            arc(left),
+            arc(right),
+            ranking,
+            by,
+            origin,
         ))
     }
 
@@ -819,14 +725,21 @@ impl Lowerer {
                 options,
             } => {
                 let mut opts = BTreeMap::new();
-                // No table reads an older version yet. Spark raises the error where the
-                // relation resolves (a missing table is `TABLE_OR_VIEW_NOT_FOUND` first), so
-                // the clause rides on the read for the session to refuse then.
+                // The clause rides on the read: the catalog that has the table answers it or
+                // refuses it where the relation resolves, as Spark does (a missing table is
+                // `TABLE_OR_VIEW_NOT_FOUND` first).
                 let travel = temporal.as_ref().map(|t| self.time_travel(t));
                 for o in options {
                     let key: Vec<&str> = o.key.parts.iter().map(|p| p.value.as_str()).collect();
                     let key = key.join(".");
                     let value = match o.value.as_ref().map(|v| &v.kind) {
+                        Some(ExprKind::Function(f)) => {
+                            let Some((scope, name)) = secret_reference(f) else {
+                                return Err(unsupported("this table option value", o.span));
+                            };
+                            opts.insert(key, OptionValue::reference(scope, name));
+                            continue;
+                        }
                         Some(ExprKind::Literal(Literal::String(s))) => s.clone(),
                         Some(ExprKind::Literal(Literal::Number { text, .. })) => text.clone(),
                         Some(ExprKind::Literal(Literal::Boolean(b))) => b.to_string(),
@@ -1039,7 +952,7 @@ impl Lowerer {
                 krishiv_common::error::DatatypeMismatchInvalidJsonTablePath {
                     sql_expr: format!("\"{call_text}\""),
                     location,
-                    path: sql_string_value(path),
+                    path: krishiv_common::names::sql_string_value(path),
                 },
                 at,
             )
@@ -1329,11 +1242,6 @@ fn json_table_default_path(name: &str) -> String {
     format!("$['{name}']")
 }
 
-/// A value as Spark's `toSQLValue` prints a string: quoted, `\` and `'` escaped.
-fn sql_string_value(s: &str) -> String {
-    format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
-}
-
 /// `JSON_TABLE(...)` as Spark prints the call in an error: the paths as written and the columns with their SQL
 /// types. **Named divergence:** Spark prints the input text; here it is elided as `...` because an error message
 /// must not repeat a document (pinned by `the_error_does_not_repeat_the_input_document`).
@@ -1369,6 +1277,35 @@ fn json_table_text(t: &crate::ast::JsonTable) -> String {
         columns.join(", "),
         if t.error_on_error { "ERROR" } else { "NULL" }
     )
+}
+
+/// The scope and key of a plain `secret('scope', 'key')` call, the only call the parser takes as
+/// a table option's value; `None` for any clause or postfix around it.
+fn secret_reference(f: &crate::ast::Function) -> Option<(&str, &str)> {
+    let [name] = &f.name.parts[..] else {
+        return None;
+    };
+    let plain = f.quantifier.is_none()
+        && f.within_group.is_empty()
+        && f.filter.is_none()
+        && f.null_treatment.is_none()
+        && f.over.is_none()
+        && f.dynamic_name.is_none();
+    if !plain || name.quoted || !name.value.eq_ignore_ascii_case("secret") {
+        return None;
+    }
+    match &f.args[..] {
+        [scope, key] if scope.name.is_none() && key.name.is_none() => {
+            match (&scope.expr.kind, &key.expr.kind) {
+                (
+                    ExprKind::Literal(Literal::String(scope)),
+                    ExprKind::Literal(Literal::String(key)),
+                ) => Some((scope, key)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]

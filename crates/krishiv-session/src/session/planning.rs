@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Session methods that plan an analyzed query: listing and opening its files, optimizing, the physical plan.
 
+use krishiv_exec::planner::MemoryTarget;
+
 use super::*;
 
 /// The most times a plan is optimized again after key counts proved a new key
@@ -15,6 +17,12 @@ fn query_start_micros() -> i64 {
         .and_then(|d| i64::try_from(d.as_micros()).ok())
         .unwrap_or_default()
 }
+
+/// The query start of each plan made, with the address of its session's state (the tests that
+/// compare the clocks of one statement's queries).
+#[cfg(test)]
+pub(crate) static PLAN_STARTS: std::sync::Mutex<Vec<(usize, i64)>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// What a plan is made for.
 #[derive(Clone, Copy, Debug, Default)]
@@ -38,6 +46,20 @@ struct PlanFor {
 }
 
 impl Session {
+    /// This session with its query start fixed (now, unless it is already): the queries of one
+    /// statement read one clock, so `current_timestamp()` holds for the same rows in each.
+    pub(crate) fn at_one_start(&self) -> Self {
+        let mut fixed = self.clone();
+        fixed.query_start = Some(self.query_start.unwrap_or_else(query_start_micros));
+        fixed
+    }
+
+    /// `frame`, which a statement made [`Self::at_one_start`], on this session and its clock.
+    pub(crate) fn hand_back(&self, mut frame: crate::DataFrame) -> crate::DataFrame {
+        frame.session = self.clone();
+        frame
+    }
+
     /// The physical plan of `analyzed`, once the files it scans are
     /// listed and their footers read.
     pub(crate) async fn physical(
@@ -210,6 +232,18 @@ impl Session {
         Ok((optimized, physical))
     }
 
+    /// What `env`'s memory estimates are for: the target it asked for, else the session's task
+    /// slots with its effective memory limit (design 4.3).
+    pub(crate) fn memory_target(&self, env: &QueryEnv) -> MemoryTarget {
+        env.memory_target.unwrap_or_else(|| {
+            let limit = self.state.memory.effective_limit();
+            MemoryTarget::new(
+                self.state.runtime.executor.parallelism(),
+                limit.and_then(|l| u64::try_from(l).ok()),
+            )
+        })
+    }
+
     /// The physical plan of a streaming query, whose leaf is its source. Nothing is read to make it:
     /// no file is listed, no key counted and no scalar function of the user run ahead.
     #[cfg(feature = "streaming")]
@@ -250,6 +284,11 @@ impl Session {
     ) -> Result<(Plan, Planned, Vec<krishiv_optimizer::RuleStep>), KrishivError> {
         let began = std::time::Instant::now();
         let start = self.query_start.unwrap_or_else(query_start_micros);
+        #[cfg(test)]
+        PLAN_STARTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((Arc::as_ptr(&self.state) as usize, start));
         // Of the plan as analyzed: before the cache or the file-metadata binding rewrite it.
         if !inspected && !env.command_rows {
             env.planning
@@ -276,10 +315,7 @@ impl Session {
             env.catalog.scan_file_metadata(s)
         })? {
             Some(plan) => {
-                bound = AnalyzedPlan {
-                    plan,
-                    ..analyzed.clone()
-                };
+                bound = analyzed.clone().with_plan(plan);
                 &bound
             }
             None => analyzed,
@@ -382,7 +418,8 @@ impl Session {
             .with_inspection(inspected)
             .with_spark_version(self.state.profile.kernel_version())
             .with_decisions(decisions)
-            .with_metadata_answers(answers);
+            .with_metadata_answers(answers)
+            .with_memory_target(self.memory_target(env));
         // Planning recurses on a `krishiv-deep` thread this worker joins, and a data source's
         // `decide` may run user code there: tell the runtime the worker is blocked so its core
         // goes to another task (a one-thread executor would otherwise stall every other query).
@@ -405,6 +442,7 @@ impl Session {
                 &optimized,
                 &physical,
                 &env.catalog,
+                self.memory_target(env),
             ));
         }
         // Spark logs what analysis and planning ignore (hints) as

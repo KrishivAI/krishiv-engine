@@ -31,6 +31,7 @@ use super::analysis::{
 use super::assemble::{Analysed, Shape, Stamp, deployment, display_name, duplicate_member, plan};
 use super::conf::{check_conf, check_options};
 use super::diff::{OnChange, Progress, Rules, SavedState, diff, quoted};
+use super::plan_fields::{Facts, check_checks};
 use super::record::{
     DefFp, Member, OwnerIdentity, OwnerKind, PipelineDeployment, StoredDecision, StoredFormat,
 };
@@ -51,6 +52,8 @@ use crate::store::CatalogStore as _;
 pub(super) const MARKER: &str = "_krishiv_pipeline";
 /// The table property that names the pipeline a table belongs to.
 const TAG: &str = "krishiv.pipeline.id";
+/// Shown on a member whose table existed before the pipeline.
+const ADOPTED: &str = "a table with this name exists; the first run replaces its rows";
 
 pub(super) async fn deploy(
     session: &Session,
@@ -251,7 +254,7 @@ async fn prepare(session: &Session, mut request: DeployRequest) -> Result<Prepar
     let members = || request.graph.members.iter().map(|member| &member.name);
     request.selection = selection
         .iter()
-        .map(|name| named_member(members(), name, case_sensitive).cloned())
+        .map(|name| named_member(members(), name, case_sensitive, graph_invalid).cloned())
         .collect::<Result<_, _>>()?;
     let prepared = Prepared {
         request,
@@ -320,6 +323,7 @@ fn check_member(
     }
     check_options(&name, "sink option", &member.sink_options)?;
     check_options(&name, "table property", &member.table_properties)?;
+    check_checks(&name, &member.table_properties)?;
     if !persisted(member) {
         return Ok(None);
     }
@@ -464,8 +468,8 @@ async fn attempt(
     check_references(session, prepared, &graph, owner == prepared.caller)?;
     #[cfg(test)]
     pause(Point::AfterSnapshot).await;
-    let added = match check_targets(session, prepared, existing.as_ref()).await {
-        Ok(added) => added,
+    let targets = match check_targets(session, prepared, existing.as_ref()).await {
+        Ok(targets) => targets,
         // This same deploy, sent twice, may have been recorded since the catalog was read.
         Err(refused) => {
             return sent_twice(session, prepared)
@@ -474,14 +478,19 @@ async fn attempt(
                 .ok_or(refused);
         }
     };
-    let found = analyse_for_both(session, prepared, &graph, &owner, &added).await?;
+    let found = analyse_for_both(session, prepared, &graph, &owner, &targets.added).await?;
 
     let left_behind = existing.as_ref().map_or_else(BTreeSet::new, |e| {
         store.pipelines(|catalog| catalog.out_of_step(&e.id))
     });
     let downstream = downstream(prepared, &graph, &left_behind);
     let mut request = request.clone();
-    let analysed = assemble(&mut request, prepared, &graph, &found)?;
+    let mut analysed = assemble(&mut request, prepared, &graph, &found)?;
+    for (member, analysed) in request.graph.members.iter().zip(&mut analysed) {
+        if targets.adopted.contains(&member.name) {
+            analysed.lints.push(ADOPTED.to_owned());
+        }
+    }
     let id = existing
         .as_ref()
         .map_or_else(crate::session::job_uuid, |e| e.id.clone());
@@ -528,6 +537,7 @@ async fn attempt(
         current,
         &request,
         &graph,
+        &found,
         hex(new.graph_fingerprint),
         existing.as_ref().map(|e| e.row.current_version),
     );
@@ -630,29 +640,44 @@ async fn attempt(
     }
 }
 
-/// Each member's kind and what it reads, for the plan: the requested graph, then the members only
-/// the current deployment has, which read nothing anymore.
+/// What the plan says of each member itself: the requested graph, then the members only the current
+/// deployment has, which read nothing anymore.
 fn shape(
     current: Option<&PipelineDeployment>,
     request: &DeployRequest,
     graph: &Graph,
+    found: &GraphFound,
     fingerprint: String,
     compared_version: Option<u64>,
 ) -> Shape {
-    let mut members: BTreeMap<DatasetName, (MemberKind, Vec<DatasetName>)> = current
+    let mut members: BTreeMap<DatasetName, Facts> = current
         .into_iter()
         .flat_map(|deployment| &deployment.members)
-        .map(|member| (member.ident.clone(), (member.kind.into(), Vec::new())))
+        .map(|member| (member.ident.clone(), Facts::recorded(member)))
         .collect();
     for (index, member) in request.graph.members.iter().enumerate() {
-        let reads: BTreeSet<&DatasetName> = graph
-            .definitions
-            .iter()
-            .filter(|definition| definition.member == index)
-            .flat_map(|definition| &definition.reads)
-            .collect();
-        let reads = reads.into_iter().cloned().collect();
-        members.insert(member.name.clone(), (member.kind, reads));
+        let mut reads = BTreeSet::new();
+        let mut connections = BTreeSet::new();
+        let mut user_code = false;
+        for (position, definition) in graph.of_member(index) {
+            reads.extend(definition.reads.iter().cloned());
+            match found.definitions.get(position) {
+                Some(found) => {
+                    user_code |= found.user_code;
+                    connections.extend(found.connections.iter().cloned());
+                }
+                // Every definition was analysed.
+                None => {
+                    user_code = true;
+                    connections.insert(super::plan_fields::UNKNOWN.to_owned());
+                }
+            }
+        }
+        let reads = reads.into_iter().collect();
+        members.insert(
+            member.name.clone(),
+            Facts::requested(member, reads, user_code, connections),
+        );
     }
     Shape {
         members,
@@ -878,16 +903,37 @@ fn check_references(
     Ok(())
 }
 
-/// Checks that the caller may write each table and that no one else holds it. Gives the members
-/// with no table yet.
+/// What the catalog holds under the names of the datasets.
+#[derive(Default)]
+struct Targets {
+    /// The members with no table yet.
+    added: BTreeSet<DatasetName>,
+    /// The members whose table no pipeline has written.
+    adopted: BTreeSet<DatasetName>,
+}
+
+/// Whether a table of this name exists that no pipeline has written. The grants on it are the ones
+/// its rows were given, so they hold until the pipeline has replaced the rows.
+pub(super) fn is_unowned_table(session: &Session, name: &DatasetName) -> bool {
+    let [_, namespace, table] = name.as_slice() else {
+        return false;
+    };
+    let store = &session.state.runtime.catalog_store;
+    store
+        .table(namespace, table)
+        .is_some_and(|table| !table.properties.contains_key(TAG))
+}
+
+/// Checks that the caller may write each table and that no one else holds it. A table that no
+/// pipeline has written is adopted, as in Spark; a view or a table of another pipeline is refused.
 async fn check_targets(
     session: &Session,
     prepared: &Prepared,
     existing: Option<&Existing>,
-) -> Result<BTreeSet<DatasetName>, KrishivError> {
+) -> Result<Targets, KrishivError> {
     let store = &session.state.runtime.catalog_store;
     let id = existing.map(|e| e.id.as_str());
-    let mut added = BTreeSet::new();
+    let mut targets = Targets::default();
     for member in prepared
         .request
         .graph
@@ -941,20 +987,23 @@ async fn check_targets(
         }
         match table {
             None => {
-                added.insert(member.name.clone());
+                targets.added.insert(member.name.clone());
             }
             Some(table) => {
                 let tag = table.properties.get(TAG).map(String::as_str);
-                if tag.is_none() || tag != id {
+                if table.view.is_some() || (tag.is_some() && tag != id) {
                     return Err(KrishivPipelineTargetExists {
                         member: quoted(&member.name),
                     }
                     .into());
                 }
+                if tag.is_none() {
+                    targets.adopted.insert(member.name.clone());
+                }
             }
         }
     }
-    Ok(added)
+    Ok(targets)
 }
 
 /// Analyses the graph as the caller, whose errors are shown, and as the owner, who runs it. What

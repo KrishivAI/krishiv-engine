@@ -9,7 +9,7 @@
   "properties": {
     "format": { "const": "krishiv.query-profile" },
     "version": { "const": 1 },
-    "minor": { "$ref": "#/$defs/u64", "description": "Additive revisions within version 1 (absent = 0). 1 adds `usage`, 2 adds `query.scan_reads_in_flight_mean` and the `scan_read*` operator extras, 3 adds each pipeline's `max_slice_ns` and `stalls`, 4 adds `trace`, 5 adds `usage.principal` and `usage.tags`, 6 adds `scans`, 7 adds `hints` and each plan node's `facts`, 8 adds `usage.planning_ns`, 9 adds the operators' `spill_time_ns` (taken out of `blocked_on_memory_ns`). A reader ignores members it does not know." },
+    "minor": { "$ref": "#/$defs/u64", "description": "Additive revisions within version 1 (absent = 0). 1 adds `usage`, 2 adds `query.scan_reads_in_flight_mean` and the `scan_read*` operator extras, 3 adds each pipeline's `max_slice_ns` and `stalls`, 4 adds `trace`, 5 adds `usage.principal` and `usage.tags`, 6 adds `scans`, 7 adds `hints` and each plan node's `facts`, 8 adds `usage.planning_ns`, 9 adds the operators' `spill_time_ns` (taken out of `blocked_on_memory_ns`), 10 adds each plan node's estimated memory, `facts.mem`, and the query's, `query.memory_estimate`, 11 adds `usage.resource_group` and `usage.queued_ns`. A reader ignores members it does not know." },
     "planning": { "$ref": "#/$defs/planning", "description": "Present for EXPLAIN ANALYZE VERBOSE (added in minor 1)." },
     "trace": {
       "type": "object",
@@ -73,6 +73,8 @@
         "planning_ns": { "$ref": "#/$defs/u64", "description": "The time the query spent planning before its run (minor 8): parse, analysis, optimization and physical planning, outside `wall_ns`; as `system.queries.planning_ns`. Absent outside a session." },
         "principal": { "type": "string", "description": "Who ran the query (minor 5). Absent outside a session and in a shared profile." },
         "tags": { "type": "object", "additionalProperties": { "type": "string" }, "description": "The session's tags (minor 5). Absent with `principal`." },
+        "resource_group": { "type": "string", "description": "The resource group that admitted the query (minor 11). Absent when no resource-group file is loaded." },
+        "queued_ns": { "$ref": "#/$defs/u64", "description": "Nanoseconds the query waited in its group's queue (minor 11). Absent with `resource_group`." },
         "scan": {
           "type": "object",
           "required": ["bytes", "rows"],
@@ -100,6 +102,18 @@
         "busy_ns": { "$ref": "#/$defs/u64", "description": "Added within v1 (absent in earlier documents): time the drivers spent in polls, summed." },
         "scan_reads_in_flight_mean": { "oneOf": [{ "type": "number", "minimum": 0 }, { "type": "null" }], "description": "Added in minor 2 (absent in earlier documents): the scans' scan_read_inflight_ns (each read from issue to completion, summed) over wall_time_ns; null when no file scan read. Derived, so a reader recomputes it. The per-scan numbers are the operator extras scan_reads, scan_read_bytes, scan_read_wait_ns and scan_read_inflight_ns." },
         "hash_probe_share": { "oneOf": [{ "type": "number", "minimum": 0 }, { "type": "null" }], "description": "Added within v1 (absent in earlier documents): the operators' probe_table_ns over busy_ns; null when no hash table was probed. Derived, so a reader recomputes it." },
+        "memory_estimate": {
+          "type": "object",
+          "description": "Added in minor 10 (absent in earlier documents): the operator part of the query's estimated memory, in bytes, as each plan node's `facts.mem`.",
+          "required": ["peak_bytes", "min_bytes", "basis", "lower_bound"],
+          "additionalProperties": false,
+          "properties": {
+            "peak_bytes": { "$ref": "#/$defs/u64" },
+            "min_bytes": { "$ref": "#/$defs/u64" },
+            "basis": { "enum": ["statistics", "default"] },
+            "lower_bound": { "type": "boolean" }
+          }
+        },
         "memory": {
           "type": "object",
           "description": "Added within v1 (absent in earlier documents): the query's memory pool.",
@@ -109,7 +123,8 @@
             "limit_bytes": { "oneOf": [{ "$ref": "#/$defs/u64" }, { "type": "null" }], "description": "The pool's own limit, summed over workers; null when unlimited." },
             "peak_reserved_bytes": { "$ref": "#/$defs/u64", "description": "The most bytes held reserved at once, summed over workers." },
             "scan_unreserved_peak_bytes": { "$ref": "#/$defs/u64", "description": "Added within v1 (absent means 0): the most bytes the scans' decoders held at once without a reservation (over-committed or revoked decode shares), memory in use that the pool did not count; summed over workers." },
-            "scan_revoked_bytes": { "$ref": "#/$defs/u64", "description": "Added within v1 (absent means 0): bytes of the scans' decode shares the arbitrator revoked to fund other operators; they stay in use until their row groups are decoded." }
+            "scan_revoked_bytes": { "$ref": "#/$defs/u64", "description": "Added within v1 (absent means 0): bytes of the scans' decode shares the arbitrator revoked to fund other operators; they stay in use until their row groups are decoded." },
+            "python_worker_peak_bytes": { "$ref": "#/$defs/u64", "description": "Added within v1 (absent means 0): the most bytes the query's Python UDF workers held at once, part of peak_reserved_bytes; summed over workers." }
           }
         }
       }
@@ -289,7 +304,18 @@
             }
           }
         },
-        "tables_without_stats": { "type": "array", "items": { "type": "string" } }
+        "tables_without_stats": { "type": "array", "items": { "type": "string" } },
+        "mem": {
+          "type": "object",
+          "description": "The node's estimated memory (added in minor 10): its peak if nothing spills and what it needs to finish by spilling, in bytes. Per-node minimums overlap: size a process from the query total, never from node numbers.",
+          "required": ["peak_bytes", "min_bytes", "basis", "lower_bound"],
+          "properties": {
+            "peak_bytes": { "$ref": "#/$defs/u64" },
+            "min_bytes": { "$ref": "#/$defs/u64" },
+            "basis": { "enum": ["statistics", "default"], "description": "`default` when a table below has no statistics: the estimate rests on default row counts." },
+            "lower_bound": { "type": "boolean", "description": "A term of unknown size is in it, so the real peak may be higher." }
+          }
+        }
       }
     },
     "u64": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615 },

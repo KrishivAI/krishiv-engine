@@ -50,7 +50,9 @@ use object_store::path::Path;
 use tokio::sync::mpsc;
 
 use super::valid::FEED_ROWS;
-use super::{DeleteSet, Doomed, HiddenNames, ListedEntry, order_entries, parents, rank};
+use super::{
+    DeleteSet, Doomed, HiddenNames, ListedEntry, Origin, order_entries, parents, rank, total_size,
+};
 
 /// How often the statement's cancellation is looked at while the sorts run.
 const CANCEL_POLL: std::time::Duration = std::time::Duration::from_millis(20);
@@ -183,13 +185,14 @@ impl Stop {
 
 /// The delete set of `listing` against the valid set fed by `feed_valid` (which sends the log's
 /// actions as [`action_batch`]es, in any order, to the sender it is given), sorted and merged as
-/// the module doc says. The answer equals [`super::delete_set`]'s for the same inputs.
+/// the module doc says. The answer equals [`super::delete_set_of`]'s for the same inputs.
 ///
 /// # Errors
 /// The sorts' errors (memory, spill I/O, cancellation); `feed_valid`'s; `INTERNAL_ERROR` for an
 /// ordering fault in a sorted stream.
 pub(crate) async fn delete_set_sorted<F>(
     sorter: &Sorter,
+    origin: Origin,
     listing: Vec<ListedEntry>,
     hidden: &HiddenNames,
     cut_ms: i64,
@@ -211,7 +214,7 @@ where
     // Sort 2: the grouping rows, fed from the deduplicated sorted listing.
     let (rows_tx, rows_rx) = mpsc::channel(CHANNEL_BATCHES);
     let (rows_sorted, q2) = sorter.sort(rows_schema(), rows_rx).await?;
-    let emit = emit_rows(listed_sorted, cut_ms, rows_tx, &stop);
+    let emit = emit_rows(origin, listed_sorted, cut_ms, rows_tx, &stop);
 
     // Sort 3: the log's actions, by key and number.
     let (action_tx, action_rx) = mpsc::channel(CHANNEL_BATCHES);
@@ -283,10 +286,11 @@ where
     let mut entries = merged?;
     order_entries(&mut entries);
     Ok(DeleteSet {
-        size: entries.iter().map(|e| e.size).sum(),
+        size: total_size(&entries),
         entries,
         directories,
         listed,
+        origin,
     })
 }
 
@@ -399,6 +403,7 @@ pub(super) fn rows_schema() -> SchemaRef {
         Field::new("path", DataType::Utf8, false),
         Field::new("is_dir", DataType::Boolean, false),
         Field::new("size", DataType::UInt64, false),
+        Field::new("young", DataType::Boolean, false),
     ]))
 }
 
@@ -452,6 +457,7 @@ struct GroupRow {
     path: String,
     is_dir: bool,
     size: u64,
+    young: bool,
 }
 
 fn rows_batch(rows: &[GroupRow]) -> Result<RecordBatch, KrishivError> {
@@ -461,6 +467,7 @@ fn rows_batch(rows: &[GroupRow]) -> Result<RecordBatch, KrishivError> {
         )),
         Arc::new(BooleanArray::from_iter(rows.iter().map(|r| Some(r.is_dir)))),
         Arc::new(UInt64Array::from_iter_values(rows.iter().map(|r| r.size))),
+        Arc::new(BooleanArray::from_iter(rows.iter().map(|r| Some(r.young)))),
     ];
     RecordBatch::try_new(rows_schema(), columns)
         .map_err(|e| internal(&format!("VACUUM grouping batch: {e}")))
@@ -530,6 +537,7 @@ impl Guard<'_> {
 /// is strictly increasing, and sends each entry's grouping rows to the rows sort. Returns
 /// (`listed`, `numVacuumedDirectories`).
 pub(super) async fn emit_rows(
+    origin: Origin,
     mut sorted: SortedStream,
     cut_ms: i64,
     tx: mpsc::Sender<Result<RecordBatch, KrishivError>>,
@@ -548,19 +556,24 @@ pub(super) async fn emit_rows(
                 path: entry.path.as_ref().to_owned(),
                 is_dir: true,
                 size: 0,
+                young: entry.modified_ms >= cut_ms,
             });
         } else if entry.modified_ms < cut_ms {
-            for parent in parents(&entry.path) {
-                out.push(GroupRow {
-                    path: parent.as_ref().to_owned(),
-                    is_dir: true,
-                    size: 0,
-                });
+            if origin == Origin::Listing {
+                for parent in parents(&entry.path) {
+                    out.push(GroupRow {
+                        path: parent.as_ref().to_owned(),
+                        is_dir: true,
+                        size: 0,
+                        young: false,
+                    });
+                }
             }
             out.push(GroupRow {
                 path: entry.path.as_ref().to_owned(),
                 is_dir: false,
                 size: entry.size,
+                young: false,
             });
         }
         Ok(())
@@ -620,7 +633,7 @@ pub(super) async fn merge(
 ) -> Result<Vec<Doomed>, KrishivError> {
     let mut valid = ValidCursor::new(valid);
     let mut doomed = Vec::new();
-    let mut group: Option<(String, u64, bool, u64)> = None;
+    let mut group: Option<(String, u64, bool, u64, bool)> = None;
     let mut last: Option<String> = None;
     while let Some(batch) = rows.next().await {
         let batch = batch?;
@@ -630,6 +643,7 @@ pub(super) async fn merge(
             .column(2)
             .as_primitive_opt::<arrow_array::types::UInt64Type>()
             .ok_or_else(|| internal("VACUUM grouping sort: size is not UInt64"))?;
+        let young = batch.column(3).as_boolean();
         for (i, path) in paths.into_iter().enumerate() {
             if let Some(prev) = &last
                 && prev.as_str() > path.as_str()
@@ -638,15 +652,15 @@ pub(super) async fn merge(
             }
             last = Some(path.clone());
             match group.as_mut() {
-                Some((p, count, _, size)) if *p == path => {
+                Some((p, count, _, size, _)) if *p == path => {
                     *count += 1;
-                    *size += sizes.value(i);
+                    *size = size.saturating_add(sizes.value(i));
                 }
                 _ => {
                     if let Some(done) = group.take() {
                         settle(done, &mut valid, &mut doomed).await?;
                     }
-                    group = Some((path, 1, dirs.value(i), sizes.value(i)));
+                    group = Some((path, 1, dirs.value(i), sizes.value(i), young.value(i)));
                 }
             }
         }
@@ -660,7 +674,7 @@ pub(super) async fn merge(
 }
 
 async fn settle(
-    (path, count, is_dir, size): (String, u64, bool, u64),
+    (path, count, is_dir, size, young): (String, u64, bool, u64, bool),
     valid: &mut ValidCursor,
     doomed: &mut Vec<Doomed>,
 ) -> Result<(), KrishivError> {
@@ -669,6 +683,7 @@ async fn settle(
             path: sorted_path(&path)?,
             is_dir,
             size,
+            young,
         });
     }
     Ok(())

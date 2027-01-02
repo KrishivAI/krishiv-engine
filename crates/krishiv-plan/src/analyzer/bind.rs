@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Stage 1, Bind: SQL text, functions, tables, pins and access decisions.
 
+mod authorize;
 mod descriptors;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -8,9 +9,9 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use krishiv_common::error::{
-    KrishivCatalogFailure, KrishivUnsupportedFeature, NamedParametersNotSupported,
+    ErrorClass, KrishivCatalogFailure, KrishivUnsupportedFeature, NamedParametersNotSupported,
     NotAScalarFunction, RequiresSinglePartNamespace, TableOrViewNotFound, UnresolvedRoutine,
-    UnsupportedDatasourceForDirectQuery,
+    UnsupportedDatasourceForDirectQuery, UnsupportedFeatureTimeTravel,
 };
 use krishiv_common::redact::RedactedSql;
 use krishiv_common::secret::OptionValue;
@@ -19,6 +20,8 @@ use super::catalog::quoted;
 
 /// Spark's session catalog (`CatalogManager.SESSION_CATALOG_NAME`).
 const SESSION_CATALOG: &str = "spark_catalog";
+use super::catalog::PinKey;
+use super::selected::{Selected, Tables};
 use super::time_window;
 use super::{
     AnalysisContext, AnalysisError, Catalog, FunctionLookup, NameForm, Privilege, Securable,
@@ -26,8 +29,12 @@ use super::{
 };
 use crate::walk::{self, Node};
 use crate::{
-    BoundColumn, ExprNode, LogicalPlan, Origin, Plan, PlanNode, ReadSource, SourceId, SqlArgs,
-    TableVersion,
+    BoundColumn, Canonical, ExprNode, LogicalPlan, Origin, Plan, PlanNode, ReadSource, SourceId,
+    SqlArgs, TableRead, TimeTravel,
+};
+pub(super) use authorize::securable_ident;
+use authorize::{
+    asked_privilege, authorize, authorize_as, authorize_usage, fold, reads, reads_table,
 };
 
 /// A table name as written in the plan, resolved.
@@ -66,8 +73,8 @@ pub(super) struct BoundConnector {
 /// What Bind found: the input of Resolve besides the plan and context.
 #[derive(Debug, Default)]
 pub(super) struct Bindings {
-    /// Tables by name parts as written.
-    pub(super) tables: HashMap<Vec<String>, BoundTable>,
+    /// Tables by name parts as written and the version read.
+    pub(super) tables: Tables,
     /// Reads by path, each once.
     pub(super) files: Vec<BoundFiles>,
     /// Reads through a connector, each once.
@@ -86,7 +93,7 @@ pub(super) struct Bindings {
     pub(super) scan_comments: HashMap<Vec<String>, HashMap<String, Arc<str>>>,
     /// The lowered plan of each `PlanNode::Sql`, by node address.
     pub(super) sql: HashMap<usize, Arc<LogicalPlan>>,
-    pub(super) pins: BTreeMap<TableIdent, TableVersion>,
+    pub(super) pins: BTreeMap<PinKey, crate::Pin>,
     pub(super) epochs: BTreeMap<String, u64>,
     pub(super) securables: Vec<(Securable, Privilege)>,
     /// The row filter and column masks of a [`Self::securables`] entry (a catalog table read
@@ -259,12 +266,24 @@ pub(super) async fn bind(
     Ok(b)
 }
 
+/// The refusal of a time-travel clause on `relation`, which reads no older version.
+fn no_time_travel(relation_id: String, origin: Origin) -> AnalysisError {
+    AnalysisError::new(UnsupportedFeatureTimeTravel { relation_id }, origin)
+}
+
 enum Found<'a> {
-    Table(&'a [String], Origin),
-    /// An already-resolved scan: its name, version and columns.
+    /// A read of a table: its name, time-travel clause and options.
+    Table(
+        &'a [String],
+        Option<&'a TimeTravel>,
+        &'a BTreeMap<String, OptionValue>,
+        Origin,
+    ),
+    /// An already-resolved scan: its name, clause, pin and columns.
     Scan(
         &'a [String],
-        Option<TableVersion>,
+        Option<&'a TimeTravel>,
+        Option<crate::Pin>,
         &'a [BoundColumn],
         Origin,
     ),
@@ -322,7 +341,7 @@ fn visit<'a>(
         Node::Plan(p) => {
             match &p.node {
                 PlanNode::Read(ReadSource::Table {
-                    time_travel: _,
+                    time_travel,
                     name,
                     options,
                 }) => {
@@ -335,7 +354,7 @@ fn visit<'a>(
                     }
                     let shadowed = name.len() == 1 && env.iter().any(|c| same(c, &name[0], cs));
                     if !shadowed {
-                        found.push(Found::Table(name, p.origin));
+                        found.push(Found::Table(name, time_travel.as_ref(), options, p.origin));
                     }
                 }
                 PlanNode::Read(source @ ReadSource::Files { .. }) => {
@@ -350,7 +369,7 @@ fn visit<'a>(
                 // A plan resolved elsewhere is checked like a fresh one.
                 PlanNode::Scan(s) => match &s.source {
                     ReadSource::Table {
-                        time_travel: _,
+                        time_travel,
                         name,
                         options,
                     } => {
@@ -361,7 +380,8 @@ fn visit<'a>(
                         if server_scoped(options) {
                             found.push(Found::StoreOptions(p.origin));
                         }
-                        found.push(Found::Scan(name, s.version, &s.output, p.origin));
+                        let travel = time_travel.as_ref();
+                        found.push(Found::Scan(name, travel, s.version, &s.output, p.origin));
                     }
                     source @ ReadSource::Files { .. } => {
                         found.push(Found::FileScan(source, &s.output, p.origin));
@@ -832,7 +852,9 @@ fn check_function(
         Some(FunctionLookup::Found(entry))
             if matches!(
                 entry.id,
-                crate::FunctionId::Udf { .. } | crate::FunctionId::PythonUdf { .. }
+                crate::FunctionId::Udf { .. }
+                    | crate::FunctionId::PythonUdf { .. }
+                    | crate::FunctionId::WasmUdf { .. }
             )
     ) || matches!(&registry, Some(FunctionLookup::Sql(_)));
     let unresolved = matches!(&registry, Some(FunctionLookup::NotFound) | None);
@@ -1190,134 +1212,6 @@ fn form(parts: &[String], case_sensitive: bool, temporary_only: bool) -> NameFor
     }
 }
 
-/// The name a table is authorized under. A catalog names a temporary table that shadows a stored
-/// one in the [`crate::SHADOWING_TEMPORARY_NAMESPACE`] to tell their scans apart; rules are
-/// written for the name a user knows, in the session catalog's `default` namespace.
-fn securable_ident(ident: &TableIdent) -> TableIdent {
-    let mut ident = ident.clone();
-    if ident.catalog == "spark_catalog" && ident.namespace == [crate::SHADOWING_TEMPORARY_NAMESPACE]
-    {
-        ident.namespace = vec!["default".to_owned()];
-    }
-    ident
-}
-
-/// `ident` as a catalog resolving case-insensitively sees it.
-fn fold(ident: &TableIdent, case_sensitive: bool) -> TableIdent {
-    if case_sensitive {
-        return ident.clone();
-    }
-    TableIdent {
-        catalog: ident.catalog.clone(),
-        namespace: ident
-            .namespace
-            .iter()
-            .map(|s| krishiv_types::fold_name(s))
-            .collect(),
-        name: krishiv_types::fold_name(&ident.name),
-    }
-}
-
-/// Asks the policy about the read of `securable` (a catalog table or view) once per query, as the
-/// analysis' [`AnalysisMode::read_privilege`](super::AnalysisMode::read_privilege) (`Select`, or
-/// `Browse` for a metadata analysis; paths always ask `Select`, see [`bind_files`]); a denial or
-/// any policy error fails closed, without the policy's reason or error text, and row filters and
-/// column masks on a `Select` are rejected until they can be applied.
-async fn authorize(
-    ctx: &AnalysisContext,
-    b: &mut Bindings,
-    checked: &mut Vec<(Securable, usize)>,
-    securable: Securable,
-    origin: Origin,
-) -> Result<usize, AnalysisError> {
-    authorize_as(
-        ctx,
-        b,
-        checked,
-        securable,
-        ctx.mode.read_privilege(),
-        origin,
-    )
-    .await
-}
-
-/// `USAGE` on each secret scope in `scopes` (E12).
-async fn authorize_usage(
-    ctx: &AnalysisContext,
-    b: &mut Bindings,
-    checked: &mut Vec<(Securable, usize)>,
-    scopes: &[String],
-    origin: Origin,
-) -> Result<(), AnalysisError> {
-    for scope in scopes {
-        let securable = Securable::Secret {
-            scope: scope.clone(),
-        };
-        authorize_as(ctx, b, checked, securable, Privilege::Usage, origin).await?;
-    }
-    Ok(())
-}
-
-/// [`authorize`] for `privilege`.
-async fn authorize_as(
-    ctx: &AnalysisContext,
-    b: &mut Bindings,
-    checked: &mut Vec<(Securable, usize)>,
-    securable: Securable,
-    privilege: Privilege,
-    origin: Origin,
-) -> Result<usize, AnalysisError> {
-    if let Some((_, i)) = checked
-        .iter()
-        .find(|(s, i)| *s == securable && b.securables[*i].1 == privilege)
-    {
-        return Ok(*i);
-    }
-    // A catalog table or view read under a definer view's text was asked of the view's owner
-    // (paths, secret scopes and store options are still the principal's).
-    if b.under_definer
-        && matches!(securable, Securable::Table(_) | Securable::View(_))
-        && matches!(privilege, Privilege::Select | Privilege::Browse)
-    {
-        b.securables.push((securable.clone(), privilege));
-        let i = b.securables.len() - 1;
-        b.definer_only.insert(i);
-        checked.push((securable, i));
-        return Ok(i);
-    }
-    // A policy that decides columns is asked only whether the schema may be seen here; the rows
-    // are asked per referenced column once the query is resolved (`authorize_columns`).
-    let asked = asked_privilege(ctx, &securable, privilege);
-    let policy =
-        super::access::authorize_read(&*ctx.policy, &ctx.principal, &securable, asked, privilege)
-            .await
-            .map_err(|e| AnalysisError::new(e, origin))?;
-    b.securables.push((securable.clone(), privilege));
-    let i = b.securables.len() - 1;
-    if let Some(policy) = policy {
-        b.policies.insert(i, Arc::new(policy));
-    }
-    checked.push((securable, i));
-    Ok(i)
-}
-
-/// The privilege [`authorize_as`] asks for `privilege` on `securable`: `Browse` for a table or
-/// view read under a policy that decides columns.
-fn asked_privilege(
-    ctx: &AnalysisContext,
-    securable: &Securable,
-    privilege: Privilege,
-) -> Privilege {
-    if privilege == Privilege::Select
-        && matches!(securable, Securable::Table(_) | Securable::View(_))
-        && ctx.policy.column_level()
-    {
-        Privilege::Browse
-    } else {
-        privilege
-    }
-}
-
 /// Tells the policy the table reads [`load`] is about to ask (ADR 0049 §3), so a remote provider
 /// decides them in one call: each catalog read's name as located, as written and folded. A hint
 /// ([`AccessPolicy::prefetch`]): the names a bare read finds on the SQL path, the catalog's own
@@ -1330,13 +1224,15 @@ async fn prefetch_reads(ctx: &AnalysisContext, b: &Bindings, found: &[Found<'_>]
     let mut items: Vec<(Securable, Privilege)> = Vec::new();
     for f in found {
         let name = match f {
-            Found::Table(name, _) | Found::Scan(name, ..) | Found::StreamTable(name, ..) => *name,
+            Found::Table(name, ..) | Found::Scan(name, ..) | Found::StreamTable(name, ..) => *name,
             _ => continue,
         };
-        let Some((_, ident)) = locate(ctx, crate::table_parts(name)) else {
+        let Some((catalog, ident)) = locate(ctx, crate::table_parts(name)) else {
             continue;
         };
-        for ident in [fold(&ident, cs), ident] {
+        let base = catalog.base_table(&ident);
+        let names = [Some(ident), base].into_iter().flatten();
+        for ident in names.flat_map(|i| [fold(&i, cs), i]) {
             let securable = Securable::Table(ident);
             let privilege = asked_privilege(ctx, &securable, ctx.mode.read_privilege());
             let item = (securable, privilege);
@@ -1353,7 +1249,7 @@ async fn prefetch_reads(ctx: &AnalysisContext, b: &Bindings, found: &[Found<'_>]
 /// For every table a plan reads (`Read` or an already-resolved `Scan`): asks
 /// the policy about the name as located, before any metadata is read (so a
 /// denied principal learns nothing about existence); loads the table once,
-/// pinning one version per table; and asks the policy again under the
+/// pinning one version per table and selector; and asks the policy again under the
 /// catalog's own identifier when it differs. A scan must name a table that
 /// exists, at the pinned version, with columns the table has.
 async fn load(
@@ -1363,13 +1259,21 @@ async fn load(
 ) -> Result<(), AnalysisError> {
     let cs = ctx.conf.case_sensitive;
     let mut checked: Vec<(Securable, usize)> = Vec::new();
+    super::time_travel::evaluate(
+        ctx,
+        b,
+        found.iter().filter_map(|f| match f {
+            Found::Table(_, travel, ..) => *travel,
+            _ => None,
+        }),
+    );
     prefetch_reads(ctx, b, &found).await;
     // Scans already validated, by table: a scan of one table may differ from
     // another in version and columns, and each is checked on its own.
-    type Seen<'a> = (bool, Option<TableVersion>, &'a [BoundColumn]);
+    type Seen<'a> = (bool, Option<crate::Pin>, Canonical, &'a [BoundColumn]);
     let mut validated: HashMap<&[String], Vec<Seen<'_>>> = HashMap::new();
     for f in found {
-        let (name, version, columns, origin, scan, stream) = match f {
+        let (name, travel, version, columns, origin, options, stream) = match f {
             Found::Connector(source, origin) => {
                 bind_connector(ctx, b, &mut checked, source, origin).await?;
                 continue;
@@ -1412,17 +1316,40 @@ async fn load(
                 descriptors::bind_descriptor(ctx, b, &mut checked, path, origin).await?;
                 continue;
             }
-            Found::Table(name, origin) => (name, None, &[][..], origin, false, false),
-            Found::Scan(name, version, columns, origin) => {
-                (name, version, columns, origin, true, false)
+            Found::Table(name, travel, options, origin) => {
+                (name, travel, None, &[][..], origin, Some(options), false)
             }
-            Found::StreamTable(name, columns, origin) => (name, None, columns, origin, true, true),
+            Found::Scan(name, travel, version, columns, origin) => {
+                (name, travel, version, columns, origin, None, false)
+            }
+            Found::StreamTable(name, columns, origin) => {
+                (name, None, None, columns, origin, None, true)
+            }
         };
-        if !scan && b.tables.contains_key(name)
+        // A read names a version of its table; a resolved scan holds the one it was resolved to.
+        let scan = options.is_none();
+        let (selected, canonical) = if let Some(options) = options {
+            (b.tables.selected(travel, options), Canonical::Current)
+        } else {
+            let Some(canonical) = Canonical::of_scan(travel) else {
+                return Err(unsupported("a scan that does not match its table", origin));
+            };
+            (Selected::Current, canonical)
+        };
+        let read = match (&selected, version) {
+            (Selected::Spec(spec), _) => TableRead::Spec(spec.clone()),
+            (_, Some(pin)) => TableRead::Pinned(pin),
+            _ => match &ctx.wap_branch {
+                Some(branch) if !scan => TableRead::SessionBranch(Arc::clone(branch)),
+                _ => TableRead::Current,
+            },
+        };
+        if !scan && b.tables.get(name, &selected).is_some()
             || scan
                 && validated.get(name).is_some_and(|v| {
-                    v.iter()
-                        .any(|(s, ver, cols)| *s == stream && *ver == version && *cols == columns)
+                    v.iter().any(|(s, ver, c, cols)| {
+                        *s == stream && *ver == version && *c == canonical && *cols == columns
+                    })
                 })
         {
             continue;
@@ -1455,7 +1382,10 @@ async fn load(
                 return Err(not_found());
             }
             let bound = path_read(ctx, b, &mut checked, written, origin).await?;
-            b.tables.insert(name.to_vec(), bound);
+            if selected != Selected::Current && matches!(bound, BoundTable::Files(_)) {
+                return Err(no_time_travel(quoted(written), origin));
+            }
+            b.tables.insert(name, selected, bound);
             continue;
         };
         if catalog.single_part_namespace() && ident.namespace.len() != 1 {
@@ -1521,9 +1451,21 @@ async fn load(
             // Asked as written, and folded the way a case-insensitive catalog
             // folds, so no spelling of a name dodges a rule on another (the
             // catalog's own identifier is asked below once the table is loaded).
+            // A name that may select a version of another table (`t.branch_x`) is that table's to
+            // decide: refused as written, it is loaded when the policy lets `t` be read, and the
+            // refusal is raised unless `t` is what the catalog found.
+            let base = catalog.base_table(&ident);
+            let mut refused = None;
             for first in [securable_ident(&ident), securable_ident(&fold(&ident, cs))] {
-                let i = authorize(ctx, b, &mut checked, Securable::Table(first), origin).await?;
-                spellings.push(i);
+                let first = Securable::Table(first);
+                if let Some(base) = &base
+                    && !reads(ctx, b, &first).await
+                    && reads_table(ctx, b, base).await
+                {
+                    refused.get_or_insert(first);
+                } else {
+                    spellings.push(authorize(ctx, b, &mut checked, first, origin).await?);
+                }
             }
             let failed = |e: krishiv_common::error::KrishivError| {
                 // A delegated catalog's refusal, a catalog limit (P3-T067 §3.3) and a table the
@@ -1531,15 +1473,19 @@ async fn load(
                 // read restrictions, server-side planning, a metadata table, §4.1) are Krishiv's
                 // own text, never the provider's, and tell the user what to do: they stay as they
                 // are, as does a catalog's own `KRISHIV_CATALOG_FAILURE` (it carries its reason) and a
-                // refused location. Any other class, `KRISHIV_UNSUPPORTED_FEATURE` included, may
-                // carry the provider's text and is hidden; the failure names only its class.
+                // refused location, `UNSUPPORTED_FEATURE.TIME_TRAVEL`, which names only the table, and
+                // `KRISHIV_TIME_TRAVEL_NOT_FOUND`, which names the version the query asked for.
+                // Any other class, `KRISHIV_UNSUPPORTED_FEATURE` included, may carry the provider's
+                // text and is hidden; the failure names only its class.
                 if matches!(
                     e.error_class(),
-                    krishiv_common::error::ErrorClass::KrishivCatalogDelegationUnavailable
-                        | krishiv_common::error::ErrorClass::KrishivCatalogLimitExceeded
-                        | krishiv_common::error::ErrorClass::KrishivCatalogTableUnsupported
-                        | krishiv_common::error::ErrorClass::KrishivCatalogFailure
-                        | krishiv_common::error::ErrorClass::KrishivCatalogLocationRefused
+                    ErrorClass::KrishivCatalogDelegationUnavailable
+                        | ErrorClass::KrishivCatalogLimitExceeded
+                        | ErrorClass::KrishivCatalogTableUnsupported
+                        | ErrorClass::KrishivCatalogFailure
+                        | ErrorClass::KrishivCatalogLocationRefused
+                        | ErrorClass::UnsupportedFeatureTimeTravel
+                        | ErrorClass::KrishivTimeTravelNotFound
                 ) {
                     return AnalysisError::new(e, origin);
                 }
@@ -1556,22 +1502,48 @@ async fn load(
                 )
             };
             b.epochs.insert(catalog.name().to_owned(), catalog.epoch());
-            meta = catalog
-                .load_table(&ident, version, form(parts, cs, temporary_only))
-                .await
-                .map_err(failed)?;
+            let loaded = catalog
+                .load_table(&ident, read.clone(), form(parts, cs, temporary_only))
+                .await;
+            let of_base = match &loaded {
+                Ok(Some(m)) => m.ident.namespace.len() < ident.namespace.len(),
+                Ok(None) => false,
+                // Names what the table lacks: only for who may read the table.
+                Err(e) => e.error_class() == ErrorClass::KrishivTimeTravelNotFound,
+            };
+            if let Some(refused) = refused.take_if(|_| !of_base) {
+                authorize(ctx, b, &mut checked, refused, origin).await?;
+            }
+            // An answer without a table still tells of `t`: that it lacks a version (an older Spark's missing
+            // tag is no table at all), or that it exists.
+            if !matches!(loaded, Ok(Some(_)))
+                && let Some(base) = base
+            {
+                let base = Securable::Table(securable_ident(&base));
+                authorize(ctx, b, &mut checked, base, origin).await?;
+            }
+            meta = loaded.map_err(failed)?;
+            // The catalog answers a pin without knowing which selector chose it.
+            if scan && let Some(m) = &mut meta {
+                m.canonical = canonical.clone();
+            }
             if let Some(m) = &meta
-                && let Some(&pinned) = b.pins.get(&m.ident)
-                && m.version != Some(pinned)
+                && let Some(&pinned) = b.pins.get(&m.pin_key())
+                && m.pin != Some(pinned)
             {
                 if version.is_some() {
                     return Err(unsupported("two versions of one table in a query", origin));
                 }
-                // Another spelling of a table already pinned: read the pin.
+                // Another spelling of a table and version already pinned: read the pin.
+                let canonical = m.canonical.clone();
+                let read = TableRead::Pinned(pinned);
                 meta = catalog
-                    .load_table(&ident, Some(pinned), form(parts, cs, temporary_only))
+                    .load_table(&ident, read, form(parts, cs, temporary_only))
                     .await
                     .map_err(failed)?;
+                if let Some(m) = &mut meta {
+                    m.canonical = canonical;
+                }
             }
             if meta.is_some() {
                 break;
@@ -1582,7 +1554,10 @@ async fn load(
                 return Err(not_found());
             }
             let bound = path_read(ctx, b, &mut checked, written, origin).await?;
-            b.tables.insert(name.to_vec(), bound);
+            if selected != Selected::Current && matches!(bound, BoundTable::Files(_)) {
+                return Err(no_time_travel(quoted(written), origin));
+            }
+            b.tables.insert(name, selected, bound);
             continue;
         };
         let securable = match meta.kind {
@@ -1598,8 +1573,12 @@ async fn load(
                 origin,
             ));
         }
-        if let Some(v) = meta.version {
-            b.pins.entry(meta.ident.clone()).or_insert(v);
+        // Told only to who may read the table, as the clause of a table that is missing is not told.
+        if selected == Selected::Unevaluated {
+            return Err(no_time_travel(meta.ident.to_string(), origin));
+        }
+        if let Some(pin) = meta.pin {
+            b.pins.entry(meta.pin_key()).or_insert(pin);
         }
         if scan {
             let known = columns.iter().all(|c| {
@@ -1608,7 +1587,7 @@ async fn load(
                     .any(|m| m.name == c.name && m.data_type == c.data_type)
             });
             // A stream reads the table's versions as they come, so it pins none.
-            if !known || (!stream && version != meta.version) {
+            if !known || (!stream && version != meta.pin) {
                 return Err(unsupported("a scan that does not match its table", origin));
             }
             // A scan resolved before this analysis carries no barrier: a filtered or masked
@@ -1640,10 +1619,11 @@ async fn load(
             validated
                 .entry(name)
                 .or_default()
-                .push((stream, version, columns));
+                .push((stream, version, canonical, columns));
         } else {
             b.tables.insert(
-                name.to_vec(),
+                name,
+                selected,
                 BoundTable::Found {
                     meta: Arc::new(meta),
                     securable,

@@ -1,0 +1,497 @@
+{
+ "spark": "4.2.0",
+ "statements": [
+  {
+   "sql": "CREATE STREAMING TABLE t FLOW AUTO CDC FROM STREAM src KEYS (id) SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'FLOW'. SQLSTATE: 42601 (line 1, pos 25)\n\n== SQL ==\nCREATE STREAMING TABLE t FLOW AUTO CDC FROM STREAM src KEYS (id) SEQUENCE BY ts\n-------------------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE STREAMING TABLE IF NOT EXISTS a.b.t COMMENT 'c' TBLPROPERTIES ('k'='v') FLOW AUTO CDC FROM STREAM src KEYS (id) SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'FLOW'. SQLSTATE: 42601 (line 1, pos 79)\n\n== SQL ==\nCREATE STREAMING TABLE IF NOT EXISTS a.b.t COMMENT 'c' TBLPROPERTIES ('k'='v') FLOW AUTO CDC FROM STREAM src KEYS (id) SEQUENCE BY ts\n-------------------------------------------------------------------------------^^^\n"
+  },
+  {
+   "sql": "CREATE STREAMING TABLE t (id INT, ts INT) FLOW AUTO CDC FROM STREAM src KEYS (id) SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'FLOW'. SQLSTATE: 42601 (line 1, pos 42)\n\n== SQL ==\nCREATE STREAMING TABLE t (id INT, ts INT) FLOW AUTO CDC FROM STREAM src KEYS (id) SEQUENCE BY ts\n------------------------------------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW a.f COMMENT 'c' AS AUTO CDC INTO a.b.t FROM STREAM src KEYS (id) SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 31)\n\n== SQL ==\nCREATE FLOW a.f COMMENT 'c' AS AUTO CDC INTO a.b.t FROM STREAM src KEYS (id) SEQUENCE BY ts\n-------------------------------^^^\n"
+  },
+  {
+   "sql": "CREATE STREAMING TABLE t FLOW AUTO CDC FROM src KEYS (id) SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'FLOW'. SQLSTATE: 42601 (line 1, pos 25)\n\n== SQL ==\nCREATE STREAMING TABLE t FLOW AUTO CDC FROM src KEYS (id) SEQUENCE BY ts\n-------------------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM src KEYS (id) SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM src KEYS (id) SEQUENCE BY ts\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src AS s KEYS (id) SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src AS s KEYS (id) SEQUENCE BY ts\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src WITH ('k'='v') KEYS (id) SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src WITH ('k'='v') KEYS (id) SEQUENCE BY ts\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM(src) KEYS (id) SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM(src) KEYS (id) SEQUENCE BY ts\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM a.b.src KEYS (id) SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM a.b.src KEYS (id) SEQUENCE BY ts\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM src AS s KEYS (id) SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM src AS s KEYS (id) SEQUENCE BY ts\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM (SELECT * FROM src) KEYS (id) SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM (SELECT * FROM src) KEYS (id) SEQUENCE BY ts\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM read_files('p') KEYS (id) SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM read_files('p') KEYS (id) SEQUENCE BY ts\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM src JOIN other KEYS (id) SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM src JOIN other KEYS (id) SEQUENCE BY ts\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id, region) SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id, region) SEQUENCE BY ts\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (a.id) SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (a.id) SEQUENCE BY ts\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS () SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS () SEQUENCE BY ts\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS id SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS id SEQUENCE BY ts\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src SEQUENCE BY ts\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t KEYS (id) SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t KEYS (id) SEQUENCE BY ts\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id, id) SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id, id) SEQUENCE BY ts\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id + 1) SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id + 1) SEQUENCE BY ts\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) ",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) \n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) APPLY AS DELETE WHEN op = 'D' SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) APPLY AS DELETE WHEN op = 'D' SEQUENCE BY ts\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts APPLY AS DELETE WHEN op = 'D'",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts APPLY AS DELETE WHEN op = 'D'\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) APPLY AS DELETE WHEN a APPLY AS DELETE WHEN b SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) APPLY AS DELETE WHEN a APPLY AS DELETE WHEN b SEQUENCE BY ts\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts STORED AS SCD TYPE 2 TRACK HISTORY ON (a) TRACK HISTORY ON (b)",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts STORED AS SCD TYPE 2 TRACK HISTORY ON (a) TRACK HISTORY ON (b)\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts SEQUENCE BY ts\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY struct(ts, n)",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY struct(ts, n)\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts, n",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts, n\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts COLUMNS (id, name)",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts COLUMNS (id, name)\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts COLUMNS id, name",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts COLUMNS id, name\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts COLUMNS * EXCEPT (op, ts)",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts COLUMNS * EXCEPT (op, ts)\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts COLUMNS * EXCEPT ()",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts COLUMNS * EXCEPT ()\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts COLUMNS *",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts COLUMNS *\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts COLUMNS (id) COLUMNS * EXCEPT (op)",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts COLUMNS (id) COLUMNS * EXCEPT (op)\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts STORED AS SCD TYPE 1",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts STORED AS SCD TYPE 1\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts STORED AS SCD TYPE 2",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts STORED AS SCD TYPE 2\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts STORED AS SCD TYPE 3",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts STORED AS SCD TYPE 3\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts STORED AS SCD TYPE 2 STORED AS SCD TYPE 1",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts STORED AS SCD TYPE 2 STORED AS SCD TYPE 1\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts STORED AS SCD TYPE 2 TRACK HISTORY ON (name)",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts STORED AS SCD TYPE 2 TRACK HISTORY ON (name)\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts STORED AS SCD TYPE 2 TRACK HISTORY ON name, city",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts STORED AS SCD TYPE 2 TRACK HISTORY ON name, city\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts STORED AS SCD TYPE 2 TRACK HISTORY ON * EXCEPT (city)",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts STORED AS SCD TYPE 2 TRACK HISTORY ON * EXCEPT (city)\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts TRACK HISTORY ON (name)",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts TRACK HISTORY ON (name)\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts STORED AS SCD TYPE 1 TRACK HISTORY ON (name)",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts STORED AS SCD TYPE 1 TRACK HISTORY ON (name)\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) TRACK HISTORY ON (name) STORED AS SCD TYPE 2 COLUMNS (id, name) SEQUENCE BY ts APPLY AS DELETE WHEN d",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) TRACK HISTORY ON (name) STORED AS SCD TYPE 2 COLUMNS (id, name) SEQUENCE BY ts APPLY AS DELETE WHEN d\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) IGNORE NULL UPDATES SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) IGNORE NULL UPDATES SEQUENCE BY ts\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) APPLY AS TRUNCATE WHEN op = 'T' SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) APPLY AS TRUNCATE WHEN op = 'T' SEQUENCE BY ts\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE OR REFRESH STREAMING TABLE t FLOW AUTO CDC FROM STREAM src KEYS (id) SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'REFRESH'. SQLSTATE: 42601 (line 1, pos 10)\n\n== SQL ==\nCREATE OR REFRESH STREAMING TABLE t FLOW AUTO CDC FROM STREAM src KEYS (id) SEQUENCE BY ts\n----------^^^\n"
+  },
+  {
+   "sql": "CREATE STREAMING TABLE t FLOW AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'FLOW'. SQLSTATE: 42601 (line 1, pos 25)\n\n== SQL ==\nCREATE STREAMING TABLE t FLOW AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts\n-------------------------^^^\n"
+  },
+  {
+   "sql": "CREATE STREAMING TABLE t FLOW AUTO CDC FROM STREAM src KEYS (id) SEQUENCE BY ts AS SELECT 1",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'FLOW'. SQLSTATE: 42601 (line 1, pos 25)\n\n== SQL ==\nCREATE STREAMING TABLE t FLOW AUTO CDC FROM STREAM src KEYS (id) SEQUENCE BY ts AS SELECT 1\n-------------------------^^^\n"
+  },
+  {
+   "sql": "CREATE MATERIALIZED VIEW t FLOW AUTO CDC FROM STREAM src KEYS (id) SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'FLOW'. SQLSTATE: 42601 (line 1, pos 27)\n\n== SQL ==\nCREATE MATERIALIZED VIEW t FLOW AUTO CDC FROM STREAM src KEYS (id) SEQUENCE BY ts\n---------------------------^^^\n"
+  },
+  {
+   "sql": "CREATE STREAMING TABLE t FLOW INSERT BY NAME SELECT 1",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'FLOW'. SQLSTATE: 42601 (line 1, pos 25)\n\n== SQL ==\nCREATE STREAMING TABLE t FLOW INSERT BY NAME SELECT 1\n-------------------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS AUTO CDC FROM STREAM src KEYS (id) SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS AUTO CDC FROM STREAM src KEYS (id) SEQUENCE BY ts\n-----------------^^^\n"
+  },
+  {
+   "sql": "CREATE FLOW f AS APPLY CHANGES INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'APPLY'. SQLSTATE: 42601 (line 1, pos 17)\n\n== SQL ==\nCREATE FLOW f AS APPLY CHANGES INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts\n-----------------^^^\n"
+  },
+  {
+   "sql": "AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AUTO'. SQLSTATE: 42601 (line 1, pos 0)\n\n== SQL ==\nAUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts\n^^^\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM src",
+   "plan": "'Project [*]\n+- 'NamedStreamingRelation name=<Unassigned>\n   +- 'UnresolvedRelation [src], [], true\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM(src)",
+   "plan": "'Project [*]\n+- 'NamedStreamingRelation name=<Unassigned>\n   +- 'UnresolvedRelation [src], [], true\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM a.b.src AS s",
+   "plan": "'Project [*]\n+- 'SubqueryAlias s\n   +- 'NamedStreamingRelation name=<Unassigned>\n      +- 'UnresolvedRelation [a, b, src], [], true\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM src s JOIN other o ON s.id = o.id",
+   "plan": "'Project [*]\n+- 'Join Inner, ('s.id = 'o.id)\n   :- 'SubqueryAlias s\n   :  +- 'NamedStreamingRelation name=<Unassigned>\n   :     +- 'UnresolvedRelation [src], [], true\n   +- 'SubqueryAlias o\n      +- 'UnresolvedRelation [other], [], false\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM range(3)",
+   "plan": "'Project [*]\n+- 'NamedStreamingRelation name=<Unassigned>\n   +- 'UnresolvedTableValuedFunction [range], [3], true\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM",
+   "plan": "'Project [*]\n+- 'UnresolvedRelation [STREAM], [], false\n"
+  },
+  {
+   "sql": "SELECT * FROM stream s",
+   "plan": "'Project [*]\n+- 'NamedStreamingRelation name=<Unassigned>\n   +- 'UnresolvedRelation [s], [], true\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM src WATERMARK ts DELAY OF INTERVAL 1 MINUTE",
+   "plan": "'Project [*]\n+- 'UnresolvedEventTimeWatermark 'ts, 1 minutes\n   +- 'NamedStreamingRelation name=<Unassigned>\n      +- 'UnresolvedRelation [src], [], true\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM src WITH ('k'='v')",
+   "plan": "'Project [*]\n+- 'NamedStreamingRelation name=<Unassigned>\n   +- 'UnresolvedRelation [src], [k=v], true\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM (SELECT 1)",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near '1'. SQLSTATE: 42601 (line 1, pos 29)\n\n== SQL ==\nSELECT * FROM STREAM (SELECT 1)\n-----------------------------^^^\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM WHERE a = 1",
+   "plan": "'Project [*]\n+- 'Filter ('a = 1)\n   +- 'UnresolvedRelation [STREAM], [], false\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM AS s",
+   "plan": "'Project [*]\n+- 'SubqueryAlias s\n   +- 'NamedStreamingRelation name=<Unassigned>\n      +- 'UnresolvedRelation [AS], [], true\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM JOIN y ON a = b",
+   "plan": "'Project [*]\n+- 'Join Inner, ('a = 'b)\n   :- 'UnresolvedRelation [STREAM], [], false\n   +- 'UnresolvedRelation [y], [], false\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM LEFT JOIN y ON a = b",
+   "plan": "'Project [*]\n+- 'Join Inner, ('a = 'b)\n   :- 'NamedStreamingRelation name=<Unassigned>\n   :  +- 'UnresolvedRelation [LEFT], [], true\n   +- 'UnresolvedRelation [y], [], false\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM, b",
+   "plan": "'Project [*]\n+- 'Join Inner\n   :- 'UnresolvedRelation [STREAM], [], false\n   +- 'UnresolvedRelation [b], [], false\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM ORDER BY a",
+   "plan": "'Sort ['a ASC NULLS FIRST], true\n+- 'Project [*]\n   +- 'UnresolvedRelation [STREAM], [], false\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM GROUP BY ALL",
+   "plan": "'Aggregate ['ALL], [*]\n+- 'UnresolvedRelation [STREAM], [], false\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM LIMIT 1",
+   "plan": "'GlobalLimit 1\n+- 'LocalLimit 1\n   +- 'Project [*]\n      +- 'UnresolvedRelation [STREAM], [], false\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM VERSION AS OF 1",
+   "plan": "'Project [*]\n+- 'RelationTimeTravel 'UnresolvedRelation [STREAM], [], false, 1\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM src VERSION AS OF 1",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'AS'. SQLSTATE: 42601 (line 1, pos 33)\n\n== SQL ==\nSELECT * FROM STREAM src VERSION AS OF 1\n---------------------------------^^^\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM src TABLESAMPLE (1 ROWS)",
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near '1'. SQLSTATE: 42601 (line 1, pos 38)\n\n== SQL ==\nSELECT * FROM STREAM src TABLESAMPLE (1 ROWS)\n--------------------------------------^^^\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM TABLESAMPLE (1 ROWS)",
+   "plan": "'Project [*]\n+- 'GlobalLimit 1\n   +- 'LocalLimit 1\n      +- 'UnresolvedRelation [STREAM], [], false\n"
+  },
+  {
+   "sql": "SELECT * FROM `STREAM` s",
+   "plan": "'Project [*]\n+- 'SubqueryAlias s\n   +- 'UnresolvedRelation [STREAM], [], false\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM(src) s",
+   "plan": "'Project [*]\n+- 'SubqueryAlias s\n   +- 'NamedStreamingRelation name=<Unassigned>\n      +- 'UnresolvedRelation [src], [], true\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM(src) AS s (a, b)",
+   "plan": "'Project [*]\n+- 'SubqueryAlias s\n   +- 'UnresolvedSubqueryColumnAliases [a, b]\n      +- 'NamedStreamingRelation name=<Unassigned>\n         +- 'UnresolvedRelation [src], [], true\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM(a, b)",
+   "plan": "'Project [*]\n+- 'UnresolvedTableValuedFunction [STREAM], ['a, 'b], false\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM()",
+   "plan": "'Project [*]\n+- 'UnresolvedTableValuedFunction [STREAM], false\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM(range(3))",
+   "plan": "'Project [*]\n+- 'NamedStreamingRelation name=<Unassigned>\n   +- 'UnresolvedTableValuedFunction [range], [3], true\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM UNION SELECT 1",
+   "plan": "'Distinct\n+- 'Union false, false\n   :- 'Project [*]\n   :  +- 'UnresolvedRelation [STREAM], [], false\n   +- 'Project [unresolvedalias(1)]\n      +- OneRowRelation\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM.t",
+   "plan": "'Project [*]\n+- 'UnresolvedRelation [STREAM, t], [], false\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM IDENTIFIER('t')",
+   "plan": "'Project [*]\n+- 'NamedStreamingRelation name=<Unassigned>\n   +- 'UnresolvedRelation [t], [], true\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM t WHERE a = 1",
+   "plan": "'Project [*]\n+- 'Filter ('a = 1)\n   +- 'NamedStreamingRelation name=<Unassigned>\n      +- 'UnresolvedRelation [t], [], true\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM t JOIN u ON a = b",
+   "plan": "'Project [*]\n+- 'Join Inner, ('a = 'b)\n   :- 'NamedStreamingRelation name=<Unassigned>\n   :  +- 'UnresolvedRelation [t], [], true\n   +- 'UnresolvedRelation [u], [], false\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM WITH ('k'='v')",
+   "plan": "'Project [*]\n+- 'NamedStreamingRelation name=<Unassigned>\n   +- 'UnresolvedTableValuedFunction [WITH], [(k = v)], true\n"
+  },
+  {
+   "sql": "SELECT * FROM STREAM PIVOT (sum(a) FOR b IN (1))",
+   "plan": "'Project [*]\n+- 'Pivot 'b, [1], ['sum('a)]\n   +- 'UnresolvedRelation [STREAM], [], false\n"
+  },
+  {
+   "sql": "SELECT auto, cdc, keys, sequence, scd, track, history, apply, flow FROM t",
+   "plan": "'Project ['auto, 'cdc, 'keys, 'sequence, 'scd, 'track, 'history, 'apply, 'flow]\n+- 'UnresolvedRelation [t], [], false\n"
+  }
+ ]
+}

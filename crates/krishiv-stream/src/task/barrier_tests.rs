@@ -193,9 +193,9 @@ fn snapshot() -> StateSnapshot {
         namespace: StateNamespace {
             query: krishiv_types::stream::QueryId(7),
             operator: StateOperatorId(1),
-            name: Arc::from("s"),
         },
         groups: 0..128,
+        epoch: EpochId(0),
         backend: Arc::from("memory"),
         format_version: 1,
         handle: Arc::from(&b"h"[..]),
@@ -757,6 +757,112 @@ async fn a_long_flush_yields_between_its_turns() {
     };
     assert_eq!(describe(&out), ["data[-1]", "barrier1"]);
     assert!(pending >= 3, "{pending} yields in 200 turns");
+}
+
+/// Pins one row of the batch per `prefetch` and is refused memory once, in its second slice.
+struct Slicer {
+    log: Log,
+}
+
+#[derive(Default)]
+struct SlicerState {
+    at: usize,
+    refused: bool,
+}
+
+impl Slicer {
+    fn note(&self, what: String) {
+        self.log.lock().unwrap().push(what);
+    }
+}
+
+impl StreamStateOp for Slicer {
+    fn schema(&self) -> arrow_schema::SchemaRef {
+        schema()
+    }
+    fn local_state<'a>(&'a self, _ctx: &'a StreamTaskContext) -> BoxFuture<'a, Result<LocalState>> {
+        Box::pin(async { Ok(Box::new(SlicerState::default()) as LocalState) })
+    }
+    fn prefetch<'a>(
+        &'a self,
+        input: u32,
+        batch: &'a Batch,
+        budget: usize,
+        local: &'a mut LocalState,
+    ) -> BoxFuture<'a, Result<PrefetchStep>> {
+        assert!(budget > 0);
+        let at = local.downcast_ref::<SlicerState>().unwrap().at;
+        self.note(format!("prefetch{input}:{at}"));
+        let last = at + 1 == batch.num_rows();
+        Box::pin(async move {
+            Ok(if last {
+                PrefetchStep::Ready
+            } else {
+                PrefetchStep::More
+            })
+        })
+    }
+    fn process(&self, _: u32, batch: &Batch, local: &mut LocalState) -> Result<OperatorOutput> {
+        let s = local.downcast_mut::<SlicerState>().unwrap();
+        if s.at == 1 && !s.refused {
+            s.refused = true;
+            self.note("need".to_owned());
+            return Ok(OperatorOutput::NeedMemory { bytes: 64 });
+        }
+        self.note(format!("process{}", s.at));
+        let row = Batch::new(batch.data().slice(s.at, 1));
+        s.at = (s.at + 1) % batch.num_rows();
+        // The first slice has no output: the batch must stay pending all the same.
+        Ok(OperatorOutput::NeedMoreInput((s.at != 1).then_some(row)))
+    }
+    fn emit<'a>(
+        &'a self,
+        trigger: &'a EmitTrigger,
+        _local: &'a mut LocalState,
+    ) -> BoxFuture<'a, Result<EmitStep>> {
+        if matches!(trigger, EmitTrigger::Barrier(_)) {
+            self.note("barrier".to_owned());
+        }
+        Box::pin(async { Ok(EmitStep::Done(None)) })
+    }
+    fn spill<'a>(
+        &'a self,
+        _ctx: &'a StreamTaskContext,
+        _target: usize,
+        _local: &'a mut LocalState,
+    ) -> BoxFuture<'a, Result<usize>> {
+        Box::pin(async { Ok(0) })
+    }
+}
+
+#[tokio::test]
+async fn a_batch_runs_in_slices_until_its_last_prefetch() {
+    let log = Log::default();
+    let slicer = Arc::new(Slicer {
+        log: Arc::clone(&log),
+    });
+    let mut s = step(vec![Stage::Stateful(slicer)], WatermarkFrom::Record);
+    let mut out = feed(&mut s, start(1, 0, 0)).await.unwrap();
+    out.extend(feed(&mut s, StreamFrame::Data(batch(3))).await.unwrap());
+    out.extend(
+        feed(&mut s, barrier(1, BarrierKind::EpochOnly))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(describe(&out), ["start1", "data[1]", "data[2]", "barrier1"]);
+    assert_eq!(
+        *log.lock().unwrap(),
+        [
+            "prefetch0:0",
+            "process0",
+            "prefetch0:1",
+            "need",
+            "process1",
+            "prefetch0:2",
+            "process2",
+            "barrier"
+        ]
+    );
 }
 
 /// A stateful barrier emit that needs `NEED` bytes (a window close bigger than its cache):

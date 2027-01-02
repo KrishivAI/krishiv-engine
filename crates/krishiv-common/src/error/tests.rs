@@ -934,6 +934,33 @@ fn a_redacted_value_leaves_every_parameter_and_the_message() {
 }
 
 #[test]
+fn several_values_are_hidden_together_and_in_the_cause() {
+    let with = |text: &str| -> KrishivError {
+        InvalidConfValueTimeZone {
+            conf_name: "k".to_owned(),
+            conf_value: text.to_owned(),
+        }
+        .into()
+    };
+    // "abcd" and "cdef" overlap: hiding one after the other would leave "ef".
+    let hidden = with("x abcdef y")
+        .with_cause(with("cdef!"))
+        .with_values_redacted(&["abcd", "", "cdef"]);
+    assert_eq!(
+        hidden.message_parameters()[0],
+        ("confValue", "x *********(redacted) y".to_owned())
+    );
+    let mut source = std::error::Error::source(&hidden);
+    let mut causes = 0;
+    while let Some(cause) = source {
+        causes += 1;
+        assert!(!cause.to_string().contains("cdef"), "{cause}");
+        source = cause.source();
+    }
+    assert_eq!(causes, 1);
+}
+
+#[test]
 fn a_redacted_value_inside_the_key_keeps_the_key() {
     // `SET krishiv.foo.token = o`: the value is part of the key, which stays readable.
     let key = "krishiv.foo.token";
@@ -989,4 +1016,91 @@ fn a_value_equal_to_the_key_stays() {
         hidden.message_parameters(),
         [("confValue", "x".to_owned()), ("confName", key.to_owned())]
     );
+}
+
+#[test]
+fn an_ordinal_parameter_index_becomes_a_number() {
+    let e: KrishivError = DatatypeMismatchUnexpectedInputType {
+        sql_expr: "\"f(a, b)\"".to_owned(),
+        param_index: "second".to_owned(),
+        required_type: "\"INT\"".to_owned(),
+        input_sql: "\"b\"".to_owned(),
+        input_type: "\"STRING\"".to_owned(),
+    }
+    .into();
+    assert!(
+        e.to_string().contains("The second parameter requires"),
+        "{e}"
+    );
+    let e = e.with_numeric_param_index();
+    assert!(e.to_string().contains("The 2 parameter requires"), "{e}");
+    assert!(
+        e.message_parameters()
+            .contains(&("paramIndex", "2".to_owned())),
+        "{:?}",
+        e.message_parameters()
+    );
+}
+
+#[test]
+fn an_error_without_a_parameter_index_is_unchanged() {
+    let error = || -> KrishivError {
+        InvalidConfValueTimeZone {
+            conf_name: "second".to_owned(),
+            conf_value: "x".to_owned(),
+        }
+        .into()
+    };
+    let (before, after) = (error(), error().with_numeric_param_index());
+    assert_eq!(after.to_string(), before.to_string());
+    assert_eq!(after.message_parameters(), before.message_parameters());
+}
+
+#[test]
+fn a_missing_table_names_no_search_path_before_spark_4_2() {
+    let e = KrishivError::from(TableOrViewNotFound {
+        relation_name: "`t`".to_owned(),
+        search_path: "[`spark_catalog`.`default`]".to_owned(),
+    });
+    assert!(e.to_string().contains("Search path: [`spark_catalog`"));
+    let old = e.without_search_path();
+    assert_eq!(
+        old.message_parameters(),
+        &[("relationName", "`t`".to_owned())]
+    );
+    let text = old.to_string();
+    assert!(text.contains("`t` cannot be found"), "{text}");
+    assert!(!text.contains("earch path"), "{text}");
+    assert!(text.ends_with("SQLSTATE: 42P01"), "{text}");
+    // Another class keeps its parameters.
+    let other = KrishivError::from(UnsupportedExprForOperator {
+        operator: "Sort".to_owned(),
+        invalid_expr_sqls: "x".to_owned(),
+    });
+    assert_eq!(
+        other.clone().without_search_path().to_string(),
+        other.to_string()
+    );
+}
+
+#[test]
+fn a_text_for_the_client_only_is_replaced_for_others() {
+    let error: KrishivError = InvalidConfValueTimeZone {
+        conf_name: "k".to_owned(),
+        conf_value: "boom".to_owned(),
+    }
+    .into();
+    assert_eq!(error.text_for_others(), None);
+    let marked = error.clone().for_its_client_only("mine");
+    assert!(marked.to_string().contains("boom"));
+    assert_eq!(marked.to_string(), error.to_string());
+    let text = "[INVALID_CONF_VALUE.TIME_ZONE] data source `mine`: the message is shown to the client only";
+    for e in [
+        &marked,
+        &marked.redacted(),
+        marked.for_client().error(),
+        &error.with_cause(marked.clone()),
+    ] {
+        assert_eq!(e.text_for_others().as_deref(), Some(text));
+    }
 }

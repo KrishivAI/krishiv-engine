@@ -240,6 +240,10 @@ struct ConcatArrays {
 }
 
 impl PhysExpr for ConcatArrays {
+    fn is_constant(&self) -> bool {
+        self.args.iter().all(|a| a.is_constant())
+    }
+
     fn data_type(&self) -> &ArrowType {
         &self.out
     }
@@ -314,6 +318,10 @@ impl PhysExpr for ConcatArrays {
 }
 
 impl PhysExpr for Concat {
+    fn is_constant(&self) -> bool {
+        self.args.iter().all(|a| a.is_constant())
+    }
+
     fn data_type(&self) -> &ArrowType {
         if self.binary {
             &ArrowType::BinaryView

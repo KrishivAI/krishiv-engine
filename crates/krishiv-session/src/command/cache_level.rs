@@ -7,6 +7,7 @@ use krishiv_sql::ast::{ExprKind, Literal, NumKind, TableOption};
 
 use crate::StorageLevel;
 use crate::session::Session;
+use crate::store::CatalogStore;
 
 /// `parts` as a multi-part table name, every part quoted.
 pub(super) fn quoted_name(parts: &[String]) -> String {
@@ -57,5 +58,72 @@ impl Session {
         StorageLevel::from_name(&text)
             .filter(|_| text.trim() == text)
             .ok_or_else(|| KrishivInvalidStorageLevel { level: text }.into())
+    }
+}
+
+impl Session {
+    /// The name the cache knows the table `parts` by: a temporary view or table by its name, a
+    /// permanent table as `namespace.name`. `None` when there is no such relation.
+    ///
+    /// # Errors
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for a permanent table's name while a declared catalog is
+    /// current ([`Session::refuse_declared_current`]); [`Session::refuse_nested_name`]'s.
+    pub(super) fn cache_key(&self, parts: &[String]) -> Result<Option<String>, KrishivError> {
+        let env = self.query_env();
+        let case_sensitive = env.analysis.conf.case_sensitive;
+        let fold = |s: &str| {
+            if case_sensitive {
+                s.to_owned()
+            } else {
+                krishiv_types::fold_name(s)
+            }
+        };
+        let store = &self.state.catalog.store;
+        if let Some(view) = self.session_view(parts) {
+            return Ok(Some(view.clone()));
+        }
+        self.refuse_nested_name(parts)?;
+        match parts {
+            [only] => {
+                if self.state.catalog.exists(only, case_sensitive) {
+                    return Ok(Some(only.clone()));
+                }
+                self.refuse_declared_current()?;
+                let Ok(namespace) = self.stored_namespace() else {
+                    return Ok(None);
+                };
+                Ok(store
+                    .table(&namespace, &fold(only))
+                    .map(|_| format!("{namespace}.{}", fold(only))))
+            }
+            [namespace, name]
+                if namespace.eq_ignore_ascii_case(crate::catalog::GLOBAL_NAMESPACE)
+                    && self
+                        .state
+                        .catalog
+                        .exists(&crate::catalog::global_key(name), case_sensitive) =>
+            {
+                // The cache records a view by the last part of the name it was read by.
+                Ok(Some(name.clone()))
+            }
+            [namespace, name] => {
+                if !namespace.eq_ignore_ascii_case(crate::catalog::GLOBAL_NAMESPACE) {
+                    self.refuse_declared_current()?;
+                }
+                if self.stored_namespace().is_err() {
+                    return Ok(None);
+                }
+                Ok(store
+                    .table(&fold(namespace), &fold(name))
+                    .map(|_| format!("{}.{}", fold(namespace), fold(name))))
+            }
+            // `spark_catalog.ns.t`: the embedded table, whatever catalog is current.
+            [catalog, namespace, name] if catalog.eq_ignore_ascii_case(crate::catalog::CATALOG) => {
+                Ok(store
+                    .table(&fold(namespace), &fold(name))
+                    .map(|_| format!("{}.{}", fold(namespace), fold(name))))
+            }
+            _ => Ok(None),
+        }
     }
 }

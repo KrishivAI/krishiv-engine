@@ -32,9 +32,14 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `limit.rs` + `limit/` `StreamLimit`: the first `n` rows over the query's life
 - `topn.rs` + `topn/` `StreamTopN`: the rows of each partition ranked at most `n`
 - `window.rs` + `window/` `StreamWindow`: the window functions of a stream
+- `aggregate.rs` + `aggregate/` `StreamAggregate`: a plain `GROUP BY` in update or complete mode
+- `session/` `SessionAggregate`: `GROUP BY` keys and a session window, in append or complete mode
+- `distinct.rs` `StreamDistinct`: `SELECT DISTINCT` over a change stream
+- `task/lookup_join.rs` + `task/lookup_cache.rs` the processing-time lookup join and its cache
 - `source.rs` the source traits; `sources.rs` + `sources/` the built-in ones (rate, memory, socket, file and `cloudFiles`)
 - `sources/time_string.rs` Spark's `timeStringAsMs` for source options
 - `sink.rs` the sink traits; `sinks.rs` + `sinks/` the built-in ones (console, memory, foreach)
+- `inbox.rs` + `inbox/` the durable buffer in the checkpoint for sources whose broker forgets a confirmed message
 - `checkpoint_file.rs` the versioned, checksummed form of every checkpoint file
 - `checkpoint_root.rs` create-if-absent over the checkpoint folder
 - `checkpoint_log.rs` the typed layer over the root
@@ -48,8 +53,9 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `recovery/replay.rs` the epochs a start runs again; `recovery/source_check.rs` a source that holds other data
 - `recovery/state.rs` the state a start opens; `recovery/sinks.rs` the sink side of a start and of each commit;
   `recovery/slate.rs` (feature `slatedb`) the full check's files
-- Features: `slatedb` adds the durable backend; `test-store` is for tests only
+- Features: `slatedb` adds the durable backend; `test-store` is for tests only and turns no backend on
 - `plan_check.rs` operator matching between a checkpoint and a plan
+- `state_layout.rs` the slots of an operator's states in its one handle; `open_state`
 - `manifest.rs` the checkpoint manifest
 - `ttl.rs` state TTL: expiry stamps, index, filter and sweep; `ttl/check.rs` the confs and refusals at a start
 - `record.rs` the epoch record and the continuous cut file
@@ -78,6 +84,18 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `guarantee.rs` a query's effective guarantee and the refusal of a request it does not meet
 - `join_bounds.rs` a stream-stream join's state bounds
 - `join_key_first.rs` the state of a join side whose probes have no finite time range
+- `columns.rs` what the stateful operators read from a batch: key columns and event times
+- `dedup.rs` `StreamDedup` (`dropDuplicates`, `...WithinWatermark`); `dedup/arrival.rs` the file source's `dedupKeys`; `dedup/lower.rs`
+- `limit.rs` `StreamLimit`, the first `n` rows of the query's life
+- `topn.rs` + `topn/` `StreamTopN`, the top rows of each partition
+- `window.rs` + `window/` `StreamWindow`, the window functions of a stream
+- `sources/fingerprint.rs`, `sources/notifications.rs`, `sources/file/notified.rs`, `sources/arrival.rs` `cloudFiles` content fingerprints, file notifications and the arrival column
+- `aggregate/incremental.rs` `StreamIncAggregate`: `GROUP BY` over a change stream with invertible aggregates
+- `delta_join.rs` `StreamDeltaJoin`: the inner join of change streams on one key
+- `match_join.rs` `StreamMatchJoin`: the outer, semi, anti and existence join of two change streams
+- `recompute.rs` `StreamRecomputeGroups`: aggregates that cannot be inverted
+- `delta_scan.rs` `StreamDeltaScan`: a table's changes between two versions
+- `ivm.rs` `ivm_operator`: plan node to operator; `ivm_state.rs` the tables these operators share
 
 ## ADRs (in `../krishiv-internal/adr/`)
 0015, 0016, 0017, 0018

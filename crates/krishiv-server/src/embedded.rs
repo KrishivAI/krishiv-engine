@@ -126,7 +126,9 @@ impl UiSource for EmbeddedSource {
                 // Streams belong to the runtime, not to a session: the single-session console lists none.
                 SystemTable::ResourceGroups
                 | SystemTable::PartitionAdvice
-                | SystemTable::Streams => Ok(Vec::new()),
+                | SystemTable::Streams
+                | SystemTable::MaterializedViews
+                | SystemTable::MvRefreshes => Ok(Vec::new()),
             }
         })
     }

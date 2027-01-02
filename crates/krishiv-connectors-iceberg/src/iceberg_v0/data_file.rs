@@ -47,6 +47,7 @@ use krishiv_io::ScalarValue;
 
 use super::scan::iceberg_type;
 use super::storage::from_iceberg;
+use super::types::{LaterType, later_type};
 use crate::plan::bounds::encode;
 use crate::plan::file_metrics::FileMetrics;
 
@@ -235,10 +236,11 @@ pub(crate) fn check_partition(
 
 /// The name of the `n`th data file (from 1, as Java's counter) task `task` of
 /// the write `write_id` wrote (design note §7.1, Java's `OutputFileFactory`
-/// shape: `<partition>-<task>-<write id>-<n>.parquet`, the numbers zero-padded
-/// to five digits as Java's).
-pub(crate) fn file_name(partition: u32, task: u64, write_id: &str, n: u32) -> String {
-    format!("{partition:05}-{task}-{write_id}-{n:05}.parquet")
+/// shape: `<partition>-<task>-<write id>-<n>.<ext>`, the numbers zero-padded
+/// to five digits as Java's). `ext` is the file's format, which
+/// [`written_format`] reads back.
+pub(crate) fn file_name(partition: u32, task: u64, write_id: &str, n: u32, ext: &str) -> String {
+    format!("{partition:05}-{task}-{write_id}-{n:05}.{ext}")
 }
 
 /// The name of the `n`th delete file (from 1) task `task` of the write
@@ -326,7 +328,19 @@ pub(crate) fn data_file(
     file: &WrittenDataFile,
     schema: &SchemaRef,
 ) -> Result<DataFile, KrishivError> {
-    data_file_as(file, schema, DataFileFormat::Parquet)
+    data_file_as(file, schema, written_format(&file.location))
+}
+
+/// The format of the data file Krishiv wrote at `location`: its name says it
+/// ([`file_name`]).
+fn written_format(location: &str) -> DataFileFormat {
+    if location.ends_with(".avro") {
+        DataFileFormat::Avro
+    } else if location.ends_with(".orc") {
+        DataFileFormat::Orc
+    } else {
+        DataFileFormat::Parquet
+    }
 }
 
 /// [`data_file`] of a file in `format`: `add_files` also imports ORC and Avro.
@@ -350,6 +364,14 @@ pub(crate) fn data_file_as(
                     .or_else(|| iceberg::metadata_columns::get_metadata_field(*id).ok())
                     .and_then(|f| f.field_type.as_primitive_type().cloned())
                     .ok_or_else(|| internal(format!("bound of column {id}, not in the schema")))?;
+                // iceberg-rust makes no datum of a geo type; the manifest holds the bytes either way
+                // (`manifest_avro.rs` reads them back the same).
+                let p = match later_type(&p.to_string()) {
+                    Some(LaterType::Geometry { .. } | LaterType::Geography { .. }) => {
+                        PrimitiveType::Binary
+                    }
+                    _ => p,
+                };
                 let d = Datum::try_from_bytes(bytes, p).map_err(from_iceberg)?;
                 Ok((*id, d))
             })

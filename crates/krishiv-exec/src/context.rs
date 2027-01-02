@@ -285,6 +285,8 @@ pub struct QueryContext {
     /// The scans' decode working sets (`krishiv_io::ScanGate`), made on
     /// first use with a budget of a quarter of the query's memory limit.
     scan_gate: OnceLock<Arc<krishiv_io::ScanGate>>,
+    /// Where the UDF runtime reserves its worker processes, a pool of the query's.
+    python_pool: OnceLock<Arc<dyn MemoryPool>>,
     /// The query's budget of bytes read from storage (`krishiv.query.maxScanBytes`), when it has
     /// one: its own reads charge it through the I/O context, a coordinator its tasks' reads.
     read_budget: OnceLock<Arc<krishiv_io::ReadBudget>>,
@@ -342,6 +344,65 @@ fn insert_in_order<T>(
     let at = keys.partition_point(|k| *k <= key);
     keys.insert(at, key);
     items.insert(at, item);
+}
+
+/// Runs blocking closures for a query, as [`TaskContext::run_blocking`] does: a
+/// part of a task that owns its state, such as a sink's writer, keeps one.
+#[derive(Clone)]
+pub struct Blocking {
+    query: Arc<QueryContext>,
+    executor: Arc<dyn Executor>,
+    blocking_ns: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl fmt::Debug for Blocking {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Blocking")
+            .field("query", &self.query.id())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Blocking {
+    /// A handle outside any task; its time counts for no task.
+    #[must_use]
+    pub fn new(query: Arc<QueryContext>, executor: Arc<dyn Executor>) -> Self {
+        Self {
+            query,
+            executor,
+            blocking_ns: Arc::default(),
+        }
+    }
+
+    /// Runs `f` on the blocking pool.
+    ///
+    /// # Errors
+    /// The error of `f`, or the pool's when it did not run `f`.
+    pub async fn run<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> Result<T> + Send + 'static,
+    {
+        let guard = self.query.blocking_started();
+        let (executor, ran) = (Arc::clone(&self.executor), Arc::clone(&self.blocking_ns));
+        // The guard travels with the result, so a result that holds memory
+        // (a reservation) and is dropped because the caller went away (a
+        // cancelled query) is dropped before the query can count the
+        // closure as done (a tuple drops its fields in order).
+        let (out, guard) = run_blocking(&*self.executor, move || {
+            let start = executor.now();
+            let out = f();
+            let ns = executor.now().saturating_duration_since(start).as_nanos();
+            ran.fetch_add(
+                u64::try_from(ns).unwrap_or(u64::MAX),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            out.map(|v| (v, guard))
+        })
+        .await?;
+        drop(guard);
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
@@ -553,6 +614,7 @@ impl QueryContext {
             threads: Mutex::new(BTreeMap::new()),
             spills: Mutex::new(BTreeMap::new()),
             scan_gate: OnceLock::new(),
+            python_pool: OnceLock::new(),
             read_budget: OnceLock::new(),
             core_budget: OnceLock::new(),
             bad_records: OnceLock::new(),
@@ -776,6 +838,14 @@ impl QueryContext {
         &self.pool
     }
 
+    /// The pool below the query's that holds what its Python workers use
+    /// (`python-workers` in `system.memory`): no limit of its own, so its
+    /// peak is the query's `python_worker_peak_bytes`.
+    pub fn python_pool(&self) -> &Arc<dyn MemoryPool> {
+        self.python_pool
+            .get_or_init(|| self.pool.child("python-workers", None))
+    }
+
     /// Cancels the query (`OPERATION_CANCELED`, unless it already failed or
     /// finished). Drivers stop at their next batch boundary or await.
     pub fn cancel(&self) {
@@ -934,6 +1004,10 @@ impl QueryContext {
             peak_reserved: self.pool.peak_reserved() as u64,
             scan_unreserved_peak: gate.map_or(0, |g| g.peak_unreserved() as u64),
             scan_revoked: gate.map_or(0, |g| g.revoked()),
+            python_worker_peak: self
+                .python_pool
+                .get()
+                .map_or(0, |p| p.peak_reserved() as u64),
         };
         m
     }
@@ -1341,25 +1415,17 @@ impl TaskContext {
         T: Send + 'static,
         F: FnOnce() -> Result<T> + Send + 'static,
     {
-        let guard = self.query.blocking_started();
-        let (executor, ran) = (Arc::clone(&self.executor), Arc::clone(&self.blocking_ns));
-        // The guard travels with the result, so a result that holds memory
-        // (a reservation) and is dropped because the caller went away (a
-        // cancelled query) is dropped before the query can count the
-        // closure as done (a tuple drops its fields in order).
-        let (out, guard) = run_blocking(&*self.executor, move || {
-            let start = executor.now();
-            let out = f();
-            let ns = executor.now().saturating_duration_since(start).as_nanos();
-            ran.fetch_add(
-                u64::try_from(ns).unwrap_or(u64::MAX),
-                std::sync::atomic::Ordering::Relaxed,
-            );
-            out.map(|v| (v, guard))
-        })
-        .await?;
-        drop(guard);
-        Ok(out)
+        self.blocking().run(f).await
+    }
+
+    /// The task's blocking pool as a handle that can outlive this context.
+    #[must_use]
+    pub fn blocking(&self) -> Blocking {
+        Blocking {
+            query: Arc::clone(&self.query),
+            executor: Arc::clone(&self.executor),
+            blocking_ns: Arc::clone(&self.blocking_ns),
+        }
     }
 
     /// How long this context's [`run_blocking`](Self::run_blocking)

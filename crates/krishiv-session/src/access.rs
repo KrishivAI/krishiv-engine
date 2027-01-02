@@ -17,11 +17,11 @@ use krishiv_common::error::{ErrorClass, KrishivError, KrishivUnsupportedFeature}
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::{LocatedPath, PathLocator};
 use krishiv_io::StoreId;
-use krishiv_plan::SourceId;
 use krishiv_plan::analyzer::{
-    AccessPolicy, Principal, Privilege, Securable, SecurableUse, TableIdent, authorize,
+    AccessPolicy, NameForm, Principal, Privilege, Securable, SecurableUse, TableIdent, authorize,
     authorize_quietly, insufficient_permissions, namespace_parts, table_ident,
 };
+use krishiv_plan::{SourceId, TableRead};
 use krishiv_sql::ast::{DdlName, ExprKind, Literal, Statement, TableOption};
 use krishiv_sql::{
     ExplainKind, ParserOptions, StatementClass, Target, TargetObject, parse_multipart_identifier,
@@ -29,6 +29,7 @@ use krishiv_sql::{
 };
 
 mod analysis_stage;
+mod app;
 mod audit_records;
 mod guarded_write;
 mod intersection;
@@ -38,14 +39,18 @@ mod path_prefix;
 mod quiet_policy;
 mod read_only;
 mod statement_context;
+mod write_target;
+pub(crate) use write_target::WriteTargetPolicy;
 
 pub use analysis_stage::{AnalysisStage, StageWatch};
+pub(crate) use app::{app_policy, refuse_app_in};
 use audit_records::READ_ONLY_PROVIDER;
 pub(crate) use audit_records::{audit, audit_read, audit_read_only, log_access_change, log_denial};
 pub(crate) use guarded_write::refuse_guarded_write;
 pub use intersection::{IntersectionPolicy, SystemOnlyPolicy};
 pub use path_prefix::PathPrefixPolicy;
-pub(crate) use path_prefix::{allowed_roots, resolve_links, same_place};
+pub(crate) use path_prefix::same_place;
+pub use path_prefix::{allowed_roots, overlap, resolve_links};
 pub(crate) use quiet_policy::QuietPolicy;
 pub use read_only::ReadOnlyPolicy;
 pub use statement_context::StatementContext;
@@ -179,7 +184,7 @@ impl Session {
     /// (the name as written), and `Manage` on the cluster for `ADMIN` ([`required_targets`]). With
     /// `skip_unplaced`, a target that cannot be placed (an `IDENTIFIER(:marker)` name of text not yet
     /// bound) is left out instead of failing.
-    fn add_targets(
+    pub(crate) fn add_targets(
         &self,
         securables: &mut Vec<SecurableUse>,
         statement: &Statement,
@@ -355,6 +360,7 @@ impl Session {
         class: StatementClass,
         env: &QueryEnv,
     ) -> Result<(), KrishivError> {
+        self.app_statement(statement, class)?;
         match self.state.mode {
             SessionMode::ReadOnly | SessionMode::ReadOnlyBuiltins
                 if matches!(statement, Statement::Use(_)) => {}
@@ -369,7 +375,7 @@ impl Session {
                 no_paths_statement(class, statement)
                     .map_err(|e| audit_read_only(&self.state, class, e))?;
             }
-            SessionMode::Full => {}
+            SessionMode::Full | SessionMode::Check => {}
         }
         self.fresh_access_stage().await;
         self.check_targets(statement, env, Some(class)).await
@@ -573,6 +579,10 @@ impl Session {
             // A session's own view is no catalog object: only the others are writes.
             let own_view = self.targets_own_view(statement, target.object, env);
             for (i, securable) in securables.into_iter().enumerate() {
+                let securable = self
+                    .branch_write_securable(securable, target.privilege, env)
+                    .await
+                    .map_err(denied)?;
                 if !self.names_session_view(statement, &securable, target.privilege, env) {
                     reject_system_write(&securable, target.privilege).map_err(denied)?;
                     if class.is_some() && i == last && !own_view {
@@ -643,6 +653,55 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    /// The table a write of `securable` changes: for a name that selects a branch of a declared
+    /// table (`t.branch_b`) the table itself, so the privilege is asked on `t`; `securable`
+    /// otherwise. `t.branch_b` may also be a table of the namespace `t`, which only the catalog
+    /// knows: it is asked when the principal may write one of the two, never before.
+    ///
+    /// # Errors
+    /// The catalog's failure, for a principal that may write the base table.
+    async fn branch_write_securable(
+        &self,
+        securable: Securable,
+        privilege: Privilege,
+        env: &QueryEnv,
+    ) -> Result<Securable, KrishivError> {
+        let Securable::Table(ident) = &securable else {
+            return Ok(securable);
+        };
+        if privilege != Privilege::Modify {
+            return Ok(securable);
+        }
+        let Some(catalog) = env.catalog.declared_catalog(&ident.catalog) else {
+            return Ok(securable);
+        };
+        let Some(base) = catalog.base_table(ident).map(Securable::Table) else {
+            return Ok(securable);
+        };
+        let may = async |on: &Securable| {
+            authorize_quietly(&*self.state.policy, &self.state.principal, on, privilege)
+                .await
+                .is_ok()
+        };
+        let may_base = may(&base).await;
+        if !may_base && !may(&securable).await {
+            return Ok(securable);
+        }
+        let form = NameForm {
+            case_sensitive: env.analysis.conf.case_sensitive,
+            qualified: true,
+            temporary_only: false,
+        };
+        match catalog.load_table(ident, TableRead::Current, form).await {
+            // The answer names the table the catalog found: the base has a shorter namespace.
+            Ok(Some(meta)) if meta.ident.namespace.len() < ident.namespace.len() => Ok(base),
+            Ok(_) => Ok(securable),
+            Err(e) if may_base => Err(e),
+            // Refused on the table itself, so the failure tells nothing about it.
+            Err(_) => Ok(base),
+        }
     }
 
     /// Whether `privilege` on `securable` is the first write of the table a `CREATE TABLE .. AS`
@@ -724,15 +783,9 @@ impl Session {
                     securables.push(Securable::Table(lower));
                 }
             }
-            if let Some((namespace, name)) = &read.view {
-                // A stored view belongs to the session catalog, whatever catalog is current.
-                let parts = [
-                    crate::catalog::CATALOG.to_owned(),
-                    namespace.clone(),
-                    name.clone(),
-                ];
+            if let Some(parts) = &read.view {
                 let view =
-                    table_ident(catalogs, &parts).ok_or_else(|| unplaceable("an empty name"))?;
+                    table_ident(catalogs, parts).ok_or_else(|| unplaceable("an empty name"))?;
                 securables.push(Securable::View(view.clone()));
                 views.push(view);
             }
@@ -1037,6 +1090,25 @@ impl Session {
             audit(self, StatementClass::Read, r)?;
         }
         Ok(())
+    }
+
+    /// `Usage` on `System("udf")` before a metadata analysis that calls a client's Python or WebAssembly
+    /// function is planned: planning prepares the function, which can start a worker. A denial is audited.
+    pub(crate) async fn authorize_planned_functions(
+        &self,
+        analysis: &crate::dataframe::Analysis,
+    ) -> Result<(), KrishivError> {
+        if !krishiv_plan::runs_client_function(analysis.analyzed.plan.root()) {
+            return Ok(());
+        }
+        let r = authorize(
+            &*self.state.policy,
+            &self.state.principal,
+            &Securable::System(crate::auth::SYSTEM_UDF.to_owned()),
+            Privilege::Usage,
+        )
+        .await;
+        audit(self, StatementClass::Read, r)
     }
 
     /// Checks that this session's principal holds `privilege` on `securable` under the
@@ -1537,17 +1609,35 @@ pub(crate) async fn authorize_checked(
     privileges: &[Privilege],
     class: StatementClass,
 ) -> Result<(), KrishivError> {
+    let record = |r| audit(session, class, r);
+    authorize_by(session, &*session.state.policy, checked, privileges, record).await
+}
+
+/// [`authorize_checked`] of `Select` inside a query's analysis: its policy, and no audit record
+/// in a trial analysis ([`audit_read`]).
+pub(crate) async fn authorize_read(
+    session: &Session,
+    env: &QueryEnv,
+    checked: &Checked,
+) -> Result<(), KrishivError> {
+    let record = |r| audit_read(session, env, r);
+    let policy = &*env.analysis.policy;
+    authorize_by(session, policy, checked, &[Privilege::Select], record).await
+}
+
+/// The body of [`authorize_checked`]: asks `policy`, and `record`s each answer.
+async fn authorize_by(
+    session: &Session,
+    policy: &dyn AccessPolicy,
+    checked: &Checked,
+    privileges: &[Privilege],
+    record: impl Fn(Result<(), KrishivError>) -> Result<(), KrishivError>,
+) -> Result<(), KrishivError> {
     session.fresh_access_stage().await;
     let asked = Securable::Path(OptionValue::from_user("path", checked.at.display.clone()));
     for privilege in privileges {
-        let r = authorize(
-            &*session.state.policy,
-            &session.state.principal,
-            &asked,
-            *privilege,
-        )
-        .await;
-        if let Err(e) = audit(session, class, r) {
+        let r = authorize(policy, &session.state.principal, &asked, *privilege).await;
+        if let Err(e) = record(r) {
             // Re-issued with the caller's text and the same class: `authorize` names the securable only
             // in a 42501 and in the `UNSUPPORTED_FEATURE` of a filtered `Select`; any other error names
             // no path and passes as it is.
@@ -1822,7 +1912,7 @@ pub(crate) fn refuse_secret_options<'a>(
 /// parser's own tokens, so string literals are skipped and comments between the name and `(` are trivia, as in the
 /// parser; anything else that looks like a call counts (the check fails closed: a double-quoted `"secret"` counts
 /// whether or not `spark.sql.ansi.doubleQuotedIdentifiers` makes it a name).
-fn calls_secret(t: &str) -> bool {
+pub(crate) fn calls_secret(t: &str) -> bool {
     use krishiv_sql::lexer::{Sym, TokenKind, tokenize};
     let tokens: Vec<_> = tokenize(t)
         .into_iter()

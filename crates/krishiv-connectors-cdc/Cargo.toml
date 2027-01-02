@@ -30,6 +30,7 @@ mysql-cdc = [
     "dep:object_store",
     "dep:serde",
     "dep:serde_json",
+    "dep:sha2",
     "dep:thiserror",
     "dep:tokio",
 ]
@@ -68,6 +69,7 @@ sqlserver-cdc = [
     "dep:object_store",
     "dep:serde",
     "dep:serde_json",
+    "dep:sha2",
     "dep:thiserror",
     "dep:tiberius",
     "dep:tokio",
@@ -98,4 +100,5 @@ thiserror = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["io-util", "macros", "sync", "time"], optional = true }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "test-util", "time"] }

@@ -114,6 +114,11 @@ Rules that apply:
 
 These settings are read at start-up.
 
+**Do not list a bucket whose tables a catalog guards.** Inside a listed prefix only the role decides: `operator` and `admin` may read
+every file there, also the files of a table that the catalog would refuse them. If a declared catalog holds the table rights, leave its
+bucket out of `allowedPrefixes` and let the catalog hand out credentials. See
+[Let the catalog decide who may read](../connectors/iceberg-rest-catalog.md#let-the-catalog-decide-who-may-read).
+
 ## Credentials and store options
 
 In server mode, the server's own ambient cloud credentials (for example an instance role) reach only the prefixes
@@ -125,6 +130,8 @@ Store options set by a client are split into two groups:
   passed by any client that can read the data.
 - **Everything else** (endpoints, regions, accounts, proxies, key files) needs the admin role on the cluster. This
   check runs on reads, writes, `CREATE TABLE ... OPTIONS`, `SET` and `spark.conf.set`, before the value is used or stored.
+
+To keep a credential out of queries altogether, declare a [secret scope](../guides/secret-scopes.md) and let clients name its values.
 
 S3 regions are validated, so a region cannot point the client at another host.
 

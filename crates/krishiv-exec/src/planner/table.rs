@@ -4,11 +4,14 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use arrow_array::{ArrayRef, RecordBatch};
 use arrow_schema::SchemaRef;
-use krishiv_common::error::{KrishivUnsupportedFeature, TableOrViewNotFound};
+use krishiv_common::error::{
+    KrishivError, KrishivIngestUnsupportedTable, KrishivUnsupportedFeature, TableOrViewNotFound,
+};
 use krishiv_memory::{MemoryPool, RelationLease, SpillFile};
 use krishiv_optimizer::{Statistics, TableStats};
 use krishiv_plan::{ReadSource, Scan};
@@ -21,6 +24,18 @@ use crate::operators::{MemoryScan, ScanPushdown, SpilledScan};
 use crate::planner::metadata_answer::{MetadataAnswer, MetadataQuestion};
 use crate::planner::row_level::{RowLevelOperation, RowLevelTable};
 use crate::planner::write::{TableCapabilities, WriteRequest};
+
+/// The partitioning of a table ([`TableProvider::partitioning`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TablePartitioning {
+    /// The columns the table is partitioned by as they are (identity), in the
+    /// order of the partitioning: those a static `PARTITION` clause may name.
+    pub identity: Vec<String>,
+}
+
+/// The future of [`TableProvider::ingest_mark`].
+pub type HeldMark<'a> =
+    Pin<Box<dyn Future<Output = std::result::Result<Option<i64>, KrishivError>> + Send + 'a>>;
 
 /// Which table, at which version, a provider reads: what lineage consumers join on, whatever the
 /// table is called today. Every member is `None` when it is not known, never a guess.
@@ -73,6 +88,22 @@ pub trait TableProvider: Send + Sync + fmt::Debug {
     /// Errors opening the table.
     fn scan(&self) -> Result<Arc<dyn ScanPushdown>>;
 
+    /// Work an execution does before its first task and that a cancel must be able to end, such as
+    /// listing a Python data source's partitions: the execution awaits it against the query's cancel,
+    /// and dropping the future abandons the work. The table keeps the result, so the scan that follows
+    /// does not repeat it. `None` (the default) when there is none.
+    fn prepare(&self) -> Option<futures::future::BoxFuture<'static, Result<()>>> {
+        None
+    }
+
+    /// The same table with its user code run by `host`, for a session copied from the one the table was
+    /// made in. What a host is, its tables know. `None` (the default) when the table does not depend on
+    /// one or does not know this one.
+    fn rebound(&self, host: &dyn std::any::Any) -> Option<Arc<dyn TableProvider>> {
+        let _ = host;
+        None
+    }
+
     /// Row count and column statistics, when known (Parquet footers,
     /// table-format metadata); the optimizer orders joins by them.
     fn statistics(&self) -> Option<TableStats> {
@@ -114,6 +145,28 @@ pub trait TableProvider: Send + Sync + fmt::Debug {
     /// none, so a read-only table is never offered one.
     fn capabilities(&self) -> TableCapabilities {
         TableCapabilities::default()
+    }
+
+    /// How the table is partitioned now, for the `PARTITION` clause and the
+    /// dynamic overwrite of an `INSERT`. The default, `None`, says it is not
+    /// known, and the session refuses both instead of guessing.
+    fn partitioning(&self) -> Option<TablePartitioning> {
+        None
+    }
+
+    /// The offset the opened version of the table holds for push stream
+    /// `stream`; `None` when it holds none. Only a table that declares
+    /// [`TableCapabilities::ingest_marks`] answers.
+    ///
+    /// # Errors
+    /// `KRISHIV_INGEST_UNSUPPORTED_TABLE` for every other table; the
+    /// format's own errors when the mark cannot be read.
+    fn ingest_mark<'a>(&'a self, stream: &'a str) -> HeldMark<'a> {
+        let _ = stream;
+        Box::pin(std::future::ready(Err(KrishivIngestUnsupportedTable {
+            table_name: format!("{self:?}"),
+        }
+        .into())))
     }
 
     /// How the rows of the write `request` describes are clustered before
@@ -232,7 +285,8 @@ pub trait TableProviderResolver: Send + Sync + fmt::Debug {
     ) -> Result<crate::operators::BoundScanId> {
         let _ = bound;
         Err(KrishivUnsupportedFeature {
-            feature: "a Python data source in this planning context".to_owned(),
+            feature: "a Python data source, or a table its catalog plans, in this planning context"
+                .to_owned(),
         }
         .into())
     }

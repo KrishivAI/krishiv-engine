@@ -106,6 +106,19 @@ fn query_text_never_holds_the_canary() {
     );
 }
 
+/// A connection string holds an account key or a signature, and is not a URL.
+#[test]
+fn a_connection_string_is_hidden() {
+    let hidden = "SELECT * FROM t WITH ('cloudFiles.connectionString' = *********(redacted))";
+    for value in [
+        "AccountName=acct;AccountKey=Canary7f3a9c",
+        "QueueEndpoint=https://acct.queue.core.windows.net;SharedAccessSignature=sv=1&sig=Canary7f3a9c",
+    ] {
+        let sql = format!("SELECT * FROM t WITH ('cloudFiles.connectionString' = '{value}')");
+        assert_eq!(redact_sql(&sql).as_str(), hidden);
+    }
+}
+
 /// The key stays and the value (to the end of the text, by design) is hidden:
 /// a later statement's `=` does not move the boundary of a `SET key value`.
 #[test]
@@ -281,5 +294,34 @@ fn set_with_nested_comments_or_no_equals_redacts() {
         ),
     ] {
         assert_eq!(redact_sql(sql).as_str(), expected, "{sql}");
+    }
+}
+
+#[test]
+fn the_source_of_a_function_in_another_language_is_hidden() {
+    let head = "CREATE OR REPLACE TEMPORARY FUNCTION f(language STRING) RETURNS STRING LANGUAGE";
+    for body in [
+        "WASM AS $$Canary7f3a9c$$",
+        "wasm NOT DETERMINISTIC COMMENT 'c' as 'Canary7f3a9c'",
+        "JAVASCRIPT AS $js$ const k = 'Canary7f3a9c'; return k; $js$;",
+        // Not terminated, and a source that holds its own delimiter.
+        "JAVASCRIPT AS $$ return 'Canary7f3a9c'",
+        "JAVASCRIPT AS $$ a $$; return 'Canary7f3a9c'; $$",
+    ] {
+        let sql = format!("{head} {body}");
+        let red = redact_sql(&sql);
+        assert!(!leaks(red.as_str()), "{red}");
+        assert!(red.as_str().starts_with(head), "{red}");
+    }
+}
+
+#[test]
+fn a_sql_function_and_other_aliases_are_not_hidden() {
+    for sql in [
+        "CREATE TEMPORARY FUNCTION f(a INT) RETURNS INT LANGUAGE SQL RETURN SELECT a AS 'x'",
+        "CREATE TEMPORARY FUNCTION f(a INT) RETURNS INT LANGUAGE WASM RETURN CAST(a AS INT)",
+        "CREATE TEMPORARY FUNCTION f(a INT) RETURNS INT RETURN a; SELECT language, a AS 'x' FROM t",
+    ] {
+        assert_eq!(redact_sql(sql).as_str(), sql);
     }
 }

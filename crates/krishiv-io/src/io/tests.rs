@@ -17,8 +17,11 @@ use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt};
 
+use super::directories::without_markers;
 use super::*;
 use crate::format::ReadAt;
+
+mod listing;
 
 struct Setup {
     sched: Arc<IoScheduler>,
@@ -1320,7 +1323,7 @@ fn list_from_is_recursive_sorted_and_strictly_after_the_offset() {
         );
         let io = sched.context();
         let dir = Path::from_absolute_path(&root).unwrap();
-        let names = |listed: Vec<ObjectMeta>| -> Vec<String> {
+        let names = |listed: Held<Vec<ObjectMeta>>| -> Vec<String> {
             listed
                 .iter()
                 .map(|m| {
@@ -1559,4 +1562,26 @@ fn a_create_only_write_never_replaces_an_object() {
         }
         assert_eq!(read().await, first);
     });
+}
+
+/// What a context keeps lives until its last clone is gone, a fork for one execution included; the context it
+/// was made from keeps nothing.
+#[test]
+fn a_context_keeps_a_value_until_its_last_clone_is_gone() {
+    let s = setup(IoConfig::default());
+    let (first, second) = (Arc::new(()), Arc::new(()));
+    let keeping =
+        s.io.keeping(Arc::clone(&first))
+            .keeping(Arc::clone(&second));
+    let fork = keeping.charging(None);
+    drop(keeping);
+    assert_eq!(
+        (Arc::strong_count(&first), Arc::strong_count(&second)),
+        (2, 2)
+    );
+    drop(fork);
+    assert_eq!(
+        (Arc::strong_count(&first), Arc::strong_count(&second)),
+        (1, 1)
+    );
 }

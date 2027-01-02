@@ -16,6 +16,7 @@ workspace = true
 arrow-array.workspace = true
 futures.workspace = true
 krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
+krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0" }
 krishiv-functions = { path = "../krishiv-functions", version = "=0.3.0" }
 krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0" }
 # `unstable-ir`: the unexpanded plan of a query, for the tables it names.
@@ -31,6 +32,7 @@ tokio = { workspace = true, features = ["time"] }
 rustix.workspace = true
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 # `anthropic`: the wire format of the scripted model of the tests.
 sarathi = { workspace = true, features = ["anthropic"] }
 tempfile.workspace = true

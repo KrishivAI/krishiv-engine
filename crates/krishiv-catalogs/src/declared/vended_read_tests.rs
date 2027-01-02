@@ -3,7 +3,7 @@
 //! with a writer key, served by a fake REST catalog that vends another key, read by a session that has no S3
 //! credential of its own. The stand-in records the access key id every request was signed with.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -14,7 +14,7 @@ use krishiv_common::error::KrishivError;
 use krishiv_connectors_iceberg::testing::WrittenTable;
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{CallerCatalog, CatalogDeps, CatalogFactory, CatalogSetup};
-use krishiv_session::{EngineRuntime, Session};
+use krishiv_session::{EngineRuntime, Principal, PrincipalKind, Session, StatementCheck};
 
 use super::IcebergRestFactory;
 use super::tests::path;
@@ -115,7 +115,7 @@ impl CatalogFactory for ClockedFactory {
 
 /// An embedded session with the vended catalog `lake` on `server`, `fs.s3a.endpoint` pointing at `s3` and no S3
 /// key of its own.
-fn session(server: &Server, s3: &S3Server) -> Session {
+pub(super) fn session(server: &Server, s3: &S3Server) -> Session {
     clocked_session(server, s3).0
 }
 
@@ -224,6 +224,57 @@ fn vended_credentials_only() {
     s3.clear_seen();
     assert_eq!(ids(&s), vec![1, 2, 3]);
     assert_eq!(s3.key_ids(), signed_with(&["AKIAVENDEDKEY"]));
+}
+
+/// ADR 0077 (check-statement design §7 test 4): a statement check asks the catalog for no storage credentials, sends
+/// the store nothing and keeps no vended answer; the table entry it leaves serves no read, and a read's serves no
+/// check.
+#[test]
+fn a_statement_check_leaves_nothing_a_read_uses() {
+    let s3 = serve_s3();
+    let table = s3_table(&s3);
+    let key = vended("s3://bucket/wh", "AKIAVENDEDKEY", Duration::from_secs(3600));
+    let server = catalog(load_body(&table, "{}", &[key]), None);
+    let cache = Arc::new(VendedCache::with_clock(Arc::new(VendedClock::default())));
+    let s = session_with(&server, &s3, Arc::clone(&cache));
+    s3.deny(WRITER);
+    s3.clear_seen();
+    let check = || {
+        let request = StatementCheck {
+            sql: "SELECT id FROM lake.db.t".to_owned(),
+            catalog: "spark_catalog".to_owned(),
+            namespace: "default".to_owned(),
+            profile: None,
+            settings: BTreeMap::new(),
+        };
+        let caller = Principal::new("statements", PrincipalKind::Service);
+        let answer = block_on(s.check_statement(caller, request, ())).unwrap();
+        assert!(answer.complete(), "{answer:?}");
+    };
+    // What each `loadTable` asked for.
+    let asked = || -> Vec<Option<String>> {
+        server
+            .seen()
+            .iter()
+            .filter(|r| path(r) == "/v1/namespaces/db/tables/t")
+            .map(|r| r.header("x-iceberg-access-delegation").map(str::to_owned))
+            .collect()
+    };
+    check();
+    assert_eq!(asked(), [None]);
+    assert!(s3.seen().is_empty(), "{:?}", s3.seen());
+    assert_eq!(cache.len(), 0);
+
+    assert_eq!(ids(&s), vec![1, 2, 3]);
+    let both = [None, Some("vended-credentials".to_owned())];
+    assert_eq!(asked(), both);
+    assert_eq!(s3.key_ids(), signed_with(&["AKIAVENDEDKEY"]));
+
+    // Each kind of caller now has an entry of its own.
+    s3.clear_seen();
+    check();
+    assert_eq!(asked(), both);
+    assert!(s3.seen().is_empty(), "{:?}", s3.seen());
 }
 
 /// Design §8 `vended_credential_refreshed_via_credentials_endpoint` and `catalog_refresh_and_signer_urls_never_followed`:
@@ -704,6 +755,21 @@ fn vended_secrets_never_shown() {
     }
 }
 
+/// The `Authorization` value of `key_id` for a signing request, of its day and over all its headers.
+pub(super) fn authorization(asked: &serde_json::Value, key_id: &str) -> String {
+    let headers = asked["headers"].as_object().unwrap();
+    let day = &headers["x-amz-date"][0].as_str().unwrap()[..8];
+    let mut names: BTreeSet<&str> = headers.keys().map(String::as_str).collect();
+    names.insert("host");
+    let names: Vec<&str> = names.into_iter().collect();
+    format!(
+        "AWS4-HMAC-SHA256 Credential={key_id}/{day}/us-east-1/s3/aws4_request, \
+         SignedHeaders={}, Signature={:064}",
+        names.join(";"),
+        0
+    )
+}
+
 /// A catalog that answers `s3.remote-signing-enabled` with `signer` as its S3 signer: every storage request is
 /// signed by it, with the catalog's answer to `POST v1/aws/s3/sign`.
 fn signing_catalog(load: String, sign: u16) -> Server {
@@ -712,9 +778,10 @@ fn signing_catalog(load: String, sign: u16) -> Server {
         "/v1/namespaces/db/tables/t" => Reply::Json(200, load.clone()),
         "/v1/aws/s3/sign" => {
             let asked: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+            let auth = authorization(&asked, "AKIASIGNED");
             let answer = serde_json::json!({
                 "uri": asked["uri"],
-                "headers": {"Authorization": ["AWS4-HMAC-SHA256 Credential=AKIASIGNED/x, Signature=0"]},
+                "headers": {"Authorization": [auth]},
             });
             Reply::Json(sign, answer.to_string())
         }

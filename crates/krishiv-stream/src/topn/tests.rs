@@ -7,11 +7,18 @@ use arrow_array::{Array, Float64Array, Int32Array, TimestampMicrosecondArray};
 use arrow_schema::{Field, Schema, TimeUnit};
 use krishiv_exec::testing::{limited_task_context, standalone_task_context};
 use krishiv_kernels::hash::routing::key_group_range;
-use krishiv_state::MemoryBackend;
+use krishiv_state::{MemoryBackend, StateSlot, StateSnapshot, ValueSchemaId};
 use krishiv_types::stream::{EpochContext, TaskId};
 use proptest::prelude::*;
 
 use super::*;
+use crate::state_layout::{RestoreFrom, test_layout};
+
+/// Where [`spec`] puts the rows.
+const PLACE: StatePlace = StatePlace {
+    slot: StateSlot(6),
+    value_schema: ValueSchemaId(0),
+};
 
 /// A row of the tests: partition, event time in microseconds, index into [`PALETTE`], value.
 type Row = (Option<i32>, Option<i64>, usize, i32);
@@ -136,7 +143,8 @@ fn spec(
         }),
         output: TopNOutput::Changelog,
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
-        restore: Vec::new(),
+        layout: test_layout(&["topn_rows.k1"]),
+        restore: None,
     }
 }
 
@@ -147,16 +155,16 @@ fn context(memory: Option<usize>, key_groups: Range<u32>) -> StreamTaskContext {
     };
     StreamTaskContext {
         query: krishiv_types::stream::QueryId(1),
+        released: crate::ReleasedThrough::default(),
+        writer: crate::WriterId([1; 16]),
         task: TaskId {
             fragment: 0,
             partition: 0,
         },
         generation: 0,
-        writer: crate::WriterId([1; 16]),
         conf: Arc::default(),
         key_groups,
         exec: exec.expect("a task context"),
-        released: crate::ReleasedThrough::default(),
     }
 }
 
@@ -301,7 +309,7 @@ impl Run {
         for (groups, local) in &mut self.tasks {
             let task = task_of(local).expect("the task");
             for group in groups.clone() {
-                let from = group_start(KeyGroup::new(group).expect("a group"));
+                let from = slot_start(KeyGroup::new(group).expect("a group"), PLACE.slot);
                 let mut to = from.to_vec();
                 to.extend([0xff; 64]);
                 let mut at = from.clone();
@@ -317,7 +325,7 @@ impl Run {
                         .await
                         .expect("a chunk");
                     for (key, value) in &chunk.entries {
-                        let entry = Entry::decode(value).expect("an entry");
+                        let entry = Entry::decode(PLACE, value).expect("an entry");
                         if split_key(key, &entry).expect("a key").tag == TAG_ROW {
                             copies += entry.copies;
                         }
@@ -584,7 +592,7 @@ async fn check_case(case: Case) -> Result<(), TestCaseError> {
             let again = batches.iter().flatten();
             let again = again.filter(|(row, _)| evicts && row.1.is_some_and(|t| t <= late));
             model.late = again.count() as u64;
-            let restore = saved.clone();
+            let restore = RestoreFrom::for_tests(&saved);
             run = Run::with(
                 StreamTopNSpec {
                     restore,
@@ -638,7 +646,7 @@ async fn check_case(case: Case) -> Result<(), TestCaseError> {
             saved.clone_from(&run.saved);
             if let Some(times) = epoch.restart {
                 tasks = (tasks * times).min(8);
-                let restore = saved.clone();
+                let restore = RestoreFrom::for_tests(&saved);
                 let spec = StreamTopNSpec {
                     restore,
                     ..spec.clone()

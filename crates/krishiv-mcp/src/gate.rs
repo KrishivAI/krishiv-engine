@@ -10,7 +10,7 @@
 //!    only after that analysis: the check is post hoc. Today no user code can run there only because
 //!    nothing sets that warning yet (PR-48b) and an MCP session has no Python UDF runtime and no way
 //!    to register a Python function (`CREATE FUNCTION` is not a read, so layer 1 refuses it);
-//!    `tools::tests::child_sessions_have_no_python_udf_runtime` pins the second fact. When PR-48b lands,
+//!    `tools::udf_runtime_tests::child_sessions_have_no_python_udf_runtime` pins the second fact. When PR-48b lands,
 //!    the refusal has to move before the analysis (follow-up, design §3.4);
 //! 3. the call's session denies every privilege but `Select` and `Browse` through the normal access
 //!    path ([`SetupLock`]), which also closes the gap between the analysis and the run (a catalog or
@@ -38,9 +38,26 @@ use krishiv_sql::ast::Statement;
 /// # Errors
 /// The parse error, or `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` naming the class.
 pub fn check_read(sql: &str) -> Result<(), KrishivError> {
-    let statement =
-        krishiv_sql::parse_statement(sql, &ParserOptions::default()).map_err(|e| e.error)?;
-    match krishiv_sql::classify(&statement) {
+    let spark = ParserOptions::default();
+    // Whether the call's session reads delta-spark's statements is known only once it is built, and one
+    // text can be a Delta read there and a Spark write (or the reverse; their comments differ). So a
+    // text is let through only when every grammar that reads it calls it a read.
+    let delta = ParserOptions {
+        delta_grammar: true,
+        ..spark
+    };
+    let statement = krishiv_sql::parse_statement(sql, &delta).map_err(|e| e.error)?;
+    allow_read(&statement, &delta)?;
+    // The text of `EXECUTE IMMEDIATE` is read again under the grammar asked about, so both ask.
+    if let Ok(statement) = krishiv_sql::parse_statement(sql, &spark) {
+        allow_read(&statement, &spark)?;
+    }
+    Ok(())
+}
+
+/// Allows a statement of class `Read`.
+fn allow_read(statement: &Statement, options: &ParserOptions) -> Result<(), KrishivError> {
+    match krishiv_sql::classify_with(statement, options) {
         StatementClass::Read => Ok(()),
         class => Err(KrishivMcpStatementNotAllowed {
             statement_class: class.name().to_owned(),
@@ -208,6 +225,32 @@ mod tests {
     fn the_gate_reads_the_default_profiles_grammar() {
         assert!(super::check_read("SELECT CAST(c AS TIME(9)) FROM t").is_ok());
         assert!(super::check_read("SELECT CAST(c AS TIMESTAMP_NTZ(6)) FROM t").is_ok());
+    }
+
+    /// delta-spark's statements: the history and the detail are reads, `VACUUM` is a write, also where
+    /// a nested comment hides either statement from one of the two grammars.
+    #[test]
+    fn the_gate_reads_both_grammars() {
+        for sql in [
+            "DESCRIBE HISTORY t LIMIT 5",
+            "DESC DETAIL '/tmp/t'",
+            "SELECT 1",
+        ] {
+            assert!(super::check_read(sql).is_ok(), "{sql}");
+        }
+        for sql in [
+            "VACUUM t DRY RUN",
+            "/* /* */ VACUUM t --*/ SELECT 1",
+            "/* /* */ DESC DETAIL t --*/ DROP TABLE t",
+            "EXECUTE IMMEDIATE '/* /* */ VACUUM t -- */ SELECT 1'",
+        ] {
+            let e = super::check_read(sql).unwrap_err();
+            assert_eq!(
+                e.error_class().name(),
+                "KRISHIV_MCP_STATEMENT_NOT_ALLOWED",
+                "{sql}"
+            );
+        }
     }
 
     /// G6 review n4: the lock forwards the trait's other methods, before and after `lock`.

@@ -25,10 +25,14 @@
 //!   `SET`/`RESET` of one, or a session builder's, is `CANNOT_MODIFY_STATIC_CONFIG` for every
 //!   role (`conf.rs`, `runtime.rs`). Embedded sessions are unchanged.
 
+mod server_identity;
+mod session;
+mod sql_views;
 mod views;
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -43,12 +47,12 @@ use krishiv_exec::files::PathLocator;
 use krishiv_exec::planner::TableProvider;
 use krishiv_io::IoContext;
 use krishiv_io::egress::EgressPolicy;
-use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, CatalogCapabilities, CatalogSoftDelete, CatalogViews, CatalogWrite,
     CreateMode, DroppedKind, DroppedObject, NameForm, NamespaceChange, NamespaceInfo, Securable,
-    TableChange, TableIdent, TableInfo, TableMeta,
+    SparkProfile, TableChange, TableIdent, TableInfo, TableMeta, ViewCatalog,
 };
+use krishiv_plan::{Canonical, Pin, ReadSource, Scan, TableRead, TableVersion};
 
 pub use views::CallerViews;
 pub(crate) use views::RecordedView;
@@ -59,11 +63,16 @@ use crate::catalog_decl::{
     DeclMode, Delegation,
 };
 
+pub use server_identity::ServerIdentity;
+pub use sql_views::CallerSqlViews;
+
 /// Who a declared catalog answers: for a `delegated` catalog, and for an `auth = token` catalog with
 /// `option.actAsUser` (which gets the principal's key and name, never a user token), the catalog,
 /// the principal id ([`Principal::id`]: kind, tenant, name, groups), its tenant and the service
 /// acting for it; for every other mode the catalog alone (every caller is the server). No token,
 /// token hash or scope is part of it: a refreshed token of the same identity keeps its caches.
+/// Nor is `Principal::acting_app`: what a query may read is the person's right, with or without an
+/// app.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
 pub struct IdentityKey {
@@ -134,16 +143,24 @@ pub struct CatalogCaller {
     pub credential: Option<InboundCredential>,
     /// How the session's latest RPC authenticated; `None` for an embedded session.
     pub method: Option<Method>,
+    /// The call reads metadata only, to answer a `CheckStatement`: the catalog is not
+    /// asked for storage credentials, and none is kept from its answer.
+    pub metadata_only: bool,
+    /// The Spark version the session answers as: a catalog reads what differs between versions
+    /// (how Iceberg's time travel resolves a name) as that version does.
+    pub profile: SparkProfile,
 }
 
 impl CatalogCaller {
-    /// The server itself at `catalog` (no user token).
+    /// The server itself at `catalog` (no user token), with the default Spark version.
     #[must_use]
     pub fn server(catalog: impl Into<String>) -> Self {
         Self {
             identity: IdentityKey::server(catalog),
             credential: None,
             method: None,
+            metadata_only: false,
+            profile: SparkProfile::default(),
         }
     }
 
@@ -158,7 +175,23 @@ impl CatalogCaller {
             identity,
             credential,
             method,
+            metadata_only: false,
+            profile: SparkProfile::default(),
         }
+    }
+
+    /// The same caller, reading metadata only (`on`).
+    #[must_use]
+    pub fn with_metadata_only(mut self, on: bool) -> Self {
+        self.metadata_only = on;
+        self
+    }
+
+    /// This caller in a session that answers as Spark `profile`.
+    #[must_use]
+    pub fn with_profile(mut self, profile: SparkProfile) -> Self {
+        self.profile = profile;
+        self
     }
 
     /// How error messages name the session's authentication.
@@ -205,6 +238,9 @@ pub struct ScopedStores {
     config: Arc<Config>,
     sched: Arc<krishiv_io::IoScheduler>,
     cwd: String,
+    /// Whether these stores may open `hdfs://` (see [`Self::with_local_hdfs`]).
+    #[cfg(feature = "hdfs")]
+    local_hdfs: bool,
 }
 
 impl fmt::Debug for ScopedStores {
@@ -226,7 +262,18 @@ impl ScopedStores {
             config,
             sched,
             cwd: cwd.into(),
+            #[cfg(feature = "hdfs")]
+            local_hdfs: false,
         }
+    }
+
+    /// Lets these stores open `hdfs://`: only for an embedded runtime, as
+    /// `krishiv_store::StoreRegistry::with_local_hdfs` says (ADR 0080).
+    #[cfg(feature = "hdfs")]
+    #[must_use]
+    pub fn with_local_hdfs(mut self) -> Self {
+        self.local_hdfs = true;
+        self
     }
 
     /// A path locator whose stores under each scope of `sources` sign with that scope's source, registered under
@@ -258,10 +305,15 @@ impl ScopedStores {
         cache_scope: krishiv_io::CacheScope,
         configure: impl FnOnce(krishiv_io::StoreRegistry) -> krishiv_io::StoreRegistry,
     ) -> Arc<dyn PathLocator> {
-        let registry = configure(
-            krishiv_io::query_registry(Arc::clone(&self.config), &self.sched)
-                .with_cache_scope(cache_scope),
-        );
+        let registry = krishiv_io::query_registry(Arc::clone(&self.config), &self.sched)
+            .with_cache_scope(cache_scope);
+        #[cfg(feature = "hdfs")]
+        let registry = if self.local_hdfs {
+            registry.with_local_hdfs()
+        } else {
+            registry
+        };
+        let registry = configure(registry);
         Arc::new(krishiv_exec::files::ObjectPaths::new(
             krishiv_io::StoreId::new(crate::session::LOCAL_STORE),
             self.cwd.clone(),
@@ -439,9 +491,26 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
         None
     }
 
+    /// The views half, when the catalog stores views. The default stores none.
+    fn as_sql_views(&self) -> Option<&dyn CallerSqlViews> {
+        None
+    }
+
+    /// Whether statements may change the catalog's views (a declared catalog's `option.write`). Apart from
+    /// [`Self::as_write`]: a catalog can store views and still not create tables. The default follows `as_write`.
+    fn writes_views(&self) -> bool {
+        self.as_write().is_some()
+    }
+
     /// As `Catalog::epoch`.
     fn epoch(&self) -> u64 {
         0
+    }
+
+    /// As `Catalog::base_table`.
+    fn base_table(&self, id: &TableIdent) -> Option<TableIdent> {
+        let _ = id;
+        None
     }
 
     /// As `Catalog::load_table`, for `caller`.
@@ -449,7 +518,7 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
         &'a self,
         caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>>;
 
@@ -459,12 +528,12 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
         &'a self,
         caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
         Box::pin(async move {
             Ok(self
-                .load_table(caller, id, version, form)
+                .load_table(caller, id, read, form)
                 .await?
                 .map(|meta| LoadedDeclared::new(meta, None)))
         })
@@ -478,12 +547,12 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
         &'a self,
         caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
         inputs: Option<ScanInputs>,
     ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
         let _ = inputs;
-        self.load_declared(caller, id, version, form)
+        self.load_declared(caller, id, read, form)
     }
 
     /// The procedure `name` (lower-case) of the catalog's `system` namespace for `caller`
@@ -530,7 +599,12 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
             qualified: true,
             temporary_only: false,
         };
-        Box::pin(async move { Ok(self.load_table(caller, id, None, form).await?.is_some()) })
+        Box::pin(async move {
+            Ok(self
+                .load_table(caller, id, TableRead::Current, form)
+                .await?
+                .is_some())
+        })
     }
 
     /// The namespaces directly under `parent` (top level when empty), for `caller`; `None` when
@@ -567,83 +641,6 @@ fn unlisted() -> KrishivError {
         feature: "listing the namespaces and tables of this catalog".to_owned(),
     }
     .into()
-}
-
-/// A catalog that answers every caller as the server: any analyzer `Catalog` as a
-/// [`CallerCatalog`] (a factory of a mode without delegation, a test).
-pub struct ServerIdentity(pub Arc<dyn Catalog>);
-
-impl fmt::Debug for ServerIdentity {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("ServerIdentity")
-            .field(&self.0.name())
-            .finish()
-    }
-}
-
-impl ServerIdentity {
-    /// The refusal of a soft-delete call on a catalog that keeps nothing (the session's guard on
-    /// `as_soft_delete` makes it unreachable today; it stays an error, not a silent success).
-    fn unsupported(&self, statement: &str) -> KrishivError {
-        krishiv_common::error::KrishivCatalogSoftDeleteUnsupported {
-            statement: statement.to_owned(),
-            catalog: self.0.name().to_owned(),
-        }
-        .into()
-    }
-}
-
-impl CallerSoftDelete for ServerIdentity {
-    fn list_dropped<'a>(
-        &'a self,
-        _caller: &'a CatalogCaller,
-        kind: DroppedKind,
-        scope: &'a [String],
-    ) -> BoxFuture<'a, Result<Vec<DroppedObject>, KrishivError>> {
-        match self.0.as_soft_delete() {
-            Some(sd) => sd.list_dropped(kind, scope),
-            None => Box::pin(std::future::ready(Err(self.unsupported("SHOW DROPPED")))),
-        }
-    }
-
-    fn undrop<'a>(
-        &'a self,
-        _caller: &'a CatalogCaller,
-        kind: DroppedKind,
-        name: &'a [String],
-        id: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<(), KrishivError>> {
-        match self.0.as_soft_delete() {
-            Some(sd) => sd.undrop(kind, name, id),
-            None => Box::pin(std::future::ready(Err(self.unsupported("UNDROP")))),
-        }
-    }
-}
-
-impl CallerCatalog for ServerIdentity {
-    fn epoch(&self) -> u64 {
-        self.0.epoch()
-    }
-
-    fn as_soft_delete(&self) -> Option<&dyn CallerSoftDelete> {
-        self.0
-            .as_soft_delete()
-            .map(|_| self as &dyn CallerSoftDelete)
-    }
-
-    fn as_views(&self) -> Option<&dyn CallerViews> {
-        self.0.as_views().map(|_| self as &dyn CallerViews)
-    }
-
-    fn load_table<'a>(
-        &'a self,
-        _caller: &'a CatalogCaller,
-        id: &'a TableIdent,
-        version: Option<TableVersion>,
-        form: NameForm,
-    ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
-        self.0.load_table(id, version, form)
-    }
 }
 
 /// How a session's latest RPC authenticated, and the user token it carried.
@@ -868,6 +865,21 @@ impl CatalogSetup {
         self
     }
 
+    /// The declaration settings, which may name a credential's variable or file.
+    pub(crate) fn settings(&self) -> &[(String, String)] {
+        &self.settings
+    }
+
+    /// The `warehouse` settings of the declared catalogs, as written: the key and its last value.
+    pub fn warehouses(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.settings
+            .iter()
+            .filter(|(key, _)| crate::catalog_decl::is_warehouse_key(key))
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+            .into_iter()
+    }
+
     /// The factory of one catalog type (a later one of the same type replaces it).
     pub fn factory(mut self, factory: Arc<dyn CatalogFactory>) -> Self {
         self.factories.push(factory);
@@ -924,8 +936,46 @@ impl Declared {
 struct DeclaredCatalog(Arc<Declared>, CatalogCaller, Arc<DeclaredLoads>);
 
 /// The key of a declared table in one query: the parts a scan of it names (catalog, namespace,
-/// table, as the catalog spells them) and the version it was loaded at.
-pub(crate) type DeclaredKey = (Vec<String>, Option<TableVersion>);
+/// table, as the catalog spells them), what of the table it reads and the pin it was loaded at.
+/// A branch or snapshot read and a current read may share a pin and still read other providers.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct DeclaredKey {
+    name: Vec<String>,
+    canonical: Canonical,
+    pin: Option<Pin>,
+}
+
+impl DeclaredKey {
+    /// The key of the table a catalog answered with `meta`.
+    pub(crate) fn of(meta: &TableMeta) -> Self {
+        Self {
+            name: meta.ident.parts(),
+            canonical: meta.canonical.clone(),
+            pin: meta.pin,
+        }
+    }
+
+    /// The key of the table a resolved scan reads; `None` for a scan of files or local rows, or
+    /// one with a clause no catalog resolved.
+    pub(crate) fn of_scan(scan: &Scan) -> Option<Self> {
+        let ReadSource::Table {
+            name, time_travel, ..
+        } = &scan.source
+        else {
+            return None;
+        };
+        Some(Self {
+            name: name.clone(),
+            canonical: Canonical::of_scan(time_travel.as_ref())?,
+            pin: scan.version,
+        })
+    }
+
+    /// The table's name, as its catalog spells it.
+    pub(crate) fn name(&self) -> &[String] {
+        &self.name
+    }
+}
 
 /// The declared tables one query loaded and opened: the analysis records each table a
 /// declared catalog loaded; before planning each scanned one is opened once, so every scan of it
@@ -1002,11 +1052,19 @@ impl DeclaredLoads {
     }
 
     /// The table a scan of `key` reads, when a declared catalog loaded it in this query.
+    ///
+    /// Analysing a resolved plan again loads a scan's pin, so the table is recorded as a snapshot
+    /// read while the scan keeps the branch or current selector it was written with. When no key
+    /// matches, the table loaded for the same name and pin serves.
     pub(crate) fn loaded(&self, key: &DeclaredKey) -> Option<Arc<dyn DeclaredTable>> {
-        self.loaded
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        let loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        loaded
             .get(key)
+            .or_else(|| {
+                let pin = key.pin?;
+                let same = |held: &&DeclaredKey| held.name == key.name && held.pin == Some(pin);
+                loaded.keys().find(same).and_then(|held| loaded.get(held))
+            })
             .cloned()
     }
 
@@ -1041,33 +1099,34 @@ impl Catalog for DeclaredCatalog {
             .map_or(0, |c| c.epoch())
     }
 
+    fn base_table(&self, id: &TableIdent) -> Option<TableIdent> {
+        // Only a name with a table in its namespace has a base table, so any
+        // other name does not build the catalog here: the load must be the
+        // one that sees (and raises) a failed build.
+        if id.namespace.len() < 2 {
+            return None;
+        }
+        self.0.catalog().ok()?.base_table(id)
+    }
+
     fn load_table<'a>(
         &'a self,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async move {
             let catalog = self.0.catalog()?;
-            let inputs = match self.2.inputs() {
-                Some(query) => {
-                    let mut name = vec![self.0.decl.name.clone()];
-                    name.extend(id.namespace.iter().cloned());
-                    name.push(id.name.clone());
-                    Some(query.scan_inputs(&name)?)
-                }
-                None => None,
-            };
+            let inputs = self.inputs_of(id)?;
             let Some(loaded) = catalog
-                .load_declared_with(&self.1, id, version, form, inputs)
+                .load_declared_with(&self.1, id, read, form, inputs)
                 .await?
             else {
                 self.record_view(id, form.case_sensitive).await?;
                 return Ok(None);
             };
             if let Some(table) = loaded.table {
-                self.2
-                    .record((loaded.meta.ident.parts(), loaded.meta.version), table);
+                self.2.record(DeclaredKey::of(&loaded.meta), table);
             }
             Ok(Some(loaded.meta))
         })
@@ -1100,9 +1159,30 @@ impl Catalog for DeclaredCatalog {
     fn as_views(&self) -> Option<&dyn CatalogViews> {
         Some(self)
     }
+
+    fn as_sql_views(&self) -> Option<&dyn ViewCatalog> {
+        // A probe never builds: a build it failed would be dropped here and tried again by the
+        // forwarding call. Until the catalog is built, the calls answer for one without views.
+        let built = self.0.built.lock().unwrap_or_else(PoisonError::into_inner);
+        match built.as_ref() {
+            Some(c) => c.as_sql_views().is_some().then_some(self),
+            None => Some(self),
+        }
+    }
 }
 
 impl DeclaredCatalog {
+    /// What the current query reads the relation `id` with; `None` outside a query.
+    fn inputs_of(&self, id: &TableIdent) -> Result<Option<ScanInputs>, KrishivError> {
+        let Some(query) = self.2.inputs() else {
+            return Ok(None);
+        };
+        let mut name = vec![self.0.decl.name.clone()];
+        name.extend(id.namespace.iter().cloned());
+        name.push(id.name.clone());
+        query.scan_inputs(&name).map(Some)
+    }
+
     /// The built catalog when it has a write half. Building connects to nothing; a build that fails
     /// is no write half here, and the call that follows raises the failure.
     fn writer(&self) -> Option<Arc<dyn CallerCatalog>> {
@@ -1418,23 +1498,42 @@ impl CatalogRegistry {
     /// and a catalog with `option.actAsUser` for want of an end user to name.
     #[must_use]
     pub fn catalog(&self, name: &str, tenant: Option<&str>) -> Option<Arc<dyn Catalog>> {
-        self.catalog_for(name, tenant, None, None, &Arc::default())
+        self.catalog_for(
+            name,
+            tenant,
+            None,
+            None,
+            None,
+            SparkProfile::default(),
+            &Arc::default(),
+        )
     }
 
     /// [`Self::catalog`] for `principal` with its session's latest authentication `inbound`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one private lookup; each argument is one field of the calling view"
+    )]
     fn catalog_for(
         &self,
         name: &str,
         tenant: Option<&str>,
         principal: Option<&Principal>,
         inbound: Option<&Inbound>,
+        check: Option<&CheckNotes>,
+        profile: SparkProfile,
         loads: &Arc<DeclaredLoads>,
     ) -> Option<Arc<dyn Catalog>> {
         let declared = self.catalogs.get(&name.to_ascii_lowercase())?;
         if !declared.decl.visible_to(tenant) {
             return None;
         }
-        let caller = caller_of(&declared.decl, principal, inbound);
+        if check.is_some_and(|c| c.refuses(&declared.decl)) {
+            return None;
+        }
+        let caller = caller_of(&declared.decl, principal, inbound)
+            .with_metadata_only(check.is_some())
+            .with_profile(profile);
         Some(Arc::new(DeclaredCatalog(
             Arc::clone(declared),
             caller,
@@ -1452,13 +1551,44 @@ impl CatalogRegistry {
         tenant: Option<&str>,
         principal: Option<&Principal>,
         inbound: Option<&Inbound>,
+        check: Option<&CheckNotes>,
+        profile: SparkProfile,
     ) -> Option<Result<BuiltCatalog, KrishivError>> {
         let declared = self.catalogs.get(&name.to_ascii_lowercase())?;
         if !declared.decl.visible_to(tenant) {
             return None;
         }
-        let caller = caller_of(&declared.decl, principal, inbound);
+        if check.is_some_and(|c| c.refuses(&declared.decl)) {
+            return None;
+        }
+        let caller = caller_of(&declared.decl, principal, inbound)
+            .with_metadata_only(check.is_some())
+            .with_profile(profile);
         Some(declared.catalog().map(|c| (c, caller)))
+    }
+}
+
+/// What the declared catalogs tell the `CheckStatement` call they answer (ADR 0077 §4.3).
+#[derive(Debug, Default)]
+pub(crate) struct CheckNotes {
+    /// The statement named a `delegated` catalog, which answers only a user's own token.
+    delegated: AtomicBool,
+}
+
+impl CheckNotes {
+    /// Whether `decl` is a `delegated` catalog, which a check never asks: the calling service has
+    /// no user token for it, and the server's own rights are no substitute. Notes that it was named.
+    fn refuses(&self, decl: &CatalogDecl) -> bool {
+        let refused = matches!(decl.auth, CatalogAuth::Delegated { .. });
+        if refused {
+            self.delegated.store(true, Ordering::SeqCst);
+        }
+        refused
+    }
+
+    /// Whether the statement named a `delegated` catalog.
+    pub(crate) fn named_delegated(&self) -> bool {
+        self.delegated.load(Ordering::SeqCst)
     }
 }
 
@@ -1527,6 +1657,10 @@ pub(crate) struct DeclaredView {
     principal: Option<Arc<Principal>>,
     /// The session's latest authentication, snapshotted for this view's query.
     inbound: Option<Inbound>,
+    /// Set when the view answers a `CheckStatement` call.
+    check: Option<Arc<CheckNotes>>,
+    /// The Spark version the session answers as.
+    profile: SparkProfile,
     /// The declared tables this view's query loaded.
     loads: Arc<DeclaredLoads>,
     /// `krishiv.system.catalog`: the catalog behind the three-part `system.jobs` names.
@@ -1540,6 +1674,8 @@ impl Default for DeclaredView {
             tenant: None,
             principal: None,
             inbound: None,
+            check: None,
+            profile: SparkProfile::default(),
             loads: Arc::default(),
             records: None,
         }
@@ -1562,15 +1698,24 @@ impl DeclaredView {
         registry: Arc<CatalogRegistry>,
         principal: Arc<Principal>,
         inbound: Option<Inbound>,
+        profile: SparkProfile,
     ) -> Self {
         Self {
             registry,
             tenant: principal.tenant.clone(),
             principal: Some(principal),
             inbound,
+            check: None,
+            profile,
             loads: Arc::default(),
             records: None,
         }
+    }
+
+    /// This view for the `CheckStatement` call `check` belongs to, if any.
+    pub(crate) fn for_check(mut self, check: Option<Arc<CheckNotes>>) -> Self {
+        self.check = check;
+        self
     }
 
     /// This view with `name` as the catalog behind the `system.jobs` names (E10).
@@ -1614,6 +1759,8 @@ impl DeclaredView {
             self.tenant.as_deref(),
             self.principal.as_deref(),
             self.inbound.as_ref(),
+            self.check.as_deref(),
+            self.profile,
             &self.loads,
         )
     }
@@ -1625,6 +1772,8 @@ impl DeclaredView {
             self.tenant.as_deref(),
             self.principal.as_deref(),
             self.inbound.as_ref(),
+            self.check.as_deref(),
+            self.profile,
         )
     }
 
@@ -1661,200 +1810,6 @@ impl DeclaredView {
     }
 }
 
-impl crate::Session {
-    /// The declared catalogs as this session's principal sees them.
-    pub(crate) fn declared_catalogs(&self) -> DeclaredView {
-        // The statement's own request first, else the session's latest RPC. A statement handle
-        // that outlives its RPC (a long operation) keeps that token, secret-typed and wiped on
-        // drop, until the handle goes: the snapshot is the design's (one credential per query),
-        // and once the token expires no new exchange is made with it.
-        let inbound = self.request_inbound.clone().or_else(|| {
-            self.state
-                .inbound
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone()
-        });
-        DeclaredView::new(
-            Arc::clone(&self.state.runtime.catalogs),
-            Arc::clone(&self.state.principal),
-            inbound,
-        )
-        .with_records(
-            self.state
-                .runtime
-                .config
-                .get(&krishiv_common::config::SYSTEM_CATALOG)
-                .and_then(|v| v.as_str().map(str::to_owned)),
-        )
-    }
-
-    /// Records how the session's latest RPC authenticated and the user token it carried (an
-    /// OIDC token or a signed assertion; `None` for a static token, a certificate or plain act-as
-    /// metadata), for its `delegated` catalogs. The most recent call wins,
-    /// as the per-RPC baggage does: a fresher token replaces the stored one (a token of another
-    /// principal never reaches this session, whose owner is fixed). Queries take it when they
-    /// start.
-    pub fn set_inbound_credential(&self, method: Method, credential: Option<InboundCredential>) {
-        *self
-            .state
-            .inbound
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(Inbound { method, credential });
-    }
-
-    /// The namespaces directly under `parent` of the declared catalog `catalog` (any letter case)
-    /// as the current caller sees them (design P3-T067 §3.5, PR-58b), only those this session's
-    /// principal may list (P3-T062 §2.4: the rule of [`Self::declared_namespace_listed`]);
-    /// `None` when `catalog` is no declared catalog this principal sees.
-    ///
-    /// # Errors
-    /// The catalog's failure; `SCHEMA_NOT_FOUND` for a `parent` it does not have or the principal
-    /// may not list (ADR 0046 §8: no existence oracle).
-    pub(crate) async fn declared_namespaces(
-        &self,
-        catalog: &str,
-        parent: &[String],
-    ) -> Option<Result<Vec<Vec<String>>, KrishivError>> {
-        let built = self.declared_catalogs().built(catalog)?;
-        let name = self.declared_catalogs().canonical(catalog)?;
-        Some(
-            async {
-                let (built, caller) = built?;
-                if !parent.is_empty() && !self.declared_namespace_listed(&name, parent).await {
-                    return Err(schema_not_found(catalog, parent));
-                }
-                let Some(found) = built
-                    .list_namespaces(&caller, parent)
-                    .await
-                    .map_err(|e| names_catalog(e, catalog))?
-                else {
-                    return Err(schema_not_found(catalog, parent));
-                };
-                let mut out = Vec::with_capacity(found.len());
-                for n in found {
-                    if self.declared_namespace_listed(&name, &n).await {
-                        out.push(n);
-                    }
-                }
-                Ok(out)
-            }
-            .await,
-        )
-    }
-
-    /// The tables of `namespace` of the declared catalog `catalog`, as [`Self::declared_namespaces`]:
-    /// only those this session's principal may list ([`Session::may_list`]); `SCHEMA_NOT_FOUND`
-    /// for a namespace it may not list.
-    pub(crate) async fn declared_tables(
-        &self,
-        catalog: &str,
-        namespace: &[String],
-    ) -> Option<Result<Vec<String>, KrishivError>> {
-        let built = self.declared_catalogs().built(catalog)?;
-        let name = self.declared_catalogs().canonical(catalog)?;
-        Some(
-            async {
-                let (built, caller) = built?;
-                // A namespace the grants hide answers as a missing one before the catalog is
-                // asked (no existence oracle, no outbound call for it, ADR 0046 §8). A table the
-                // grants list implies its namespace is listed, so nothing listable is lost.
-                if self.state.grants.is_some()
-                    && !self.declared_namespace_listed(&name, namespace).await
-                {
-                    return Err(schema_not_found(catalog, namespace));
-                }
-                let Some(found) = built
-                    .list_tables(&caller, namespace)
-                    .await
-                    .map_err(|e| names_catalog(e, catalog))?
-                else {
-                    return Err(schema_not_found(catalog, namespace));
-                };
-                Ok(self.listed_declared_tables(&name, namespace, found).await)
-            }
-            .await,
-        )
-    }
-
-    /// The tables among `names` of `namespace` of the declared catalog `catalog` (its canonical
-    /// name) that this session's principal may list.
-    async fn listed_declared_tables(
-        &self,
-        catalog: &str,
-        namespace: &[String],
-        names: Vec<String>,
-    ) -> Vec<String> {
-        let mut out = Vec::with_capacity(names.len());
-        for name in names {
-            let securable = Securable::Table(TableIdent {
-                catalog: catalog.to_owned(),
-                namespace: namespace.to_vec(),
-                name: name.clone(),
-            });
-            if self.may_list(&securable).await {
-                out.push(name);
-            }
-        }
-        out
-    }
-
-    /// Whether this session's principal may see the namespace `namespace` of the declared catalog
-    /// `catalog` (its canonical name) in a listing, by the session catalog's rule
-    /// ([`Session::may_list_namespace`]): it may list the namespace, or, under the `grants`
-    /// provider, it owns or holds a grant on something under it at any depth (a nested
-    /// namespace, a table, a column; `GrantsPolicy::namespace_listable`). Decided from the grant
-    /// state alone: no catalog call, so one namespace the catalog refuses cannot fail a listing.
-    async fn declared_namespace_listed(&self, catalog: &str, namespace: &[String]) -> bool {
-        let securable = declared_namespace(catalog, namespace);
-        if let Some(listed) = self
-            .state
-            .grants
-            .as_ref()
-            .and_then(|g| g.namespace_listable(&self.state.principal, &securable))
-        {
-            return listed;
-        }
-        self.may_list(&securable).await
-    }
-
-    /// Every catalog this session sees, sorted: `spark_catalog`, `system` and the visible
-    /// declared ones (`SHOW CATALOGS`, `spark.catalog.listCatalogs`).
-    pub(crate) fn catalog_names(&self) -> Vec<String> {
-        let mut names = vec![
-            crate::catalog::CATALOG.to_owned(),
-            crate::system::SYSTEM.to_owned(),
-        ];
-        names.extend(self.declared_catalogs().names());
-        names.sort();
-        names
-    }
-
-    /// `SHOW CURRENT NAMESPACE`'s row: the current catalog and namespace; `system` shows none, a
-    /// declared catalog the namespace `USE` named in it, each part quoted when needed (Spark
-    /// 4.1: `db.inner`; `''` after `USE ice`).
-    pub(crate) fn current_namespace_row(&self) -> Vec<Option<String>> {
-        let (catalog, namespace) = self.state.catalog.position_parts();
-        if catalog == crate::catalog::CATALOG {
-            return vec![Some(catalog), namespace.into_iter().next()];
-        }
-        let rule = self.state.profile.name_rule();
-        let shown = namespace
-            .iter()
-            .map(|p| krishiv_common::names::quote_if_needed(p, rule))
-            .collect::<Vec<_>>()
-            .join(".");
-        vec![Some(catalog), Some(shown)]
-    }
-
-    /// The current catalog's canonical name when it is a declared one.
-    pub(crate) fn declared_current(&self) -> Option<String> {
-        let catalog = self.state.catalog.current_catalog();
-        (!crate::system::is_system(&catalog) && catalog != crate::catalog::CATALOG)
-            .then_some(catalog)
-    }
-}
-
 /// `SCHEMA_NOT_FOUND` for `namespace` of the declared catalog `catalog`.
 pub(crate) fn schema_not_found(catalog: &str, namespace: &[String]) -> KrishivError {
     let quote = |p: &str| format!("`{}`", p.replace('`', "``"));
@@ -1866,26 +1821,4 @@ pub(crate) fn schema_not_found(catalog: &str, namespace: &[String]) -> KrishivEr
             .join("."),
     }
     .into()
-}
-
-/// `e` naming `catalog` when it is the refusal of a catalog that lists nothing.
-fn names_catalog(e: KrishivError, catalog: &str) -> KrishivError {
-    if e.error_class().name() == "KRISHIV_UNSUPPORTED_FEATURE" {
-        return krishiv_common::error::KrishivUnsupportedFeature {
-            feature: format!(
-                "listing the namespaces and tables of the declared catalog `{}`",
-                catalog.replace('`', "``")
-            ),
-        }
-        .into();
-    }
-    e
-}
-
-/// The securable of the namespace `namespace` of the catalog `catalog`.
-fn declared_namespace(catalog: &str, namespace: &[String]) -> Securable {
-    let mut parts = Vec::with_capacity(namespace.len() + 1);
-    parts.push(catalog.to_owned());
-    parts.extend_from_slice(namespace);
-    Securable::Namespace(parts)
 }

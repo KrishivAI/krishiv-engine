@@ -87,6 +87,7 @@ impl Session {
             deadline: None,
             query_start: None,
             drain_exempt: false,
+            unlisted: false,
             keep_stored_views: false,
             write_open: false,
             request_tags: Arc::from([]),
@@ -138,6 +139,7 @@ impl Session {
             // Per session, as Spark's `spark.udf.register`: a new session does
             // not see another's Python UDFs.
             python_udfs: crate::python_udfs::PythonUdfLibrary::new(),
+            wasm_udfs: crate::wasm_udfs::WasmUdfLibrary::default(),
             python_runtime: None,
             sql_functions: SqlFunctions::default(),
             relations: RelationStore::new(),
@@ -207,14 +209,18 @@ impl Session {
         });
         let udfs = seed.udfs;
         let python_udfs = Arc::new(seed.python_udfs);
+        let wasm_udfs = Arc::new(seed.wasm_udfs);
         let base_functions = parts.functions;
         let functions = match base_functions.clone() {
             Some(f) => Arc::new(
                 SessionFunctions::with_registry(f, Arc::clone(&udfs))
-                    .with_python(Arc::clone(&python_udfs)),
+                    .with_python(Arc::clone(&python_udfs))
+                    .with_wasm(Arc::clone(&wasm_udfs)),
             ) as Arc<dyn FunctionRegistry>,
             None => Arc::new(
-                SessionFunctions::new(Arc::clone(&udfs)).with_python(Arc::clone(&python_udfs)),
+                SessionFunctions::new(Arc::clone(&udfs))
+                    .with_python(Arc::clone(&python_udfs))
+                    .with_wasm(Arc::clone(&wasm_udfs)),
             ) as Arc<dyn FunctionRegistry>,
         };
         let session = Self::of_state(Arc::new(SessionState {
@@ -229,12 +235,14 @@ impl Session {
             mode: parts.mode,
             data_only: parts.data_only,
             managed: parts.managed,
+            check: parts.check,
             hides_history: parts.hides_history,
             grants: parts.grants,
             functions,
             base_functions,
             udfs,
             python_udfs,
+            wasm_udfs,
             python_runtime: Mutex::new(seed.python_runtime),
             persisted_functions: Mutex::new(None),
             connectors: Arc::new(seed.connectors),
@@ -242,6 +250,7 @@ impl Session {
             commit_log_probes: Mutex::new(HashMap::new()),
             number: runtime.next_session(),
             closed: AtomicBool::new(false),
+            grant: crate::session_grant::GrantHolder::default(),
             activity: crate::sessions::Activity::default(),
             runtime,
             memory,
@@ -322,6 +331,7 @@ impl Session {
             mode: state.mode,
             data_only: state.data_only,
             managed: state.managed.clone(),
+            check: state.check.clone(),
             hides_history: state.hides_history,
         };
         // The runtime's starting configuration, validated when it was built
@@ -361,6 +371,7 @@ impl Session {
             mode: self.read_only_mode(),
             data_only: state.data_only,
             managed: None,
+            check: None,
             hides_history: state.hides_history,
         };
         let config = runtime.current_config();
@@ -477,6 +488,7 @@ impl Session {
             mode: self.no_paths_mode(),
             data_only: state.data_only,
             managed: Some(managed),
+            check: None,
             hides_history: state.hides_history,
         };
         let config = runtime.current_config();
@@ -574,6 +586,7 @@ impl Session {
             functions: state.base_functions.clone(),
             admission: Some(Arc::clone(&state.admission)),
             mode: state.mode,
+            check: state.check.clone(),
             data_only: true,
             managed: state.managed.clone(),
             hides_history: state.hides_history,
@@ -606,6 +619,24 @@ impl Session {
         self.state.mode.restricted()
     }
 
+    /// The private session one `CheckStatement` call analyzes in (ADR 0077 §4.1): built as the server
+    /// builds a user's, but for the calling service and under the check's own `policy`.
+    pub(crate) fn new_check_session(
+        &self,
+        principal: krishiv_common::principal::Principal,
+        policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
+        profile: krishiv_plan::analyzer::SparkProfile,
+    ) -> Self {
+        self.session_as(principal, policy, profile, SessionMode::Check, false)
+    }
+
+    /// Whether an app acts for this session's principal (DP-E2): such a session reads and writes
+    /// rows, and changes no catalog object, grant, managed setting or table schema.
+    #[must_use]
+    pub fn is_app(&self) -> bool {
+        self.state.principal.acting_app.is_some()
+    }
+
     /// A session of `principal` under `policy`, at least as restricted as this one and as `asked` and
     /// `data_only` say. The data-only wrapper goes on first and the mode's on top of it.
     fn session_as(
@@ -617,6 +648,11 @@ impl Session {
         data_only: bool,
     ) -> Self {
         let state = &self.state;
+        // A session derived from an app's stays the app's, whoever it is for.
+        let principal = match (&principal.acting_app, &state.principal.acting_app) {
+            (None, Some(app)) => principal.with_acting_app(app.clone()),
+            _ => principal,
+        };
         let data_only = data_only || state.data_only;
         let policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy> = if data_only {
             Arc::new(crate::ReadOnlyPolicy::for_data_only_session(policy))
@@ -624,7 +660,11 @@ impl Session {
             policy
         };
         let (mode, policy, managed): (_, Arc<dyn krishiv_plan::analyzer::AccessPolicy>, _) =
-            if asked.reads_only() || state.mode.reads_only() {
+            // A check analyzes and never runs, under the check's own policy (ADR 0077); what is
+            // derived from its session stays a check.
+            if asked == SessionMode::Check || state.mode == SessionMode::Check {
+                (SessionMode::Check, policy, None)
+            } else if asked.reads_only() || state.mode.reads_only() {
                 let policy = Arc::new(crate::ReadOnlyPolicy::for_session(policy));
                 let mode = if asked.builtins_only() {
                     SessionMode::ReadOnlyBuiltins
@@ -650,14 +690,15 @@ impl Session {
         let runtime = Arc::clone(&state.runtime);
         let parts = SessionParts {
             profile,
+            policy: crate::access::app_policy(&principal, policy),
             principal: Arc::new(principal),
-            policy,
             // The base session's grants policy is its own principal's: never the caller's. Without
             // one, the grant statements are refused and nothing created gets an owner (the admins'
             // until granted), which fails closed.
             grants: None,
             functions: state.base_functions.clone(),
             admission: Some(Arc::clone(&state.admission)),
+            check: (mode == SessionMode::Check).then(Arc::default),
             mode,
             data_only,
             managed,
@@ -688,6 +729,7 @@ impl Session {
             functions: state.base_functions.clone(),
             admission: Some(Arc::clone(&state.admission)),
             mode: state.mode,
+            check: state.check.clone(),
             // Every caller passes a policy over this session's, which holds the data-only wrapper.
             data_only: state.data_only,
             managed: state.managed.clone(),
@@ -739,6 +781,15 @@ impl Session {
         self.copied(false)
     }
 
+    /// Has `host` run the user code of this session's temporary tables and views from here on: what a
+    /// copy of a session ([`Self::clone_session`]) needs when the sources it copied run on something the
+    /// first session owns and may end before the copy. Each source decides whether it knows `host`
+    /// ([`PartitionedSource::for_host`](crate::PartitionedSource::for_host)); one that does not stays as
+    /// it is. Global temporary views are shared between sessions and stay too.
+    pub fn rebind_sources(&self, host: &dyn std::any::Any) {
+        self.state.catalog.rebind_sources(host);
+    }
+
     /// A copy of this session that only reads (the data assistant's session): [`Self::clone_session`]
     /// in the mode of [`Self::new_read_only_session_with_profile`]. It sees this session's temporary
     /// tables and views, SQL functions, variables, settings and current namespace as they are now, for
@@ -756,7 +807,8 @@ impl Session {
     /// User code does not come along: the copy has no Rust UDF, no Python UDF or table function and no
     /// Python runtime, so a query, or a copied view, that calls one fails. Code the embedder gave the
     /// engine stays and runs in the copy: functions in the function registry, and temporary tables made
-    /// with [`Self::register_batch_source`]. A copied view of an observed frame does not complete this
+    /// with [`Self::register_batch_source`]. A copied view over a client's data source
+    /// ([`Self::put_source_provider`]) is refused. A copied view of an observed frame does not complete this
     /// session's [`Observation`](crate::Observation).
     ///
     /// The query history, `system.queries`, is refused, by name and through a view: it holds the texts of
@@ -833,6 +885,7 @@ impl Session {
             mode: state.mode,
             data_only: state.data_only,
             managed: state.managed.clone(),
+            check: state.check.clone(),
             hides_history: state.hides_history,
         };
         // A copy of such a copy keeps its policy: wrapping it again adds nothing. Another session that
@@ -873,6 +926,12 @@ impl Session {
                 crate::python_udfs::PythonUdfLibrary::new()
             } else {
                 state.python_udfs.copy()
+            },
+            // WebAssembly and JavaScript functions are user code too.
+            wasm_udfs: if read_only {
+                crate::wasm_udfs::WasmUdfLibrary::default()
+            } else {
+                state.wasm_udfs.copy()
             },
             python_runtime,
             sql_functions,
@@ -927,6 +986,7 @@ impl Session {
         if self.state.closed.swap(true, Ordering::AcqRel) {
             return 0;
         }
+        self.state.grant.end();
         // The streaming queries first: they read the caches and stores that go next.
         #[cfg(feature = "streaming")]
         self.state
@@ -1326,6 +1386,7 @@ impl Session {
             deadline: options.deadline.or(self.deadline),
             query_start: options.query_start_micros.or(self.query_start),
             drain_exempt: options.drain_exempt || self.drain_exempt,
+            unlisted: options.unlisted || self.unlisted,
             keep_stored_views: self.keep_stored_views,
             write_open: self.write_open,
             request_tags: options.request_tags.into(),
@@ -1494,6 +1555,7 @@ struct Seed {
     variables: SessionVariables,
     udfs: Arc<UdfLibrary>,
     python_udfs: crate::python_udfs::PythonUdfLibrary,
+    wasm_udfs: crate::wasm_udfs::WasmUdfLibrary,
     python_runtime: Option<Arc<dyn krishiv_exec::python_eval::UdfRuntime>>,
     sql_functions: SqlFunctions,
     relations: Arc<RelationStore>,

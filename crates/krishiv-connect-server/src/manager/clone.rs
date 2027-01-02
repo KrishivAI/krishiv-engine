@@ -113,7 +113,7 @@ impl SessionManager {
             // The clone keeps the source's policy and principal. For a confirmed program those are an
             // earlier answer: one that names another tenant, other groups or another role now needs a
             // new session, not a copy of the old one.
-            if caller.program.is_some() && !same_answer(source.caller(), &admitted) {
+            if caller.program.is_some() && !same_answer(source.caller(), &admitted.identity) {
                 return Err(gate.deny(caller, target, "answer_changed", None));
             }
             Some(admitted)
@@ -121,6 +121,7 @@ impl SessionManager {
             super::refuse_unchecked_program(caller)?;
             None
         };
+        let (admitted, guard) = admitted.map_or((None, None), |a| (Some(a.identity), a.guard));
         let identity = admitted.as_ref().unwrap_or(caller);
         let source_closed = || -> KrishivError {
             InvalidHandleSessionClosed {
@@ -146,6 +147,7 @@ impl SessionManager {
             } else {
                 session
             };
+            crate::auth::app::ensure_kept(identity, &session)?;
             let snapshot = source.artifacts().snapshot();
             // The clone's own Python UDF runtime, never the source's (its workers serve one
             // owner), taken under the same gate as the registry: a `DROP FUNCTION` or a new
@@ -166,6 +168,10 @@ impl SessionManager {
             python,
             Transport::Connect,
         );
+        // The clone's own grant, never the source's.
+        if let Some(guard) = guard {
+            entry.session().attach_grant(guard);
+        }
         let pending = Unpublished(Some(Arc::clone(&entry)));
         let snapshot = snapshot.ok_or_else(source_closed)?;
         if !snapshot.is_empty() {
@@ -183,6 +189,8 @@ impl SessionManager {
             // The clone's workers get the copied `pyfiles/` and `archives/` (its own paths).
             entry.python().sync_artifacts(entry.artifacts());
         }
+        // Its copied views read their Python data sources on its own workers, with those files.
+        entry.python().adopt_sources(entry.session());
         {
             let mut inner = self.lock();
             Self::check_clone_locked(&mut inner, &key, &self.limits)

@@ -5,6 +5,22 @@
 
 use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &ACCESS_PROVIDER,
+    &ACCESS_EXTERNAL_ENDPOINT,
+    &ACCESS_EXTERNAL_TIMEOUT,
+    &ACCESS_EXTERNAL_TOKEN,
+    &ACCESS_EXTERNAL_SECURABLES,
+    &IO_EGRESS_PRIVATE_ADDRESSES,
+    &IO_EGRESS_ALLOWED_CIDRS,
+    &IO_EGRESS_PROXY,
+    &PLATFORM_ACCESS_CHECK_URL,
+    &PLATFORM_ACCESS_CHECK_TOKEN_FILE,
+    &PLATFORM_ACCESS_CHECK_CA_FILE,
+    &PLATFORM_ACCESS_CHECK_GRANTS,
+];
+
 /// `krishiv.access.provider`.
 pub static ACCESS_PROVIDER: ConfigEntry = ConfigEntry {
     key: "krishiv.access.provider",
@@ -189,6 +205,21 @@ pub static PLATFORM_ACCESS_CHECK_CA_FILE: ConfigEntry = ConfigEntry {
     doc: "Server mode, with an `https://` `krishiv.platform.accessCheck.url`: a PEM file of \
           the certificate authorities the platform's certificate must chain to; only these \
           are trusted. Unset: the system's roots.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.platform.accessCheck.grants` (SES-E1b).
+pub static PLATFORM_ACCESS_CHECK_GRANTS: ConfigEntry = ConfigEntry {
+    key: "krishiv.platform.accessCheck.grants",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Server mode, with `krishiv.platform.accessCheck.url`: ask the platform for a grant with \
+          each session it admits, renew it while the session is open and report it closed at the \
+          end. Turn it on only when the platform has the `session-grants` routes.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     group: ConfigGroup::Security,

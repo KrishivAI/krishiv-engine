@@ -8,30 +8,27 @@ reads with ``spark.read.format(name)`` and writes with ``df.write.format(name)``
 How it runs here:
 
 * The schema is fixed when ``load`` is called (Spark's ``create_data_source`` step).
-* The reader's ``partitions()`` and ``read()`` run when the query's scan runs (planning and ``EXPLAIN`` read nothing),
-  once per scan, so
-  a source that lists files sees new ones on the next action (Spark plans the read per execution).
-  Partitions run one after the other in this process (the process pool's parallel partitions are T014).
+* The reader's ``partitions()`` runs once per ``load``, when the first scan runs (planning and ``EXPLAIN`` read
+  nothing). Every scan without pushed filters shares that list, in later actions and within one query, as in Spark: a
+  source that lists files sees new ones after a new ``load``. A scan with pushed filters plans its own read, so a
+  filtered DataFrame used twice in one query plans twice. ``read()`` runs on every scan. Partitions are read in
+  parallel, one task each, on threads of this process; a pure-Python ``read`` still shares the interpreter lock. Rows
+  come in partition order and ``spark_partition_id()`` is the position in the list.
+* The reader is pickled before ``partitions()`` runs and each partition is read by its own copy, as in Spark: state
+  set in ``partitions()`` or by another partition's ``read`` is not seen. A reader or partition that does not
+  pickle fails the query.
+* Batches are handed over one at a time, so a source may be larger than memory.
 * ``read`` may yield tuples, ``Row`` objects, lists or ``pyarrow.RecordBatch`` objects; they are cast to
   the declared schema.
 * A write runs as one task over every row of the DataFrame, then ``commit`` (or ``abort`` when the task
   failed, with ``None`` for the failed task's message). A ``commit`` that raises is followed by ``abort``.
 * Filter pushdown: ``spark.sql.python.filterPushdown.enabled`` is off by default, as in Spark 4.3.0; a
-  reader that overrides ``pushFilters`` then fails with ``DATA_SOURCE_PUSHDOWN_DISABLED``. With the
-  switch on, ``pushFilters`` is **not called** yet (the engine applies every filter itself); the pushdown
-  acceptance of this API stays open.
-* Interim embedded path: the read is materialised in memory when a scan runs (capped by
-  ``KRISHIV_PYTHON_DATA_SOURCE_LIMIT``), not streamed per partition as the design's read operator will.
+  reader that overrides ``pushFilters`` then fails with ``DATA_SOURCE_PUSHDOWN_DISABLED``. With the switch on,
+  ``pushFilters`` gets the filters Spark would offer, and the engine applies those it hands back.
 * The ``DataSource`` instance is created once by ``load`` and reused by every plan of the DataFrame.
-  Spark pickles the instance once ``load`` has its schema (after ``schema()`` when the schema is
-  inferred; with a user schema neither Spark nor Krishiv calls ``schema()``) and unpickles that copy for
-  each planning, so state set in ``__init__`` (or in ``schema()`` when it ran) reaches the reader, as does
-  state set in the reader's own constructor, but state set in ``partitions()`` does not reach ``read()``
-  (Spark pickles the reader before it calls ``partitions()``), nor does state set during one planning or
-  action reach the next. Krishiv today runs in one process without copies: each planning calls
-  ``reader()`` on the same instance, and ``partitions()`` and ``read()`` run on one reader object, so
-  such state does reach ``read()`` and later actions. Write readers for Spark's rules (pass state from
-  ``partitions()`` in the partition value); Krishiv follows them once readers run on workers.
+  Spark pickles the instance once ``load`` has its schema and unpickles that copy for each planning, so state
+  that ``reader()`` sets on the instance does not reach the next action. Krishiv calls ``reader()`` on the same
+  instance for each planning, so there it does. Do not rely on it.
 * The streaming classes (``DataSourceStreamReader``, ``SimpleDataSourceStreamReader``,
   ``DataSourceStreamWriter``, ``DataSourceStreamArrowWriter``) are P4: ``streamReader`` and
   ``streamWriter`` raise ``NOT_IMPLEMENTED``.
@@ -39,11 +36,15 @@ How it runs here:
 
 from __future__ import annotations
 
+import contextlib
 import inspect
+import io
+import pickle
 import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from types import FunctionType, ModuleType
 from typing import TYPE_CHECKING, Any
 
 from krishiv.errors import (
@@ -90,8 +91,6 @@ __all__ = [
 PUSHDOWN_CONF = "spark.sql.python.filterPushdown.enabled"
 #: Rows per Arrow batch a read hands the engine (Spark's ``spark.sql.execution.arrow.maxRecordsPerBatch``).
 MAX_BATCH_ROWS = 10_000
-#: The most bytes one plan of a source may hold (the interim embedded read path).
-MAX_SOURCE_BYTES = 1 << 30
 
 ColumnPath = tuple[str, ...]
 
@@ -388,7 +387,8 @@ class DataSourceRegistration:
         self._session = session
 
     def register(self, dataSource: type[DataSource]) -> None:
-        """Registers ``dataSource`` under its ``name()``; a later registration of the name replaces it."""
+        """Registers ``dataSource`` under its ``name()``; a later registration of the name replaces it. The name
+        of a built-in source is refused (``DATA_SOURCE_ALREADY_EXISTS``), as in Spark."""
         if not (isinstance(dataSource, type) and issubclass(dataSource, DataSource)):
             raise PySparkTypeError(
                 errorClass="NOT_EXPECTED_TYPE",
@@ -402,6 +402,12 @@ class DataSourceRegistration:
         name = dataSource.name()
         if not isinstance(name, str):
             raise _mismatch("DATA_SOURCE_TYPE_MISMATCH", expected="name() to return a string", actual=repr(name))
+        if _is_builtin(name):
+            raise AnalysisException(
+                errorClass="DATA_SOURCE_ALREADY_EXISTS",
+                messageParameters={"provider": name},
+                sqlState="42710",
+            )
         registry = _registry(self._session)
         old = registry.get(name.lower())
         registry[name.lower()] = _Registered(dataSource, name, (old.version + 1) if old else 1)
@@ -470,12 +476,15 @@ _BACKWARD_COMPATIBLE = frozenset(
 )
 
 
-def registered(session: SparkSession, name: str) -> _Registered | None:
-    """The class registered under ``name`` (any letter case), if any. Spark's built-in file sources win over a
-    Python source of the same name (``DataSource.lookupDataSource``)."""
+def _is_builtin(name: str) -> bool:
+    """Whether ``name`` (any letter case) is one of Spark's own sources."""
     lowered = name.lower()
-    if lowered in _BUILTIN_FORMATS or lowered in _BACKWARD_COMPATIBLE:
-        return None
+    return lowered in _BUILTIN_FORMATS or lowered in _BACKWARD_COMPATIBLE
+
+
+def registered(session: SparkSession, name: str) -> _Registered | None:
+    """The class registered under ``name`` (any letter case), if any; never a built-in name, which
+    ``register`` refuses."""
     return _registry(session).get(name.lower())
 
 
@@ -501,25 +510,24 @@ def _read_partitions(reader: DataSourceReader) -> list[InputPartition]:
     return partitions or [InputPartition(None)]
 
 
-def _batches_of(pa: Any, output: Any, schema: StructType, session: SparkSession, source: DataSource) -> Iterator[Any]:
+def _batches_of(pa: Any, output: Any, schema: StructType, source: DataSource) -> Iterator[Any]:
     """``reader.read``'s output as Arrow batches of the declared schema (Spark's ``records_to_arrow_batches``:
     the first element decides between the Arrow path, which only checks the schema, and the row path)."""
     from itertools import chain, islice
 
-    from krishiv.sql import _convert, _rowconv
+    from krishiv.sql import _rowconv
     from krishiv.sql.row import Row
-    from krishiv.sql.session import _pa_schema, _session_zone
+    from krishiv.sql.session import _pa_schema
 
     arrow_schema = _pa_schema(schema, pa)
     names = schema.fieldNames()
     width = len(names)
     position = {name: i for i, name in enumerate(names)}
-    zone = lambda: _convert.session_zone(_session_zone(session))  # noqa: E731
 
     def flush(rows: list[tuple[Any, ...]]) -> Any:
         columns = []
         for i, field in enumerate(schema.fields):
-            values = [_rowconv.convert(r[i], field.dataType, zone) for r in rows]
+            values = [_rowconv.convert(r[i], field.dataType, None) for r in rows]
             columns.append(pa.array(values, type=_rowconv.pa_type(field.dataType, pa)))
         if not columns:
             # No array carries a length, so a batch without columns would lose its rows.
@@ -573,8 +581,96 @@ def _batches_of(pa: Any, output: Any, schema: StructType, session: SparkSession,
         yield flush(rows)
 
 
+class _Frozen(pickle.Pickler):
+    """Pickles a value as Spark does before it ships a reader, but keeps classes, functions and modules by reference:
+    the partitions are read in this process, so there is nothing to copy them to."""
+
+    def __init__(self, file: io.BytesIO, shared: list[Any]) -> None:
+        super().__init__(file, protocol=pickle.HIGHEST_PROTOCOL)
+        self._shared = shared
+
+    def persistent_id(self, obj: Any) -> int | None:
+        if isinstance(obj, type | FunctionType | ModuleType):
+            self._shared.append(obj)
+            return len(self._shared) - 1
+        return None
+
+
+class _Thawed(pickle.Unpickler):
+    """Reads what :class:`_Frozen` wrote."""
+
+    def __init__(self, file: io.BytesIO, shared: list[Any]) -> None:
+        super().__init__(file)
+        self._shared = shared
+
+    def persistent_load(self, pid: Any) -> Any:
+        return self._shared[pid]
+
+
+def _freeze(value: Any) -> tuple[bytes, list[Any]]:
+    shared: list[Any] = []
+    file = io.BytesIO()
+    _Frozen(file, shared).dump(value)
+    return file.getvalue(), shared
+
+
+def _thaw(frozen: tuple[bytes, list[Any]]) -> Any:
+    data, shared = frozen
+    return _Thawed(io.BytesIO(data), shared).load()
+
+
+class _Settings:
+    """The setting a source's reads take from the session that loaded it. What the engine keeps of a source lives in
+    the native catalog, which the session owns, so the session is held weakly. A global temporary view may outlive that
+    session: its reads then go on with the last value seen."""
+
+    def __init__(self, session: SparkSession) -> None:
+        self._session = weakref.ref(session)
+        self._pushdown = False
+        self.pushdown()
+
+    def pushdown(self) -> bool:
+        """``spark.sql.python.filterPushdown.enabled``."""
+        # A stopped session may refuse the question: the last value stays.
+        with contextlib.suppress(Exception):
+            if (session := self._session()) is not None:
+                self._pushdown = str(session.conf.get(PUSHDOWN_CONF, "false")).lower() == "true"
+        return self._pushdown
+
+
+class _PlannedRead:
+    """The partitions of one planned scan. The engine calls ``open(i)`` once for each partition it reads, several at
+    the same time, and pulls the batches one by one. Every partition is read by its own copy of the reader."""
+
+    def __init__(
+        self,
+        pa: Any,
+        reader: tuple[bytes, list[Any]],
+        partitions: list[tuple[bytes, list[Any]]],
+        schema: StructType,
+    ) -> None:
+        self.count = len(partitions)
+        self._pa = pa
+        self._reader = reader
+        self._partitions = partitions
+        self._schema = schema
+
+    def open(self, index: int) -> Iterator[Any]:
+        """The batches of partition ``index``."""
+        reader, source = _thaw(self._reader)
+        output = reader.read(_thaw(self._partitions[index]))
+        if not isinstance(output, Iterator):
+            raise _mismatch(
+                "DATA_SOURCE_INVALID_RETURN_TYPE",
+                type=type(output).__name__,
+                name=source.name(),
+                supported_types="iterator",
+            )
+        return _batches_of(self._pa, output, self._schema, source)
+
+
 def _plan_and_read(
-    session: SparkSession,
+    settings: _Settings,
     source: DataSource,
     schema: StructType,
     label: str,
@@ -583,19 +679,18 @@ def _plan_and_read(
 ) -> tuple[list[bool], Any]:
     """One scan's planning and read: ``reader()``, ``pushFilters(filters)`` when there are filters,
     ``partitions()``; returns ``(pushed, read)``: per filter whether the reader took it (so the engine does
-    not apply it again) and the callable that reads each partition as one Arrow table.
+    not apply it again) and a callable that returns the :class:`_PlannedRead`, whose partitions are opened one by one.
 
     Planning failures (``reader()``, its type, ``pushFilters``, its answer, ``partitions()``) are raised once as
     ``PYTHON_DATA_SOURCE_ERROR`` of Spark's pairs; what ``read`` raises is not wrapped here (the engine
     raises it as ``PYTHON_EXCEPTION``, as a failed read task)."""
     from krishiv.sql import _convert
-    from krishiv.sql.session import _pa_schema
 
     pa = _convert.require_pyarrow("a Python data source read")
     offered = filters or []
     pushed = [False] * len(offered)
     # One planning call uses one setting: the caller's reading when it made one.
-    pushdown_on = _pushdown_enabled(session) if pushdown is None else pushdown
+    pushdown_on = settings.pushdown() if pushdown is None else pushdown
 
     def initialize() -> DataSourceReader:
         reader = source.reader(schema)
@@ -627,33 +722,16 @@ def _plan_and_read(
                     pushed[i] = id(f) not in kept_ids
         return reader
 
-    reader = _guard("initialize", "reader", initialize)
-    partitions = _guard("generate", "read partitions", lambda: _read_partitions(reader))
+    def initialize_and_freeze() -> tuple[DataSourceReader, tuple[bytes, list[Any]]]:
+        reader = initialize()
+        # Spark ships the reader as it is before `partitions()`: what that call sets on it reaches no read.
+        # Spark pickles the source with the reader too (`data_source_read_func` closes over both).
+        return reader, _freeze((reader, source))
 
-    def read() -> Any:
-        batches: list[Any] = []
-        held = 0
-        for partition in partitions:
-            output = reader.read(partition)
-            if not isinstance(output, Iterator):
-                raise _mismatch(
-                    "DATA_SOURCE_INVALID_RETURN_TYPE",
-                    type=type(output).__name__,
-                    name=source.name(),
-                    supported_types="iterator",
-                )
-            for batch in _batches_of(pa, output, schema, session, source):
-                held += batch.nbytes
-                if held > MAX_SOURCE_BYTES:  # before the next batch is pulled: the source is never read whole
-                    raise PySparkRuntimeError(
-                        errorClass="KRISHIV_PYTHON_DATA_SOURCE_LIMIT",
-                        messageParameters={"source": label, "bytes": str(held), "limit": str(MAX_SOURCE_BYTES)},
-                        sqlState="53400",
-                    )
-                batches.append(batch)
-        return pa.Table.from_batches(batches, schema=_pa_schema(schema, pa))
-
-    return pushed, read
+    reader, frozen = _guard("initialize", "reader", initialize_and_freeze)
+    partitions = _guard("generate", "read partitions", lambda: [_freeze(p) for p in _read_partitions(reader)])
+    planned = _PlannedRead(pa, frozen, partitions, schema)
+    return pushed, lambda: planned
 
 
 _FILTERS: dict[str, type[Filter]] = {
@@ -685,13 +763,6 @@ def _filter_of(spec: tuple[Any, ...]) -> Filter:
     return made
 
 
-def _pushdown_enabled(session: SparkSession) -> bool:
-    try:
-        return str(session.conf.get(PUSHDOWN_CONF, "false")).lower() == "true"
-    except Exception:
-        return False
-
-
 def load(session: SparkSession, entry: _Registered, options: dict[str, str], user_schema: Any) -> DataFrame:
     """``spark.read.format(name).load()`` over a registered Python source."""
     from krishiv.sql import _convert
@@ -705,25 +776,18 @@ def load(session: SparkSession, entry: _Registered, options: dict[str, str], use
     else:
         schema = _struct_of(_guard("create", "instance", source.schema))
     empty = pa.Table.from_batches([], schema=_pa_schema(schema, pa))
-    # The callback lives in the native catalog, which the session owns: hold the session weakly.
-    ref = weakref.ref(session)
-
-    def owner_of() -> SparkSession:
-        owner = ref()
-        if owner is None:
-            raise PySparkRuntimeError(errorClass="NO_ACTIVE_SESSION", messageParameters={})
-        return owner
+    settings = _Settings(session)
 
     def read() -> Any:
-        return _plan_and_read(owner_of(), source, schema, entry.name)[1]()
+        return _plan_and_read(settings, source, schema, entry.name)[1]()
 
-    def plan(specs: list[tuple[Any, ...]]) -> tuple[list[bool], Any]:
-        owner = owner_of()
-        enabled = _pushdown_enabled(owner)
+    def plan(specs: list[tuple[Any, ...]]) -> tuple[list[bool], Any | None]:
+        enabled = settings.pushdown()
         if not enabled:
             # Nothing is offered (Spark raises DATA_SOURCE_PUSHDOWN_DISABLED at the action, not at explain()).
-            return [False] * len(specs), read
-        return _plan_and_read(owner, source, schema, entry.name, [_filter_of(spec) for spec in specs], enabled)
+            # None: the read without filters, whose partitions stay those of the load.
+            return [False] * len(specs), None
+        return _plan_and_read(settings, source, schema, entry.name, [_filter_of(spec) for spec in specs], enabled)
 
     native = session._native.register_python_source(entry.name, empty, read, plan)
     return DataFrame(native, session)

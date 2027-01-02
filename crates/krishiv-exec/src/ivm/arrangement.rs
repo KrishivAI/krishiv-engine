@@ -90,6 +90,23 @@ impl Arrangement {
         &self.keys
     }
 
+    /// The key encoder, for the `norm(key)` of the keys to load.
+    #[must_use]
+    pub fn encoder(&self) -> &NormKeyEncoder {
+        &self.encoder
+    }
+
+    /// Takes a stored entry: `norm(key)` ‖ `RowValue(row)` and its weight.
+    pub fn load_row(&mut self, state_key: Vec<u8>, weight: i64) {
+        self.set.load(state_key, weight);
+    }
+
+    /// The weight of an entry after [`Self::integrate`]; `0` when it left.
+    #[must_use]
+    pub fn weight(&self, state_key: &[u8]) -> i64 {
+        self.set.weight(state_key)
+    }
+
     /// The stored entries: (`norm(key)` ‖ `RowValue(row)`, weight), in key order.
     pub fn entries(&self) -> impl Iterator<Item = (&[u8], i64)> {
         self.set.entries()
@@ -136,8 +153,13 @@ impl Arrangement {
         Ok(delta)
     }
 
+    /// The operator the state belongs to.
+    pub(super) fn operator_id(&self) -> u32 {
+        self.set.operator_id()
+    }
+
     /// `KRISHIV_IVM_WEIGHT_OVERFLOW` for this arrangement.
-    fn weight_overflow(&self) -> KrishivError {
+    pub(super) fn weight_overflow(&self) -> KrishivError {
         self.set.weight_overflow()
     }
 
@@ -178,7 +200,12 @@ fn same_key_tuple(a: &[JoinKey], b: &[JoinKey]) -> bool {
 /// i is `ΔRi` probing every other input's arrangement, `j < i` with this epoch's Δ already integrated and
 /// `j > i` as it stood, then `ΔRi` is integrated. Each tuple of new rows meets exactly once, so the output is
 /// `R1'⋈…⋈Rn' − R1⋈…⋈Rn` (for n = 2: `ΔL ⋈ R`, then `L' ⋈ ΔR`). Every Δ was prepared against its input as
-/// it stood, so none can be late here. The output is not consolidated: a tuple met by two terms appears twice.
+/// it stood, so none can be late here.
+///
+/// The output has every joined row once, with its net weight, and none of weight zero. Two terms can meet one
+/// tuple with opposite weights (a row inserted on one side while its match on the other is deleted), and a
+/// condition or an expression above the join must not see a pair that neither snapshot has: in ANSI mode it could
+/// raise an error the batch answer does not.
 ///
 /// `probe_order` is a permutation of the inputs (E06: smallest estimated fan-out first): term i probes the
 /// others in that order and stops at the first with no row for the key. It changes the work, never the
@@ -192,7 +219,7 @@ fn same_key_tuple(a: &[JoinKey], b: &[JoinKey]) -> bool {
 /// # Errors
 /// `INTERNAL_ERROR` when fewer than two inputs are given, the Δs or `probe_order` do not match the inputs,
 /// the key tuples differ (all before anything is integrated), or a Δ was prepared against another state;
-/// `KRISHIV_IVM_WEIGHT_OVERFLOW` (naming the probed arrangement) when a product weight leaves `i64`. The
+/// `KRISHIV_IVM_WEIGHT_OVERFLOW` (naming the probed arrangement) when a product or net weight leaves `i64`. The
 /// arrangements are then left as the failing step found them (the epoch is aborted and its state discarded).
 pub fn delta_join(
     inputs: &mut [&mut Arrangement],
@@ -235,7 +262,36 @@ pub fn delta_join(
         term(i, delta, inputs, probe_order, &mut out)?;
         inputs[i].integrate(delta)?;
     }
+    // One term never meets a tuple twice: its delta and the arrangements hold each row once.
+    if deltas.iter().filter(|d| d.rows().next().is_some()).count() > 1 {
+        out = net_rows(out).ok_or_else(|| inputs[0].weight_overflow())?;
+    }
     Ok(out)
+}
+
+/// `rows` with the weights of equal rows added up and the rows of net weight zero left out; `None` when a net
+/// weight leaves `i64`.
+fn net_rows(mut rows: Vec<JoinedRow>) -> Option<Vec<JoinedRow>> {
+    rows.sort_unstable();
+    let mut net: Vec<JoinedRow> = Vec::with_capacity(rows.len());
+    let mut total = 0_i128;
+    for row in rows {
+        match net.last_mut() {
+            Some(last) if last.rows == row.rows => total += i128::from(row.weight),
+            last => {
+                if let Some(last) = last {
+                    last.weight = i64::try_from(total).ok()?;
+                }
+                total = i128::from(row.weight);
+                net.push(row);
+            }
+        }
+    }
+    if let Some(last) = net.last_mut() {
+        last.weight = i64::try_from(total).ok()?;
+    }
+    net.retain(|row| row.weight != 0);
+    Some(net)
 }
 
 /// Term i: the Δ rows probe every other input by their `norm(key)` prefix, one range scan per input and

@@ -8,6 +8,8 @@ on:
   # No push and no schedule trigger (owner 2026-11-08: run each gate once). A push to main only measures
   # (main-measure.yml, after approved growth: budgets and wheel sizes; codspeed.yml). The nightly run is nightly.yml, which calls this
   # workflow for every job below and adds the heavy ones; `github.event_name` is then `schedule`.
+  # A manual run is the full run; dev-branch-daily.yml starts one on each `dev/*` branch, which has no merge queue.
+  workflow_dispatch:
   workflow_call:
 
 concurrency:
@@ -140,6 +142,12 @@ jobs:
             | grep -qE '^(crates/krishiv-python/|python/|integrations/krishiv-sqlalchemy/|tests/iceberg-interop/|bench/queries/|xtask/|pyproject\.toml$|\.github/workflows/(ci|wheels)\.yml$|\.github/scripts/(wheel-test|approval-label|docs-examples-test)\.sh$|tests/scripts/docs_examples_|\.github/scripts/third_party_notices\.py$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|budgets\.json$)'; then
             python=false
           fi
+          # A new docs example first runs on a wheel, so it needs one in the merge queue. An assignment, not a
+          # pipe: a failing script fails the step.
+          if [ "$python" = false ]; then
+            new=$(python3 -I tests/scripts/docs_examples_run.py --new --base "$BASE_SHA")
+            if [ -n "$new" ]; then python=true; fi
+          fi
           echo "python=$python" >> "$GITHUB_OUTPUT"
           echo "wheel targets: $python"
       # The test scope of a pull request: the changed crates and every crate that depends on them
@@ -230,7 +238,7 @@ jobs:
           if [ "$EVENT" = "pull_request" ] || [ "$EVENT" = "merge_group" ]; then
             files=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
             grep -qE '^(ui/|crates/krishiv-ui-assets/|\.github/actions/setup-uv/|\.github/workflows/ci\.yml$)' <<< "$files" || ui=false
-            grep -qE '^(proto/|tools/|xtask/|crates/krishiv-(connect|connect-server|plan-codec|server|access-proto)/|crates/krishiv-udf-pool/src/stateful/|tests/scripts/check_proto_manifest\.py$|tests/fixtures/spark-connect-[^/]*\.fds$|tests/connect/proto-manifest\.json$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || protos=false
+            grep -qE '^(proto/|tools/|xtask/|crates/krishiv-(connect|connect-server|metadata|plan-codec|server|access-proto)/|crates/krishiv-udf-pool/src/stateful/|tests/scripts/check_proto_manifest\.py$|tests/fixtures/spark-connect-[^/]*\.fds$|tests/connect/proto-manifest\.json$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || protos=false
             # fuzz/ and the crates it links (every krishiv-* name in fuzz/Cargo.lock, which also covers the session auth files two targets include by #[path]; state, stream and connector-sdk are listed too and only cost an extra run), plus the FFI file capsule_import includes. ci_policy_wiring checks this list against fuzz/Cargo.lock.
             grep -qE '^(fuzz/|crates/krishiv-(alloc|catalogs|common|types|memory|kernels|functions|io|sql|plan|optimizer|exec|plan-codec|state|stream|connect|connectors-cdc|connectors-delta|udf-pool|udf-sdk|connector-sdk|testkit|session|store|udf-sandbox|jose)/|crates/krishiv-python/src/stream/ffi\.rs$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || fuzz=false
             # The generated Rust API pages (`cargo xtask docs-rust`) and public-api.txt: public items and their docs, the page text, the snapshots, the generator.
@@ -518,6 +526,15 @@ jobs:
       - name: tests/scripts/ (release gate, candidate version, runner re-run and shard split tests)
         working-directory: tests/scripts
         run: uv run --frozen --no-sync --project ../../python pytest -q -p no:cacheprovider test_require_green_nightly.py test_rc_version.py test_rerun_lost_runners.py test_docs_examples_run.py test_shard_filter.py
+      # Shown, not failed: only a run tells whether a new block works, and the examples run in the merge queue.
+      - name: New docs examples that the merge queue will run first
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch -q --depth=1 origin "$BASE_SHA"
+          new=$(python3 -I tests/scripts/docs_examples_run.py --new --base "$BASE_SHA")
+          if [ -n "$new" ]; then sed 's/^/::notice::/' <<< "$new"; fi
       # The public Python API is a checked-in snapshot (docs/concepts/stability.md); source only, no wheel.
       - name: python/public-api.txt
         run: python3 -I tests/scripts/python_public_api.py --check
@@ -950,6 +967,11 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: $/.github/actions/setup-mold
       - run: cargo xtask layering
+      # The generated feature list of krishiv-workspace-hack matches Cargo.lock; fix with `cargo hakari generate`.
+      - uses: $/.github/actions/install-tool
+        with:
+          tool: cargo-hakari@0.9.39
+      - run: cargo hakari generate --diff
       - run: cargo xtask quarantine
       - run: cargo xtask check-format-neutral
 
@@ -1013,8 +1035,9 @@ jobs:
 
   # `krishiv.admin.v1` (design P3-T066 section 6.3): the generated code is current, the snapshots are
   # what the sources generate, and against the PR's base the surface only grew (a removed or
-  # renumbered field, a changed path or privilege fails). Before the first release that ships it,
-  # the label `admin-api-breaking` allows a non-additive change.
+  # renumbered field, a changed path or privilege fails). The label `admin-api-breaking` allows a
+  # non-additive change of shapes that the newest release tag does not have (fetch-depth 0 brings the
+  # tags).
   admin-protos:
     needs: changes
     # CI split (tier B): only when a proto, its generator or the generated code can change (`changes.protos`).
@@ -1078,7 +1101,7 @@ jobs:
     runs-on: ubuntu-latest
     # A cold build of every target: main's runs took up to 27 minutes, and a pull request that adds fuzzed
     # dependencies misses the cache and takes longer.
-    timeout-minutes: 60
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 60 || 150 }}
     env:
       NIGHTLY: nightly-2026-08-12
     steps:
@@ -1120,7 +1143,14 @@ jobs:
         # one: its default target is x86_64-unknown-linux-musl, where the
         # sanitizer cannot link ("sanitizer is incompatible with statically
         # linked libc"). Name the runner's target.
-        run: cargo "+$NIGHTLY" fuzz build --target x86_64-unknown-linux-gnu
+        # A pull request only needs to know that every target still compiles and links, and its build is cold (the
+        # repository's 10 GB cache limit evicts main's fuzz cache), so it uses the dev profile: the optimised
+        # build passed the 60 minute limit. Other runs pass no flag: cargo-fuzz then builds optimised with debug assertions
+        # (`--release` would drop them), under the longer job timeout.
+        env:
+          PROFILE_FLAG: ${{ github.event_name == 'pull_request' && '--dev' || '' }}
+          CARGO_PROFILE_DEV_DEBUG: 'false'
+        run: cargo "+$NIGHTLY" fuzz build $PROFILE_FLAG --target x86_64-unknown-linux-gnu
 
   # The generated files that need a nightly toolchain must match the code: the Rust API pages (`docs-rust --check`) and
   # `public-api.txt` of the crates the change touches (`regen --check --only public-api`). A pull request and the merge
@@ -1254,7 +1284,7 @@ jobs:
   # script runs on a scratch copy (see its header and RELEASING.md).
   release-dry-run:
     needs: changes
-    # Each push to main (main-push.yml) and nightly; not on a pull request or in the merge queue.
+    # Nightly and release branches; not on a pull request or in the merge queue.
     if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -1489,7 +1519,7 @@ jobs:
         run: cargo +nightly-2026-08-12 miri test -p krishiv-python --test stream_ffi --locked
       - name: Miri (Arrow 58 to 60 bridge, krishiv-arrow-bridge)
         if: steps.gate.outputs.run == 'true'
-        run: cargo +nightly-2026-08-12 miri test -p krishiv-arrow-bridge --locked
+        run: cargo +nightly-2026-08-12 miri test -p krishiv-arrow-bridge --features arrow-59 --locked
       - name: Miri (the C ABI of the SQL parser module, krishiv-sql-wasm)
         if: steps.gate.outputs.run == 'true'
         run: cargo +nightly-2026-08-12 miri test -p krishiv-sql-wasm --test exports --locked
@@ -1769,8 +1799,9 @@ jobs:
           # publish no free-threaded wheels yet, so on cp314t a missing one
           # skips its tests (with a notice) instead of failing the leg.
           # Versions come from python/ci-interop-constraints.txt (pinned).
-          # pandas and numpy: the pandas_udf tests (T059, review 2c I3) and toPandas.
-          for dep in "pyarrow" "polars" "duckdb" "pandas" "numpy"; do
+          # pandas and numpy: the pandas_udf tests (T059, review 2c I3) and toPandas. plotly: DataFrame.plot.
+          # rerun-sdk: python/tests/test_rerun.py (krishiv.rerun); it publishes no free-threaded wheel.
+          for dep in "pyarrow" "polars" "duckdb" "pandas" "numpy" "plotly" "rerun-sdk"; do
             if ! uv pip install --python "$RUNNER_TEMP/venv/bin/python" --only-binary :all: \
                 --constraint "$GITHUB_WORKSPACE/python/ci-interop-constraints.txt" "$dep"; then
               if [ "$COVERAGE" = "true" ]; then exit 1; fi
