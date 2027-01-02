@@ -118,6 +118,8 @@ EXTENDED` describe the tables of an Iceberg REST catalog, without `option.write`
 They are also refused for a table with a write order or identifier fields and for a branch, tag or snapshot named with
 the table (`db.t.branch_b`), and `DESCRIBE ... EXTENDED` also for a table whose partitioning changed.
 `DESCRIBE NAMESPACE [EXTENDED]` prints a namespace of an Iceberg REST catalog; other declared catalogs refuse it.
+After `USE lake.ns`, a bare `SHOW TABLE EXTENDED` lists `ns`, and a name without a catalog is looked up in `lake`.
+Locations and URLs are printed without user names, passwords and query strings.
 A schema created here records no `owner`, so no `Owner` row is printed for it.
 
 `CREATE TABLE ... AS SELECT` stages the table, writes the query's rows and creates the table with them in one commit,

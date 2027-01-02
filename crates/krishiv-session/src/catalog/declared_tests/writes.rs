@@ -180,6 +180,32 @@ fn insert_reaches_a_declared_tables_writer() {
     );
 }
 
+/// `global_temp.v` and `session.v` name a temporary view that exists; a schema of that name in the
+/// current declared catalog stays reachable for every other table.
+#[test]
+fn a_qualified_temporary_view_is_no_table_of_the_current_catalog() {
+    let s = session(&Arc::new(Lake::default()));
+    run(&s, "CREATE GLOBAL TEMPORARY VIEW g AS SELECT 1 AS x");
+    run(&s, "CREATE TEMPORARY VIEW v AS SELECT 1 AS x");
+    run(&s, "USE lake.db");
+    let env = s.query_env();
+    let parts = |p: &[&str]| p.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+    for view in [["global_temp", "g"], ["GLOBAL_TEMP", "G"]] {
+        assert_eq!(s.declared_parts(parts(&view), &env), None, "{view:?}");
+    }
+    for view in [["session", "v"], ["Session", "V"]] {
+        let found = s.declared_parts(parts(&view), &env);
+        assert_eq!(found.is_none(), s.session_qualifier(), "{view:?}");
+    }
+    for table in [["global_temp", "v"], ["session", "g"], ["session", "w"]] {
+        assert_eq!(
+            s.declared_parts(parts(&table), &env),
+            Some(parts(&["lake", table[0], table[1]])),
+            "{table:?}"
+        );
+    }
+}
+
 /// A table whose columns changed between the write's match and its reload is refused with
 /// Spark 4.3.0's `INCOMPATIBLE_TABLE_CHANGE_AFTER_ANALYSIS.COLUMNS_MISMATCH`, one line per
 /// change (`SchemaUtils.validateSchemaCompatibility`), and nothing is written (review of

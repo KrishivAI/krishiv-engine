@@ -519,14 +519,7 @@ impl Session {
             {
                 return None;
             }
-            [view]
-                if self
-                    .state
-                    .catalog
-                    .exists(view, env.analysis.conf.case_sensitive) =>
-            {
-                return None;
-            }
+            written if self.is_temp_view(written, env) => return None,
             _ => {}
         }
         // The statement's snapshot, the one its access check read.
@@ -546,6 +539,22 @@ impl Session {
             _ => std::iter::once(current).chain(parts).collect(),
         };
         Some(full)
+    }
+
+    /// Whether `parts` names a temporary view that exists: `v`, `global_temp.v` or `session.v`. A
+    /// schema of such a name in the current catalog stays reachable for its other tables.
+    fn is_temp_view(&self, parts: &[String], env: &QueryEnv) -> bool {
+        let exists = |key: &str| {
+            self.state
+                .catalog
+                .exists(key, env.analysis.conf.case_sensitive)
+        };
+        match parts {
+            [global, view] if global.eq_ignore_ascii_case(crate::catalog::GLOBAL_NAMESPACE) => {
+                exists(&crate::catalog::global_key(view))
+            }
+            _ => self.own_temp_view_name(parts).is_some_and(exists),
+        }
     }
 
     /// The declared table `parts` names, loaded through `env`'s catalogs (so recorded in its

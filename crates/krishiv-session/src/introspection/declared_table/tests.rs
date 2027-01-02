@@ -10,8 +10,13 @@ use super::*;
 
 const NAMES: NameRule = NameRule::Spark4;
 
-/// The rows Spark gave for `sql`.
+/// The rows Spark gave for `sql`, the first time it was recorded.
 fn golden(sql: &str) -> Vec<Vec<Cell>> {
+    golden_at(sql, 0)
+}
+
+/// The rows Spark gave for the `n`-th record of `sql`.
+fn golden_at(sql: &str, n: usize) -> Vec<Vec<Cell>> {
     let recorded: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../../tests/fixtures/iceberg-1.12.0/rest-ddl.json"
     ))
@@ -20,7 +25,8 @@ fn golden(sql: &str) -> Vec<Vec<Cell>> {
         .as_array()
         .unwrap()
         .iter()
-        .find(|r| r["sql"] == sql)
+        .filter(|r| r["sql"] == sql)
+        .nth(n)
         .unwrap_or_else(|| panic!("no golden for {sql}"));
     record["rows"]
         .as_array()
@@ -174,7 +180,7 @@ fn identity_and_mixed_partitioning_are_described_as_spark_does() {
 
 #[test]
 fn an_unpartitioned_table_and_its_size_estimate() {
-    let plain = table(
+    let mut plain = table(
         "d2.plain",
         vec![
             ("id", DataType::Integer, true, None),
@@ -191,7 +197,67 @@ fn an_unpartitioned_table_and_its_size_estimate() {
         describe_rows(&plain, true, NAMES).unwrap(),
         golden("DESCRIBE TABLE EXTENDED r.d2.plain")
     );
+    // Recorded again after two rows were written.
+    plain.info.rows = 2;
+    plain.info.properties.insert(
+        "current-snapshot-id".to_owned(),
+        "4400329568728566326".to_owned(),
+    );
+    assert_eq!(
+        describe_rows(&plain, true, NAMES).unwrap(),
+        golden_at("DESCRIBE TABLE EXTENDED r.d2.plain", 1)
+    );
     let width = StructType::new(Vec::new());
     assert_eq!(default_size(&DataType::Struct(width)), 0);
     assert_eq!(default_size(&DataType::String), 20);
+}
+
+#[test]
+fn a_location_is_shown_without_its_credentials() {
+    for (given, shown) in [
+        ("s3://bucket/a/b", "s3://bucket/a/b"),
+        ("s3://key:pw@bucket/a", "s3://bucket/a"),
+        ("s3://key@bucket/a?X-Amz-Signature=sig", "s3://bucket/a"),
+        ("https://h:8443/a?x=1", "https://h:8443/a"),
+        ("https://h?sig=abc", "https://h"),
+        ("s3://key:p/w@bucket/a", REDACTED),
+        (
+            "abfss://c@acct.dfs.core.windows.net/a",
+            "abfss://c@acct.dfs.core.windows.net/a",
+        ),
+        (
+            "abfss://u:pw@acct.dfs.core.windows.net/a",
+            "abfss://acct.dfs.core.windows.net/a",
+        ),
+        ("s3://bucket/a@b/c", "s3://bucket/a@b/c"),
+        ("file:/w/db", "file:/w/db"),
+        ("$WAREHOUSE/db/t", "$WAREHOUSE/db/t"),
+    ] {
+        assert_eq!(shown_location(given), shown, "{given}");
+    }
+    for (key, given, shown) in [
+        ("k", "v", "v"),
+        ("api.token", "x", "*********(redacted)"),
+        ("write.data.path", "s3://k:pw@b/d?sig=1", "s3://b/d"),
+        ("n", "a,b = c", "a,b = c"),
+    ] {
+        assert_eq!(shown_value(key, given), shown, "{key}={given}");
+    }
+    let list = shown_value("uris", "http://u:pw1@a/x,http://u:pw2@b/y");
+    assert!(!list.contains("pw1") && !list.contains("pw2"), "{list}");
+
+    let mut t = days_table();
+    t.info.location = "s3://key:hidden@bucket/t?sig=hidden".to_owned();
+    t.info
+        .properties
+        .insert("p".to_owned(), "https://u:hidden@h/p?q=hidden".to_owned());
+    let described = format!("{:?}", describe_rows(&t, true, NAMES).unwrap());
+    let created = create_statement(&t, NAMES).unwrap();
+    let extended = extended_information(&t);
+    for text in [&described, &created, &extended] {
+        assert!(text.contains("s3://bucket/t"), "{text}");
+        assert!(!text.contains("hidden"), "{text}");
+        // The property list of `SHOW TABLE EXTENDED` has its letters apart.
+        assert!(!text.contains("h, i, d, d, e, n"), "{text}");
+    }
 }
