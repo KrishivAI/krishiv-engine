@@ -79,7 +79,7 @@ pub(super) fn attach_analysis(e: AnalysisError, text: Option<&RedactedSql>) -> K
 
 /// The parser options `config` sets, with the grammar of `profile`
 /// ([`ParserOptions::for_release`]).
-pub(super) fn parser_options(config: &Config, profile: SparkProfile) -> ParserOptions {
+pub(crate) fn parser_options(config: &Config, profile: SparkProfile) -> ParserOptions {
     let values = conf_values(config, &PARSER_KEYS);
     ParserOptions {
         delta_grammar: krishiv_sql::delta_grammar_on(

@@ -210,13 +210,16 @@ krishiv.pipeline.catalogLocation  s3://my-bucket/krishiv/pipelines
   session can read or write it, an administrator's included. Keep it apart from your data: a path above it is refused
   too, and so is a link that leads into it. A glob is refused when such a link lies anywhere below the folder that its
   fixed part names.
+- A folder works on Unix only. On another system the server cannot keep sessions out of it and does not start: use an
+  object store there.
 - The object store must support creating an object only when none has its name. The server does not start on one that
   does not.
 - **One server uses a location at a time.** A server started on it takes over. The one before notices it within
   some seconds. From then on it answers every pipeline call with `KRISHIV_PIPELINE_CATALOG_REPLACED`, and its
   `system.pipelines` and `system.pipeline_runs` are empty, until it is restarted.
 - Runs that were open when a server stopped are closed as failed, with `KRISHIV_PIPELINE_RUN_ABANDONED`, by the next
-  start.
+  start. What such a run may have refreshed, and everything that reads it, is refreshed again by the next run, also by
+  one that names other datasets only.
 - While the store cannot be written, deploys and starts fail with `KRISHIV_PIPELINE_CATALOG_UNAVAILABLE` and change
   nothing. A run that is under way goes on, and what it refreshed is recorded once the store is back. When the store is
   still down at the end of the run, the run fails with the same error. What it refreshed is still recorded once the
