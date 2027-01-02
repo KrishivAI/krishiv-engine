@@ -421,7 +421,7 @@ impl Session {
                 .unwrap_or_else(|| "parquet".to_owned())
         });
         let lower = provider.to_lowercase();
-        if PROVIDERS.contains(&lower.as_str()) || crate::delta::handles(&lower) {
+        if is_file_provider(&lower) || crate::delta::handles(&lower) {
             Ok(lower)
         } else {
             Err(DataSourceNotFound { provider }.into())
@@ -580,6 +580,14 @@ impl Session {
         let analysis = df.analyzed_in(self.query_env()).await?;
         crate::char_write::refuse_indeterminate_schema(&analysis.analyzed)?;
         table.columns = crate::char_write::output_columns(&analysis.analyzed, Some(true));
+        // delta-spark creates every nested field, element and value of a query's column nullable,
+        // so the catalog keeps the same types as the log (`write_new_delta`).
+        #[cfg(feature = "delta")]
+        if is_delta_table(&table) {
+            for c in &mut table.columns {
+                c.data_type = c.data_type.as_nullable();
+            }
+        }
         let name = TableName {
             namespace: table.namespace.clone(),
             name: table.name.clone(),
@@ -1029,12 +1037,17 @@ impl Session {
             self.forget_cached(name);
             // The entry that was checked, no other: a name dropped and created again while the policy
             // was asked keeps its new table and its files.
-            if self.state.catalog.store.drop_table_entry(&table).is_none() {
+            let forgotten = self.with_view_names(|| {
+                let store = &self.state.catalog.store;
+                (store.drop_table_entry(&table)).map(|_| self.forget_views_of(&table))
+            });
+            let Some(forgotten) = forgotten else {
                 return Ok(false);
-            }
+            };
             if let Some(dir) = dir {
                 remove_dir(&dir)?;
             }
+            forgotten?;
         } else if !if_exists {
             return Err(name.not_found(self.search_path()));
         }
@@ -1049,6 +1062,27 @@ impl Session {
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
         let env = self.query_env();
+        // A declared catalog's table is emptied as `DELETE` without a condition does it: Spark
+        // commits an Iceberg `delete` for either.
+        if self.declared_write_parts(&t.table, &env)?.is_some() {
+            if t.partition.is_some() {
+                return Err(unsupported(
+                    "TRUNCATE TABLE ... PARTITION in a declared catalog",
+                ));
+            }
+            let changes = super::RowChanges {
+                targets: &[],
+                values: &[],
+                condition: None,
+                options: &[],
+                more: &[],
+                sources: &[],
+            };
+            return Box::pin(
+                self.exec_row_level_change(&t.table, None, "DELETE", &changes, original),
+            )
+            .await;
+        }
         let name = self.table_name(&t.table, &env)?;
         let table = self.table_for_write(&name, "TRUNCATE TABLE", &env)?;
         if !table.managed {
@@ -1291,15 +1325,19 @@ impl Session {
         };
         if let Some(op) = op {
             let env = self.query_env();
+            let declared = self.declared_write_parts(table, &env)?;
             let target_columns = self
-                .target_columns(
-                    &name,
-                    &quoted,
-                    self.declared_write_parts(table, &env)?,
-                    &env,
-                )
+                .target_columns(&name, &quoted, declared.clone(), &env)
                 .await?;
-            let alias = alias.map_or_else(|| name.name.clone(), |a| a.value.clone());
+            // A declared target is known by its name as written: `t.branch_b` is `branch_b`.
+            let written = declared.filter(|_| alias.is_none());
+            let alias = alias.map_or_else(
+                || {
+                    let last = written.as_ref().and_then(|w| w.last());
+                    last.unwrap_or(&name.name).clone()
+                },
+                |a| a.value.clone(),
+            );
             let assignments: Vec<super::row_level::Assignment> = changes
                 .targets
                 .iter()
@@ -1308,11 +1346,12 @@ impl Session {
                     // `SET t.c = ..`: the qualifier names the target (its alias, or else its table name).
                     let mut parts: Vec<&str> =
                         target.parts.iter().map(|p| p.value.as_str()).collect();
-                    if parts.len() > 1 && parts[0].eq_ignore_ascii_case(&alias) {
+                    if let Some(written) = &written {
+                        parts = super::declared_writes::unqualified(&parts, written).to_vec();
+                    } else if parts.len() > 1 && parts[0].eq_ignore_ascii_case(&alias) {
                         parts.remove(0);
                     }
                     super::row_level::Assignment {
-                        nested: parts.len() > 1,
                         declared_default: crate::command::is_bare_default(value)
                             && target_columns.as_ref().is_some_and(|columns| {
                                 columns.iter().any(|c| {
@@ -1320,6 +1359,7 @@ impl Session {
                                 })
                             }),
                         column: parts.join("."),
+                        parts: parts.iter().map(|p| (*p).to_owned()).collect(),
                         value: if crate::command::is_bare_default(value) {
                             // `SET c = DEFAULT` takes the column's default (a typed NULL when it has
                             // none); a nested field has no default of its own and stays refused.
@@ -1357,7 +1397,7 @@ impl Session {
                 self.state.catalog.store.bump();
                 self.forget_column_stats(&name);
                 self.forget_cached(&name);
-                let lineage = write_lineage(&analysis.env, &analysis.analyzed, || {
+                let mut lineage = write_lineage(&analysis.env, &analysis.analyzed, || {
                     column_mapping::updated(
                         target_columns.as_deref().unwrap_or_default(),
                         assignments.iter().zip(
@@ -1369,6 +1409,16 @@ impl Session {
                         &analysis.analyzed.output,
                     )
                 });
+                if let Some(written) = lineage.as_mut() {
+                    let columns = target_columns.as_deref().unwrap_or_default();
+                    for column in column_mapping::retaining(columns, &assignments) {
+                        let sql = format!("SELECT `{}` FROM {from}", column.replace('`', "``"));
+                        // Lineage never fails a write.
+                        if let Ok(kept) = plain.analyze_variable_query(&sql).await {
+                            column_mapping::retain(written, &column, &kept.analyzed);
+                        }
+                    }
+                }
                 self.record_lineage(crate::session::command_row(), lineage);
                 return Ok(done);
             }
@@ -1394,13 +1444,14 @@ impl Session {
         // A declared catalog's table (W1 step 3): its row-level table is its provider's; the
         // statement's own check asked `Modify` on it.
         if let Some(parts) = self.declared_write_parts(table, env)? {
-            let target = match self.load_declared_target(&parts, env).await {
+            let target = match self.declared_row_level_target(&parts, env).await {
                 Ok(target) => target,
                 Err(refusal) => return Ok(Err(refusal)),
             };
             // Asked before the statement reads anything, so a refused write reads no file.
             self.ensure_declared_writable(&target, env).await?;
-            return Ok(Ok((target.entry().0, target.quoted())));
+            let written = krishiv_common::names::quote_parts(&target.written);
+            return Ok(Ok((target.entry().0, written)));
         }
         let name = self.table_name(table, env)?;
         // `delta.`/path``: a Delta table by path (no catalog entry), read as its scans read it.
@@ -1431,6 +1482,7 @@ impl Session {
                 // path asks.
                 #[cfg(feature = "delta")]
                 {
+                    self.refuse_app(krishiv_sql::StatementClass::Write, "a write to a path")?;
                     let qualified = self.qualify_path(&path)?;
                     self.authorize_qualified_root(
                         &qualified,
@@ -1457,8 +1509,8 @@ impl Session {
     }
 
     /// [`Self::row_level_target`], then a time travel clause in the statement's subqueries: Spark
-    /// analyzes the subqueries before it finds the target cannot change, so a time travel clause in
-    /// one is the error then; a target that does not exist is reported first.
+    /// analyzes the subqueries before it finds the target cannot change, so a refused time travel clause
+    /// in one is the error then; a target that does not exist is reported first.
     pub(crate) async fn row_level_target_checked(
         &self,
         table: &DdlName,
@@ -1484,8 +1536,8 @@ impl Session {
     }
 
     /// Analyzes each subquery of a `DELETE`, `UPDATE` or `MERGE` on its own and refuses a time travel clause
-    /// in it. Any other failure (a correlated column does not resolve alone) is left to the statement's own
-    /// analysis.
+    /// in it that the table's catalog does not answer (one it resolved to a version is read as that version).
+    /// Any other failure (a correlated column does not resolve alone) is left to the statement's own analysis.
     async fn refuse_time_travel_in_subqueries(
         &self,
         changes: &RowChanges<'_>,
@@ -1648,7 +1700,7 @@ pub(super) fn layout_of(
     bucket: Option<&krishiv_sql::ast::BucketSpec>,
     case_sensitive: bool,
 ) -> Result<TableLayout, KrishivError> {
-    krishiv_io::check_declared_schema(
+    crate::vortex::check_declared_schema(
         provider,
         &arrow_schema::Schema::new(
             columns

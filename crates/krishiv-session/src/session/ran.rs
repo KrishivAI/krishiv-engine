@@ -52,6 +52,9 @@ pub(super) fn in_running_command<F: Future>(work: F) -> impl Future<Output = F::
     // So do the lazy checkpoints it is taking the rows of: a drain of queued caches in its query
     // must not wait for those rows.
     let work = crate::dataframe::checkpoint::carried(work);
+    // And the recorded table versions a drift check reads.
+    #[cfg(feature = "delta")]
+    let work = crate::delta::pins::carried(work);
     match COMMAND.try_with(Arc::clone) {
         Ok(command) => futures::future::Either::Left(COMMAND.scope(command, work)),
         Err(_) => futures::future::Either::Right(work),
@@ -321,7 +324,7 @@ impl Session {
         if !command {
             let df = self.run_statement(statement, env, query, redacted).await?;
             let df = df.freeze_temp_reads()?;
-            df.with_statement(redacted, class.name());
+            df.with_statement(redacted, class.name(), false);
             return Ok(Ran::Frame(df, false));
         }
         let running = Arc::new(Command {
@@ -332,15 +335,14 @@ impl Session {
             of_script: false,
             used: Arc::clone(&env.used),
         });
-        // Boxed, as `sql_here_marked`'s future is: the scope is one more nested future level.
-        let run = Box::pin(self.run_statement(statement, env, query, redacted));
+        let run = self.run_statement(statement, env, query, redacted);
         let df = COMMAND.scope(Arc::clone(&running), run).await?;
         // A command that ran no query (`CREATE TABLE`, `SET`, `SHOW`) is listed when its result frame is
         // read, with the statement's text and class. One that ran a query has its row already: a read of
         // its (empty) result is not the statement again. A script's result holds the rows of its last query:
         // a read of them is listed under the script's text and class, never as a row with neither.
         if script || !running.listed.load(Ordering::Relaxed) {
-            df.with_statement(redacted, class.name());
+            df.with_statement(redacted, class.name(), true);
         }
         // A commit made outside any query (`rewrite_data_files`) is on no row yet: the read of the result
         // reports it.

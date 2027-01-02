@@ -11,10 +11,11 @@
 //!   file type's range makes the comparison constant, never a cast error:
 //!   `int_col = 3e9` on an `INT32` column matches nothing);
 //! - maps every decoded **batch** back ([`SchemaMapper::map_batch`]): a
-//!   missing column, struct field or nested field is null (recursively
-//!   through structs, lists and maps), legal widenings are cast, and the
-//!   result has the table's names and types made nullable (Spark reads file
-//!   sources with `asNullable`).
+//!   missing column, struct field or nested field reads as its initial
+//!   default ([`crate::INITIAL_DEFAULT_KEY`]), without one as null
+//!   (recursively through structs, lists and maps), legal widenings are
+//!   cast, and the result has the table's names and types made nullable
+//!   (Spark reads file sources with `asNullable`).
 //!
 //! Legal type changes (file → table): integer widening, integers and
 //! `float` to `double`, integers and decimals to a decimal that holds them,
@@ -27,12 +28,19 @@
 //! silently). An ANSI interval's stored integer reads as that integer (a
 //! year-month interval as an `int`, a day-time one as a `bigint`), and the
 //! other way round, as Spark's Parquet reader goes by the physical type.
+//! Fixed-length bytes read as `binary`; in a table that matches columns by
+//! field id (Iceberg), 16 of them also read as a `string`, a UUID's text.
 //! Anything else is `FAILED_READ_FILE.PARQUET_COLUMN_DATA_TYPE_MISMATCH`.
 //! Case-insensitive resolution matching several fields is
 //! `FAILED_READ_FILE.NO_HINT` caused by Spark's duplicate-field error
 //! (`_LEGACY_ERROR_TEMP_2093`), as Spark 4.2 reports it. A stored struct none
 //! of whose requested fields exists reads as a struct of nulls (null where
 //! the stored struct is null), as in Spark 4.2.
+
+mod pushdown;
+mod rescue;
+#[cfg(test)]
+mod rescue_tests;
 
 use std::sync::Arc;
 
@@ -51,20 +59,24 @@ use arrow_schema::{
     ArrowError, DataType, Field, FieldRef, Fields, IntervalUnit, Schema, SchemaRef, TimeUnit,
 };
 use krishiv_common::error::{
-    CastOverflow, DatetimeOverflow, FailedReadFileNoHint, KrishivError, KrishivUnsupportedFeature,
-    LegacyErrorTemp2093,
+    CastOverflow, DatetimeOverflow, FailedReadFileNoHint, InvalidUtf8String, KrishivError,
+    KrishivUnsupportedFeature, LegacyErrorTemp2093,
 };
 
+use self::rescue::{Lost, Rescue};
 use crate::error::{FormatError, Result, internal};
+use crate::format::FileFormat;
+use crate::options::FormatOptions;
 use crate::request::{
     ColumnPath, FieldMapping, PushdownExpr, ROW_INDEX_COLUMN, RowLevel, ScalarValue, ScanRequest,
     WithoutFieldIds, project_schema,
 };
+use crate::rescued::RescuedData;
 
 /// Arrow field-metadata key of a field id (Parquet's, as arrow-rs reads it).
 pub const FIELD_ID_KEY: &str = "PARQUET:field_id";
-const DELTA_PHYSICAL_NAME: &str = "delta.columnMapping.physicalName";
-const DELTA_ID: &str = "delta.columnMapping.id";
+pub(crate) const DELTA_PHYSICAL_NAME: &str = "delta.columnMapping.physicalName";
+pub(crate) const DELTA_ID: &str = "delta.columnMapping.id";
 
 /// How one value is converted from its file type to its table type.
 #[derive(Debug, Clone)]
@@ -73,24 +85,31 @@ enum Conv {
     Same,
     /// A representation change, widening or narrowing of a leaf.
     Cast,
+    /// A decimal stored as `FIXED_LEN_BYTE_ARRAY` of this many bytes read as
+    /// `binary`: Spark returns the stored bytes.
+    FixedDecimalBytes(usize),
     /// A nanosecond timestamp read at a lower precision (a `timestamp_ltz(7)`
     /// table column over a file's `(9)`): each value floored to a multiple of
     /// this many nanoseconds, as Spark 4.3 cuts the digits past the precision.
     FloorNanos(i64),
-    /// Per table child: its position in the decoded file struct and its
-    /// conversion, or `None` (missing: null).
-    Struct(Vec<Option<(usize, Conv)>>),
+    /// Per table child: its position in the decoded file struct and its conversion.
+    Struct(Vec<Plan>),
     /// Element conversion.
     List(Box<Conv>),
     /// Key and value conversions.
     Map(Box<Conv>, Box<Conv>),
 }
 
-/// One output column.
+/// One output column, or one member of a struct.
 #[derive(Debug, Clone)]
 enum Plan {
-    /// Missing in the file.
+    /// Missing in the file: every row is the column's default ([`missing`]).
+    Missing,
+    /// In the file with a type that cannot be read, and rescued: every row is NULL. The default is
+    /// only for a file without the column.
     Null,
+    /// The rescued column, made of what the other columns cannot take.
+    Rescued,
     /// Position in the decoded batch and conversion.
     Take(usize, Conv),
 }
@@ -98,6 +117,9 @@ enum Plan {
 /// Resolution rules of the mapper.
 #[derive(Debug)]
 struct Resolver {
+    /// Whether the Parquet type rules apply ([`PARQUET_RULES_KEY`]). Never in a read that rescues:
+    /// they read the stored value as another type, which can change it (a decimal as its digits).
+    parquet: bool,
     table: SchemaRef,
     file: SchemaRef,
     mapping: FieldMapping,
@@ -105,6 +127,11 @@ struct Resolver {
     /// The file has no field id and the mapping reads such files by
     /// position ([`WithoutFieldIds::Position`]).
     positional: bool,
+    /// The name of the rescued column, when the read rescues: what cannot be
+    /// read as the table's type is then NULL instead of an error.
+    rescued: Option<String>,
+    /// [`Capabilities::dates_as_numbers`](crate::Capabilities::dates_as_numbers) of the file's format.
+    dates_as_numbers: bool,
 }
 
 /// Maps a table-level request to one file and its batches back (see the
@@ -121,6 +148,8 @@ pub struct SchemaMapper {
     file_projection: Vec<ColumnPath>,
     columns: Vec<Plan>,
     row_index: bool,
+    /// Set when the rescued column is read.
+    rescue: Option<Arc<Rescue>>,
 }
 
 impl SchemaMapper {
@@ -132,12 +161,91 @@ impl SchemaMapper {
     /// type change of a projected column; `FAILED_READ_FILE.NO_HINT` caused
     /// by `_LEGACY_ERROR_TEMP_2093` for an ambiguous case-insensitive match.
     pub fn new(req: &ScanRequest, file_schema: SchemaRef, path: &str) -> Result<Self> {
+        Self::with_dates_as_numbers(req, file_schema, path, false)
+    }
+
+    /// [`Self::new`] for a file of a format with this
+    /// [`Capabilities::dates_as_numbers`](crate::Capabilities::dates_as_numbers).
+    ///
+    /// # Errors
+    /// As [`Self::new`].
+    pub fn with_dates_as_numbers(
+        req: &ScanRequest,
+        file_schema: SchemaRef,
+        path: &str,
+        dates_as_numbers: bool,
+    ) -> Result<Self> {
+        let typed = Arc::clone(&file_schema);
+        Self::typed(req, file_schema, typed, path, dates_as_numbers)
+    }
+
+    /// The mapper of a read with the options `o`: [`SchemaMapper::new`], and
+    /// with [`FormatOptions::rescued_data`] a Parquet or Avro file's unknown
+    /// columns and mismatched values go to the rescued column. The decoders
+    /// of JSON, CSV and XML rescue on their own. `typed` is the file schema as
+    /// the format types it for resolution, as for `Self::typed`.
+    ///
+    /// # Errors
+    /// As [`SchemaMapper::new`], but a type that cannot be read is no error
+    /// when it is rescued; `KRISHIV_UNSUPPORTED_FEATURE` for rescued data of
+    /// another format and for a rescued type that JSON cannot hold.
+    pub fn for_read(
+        format: &dyn FileFormat,
+        req: &ScanRequest,
+        file_schema: SchemaRef,
+        typed: SchemaRef,
+        path: &str,
+        o: &FormatOptions,
+    ) -> Result<Self> {
+        let dates_as_numbers = format.capabilities(o).dates_as_numbers;
+        let Some(rescued) = o.rescued_data() else {
+            return Self::typed(req, file_schema, typed, path, dates_as_numbers);
+        };
+        match format.name() {
+            "json" | "csv" | "xml" => Self::typed(req, file_schema, typed, path, dates_as_numbers),
+            "parquet" | "avro" => Self::build(
+                req,
+                file_schema,
+                typed,
+                path,
+                Some((rescued, o)),
+                dates_as_numbers,
+            ),
+            name => Err(KrishivUnsupportedFeature {
+                feature: format!("rescued data for the {name} format"),
+            }
+            .into()),
+        }
+    }
+
+    /// [`Self::with_dates_as_numbers`] with the file schema as the format types
+    /// it for resolution ([`crate::FileMetadata::mapping_schema`]); decoders
+    /// still produce `file_schema`.
+    pub(crate) fn typed(
+        req: &ScanRequest,
+        file_schema: SchemaRef,
+        typed: SchemaRef,
+        path: &str,
+        dates_as_numbers: bool,
+    ) -> Result<Self> {
+        Self::build(req, file_schema, typed, path, None, dates_as_numbers)
+    }
+
+    fn build(
+        req: &ScanRequest,
+        file_schema: SchemaRef,
+        typed: SchemaRef,
+        path: &str,
+        rescued: Option<(&RescuedData, &FormatOptions)>,
+        dates_as_numbers: bool,
+    ) -> Result<Self> {
+        let parquet = typed.metadata().contains_key(PARQUET_RULES_KEY);
         let without_ids = match &req.mapping {
             FieldMapping::FieldIdOr(w) if !has_field_ids(file_schema.fields()) => Some(w),
             _ => None,
         };
-        let stored = Arc::clone(&file_schema);
-        let file_schema = match without_ids {
+        let stored = file_schema;
+        let typed = match without_ids {
             Some(WithoutFieldIds::Refuse) => {
                 return Err(KrishivUnsupportedFeature {
                     feature: format!(
@@ -148,29 +256,47 @@ impl SchemaMapper {
             }
             // The mapped ids are written onto the file's fields; the file is
             // then read by id like any other.
-            Some(WithoutFieldIds::Names(m)) => m.apply(&file_schema),
-            _ => file_schema,
+            Some(WithoutFieldIds::Names(m)) => m.apply(&typed),
+            _ => typed,
         };
         let resolver = Arc::new(Resolver {
             table: Arc::clone(&req.table_schema),
-            file: file_schema,
+            file: typed,
+            parquet: parquet && rescued.is_none(),
             mapping: req.mapping.clone(),
             path: path.to_owned(),
             positional: matches!(without_ids, Some(WithoutFieldIds::Position)),
+            rescued: rescued.map(|(r, _)| r.column().to_owned()),
+            dates_as_numbers,
         });
         let projected = project_schema(&req.table_schema, &req.projection)?;
+        // What to rescue matters only when the rescued column is read.
+        let rescued =
+            rescued.filter(|(r, _)| projected.fields().iter().any(|f| f.name() == r.column()));
+        let lost: Vec<(usize, Lost)> = match rescued {
+            Some(_) => resolver.lost_columns(&req.partition_columns)?,
+            None => Vec::new(),
+        };
         let mut file_projection = Vec::new();
         let mut file_order: Vec<String> = Vec::new();
         let mut columns = Vec::with_capacity(projected.fields().len());
         for tf in projected.fields() {
+            if resolver.is_rescued(tf.name()) {
+                columns.push(Plan::Rescued);
+                continue;
+            }
             let Some(j) = resolver.find(resolver.file.fields(), tf, true)? else {
-                columns.push(Plan::Null);
+                columns.push(Plan::Missing);
                 continue;
             };
             let ff = resolver.file.field(j);
-            let resolved = resolver.resolve(tf, ff, &[tf.name().clone()], true)?;
+            let resolved = {
+                // A column that loses something is read whole.
+                let prune = !lost.iter().any(|(k, _)| *k == j);
+                resolver.resolve(tf, ff, &[tf.name().clone()], prune)?
+            };
             let Some((conv, subs)) = resolved else {
-                columns.push(Plan::Null);
+                columns.push(resolver.unread());
                 continue;
             };
             let pos = file_order
@@ -187,6 +313,24 @@ impl SchemaMapper {
             }
             columns.push(Plan::Take(pos, conv));
         }
+        let rescue = match rescued {
+            Some((r, o)) => {
+                resolver.check_variant_requests(req, &lost)?;
+                let mut parts = Vec::with_capacity(lost.len());
+                for (j, l) in lost {
+                    let ff = &resolver.file.fields()[j];
+                    let known = file_order.iter().position(|n| n == ff.name());
+                    let pos = known.unwrap_or_else(|| {
+                        file_order.push(ff.name().clone());
+                        file_projection.push(ColumnPath(vec![ff.name().clone()]));
+                        file_order.len() - 1
+                    });
+                    parts.push((pos, Arc::clone(ff), l));
+                }
+                Some(Arc::new(Rescue::new(r, o, parts, path)?))
+            }
+            None => None,
+        };
         // A variant column read as extractions (design 0.4-VS1): the file
         // side projects it whole (the decoder picks its leaves) and returns
         // the request's struct, which passes through unchanged.
@@ -231,6 +375,7 @@ impl SchemaMapper {
             file_projection,
             columns,
             row_index,
+            rescue,
         })
     }
 
@@ -252,6 +397,11 @@ impl SchemaMapper {
     #[must_use]
     pub fn file_request(&self, req: &ScanRequest) -> ScanRequest {
         ScanRequest {
+            variant_predicates: req
+                .variant_predicates
+                .iter()
+                .filter_map(|p| self.map_variant_predicate(p))
+                .collect(),
             table_schema: Arc::clone(&self.stored),
             projection: self.file_projection.clone(),
             predicate: req.predicate.as_ref().and_then(|p| self.map_predicate(p)),
@@ -286,6 +436,7 @@ impl SchemaMapper {
             mapping: FieldMapping::ByName {
                 case_sensitive: true,
             },
+            name_case: Some(req.names_case_sensitive()),
             // In the file's names; a column the file lacks (or that does not
             // resolve) is read as NULL by the mapper, so it has nothing to
             // extract.
@@ -311,6 +462,27 @@ impl SchemaMapper {
         self.resolver.map_predicate(expr)
     }
 
+    /// A conjunct on a variant request field (column path: the variant
+    /// column, then the field's index) with the column in the file's names;
+    /// `None` drops it, which only loses pruning.
+    fn map_variant_predicate(&self, expr: &PushdownExpr) -> Option<PushdownExpr> {
+        let mut mapped = expr.clone();
+        let (PushdownExpr::Cmp { column: path, .. }
+        | PushdownExpr::In { column: path, .. }
+        | PushdownExpr::IsNull(path)
+        | PushdownExpr::IsNotNull(path)) = &mut mapped
+        else {
+            return None;
+        };
+        let (field, variant) = path.0.split_last()?;
+        let (mut file, _, _) = self
+            .resolver
+            .resolve_path(&ColumnPath(variant.to_vec()))??;
+        file.0.push(field.clone());
+        *path = file;
+        Some(mapped)
+    }
+
     /// A decoded batch (in [`Self::file_output_schema`]) in the table's
     /// names and types.
     ///
@@ -329,7 +501,12 @@ impl SchemaMapper {
         let mut out = Vec::with_capacity(self.output.fields().len());
         for (plan, field) in self.columns.iter().zip(self.output.fields()) {
             out.push(match plan {
+                Plan::Missing => missing(field, rows)?,
                 Plan::Null => new_null_array(field.data_type(), rows),
+                Plan::Rescued => match &self.rescue {
+                    Some(rescue) => rescue.column(batch, field.data_type())?,
+                    None => new_null_array(field.data_type(), rows),
+                },
                 Plan::Take(pos, conv) => convert(batch.column(*pos), conv, field.data_type())?,
             });
         }
@@ -358,7 +535,7 @@ fn pass_through(conv: &mut Conv, table: &DataType, rest: &[String]) {
     };
     if let (Conv::Struct(children), DataType::Struct(fields)) = (conv, table)
         && let Some(i) = fields.iter().position(|f| f.name() == name)
-        && let Some(Some((_, c))) = children.get_mut(i)
+        && let Some(Plan::Take(_, c)) = children.get_mut(i)
     {
         pass_through(c, fields[i].data_type(), rest);
     }
@@ -472,8 +649,33 @@ fn spark_name(dt: &DataType) -> String {
     )
 }
 
-/// Whether the file type `file` can be read as `table` by a leaf cast.
-fn leaf_castable(file: &DataType, table: &DataType) -> bool {
+/// Schema metadata of a typed file schema: its leaves are read under the
+/// type rules of Spark's vectorized Parquet reader.
+pub(crate) const PARQUET_RULES_KEY: &str = "krishiv.parquet.rules";
+
+/// Field metadata of a decimal leaf of a typed Parquet file schema: how the
+/// file stores it ([`CARRIER_INT32`], [`CARRIER_INT64`], [`CARRIER_BYTES`]).
+pub(crate) const DECIMAL_CARRIER_KEY: &str = "krishiv.parquet.decimal_carrier";
+pub(crate) const CARRIER_INT32: &str = "int32";
+pub(crate) const CARRIER_INT64: &str = "int64";
+pub(crate) const CARRIER_BYTES: &str = "bytes";
+/// The byte width of a `FIXED_LEN_BYTE_ARRAY` decimal, on a
+/// [`CARRIER_BYTES`] field.
+pub(crate) const DECIMAL_WIDTH_KEY: &str = "krishiv.parquet.decimal_width";
+
+/// Whether the file leaf `file` can be read as `table` by a leaf cast.
+/// `parquet` selects the Parquet rules; every other format keeps the
+/// widenings all readers share.
+fn leaf_castable(file: &Field, table: &DataType, parquet: bool) -> bool {
+    if !parquet {
+        return widening(file.data_type(), table);
+    }
+    let carrier = file.metadata().get(DECIMAL_CARRIER_KEY).map(String::as_str);
+    parquet_castable(file.data_type(), carrier, table)
+}
+
+/// The widenings of every format.
+fn widening(file: &DataType, table: &DataType) -> bool {
     use DataType as D;
     let int_digits = |d: &D| match d {
         D::Int8 => Some(3),
@@ -484,16 +686,14 @@ fn leaf_castable(file: &DataType, table: &DataType) -> bool {
     };
     match (file, table) {
         (D::Interval(IntervalUnit::YearMonth), t) => {
-            matches!(t, D::Int32) || leaf_castable(&D::Int32, t)
+            matches!(t, D::Int32) || widening(&D::Int32, t)
         }
-        (D::Duration(TimeUnit::Microsecond), t) => {
-            matches!(t, D::Int64) || leaf_castable(&D::Int64, t)
-        }
+        (D::Duration(TimeUnit::Microsecond), t) => matches!(t, D::Int64) || widening(&D::Int64, t),
         (D::Int8 | D::Int16 | D::Int32, D::Interval(IntervalUnit::YearMonth))
         | (D::Int64, D::Duration(TimeUnit::Microsecond))
         | (D::Utf8 | D::LargeUtf8 | D::Utf8View, D::Utf8 | D::LargeUtf8 | D::Utf8View)
         | (
-            D::Binary | D::LargeBinary | D::BinaryView,
+            D::Binary | D::LargeBinary | D::BinaryView | D::FixedSizeBinary(_),
             D::Binary | D::LargeBinary | D::BinaryView,
         )
         | (D::Int8, D::Int16 | D::Int32 | D::Int64)
@@ -513,6 +713,78 @@ fn leaf_castable(file: &DataType, table: &DataType) -> bool {
         }
         _ => false,
     }
+}
+
+/// Spark 4's vectorized Parquet reader reads the physical value as the
+/// table's type, so the answer depends on how the file stores the column
+/// (`carrier` for a decimal).
+fn parquet_castable(file: &DataType, carrier: Option<&str>, table: &DataType) -> bool {
+    use DataType as D;
+    match (file, table) {
+        (D::Interval(IntervalUnit::YearMonth), t) => {
+            matches!(t, D::Int32) || parquet_castable(&D::Int32, None, t)
+        }
+        (D::Duration(TimeUnit::Microsecond), t) => {
+            matches!(t, D::Int64) || parquet_castable(&D::Int64, None, t)
+        }
+        // An integer column reads as a decimal only with the integer digits
+        // of its physical type: 10 for INT32 (tinyint included), 20 for INT64.
+        (D::Int8 | D::Int16 | D::Int32, D::Decimal64(p, s) | D::Decimal128(p, s)) => {
+            i16::from(*p) - i16::from(*s) >= 10
+        }
+        (D::Int64, D::Decimal64(p, s) | D::Decimal128(p, s)) => i16::from(*p) - i16::from(*s) >= 20,
+        (
+            D::Decimal32(..) | D::Decimal64(..) | D::Decimal128(..),
+            D::Decimal64(..) | D::Decimal128(..),
+        ) => widening(file, table),
+        (D::Decimal32(..) | D::Decimal64(..) | D::Decimal128(..), t) => match carrier {
+            Some(CARRIER_INT32) => matches!(
+                t,
+                D::Int8
+                    | D::Int16
+                    | D::Int32
+                    | D::Int64
+                    | D::Float64
+                    | D::Date32
+                    | D::Interval(IntervalUnit::YearMonth)
+            ),
+            Some(CARRIER_INT64) => {
+                matches!(t, D::Int64 | D::Duration(TimeUnit::Microsecond))
+            }
+            Some(CARRIER_BYTES) => matches!(t, D::Binary | D::LargeBinary | D::BinaryView),
+            _ => false,
+        },
+        (D::Int8 | D::Int16 | D::Int32, D::Date32)
+        | (
+            D::Utf8 | D::LargeUtf8 | D::Utf8View | D::Binary | D::LargeBinary | D::BinaryView,
+            D::Utf8 | D::LargeUtf8 | D::Utf8View | D::Binary | D::LargeBinary | D::BinaryView,
+        )
+        | (
+            D::Date32,
+            D::Int8
+            | D::Int16
+            | D::Int32
+            | D::Int64
+            | D::Float64
+            | D::Interval(IntervalUnit::YearMonth),
+        )
+        | (
+            D::Timestamp(TimeUnit::Microsecond, None),
+            D::Int64 | D::Duration(TimeUnit::Microsecond),
+        ) => true,
+        _ => widening(file, table),
+    }
+}
+
+/// The reads [`Capabilities::dates_as_numbers`](crate::Capabilities::dates_as_numbers) adds.
+fn date_as_number(file: &DataType, table: &DataType) -> bool {
+    use DataType as D;
+    matches!(
+        (file, table),
+        (D::Int32, D::Date32)
+            | (D::Date32, D::Int32)
+            | (D::Timestamp(TimeUnit::Microsecond, _), D::Int64)
+    )
 }
 
 impl Resolver {
@@ -604,6 +876,12 @@ impl Resolver {
         if t.equals_datatype(f) && !needs_struct_resolution(t) && !list_nanos_cut(tf, ff) {
             return Ok(Some((Conv::Same, whole)));
         }
+        if self.rescued.is_some() {
+            use krishiv_types::arrow::is_variant_struct;
+            if is_variant_struct(t) != is_variant_struct(f) || rescue::narrowing(f, t) {
+                return Ok(None);
+            }
+        }
         match (t, f) {
             (DataType::Struct(tc), DataType::Struct(fc)) => {
                 let mut picks = Vec::with_capacity(tc.len());
@@ -611,26 +889,23 @@ impl Resolver {
                     let mut child_at = at.to_vec();
                     child_at.push(child.name().clone());
                     let pick = match self.find(fc, child, false)? {
-                        None => None,
+                        None => Err(Plan::Missing),
                         Some(j) => self
                             .resolve(child, &fc[j], &child_at, prune)?
-                            .map(|(c, subs)| (j, c, subs)),
+                            .map(|(c, subs)| (j, c, subs))
+                            .ok_or_else(|| self.unread()),
                     };
                     picks.push(pick);
                 }
-                if prune && picks.iter().all(Option::is_none) {
+                if prune && picks.iter().all(Result::is_err) {
                     // None of the requested fields is stored, but the struct
                     // is: Spark returns it with null fields, null only where
                     // the stored struct is null. Its first field is read for
-                    // the struct's validity.
-                    let Some(first) = fc.first() else {
-                        return Ok(None);
-                    };
-                    let convs = vec![None; picks.len()];
-                    return Ok(Some((
-                        Conv::Struct(convs),
-                        vec![vec![first.name().clone()]],
-                    )));
+                    // the struct's validity; a struct stored without fields
+                    // (ORC of one whose fields are all `unknown`) is read whole.
+                    let convs = picks.into_iter().filter_map(Result::err).collect();
+                    let read = fc.first().map_or_else(Vec::new, |f| vec![f.name().clone()]);
+                    return Ok(Some((Conv::Struct(convs), vec![read])));
                 }
                 let mut needed: Vec<usize> = picks.iter().flatten().map(|(j, ..)| *j).collect();
                 needed.sort_unstable();
@@ -639,21 +914,24 @@ impl Resolver {
                 let convs = picks
                     .into_iter()
                     .map(|p| {
-                        p.map(|(j, conv, child_subs)| {
-                            if prune {
-                                for s in child_subs {
-                                    let mut path = vec![fc[j].name().clone()];
-                                    path.extend(s);
-                                    subs.push(path);
+                        p.map_or_else(
+                            |plan| plan,
+                            |(j, conv, child_subs)| {
+                                if prune {
+                                    for s in child_subs {
+                                        let mut path = vec![fc[j].name().clone()];
+                                        path.extend(s);
+                                        subs.push(path);
+                                    }
                                 }
-                            }
-                            let pos = if prune {
-                                needed.iter().position(|n| *n == j).unwrap_or(j)
-                            } else {
-                                j
-                            };
-                            (pos, conv)
-                        })
+                                let pos = if prune {
+                                    needed.iter().position(|n| *n == j).unwrap_or(j)
+                                } else {
+                                    j
+                                };
+                                Plan::Take(pos, conv)
+                            },
+                        )
                     })
                     .collect();
                 Ok(Some((
@@ -661,43 +939,105 @@ impl Resolver {
                     if prune { subs } else { whole },
                 )))
             }
-            (DataType::List(te), DataType::List(fe))
-            | (DataType::LargeList(te), DataType::LargeList(fe)) => {
-                let elem = self
-                    .resolve(te, fe, at, false)?
-                    .map_or(Conv::Struct(Vec::new()), |(c, _)| c);
-                Ok(Some((Conv::List(Box::new(elem)), whole)))
-            }
             // A vector carrier in the file (`FixedSizeList`, kept by `ARROW:schema`) read into a table that declares
             // `array<T>`: the plain list of the same values (design P3-T075 §4).
-            (DataType::List(te), DataType::FixedSizeList(fe, _)) => {
-                let elem = self
-                    .resolve(te, fe, at, false)?
-                    .map_or(Conv::Struct(Vec::new()), |(c, _)| c);
+            (DataType::List(te), DataType::List(fe) | DataType::FixedSizeList(fe, _))
+            | (DataType::LargeList(te), DataType::LargeList(fe)) => {
+                let Some((elem, _)) = self.resolve(te, fe, at, false)? else {
+                    return Ok(None);
+                };
                 Ok(Some((Conv::List(Box::new(elem)), whole)))
             }
             (DataType::Map(te, _), DataType::Map(fe, _)) => {
                 let (DataType::Struct(tkv), DataType::Struct(fkv)) =
                     (te.data_type(), fe.data_type())
                 else {
-                    return Err(self.mismatch(at, t, f));
+                    return self.unreadable(at, t, f);
                 };
                 let (Some(tk), Some(tv), Some(fk), Some(fv)) =
                     (tkv.first(), tkv.get(1), fkv.first(), fkv.get(1))
                 else {
-                    return Err(self.mismatch(at, t, f));
+                    return self.unreadable(at, t, f);
                 };
-                let k = self
-                    .resolve(tk, fk, at, false)?
-                    .map_or(Conv::Same, |(c, _)| c);
-                let v = self
-                    .resolve(tv, fv, at, false)?
-                    .map_or(Conv::Same, |(c, _)| c);
+                let (Some((k, _)), Some((v, _))) = (
+                    self.resolve(tk, fk, at, false)?,
+                    self.resolve(tv, fv, at, false)?,
+                ) else {
+                    return Ok(None);
+                };
                 Ok(Some((Conv::Map(Box::new(k), Box::new(v)), whole)))
             }
-            _ if leaf_castable(f, t) => Ok(Some((Conv::Cast, whole))),
-            _ => Err(self.mismatch(at, t, f)),
+            // Iceberg's `uuid`, a string column of its table: 16 bytes in the file. Only a table that
+            // matches columns by field id has one.
+            (
+                DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View,
+                DataType::FixedSizeBinary(16),
+            ) if !matches!(self.mapping, FieldMapping::ByName { .. }) => {
+                Ok(Some((Conv::Cast, whole)))
+            }
+            _ if leaf_castable(ff, t, self.parquet) => {
+                let width = ff.metadata().get(DECIMAL_WIDTH_KEY);
+                let conv = match width.and_then(|w| w.parse().ok()) {
+                    Some(w)
+                        if matches!(
+                            t,
+                            DataType::Binary | DataType::LargeBinary | DataType::BinaryView
+                        ) =>
+                    {
+                        Conv::FixedDecimalBytes(w)
+                    }
+                    _ => Conv::Cast,
+                };
+                Ok(Some((conv, whole)))
+            }
+            _ if self.dates_as_numbers && date_as_number(f, t) => Ok(Some((Conv::Cast, whole))),
+            _ => self.unreadable(at, t, f),
         }
+    }
+
+    /// A file type that cannot be read as the table's: an error, or nothing
+    /// to read when the value is rescued.
+    fn unreadable<T>(&self, at: &[String], t: &DataType, f: &DataType) -> Result<Option<T>> {
+        if self.rescued.is_some() {
+            return Ok(None);
+        }
+        Err(self.mismatch(at, t, f))
+    }
+
+    /// What a file field that [`Self::resolve`] reads nothing of reads as.
+    fn unread(&self) -> Plan {
+        if self.rescued.is_some() {
+            Plan::Null
+        } else {
+            Plan::Missing
+        }
+    }
+
+    fn is_rescued(&self, name: &str) -> bool {
+        self.rescued.as_deref() == Some(name)
+    }
+
+    /// Refuses the extraction of single paths from a Variant inside a column
+    /// that has to be read whole to rescue its other parts.
+    fn check_variant_requests(&self, req: &ScanRequest, lost: &[(usize, Lost)]) -> Result<()> {
+        for r in &req.variant_requests {
+            let root = r.column.0.first();
+            let Some(tf) = (self.table.fields().iter()).find(|f| Some(f.name()) == root) else {
+                continue;
+            };
+            let j = self.find(self.file.fields(), tf, true)?;
+            if lost.iter().any(|(k, _)| Some(*k) == j) {
+                return Err(KrishivUnsupportedFeature {
+                    feature: format!(
+                        "reading paths of a Variant in the column {} while other parts of it are \
+                         rescued",
+                        tf.name()
+                    ),
+                }
+                .into());
+            }
+        }
+        Ok(())
     }
 
     fn mismatch(&self, at: &[String], t: &DataType, f: &DataType) -> KrishivError {
@@ -707,171 +1047,6 @@ impl Resolver {
             actual: spark_name(f),
         }
         .into_error(&self.path)
-    }
-
-    /// The file path, file type and table type of the table column `path`;
-    /// `Some(None)` when it is missing in the file; `None` when it cannot be
-    /// resolved (ambiguous, not a struct path) or is read floored to a lower
-    /// nanosecond precision (no predicate is pushed onto it).
-    fn resolve_path(&self, path: &ColumnPath) -> Option<Option<(ColumnPath, DataType, DataType)>> {
-        let mut tchildren = self.table.fields().clone();
-        let mut fchildren = self.file.fields().clone();
-        let mut out = Vec::with_capacity(path.0.len());
-        let mut types = None;
-        for (i, name) in path.0.iter().enumerate() {
-            if i > 0 {
-                let Some((DataType::Struct(tc), DataType::Struct(fc))) = types.take() else {
-                    return None;
-                };
-                tchildren = tc;
-                fchildren = fc;
-            }
-            let tf = tchildren.iter().find(|f| f.name() == name)?;
-            let Ok(found) = self.find(&fchildren, tf, i == 0) else {
-                return None;
-            };
-            let Some(j) = found else {
-                return Some(None);
-            };
-            let ff = &fchildren[j];
-            // A column read floored to the table precision is compared on
-            // its floored values, which the file does not hold: a literal
-            // or runtime filter of the table precision would drop rows
-            // whose stored digits it cuts, so nothing is pushed onto it
-            // (IS [NOT] NULL would be sound, since flooring keeps nulls, but
-            // is refused too, to keep the one gate simple).
-            if nanos_cut(tf, ff).is_some() {
-                return None;
-            }
-            out.push(ff.name().clone());
-            types = Some((tf.data_type().clone(), ff.data_type().clone()));
-        }
-        let (t, f) = types?;
-        Some(Some((ColumnPath(out), f, t)))
-    }
-
-    fn map_predicate(&self, expr: &PushdownExpr) -> Option<PushdownExpr> {
-        self.map_node(&expr.to_nnf())
-    }
-
-    fn map_node(&self, e: &PushdownExpr) -> Option<PushdownExpr> {
-        use PushdownExpr as P;
-        match e {
-            P::Constant(b) => Some(P::Constant(*b)),
-            P::And(xs) => {
-                let mapped: Vec<P> = xs.iter().filter_map(|x| self.map_node(x)).collect();
-                (!mapped.is_empty()).then_some(P::And(mapped))
-            }
-            P::Or(xs) => xs
-                .iter()
-                .map(|x| self.map_node(x))
-                .collect::<Option<Vec<_>>>()
-                .map(P::Or),
-            P::Not(x) => self.map_node(x).map(|m| P::Not(Box::new(m))),
-            P::IsNull(c) => Some(match self.resolve_path(c)? {
-                None => P::Constant(true),
-                Some((fc, ..)) => P::IsNull(fc),
-            }),
-            P::IsNotNull(c) => Some(match self.resolve_path(c)? {
-                None => P::Constant(false),
-                Some((fc, ..)) => P::IsNotNull(fc),
-            }),
-            P::Cmp {
-                column,
-                op,
-                value,
-                collation,
-            } => {
-                let Some((fc, ft, tt)) = self.resolve_path(column)? else {
-                    return Some(P::Constant(false));
-                };
-                Some(match retype(value, &tt, &ft, *op)? {
-                    Retyped::Exact(v) => P::Cmp {
-                        column: fc,
-                        op: *op,
-                        value: v,
-                        collation: collation.clone(),
-                    },
-                    Retyped::Always => P::IsNotNull(fc),
-                    Retyped::Never => P::Constant(false),
-                })
-            }
-            P::In {
-                column,
-                values,
-                collation,
-            } => {
-                let Some((fc, ft, tt)) = self.resolve_path(column)? else {
-                    return Some(P::Constant(false));
-                };
-                let mut kept = Vec::with_capacity(values.len());
-                for v in values {
-                    match retype(v, &tt, &ft, crate::request::CmpOp::Eq)? {
-                        Retyped::Exact(v) => kept.push(v),
-                        Retyped::Never => {}
-                        Retyped::Always => return None,
-                    }
-                }
-                Some(if kept.is_empty() {
-                    P::Constant(false)
-                } else {
-                    P::In {
-                        column: fc,
-                        values: kept,
-                        collation: collation.clone(),
-                    }
-                })
-            }
-            P::Membership { column, filter } => {
-                let Some((fc, ft, _)) = self.resolve_path(column)? else {
-                    return Some(P::Constant(filter.keys.nulls_pass()));
-                };
-                // Values are cast to the key type; a file type that does
-                // not widen to it is not filtered.
-                crate::runtime_filter::widens_to(&ft, filter.keys.key_type()).then(|| {
-                    P::Membership {
-                        column: fc,
-                        filter: filter.clone(),
-                    }
-                })
-            }
-            P::Contains {
-                column,
-                needle,
-                collation,
-            } => {
-                let Some((fc, ft, _)) = self.resolve_path(column)? else {
-                    return Some(P::Constant(false));
-                };
-                matches!(
-                    ft,
-                    DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
-                )
-                .then(|| P::Contains {
-                    column: fc,
-                    needle: needle.clone(),
-                    collation: collation.clone(),
-                })
-            }
-            P::StartsWith {
-                column,
-                prefix,
-                collation,
-            } => {
-                let Some((fc, ft, _)) = self.resolve_path(column)? else {
-                    return Some(P::Constant(false));
-                };
-                matches!(
-                    ft,
-                    DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
-                )
-                .then(|| P::StartsWith {
-                    column: fc,
-                    prefix: prefix.clone(),
-                    collation: collation.clone(),
-                })
-            }
-        }
     }
 }
 
@@ -1094,6 +1269,12 @@ fn nanos_cut(tf: &Field, ff: &Field) -> Option<i64> {
     (t < f).then(|| 10_i64.pow(u32::from(9 - t)))
 }
 
+/// `rows` values of the table field `field` that a file does not have: its
+/// initial default ([`crate::INITIAL_DEFAULT_KEY`]), NULL without one.
+fn missing(field: &Field, rows: usize) -> Result<ArrayRef> {
+    crate::scalar_column(field, &crate::initial_default(field)?, rows)
+}
+
 /// `array` converted by `conv` to `target`.
 fn convert(array: &ArrayRef, conv: &Conv, target: &DataType) -> Result<ArrayRef> {
     match conv {
@@ -1119,6 +1300,7 @@ fn convert(array: &ArrayRef, conv: &Conv, target: &DataType) -> Result<ArrayRef>
             Ok(Arc::new(floored.with_timezone_opt(tz.clone())))
         }
         Conv::Same if array.data_type() == target => Ok(Arc::clone(array)),
+        Conv::FixedDecimalBytes(width) => decimal_binary(array, Some(*width), target),
         Conv::Same | Conv::Cast if !is_nested(target) => cast_leaf(array, target),
         Conv::Same | Conv::Cast => convert(array, &same_conv(target), target),
         Conv::Struct(children) => {
@@ -1131,8 +1313,10 @@ fn convert(array: &ArrayRef, conv: &Conv, target: &DataType) -> Result<ArrayRef>
             let mut out = Vec::with_capacity(fields.len());
             for (field, child) in fields.iter().zip(children) {
                 out.push(match child {
-                    None => new_null_array(field.data_type(), sa.len()),
-                    Some((pos, c)) => convert(sa.column(*pos), c, field.data_type())?,
+                    Plan::Missing => missing(field, sa.len())?,
+                    Plan::Null => new_null_array(field.data_type(), sa.len()),
+                    Plan::Rescued => return Err(internal("a rescued column inside a struct")),
+                    Plan::Take(pos, c) => convert(sa.column(*pos), c, field.data_type())?,
                 });
             }
             let s = StructArray::try_new_with_length(
@@ -1236,7 +1420,7 @@ fn same_conv(dt: &DataType) -> Conv {
         DataType::Struct(fs) => Conv::Struct(
             fs.iter()
                 .enumerate()
-                .map(|(i, f)| Some((i, same_conv(f.data_type()))))
+                .map(|(i, f)| Plan::Take(i, same_conv(f.data_type())))
                 .collect(),
         ),
         DataType::List(f) | DataType::LargeList(f) => {
@@ -1292,6 +1476,20 @@ fn pow10(scale: i8) -> i128 {
     u32::try_from(scale).map_or(1, |s| 10_i128.pow(s.min(38)))
 }
 
+/// A UUID's 16 big-endian bytes as text, as `java.util.UUID` prints it.
+fn uuid_text(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(36);
+    for (i, b) in bytes.iter().enumerate() {
+        if matches!(i, 4 | 6 | 8 | 10) {
+            out.push('-');
+        }
+        out.push(char::from(HEX[usize::from(b >> 4)]));
+        out.push(char::from(HEX[usize::from(b & 15)]));
+    }
+    out
+}
+
 /// A leaf conversion (see the module docs for the legal ones).
 fn cast_leaf(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
     use DataType as D;
@@ -1316,10 +1514,25 @@ fn cast_leaf(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
             );
             return cast_leaf(&stored, target);
         }
-        (D::Int8 | D::Int16, D::Interval(IntervalUnit::YearMonth)) => {
+        (D::Int8 | D::Int16 | D::Date32, D::Interval(IntervalUnit::YearMonth)) => {
             let wide = cast_leaf(array, &D::Int32)?;
             return cast_leaf(&wide, target);
         }
+        (D::Int32, D::Date32) => Arc::new(
+            array
+                .as_primitive::<Int32Type>()
+                .reinterpret_cast::<Date32Type>(),
+        ),
+        (D::Date32, D::Int32) => Arc::new(
+            array
+                .as_primitive::<Date32Type>()
+                .reinterpret_cast::<Int32Type>(),
+        ),
+        (D::Timestamp(TimeUnit::Microsecond, _), D::Int64) => Arc::new(
+            array
+                .as_primitive::<TimestampMicrosecondType>()
+                .reinterpret_cast::<Int64Type>(),
+        ),
         (D::Int32, D::Interval(IntervalUnit::YearMonth)) => Arc::new(
             array
                 .as_primitive::<Int32Type>()
@@ -1330,6 +1543,96 @@ fn cast_leaf(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
                 .as_primitive::<Int64Type>()
                 .reinterpret_cast::<DurationMicrosecondType>(),
         ),
+        (D::Utf8View, D::BinaryView) => Arc::new(array.as_string_view().clone().to_binary_view()),
+        (D::Utf8 | D::LargeUtf8 | D::Utf8View, D::Binary | D::LargeBinary | D::BinaryView) => {
+            let values: Vec<Option<&[u8]>> = match from {
+                D::Utf8 => array
+                    .as_string::<i32>()
+                    .iter()
+                    .map(|v| v.map(str::as_bytes))
+                    .collect(),
+                D::LargeUtf8 => array
+                    .as_string::<i64>()
+                    .iter()
+                    .map(|v| v.map(str::as_bytes))
+                    .collect(),
+                _ => array
+                    .as_string_view()
+                    .iter()
+                    .map(|v| v.map(str::as_bytes))
+                    .collect(),
+            };
+            binary_of(values, target)?
+        }
+        (D::Binary | D::LargeBinary | D::BinaryView, D::Utf8 | D::LargeUtf8 | D::Utf8View) => {
+            let values: Vec<Option<&[u8]>> = match from {
+                D::Binary => array.as_binary::<i32>().iter().collect(),
+                D::LargeBinary => array.as_binary::<i64>().iter().collect(),
+                _ => array.as_binary_view().iter().collect(),
+            };
+            let mut text: Vec<Option<&str>> = Vec::with_capacity(values.len());
+            for v in values {
+                text.push(match v {
+                    None => None,
+                    Some(b) => Some(std::str::from_utf8(b).map_err(|e| {
+                        KrishivError::from(InvalidUtf8String {
+                            str: format!("a BINARY value read as a STRING ({e})"),
+                        })
+                    })?),
+                });
+            }
+            match target {
+                D::Utf8 => Arc::new(StringArray::from(text)),
+                D::LargeUtf8 => Arc::new(LargeStringArray::from(text)),
+                _ => Arc::new(StringViewArray::from(text)),
+            }
+        }
+        (D::Timestamp(TimeUnit::Microsecond, None), D::Duration(TimeUnit::Microsecond)) => {
+            let micros = cast_leaf(array, &D::Int64)?;
+            return cast_leaf(&micros, target);
+        }
+        (D::Date32, D::Int8 | D::Int16 | D::Int64 | D::Float64) => {
+            let days = array.as_primitive::<Date32Type>();
+            physical(days.iter().map(|v| v.map(i64::from)), target)?
+        }
+        (D::Int8 | D::Int16, D::Date32) => {
+            let wide = cast_leaf(array, &D::Int32)?;
+            Arc::new(
+                wide.as_primitive::<Int32Type>()
+                    .reinterpret_cast::<Date32Type>(),
+            )
+        }
+        (
+            D::Decimal32(..) | D::Decimal64(..) | D::Decimal128(..),
+            D::Binary | D::LargeBinary | D::BinaryView,
+        ) => decimal_binary(array, None, target)?,
+        (
+            D::Decimal32(..) | D::Decimal64(..) | D::Decimal128(..),
+            D::Int8
+            | D::Int16
+            | D::Int32
+            | D::Int64
+            | D::Float64
+            | D::Date32
+            | D::Interval(IntervalUnit::YearMonth)
+            | D::Duration(TimeUnit::Microsecond),
+        ) => {
+            // An INT32 or INT64 decimal: the stored integer, read as the
+            // target's physical value.
+            #[expect(clippy::cast_possible_truncation, reason = "stored as INT32 or INT64")]
+            let stored: Vec<Option<i64>> = unscaled(array)?.map(|v| v.map(|v| v as i64)).collect();
+            match target {
+                D::Date32 | D::Interval(IntervalUnit::YearMonth) => {
+                    let narrow = physical(stored.into_iter(), &D::Int32)?;
+                    return cast_leaf(&narrow, target);
+                }
+                D::Duration(_) => {
+                    let wide: ArrayRef = Arc::new(PrimitiveArray::<Int64Type>::from(stored));
+                    return cast_leaf(&wide, target);
+                }
+                _ => physical(stored.into_iter(), target)?,
+            }
+        }
         (D::Utf8 | D::LargeUtf8 | D::Utf8View, _) => {
             let values: Vec<Option<&str>> = match from {
                 D::Utf8 => array.as_string::<i32>().iter().collect(),
@@ -1355,6 +1658,18 @@ fn cast_leaf(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
                 D::BinaryView => Arc::new(BinaryViewArray::from(values)),
                 _ => return Err(internal(format!("cannot cast {from} to {target}"))),
             }
+        }
+        (D::FixedSizeBinary(16), D::Utf8 | D::LargeUtf8 | D::Utf8View) => {
+            let text: StringArray = array
+                .as_fixed_size_binary()
+                .iter()
+                .map(|v| v.map(uuid_text))
+                .collect();
+            return cast_leaf(&(Arc::new(text) as ArrayRef), target);
+        }
+        (D::FixedSizeBinary(_), _) => {
+            let values: BinaryArray = array.as_fixed_size_binary().iter().collect();
+            return cast_leaf(&(Arc::new(values) as ArrayRef), target);
         }
         (D::Timestamp(unit, _), D::Timestamp(_, tz)) => match unit {
             TimeUnit::Second => Arc::new(
@@ -1478,6 +1793,93 @@ fn cast_leaf(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
     Ok(out)
 }
 
+/// Bytes as a binary column of the table's width.
+fn binary_of(values: Vec<Option<&[u8]>>, target: &DataType) -> Result<ArrayRef> {
+    Ok(match target {
+        DataType::Binary => Arc::new(BinaryArray::from(values)),
+        DataType::LargeBinary => Arc::new(LargeBinaryArray::from(values)),
+        DataType::BinaryView => Arc::new(BinaryViewArray::from(values)),
+        other => return Err(internal(format!("cannot read bytes as {other}"))),
+    })
+}
+
+/// The unscaled values of a decimal array of any carrier.
+fn unscaled(array: &ArrayRef) -> Result<Box<dyn Iterator<Item = Option<i128>> + '_>> {
+    Ok(match array.data_type() {
+        DataType::Decimal32(..) => Box::new(
+            array
+                .as_primitive::<Decimal32Type>()
+                .iter()
+                .map(|v| v.map(i128::from)),
+        ),
+        DataType::Decimal64(..) => Box::new(
+            array
+                .as_primitive::<Decimal64Type>()
+                .iter()
+                .map(|v| v.map(i128::from)),
+        ),
+        DataType::Decimal128(..) => Box::new(array.as_primitive::<Decimal128Type>().iter()),
+        other => return Err(internal(format!("{other} is not a decimal"))),
+    })
+}
+
+/// A byte-stored decimal as `binary`: the big-endian two's complement of the
+/// unscaled value, `width` bytes wide (a `FIXED_LEN_BYTE_ARRAY` column) or
+/// in the fewest bytes (a `BYTE_ARRAY` column as writers encode it).
+fn decimal_binary(array: &ArrayRef, width: Option<usize>, target: &DataType) -> Result<ArrayRef> {
+    let values: Vec<Option<[u8; 32]>> = unscaled(array)?
+        .map(|v| {
+            v.map(|v| {
+                let mut bytes = [if v < 0 { u8::MAX } else { 0 }; 32];
+                bytes[16..].copy_from_slice(&v.to_be_bytes());
+                bytes
+            })
+        })
+        .collect();
+    let slices = values.iter().map(|v| {
+        v.as_ref().map(|b| {
+            let start = match width {
+                Some(w) => b.len().saturating_sub(w),
+                // Drop each byte that only repeats the next one's sign bit.
+                None => b
+                    .windows(2)
+                    .take_while(|p| matches!((p[0], p[1] >> 7), (0, 0) | (u8::MAX, 1)))
+                    .count(),
+            };
+            b.get(start..).unwrap_or(b)
+        })
+    });
+    binary_of(slices.collect(), target)
+}
+
+/// A physical integer read as the table's integer or `double`: narrower
+/// integers keep the low bits, as Spark's vectorized reader does.
+fn physical(values: impl Iterator<Item = Option<i64>>, target: &DataType) -> Result<ArrayRef> {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "the physical value read at the table's width, as Spark does"
+    )]
+    Ok(match target {
+        DataType::Int8 => Arc::new(PrimitiveArray::<Int8Type>::from_iter(
+            values.map(|v| v.map(|v| v as i8)),
+        )),
+        DataType::Int16 => Arc::new(PrimitiveArray::<Int16Type>::from_iter(
+            values.map(|v| v.map(|v| v as i16)),
+        )),
+        DataType::Int32 => Arc::new(PrimitiveArray::<Int32Type>::from_iter(
+            values.map(|v| v.map(|v| v as i32)),
+        )),
+        DataType::Int64 => Arc::new(PrimitiveArray::<Int64Type>::from_iter(values)),
+        DataType::Float64 => Arc::new(
+            PrimitiveArray::<arrow_array::types::Float64Type>::from_iter(
+                values.map(|v| v.map(|v| v as f64)),
+            ),
+        ),
+        other => return Err(internal(format!("cannot read an integer as {other}"))),
+    })
+}
+
 /// Integer sources: widening to a wider integer, `double` or decimal, and
 /// checked narrowing.
 fn cast_int(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
@@ -1563,83 +1965,11 @@ fn cast_int(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
 }
 
 #[cfg(test)]
-mod floor_tests {
-    use super::*;
+mod cast_tests;
 
-    /// A nanosecond column read under the other zone label still floors to the table's precision,
-    /// and the result carries the table's label.
-    #[test]
-    fn a_relabelled_nanosecond_read_floors_to_the_table_precision() {
-        use krishiv_types::DataType as K;
-        let ltz9 = K::TimestampNanos { precision: 9 }.to_arrow_field("t", true);
-        let ntz7 = K::TimestampNtzNanos { precision: 7 }.to_arrow_field("t", true);
-        let ntz9 = K::TimestampNtzNanos { precision: 9 }.to_arrow_field("t", true);
-        let ltz8 = K::TimestampNanos { precision: 8 }.to_arrow_field("t", true);
-        assert_eq!(nanos_cut(&ntz7, &ltz9), Some(100));
-        assert_eq!(nanos_cut(&ltz8, &ntz9), Some(10));
-        assert_eq!(nanos_cut(&ntz9, &ltz9), None);
-        let a: ArrayRef = Arc::new(
-            PrimitiveArray::<TimestampNanosecondType>::from(vec![123_456_789]).with_timezone("UTC"),
-        );
-        let out = convert(&a, &Conv::FloorNanos(100), ntz7.data_type()).unwrap();
-        assert_eq!(out.data_type(), ntz7.data_type());
-        assert_eq!(
-            out.as_primitive::<TimestampNanosecondType>().value(0),
-            123_456_700
-        );
-    }
-
-    /// A value whose floor to the precision is below the `i64` carrier is `DATETIME_OVERFLOW`, not a
-    /// panic or a wrap to 2262; one step above floors as usual.
-    #[test]
-    fn a_floor_below_the_nanosecond_carrier_overflows() {
-        let target = DataType::Timestamp(TimeUnit::Nanosecond, None);
-        let floor = |v: i64, unit: i64| {
-            let a: ArrayRef = Arc::new(PrimitiveArray::<TimestampNanosecondType>::from(vec![v]));
-            convert(&a, &Conv::FloorNanos(unit), &target)
-                .map(|a| a.as_primitive::<TimestampNanosecondType>().value(0))
-        };
-        // `i64::MIN + 8` is a multiple of 100: below it, the floor at precision 7 or 8 leaves the carrier.
-        for (v, unit) in [
-            (i64::MIN, 100),
-            (i64::MIN + 7, 100),
-            (i64::MIN, 10),
-            (i64::MIN + 7, 10),
-        ] {
-            let err = floor(v, unit).unwrap_err().to_string();
-            assert!(err.contains("DATETIME_OVERFLOW"), "{v} {unit}: {err}");
-        }
-        assert_eq!(floor(i64::MIN + 8, 100).unwrap(), i64::MIN + 8);
-        assert_eq!(floor(i64::MIN + 91, 100).unwrap(), i64::MIN + 8);
-        assert_eq!(floor(i64::MIN + 9, 10).unwrap(), i64::MIN + 8);
-        assert_eq!(floor(i64::MIN, 1).unwrap(), i64::MIN);
-        assert_eq!(floor(-1, 100).unwrap(), -100);
-    }
-
-    /// QA3-10: a table read makes every field nullable, but a spatial or variant value's carrier struct is one
-    /// value: its children stay as the engine builds them, so the functions over it still bind.
-    #[test]
-    fn carrier_structs_keep_their_children_when_read_as_nullable() {
-        use krishiv_types::{DataType as K, Srid};
-        let geometry = K::Geometry {
-            srid: Srid::Fixed(4326),
-        }
-        .to_arrow();
-        let geography = K::Geography {
-            srid: Srid::Fixed(4326),
-        }
-        .to_arrow();
-        let variant = K::Variant.to_arrow();
-        for carrier in [&geometry, &geography, &variant] {
-            assert_eq!(&as_nullable_type(carrier), carrier);
-        }
-        let plain = DataType::Struct(Fields::from(vec![Field::new("a", DataType::Int32, false)]));
-        let DataType::Struct(relaxed) = as_nullable_type(&plain) else {
-            panic!("a struct stays a struct");
-        };
-        assert!(relaxed[0].is_nullable());
-    }
-}
+#[cfg(test)]
+#[path = "schema_map_floor_tests.rs"]
+mod floor_tests;
 
 #[cfg(test)]
 #[path = "schema_map_convert_tests.rs"]

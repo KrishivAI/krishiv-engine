@@ -56,6 +56,8 @@ pub(crate) struct QueryLimits {
     pub(crate) max_execution_time: Option<std::time::Duration>,
     /// Most bytes read from storage (`perQueryScanLimit`), beside `krishiv.query.maxScanBytes`.
     pub(crate) max_scan_bytes: Option<u64>,
+    /// Most cores in use at once (`perQueryCoreLimit`), beside `krishiv.query.maxCores`.
+    pub(crate) max_cores: Option<u64>,
     /// Most rows the query returns (`perQueryResultRowsLimit`).
     pub(crate) max_result_rows: Option<u64>,
     /// Most bytes the query returns, by the Arrow size of its batches (`perQueryResultBytesLimit`).
@@ -68,9 +70,18 @@ impl QueryLimits {
         Self {
             max_execution_time: self.max_execution_time.or(inherited.max_execution_time),
             max_scan_bytes: self.max_scan_bytes.or(inherited.max_scan_bytes),
+            max_cores: self.max_cores.or(inherited.max_cores),
             max_result_rows: self.max_result_rows.or(inherited.max_result_rows),
             max_result_bytes: self.max_result_bytes.or(inherited.max_result_bytes),
         }
+    }
+
+    /// The cores the query may use at once, given the session's own limit: the smaller of the two.
+    pub(crate) fn cores(self, session: Option<usize>) -> Option<usize> {
+        let fixed = self
+            .max_cores
+            .map(|n| usize::try_from(n).unwrap_or(usize::MAX));
+        fixed.into_iter().chain(session).min()
     }
 
     /// Whether the query's result is capped.

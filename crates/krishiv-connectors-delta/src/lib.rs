@@ -22,8 +22,10 @@
 //! - writes: `DELTA_CANNOT_MODIFY_APPEND_ONLY`, `DELTA_METADATA_MISMATCH`,
 //!   `DELTA_FAILED_TO_MERGE_FIELDS`, `DELTA_INVALID_ISOLATION_LEVEL`,
 //!   `DELTA_REPLACE_WHERE_MISMATCH`, `DELTA_PATH_EXISTS`,
-//!   `DELTA_CREATE_TABLE_WITH_NON_EMPTY_LOCATION`;
+//!   `DELTA_CREATE_TABLE_WITH_NON_EMPTY_LOCATION`, `DELTA_CANNOT_WRITE_EMPTY_SCHEMA`,
+//!   `DELTA_NON_PARTITION_COLUMN_ABSENT`;
 //! - DDL (`alter`): `DELTA_OPERATION_NOT_ALLOWED`, `DELTA_INVALID_CHARACTERS_IN_COLUMN_NAMES`;
+//! - `VACUUM .. USING INVENTORY` (`vacuum`): `DELTA_INVALID_INVENTORY_SCHEMA`, `ROW_VALUE_IS_NULL`;
 //! - schema changes through the action writer (`commit::actions`): `DELTA_UNSUPPORTED_RENAME_COLUMN`,
 //!   `DELTA_UNSUPPORTED_DROP_COLUMN` (a rename or drop on a table without column mapping);
 //! - column mapping: `DELTA_UNSUPPORTED_COLUMN_MAPPING_MODE_CHANGE`,
@@ -35,8 +37,9 @@
 //!   `DELTA_CONCURRENT_TRANSACTION`, `DELTA_MAX_COMMIT_RETRIES_EXCEEDED`.
 //!
 //! Kernel errors map to Krishiv's classes in [`error`]. Krishiv's own: `KRISHIV_CATALOG_LIMIT_EXCEEDED`
-//! (a parse limit), `KRISHIV_UNSUPPORTED_FEATURE` (a commit on a store without conditional put),
-//! `KRISHIV_DELTA_VACUUM_PATH_UNREADABLE` (a log path `VACUUM` cannot read).
+//! (a parse limit), `KRISHIV_OBJECT_STORE_CREATE_NOT_EXCLUSIVE` (a commit on a remote store that does
+//! not refuse a second create), `KRISHIV_UNSUPPORTED_FEATURE` (one on another store without
+//! conditional put), `KRISHIV_DELTA_VACUUM_PATH_UNREADABLE` (a log path `VACUUM` cannot read).
 //!
 //! # Engine
 //! [`engine::DeltaEngine`] is the kernel's `Engine`: Krishiv's storage, JSON and Parquet handlers

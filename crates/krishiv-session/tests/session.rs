@@ -1025,10 +1025,6 @@ fn writes_follow_spark_save_modes() {
         class(block_on(people.write().mode("sometimes").parquet(&out))),
         ErrorClass::InvalidSaveMode
     );
-    assert_eq!(
-        class(block_on(people.write().format("orc").save(&out))),
-        ErrorClass::KrishivUnsupportedFeature
-    );
     assert_eq!(count(), 1);
     // Spark 4.2.0: a repeated column name fails with COLUMN_ALREADY_EXISTS,
     // ignoring case unless `spark.sql.caseSensitive`.
@@ -1486,6 +1482,7 @@ fn session_scope_io_keys_can_be_set_and_read_back() {
         ("krishiv.io.lateMaterialization", "off"),
         ("krishiv.io.parquet.pageIndex.enabled", "false"),
         ("krishiv.io.parquet.bloomFilter.enabled", "false"),
+        ("krishiv.io.parquet.dictionaryCodeFilter.enabled", "true"),
         ("krishiv.io.parquet.dictionaryFilter.enabled", "false"),
         ("krishiv.io.prefetchBytes", "8mb"),
     ] {

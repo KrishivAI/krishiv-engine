@@ -64,6 +64,31 @@ pub enum CardinalityRule {
     SparkMergeCardinality,
 }
 
+/// The two row lineage columns of a table that keeps row ids (Iceberg format version 3): nullable
+/// `LONG`s the scan offers by name and a rewrite carries right after the table's columns.
+///
+/// A row the statement only moves keeps both values as read. An updated row keeps its row id and
+/// has a NULL sequence number (the commit's own); an inserted row has both NULL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RowLineage {
+    /// The column with the row's id.
+    pub row_id: &'static str,
+    /// The column with the sequence number of the row's last change.
+    pub last_updated: &'static str,
+}
+
+impl RowLineage {
+    /// The lineage columns named `row_id` and `last_updated`.
+    #[must_use]
+    pub const fn new(row_id: &'static str, last_updated: &'static str) -> Self {
+        Self {
+            row_id,
+            last_updated,
+        }
+    }
+}
+
 /// What a [`RowLevelTable`] can do. Copy-on-write is always offered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -75,8 +100,15 @@ pub struct RowLevelCapabilities {
     /// The table's commit records the write's `krishiv.write.idempotencyKey` and a commit whose key
     /// the snapshot already has writes nothing (E34); a table without it refuses a key.
     pub idempotent_commit: bool,
+    /// A new value is cast to its column's type whatever the two types are, and a value that does
+    /// not cast fails while the statement runs (delta-spark's `castIfNeeded`). Otherwise a type
+    /// Spark's store assignment does not allow is refused before the statement runs.
+    pub run_time_store_casts: bool,
     /// `MERGE`'s multiple-match check.
     pub cardinality: CardinalityRule,
+    /// The row lineage columns every rewrite of the table carries; `None`: it keeps no row ids.
+    /// An insert-only `MERGE` ([`INSERT_ONLY_OPTION`]) is an append and carries none.
+    pub row_lineage: Option<RowLineage>,
 }
 
 impl RowLevelCapabilities {
@@ -86,7 +118,9 @@ impl RowLevelCapabilities {
         Self {
             merge_on_read: false,
             idempotent_commit: false,
+            run_time_store_casts: false,
             cardinality,
+            row_lineage: None,
         }
     }
 }
@@ -246,7 +280,8 @@ pub enum RowLevelProblem<'a> {
         /// The condition as written.
         condition: &'a str,
     },
-    /// A `MERGE` `UPDATE` clause sets a column twice: the repeated keys as written, in order
+    /// A `MERGE` `UPDATE` clause sets a column twice, or an `UPDATE` sets a struct together with
+    /// one of its own fields: the keys concerned as written, in order
     /// (Spark's `DUPLICATE_ASSIGNMENTS` by default).
     DuplicateAssignment {
         /// The repeated keys.
@@ -367,6 +402,13 @@ pub trait RewriteTransform: Send + Sync + fmt::Debug {
     /// # Errors
     /// A value the transform cannot take.
     fn apply(&self, columns: &[arrow_array::ArrayRef]) -> Result<arrow_array::ArrayRef>;
+
+    /// The bytes [`apply`](Self::apply) allocates for the rows of `columns`, its result
+    /// included: the read reserves them before the call.
+    fn memory_bytes(&self, columns: &[arrow_array::ArrayRef]) -> usize {
+        let _ = columns;
+        0
+    }
 }
 
 /// One key of a rewrite's sort.
@@ -469,6 +511,11 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
     /// # Errors
     /// Errors opening the table.
     fn scan(&self) -> Result<Arc<dyn ScanPushdown>>;
+
+    /// The top-level columns an `UPDATE` must not assign, such as the ones a row is found by. Default: none.
+    fn fixed_columns(&self) -> Vec<String> {
+        Vec::new()
+    }
 
     /// [`scan`](Self::scan) restricted to `files` (values of `_krishiv_row_file`): the input of a
     /// rewrite.
@@ -592,7 +639,8 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
     /// Whether a statement of this table's operation with `condition` (parsed, unresolved;
     /// `None`: every row) records its changed rows as deletes instead of rewriting their files
     /// (merge-on-read). `qualifier` is the name the statement reads the table under, which the
-    /// condition's column names may carry.     ///
+    /// condition's column names may carry.
+    ///
     /// A merge-on-read rewrite ([`MERGE_ON_READ_OPTION`] set in its request) receives the rows
     /// the statement changes or inserts, never the rows it keeps: the table's columns, then
     /// [`ROW_FILE_COLUMN`] and [`ROW_POSITION_COLUMN`] (the target row deleted or replaced, NULL
@@ -600,7 +648,8 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
     ///
     /// This is the find-then-mark path (Delta deletion vectors). A table whose
     /// [`RowLevelCapabilities::merge_on_read`] is set takes the session's one-query path instead
-    /// (Iceberg position deletes) for `DELETE` and `UPDATE`, and never reaches this method there.
+    /// (Iceberg position deletes) for `DELETE` and `UPDATE`, and never reaches this method there;
+    /// a `MERGE` asks every table.
     /// The default is `false`: copy-on-write.
     fn merge_on_read(&self, condition: Option<&Expr>, qualifier: Option<&str>) -> bool {
         let _ = (condition, qualifier);

@@ -19,19 +19,28 @@ use std::fmt;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_types::StructType;
 
-use crate::Session;
+use crate::pipeline_graph::{NameScope, RunSelection, parse_name};
+use crate::{DataFrame, PrincipalKind, Session};
 
 use store::runs::StateChange;
 
+pub(crate) use diff::quoted;
+pub(crate) use lifecycle::{VisiblePipeline, visible_pipelines};
+pub(crate) use record::OwnerIdentity;
+pub(crate) use run_record::{MemberOutcome, RunRecord as StoredRun};
+
 pub use lifecycle::{LifecycleState, MemberRun, PipelineStatus, RunRecord};
+pub use run::RefreshKind;
 
 mod analysis;
 mod assemble;
 mod conf;
 mod deploy;
 mod diff;
+mod json;
 mod lifecycle;
 mod names;
+mod plan_fields;
 mod plans;
 mod policy;
 mod record;
@@ -39,7 +48,11 @@ mod refresh;
 pub(crate) mod run;
 mod run_record;
 mod storage;
+
+pub(crate) use analysis::{case_sensitivity, folded};
+pub(crate) use storage::managed_root;
 pub(crate) mod store;
+mod system_tests;
 
 pub mod checks;
 
@@ -47,15 +60,42 @@ pub mod checks;
 pub type DatasetName = Vec<String>;
 
 /// What identifies a pipeline, by the surface that deploys it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// It has no equality: two spellings of one `storage` URI name one pipeline,
+/// so keys are compared only in their parsed form.
+///
+/// `Debug` writes the scheme and length of a `storage` URI, which can hold a
+/// password or a signature.
+#[derive(Clone)]
 #[non_exhaustive]
 pub enum PipelineKey {
-    /// The `storage` URI of a Spark Declarative Pipelines run.
+    /// The `storage` URI of a Spark Declarative Pipelines run, as sent.
     Storage(String),
     /// An explicit name, unique in its catalog namespace.
     Name(String),
     /// The id of a pipeline that exists, as its status shows it. A deploy takes one of the others.
     Id(String),
+}
+
+impl fmt::Debug for PipelineKey {
+    // A storage URI may hold a credential, so only its scheme and length are printed.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Storage(uri) => {
+                let scheme = uri
+                    .split_once("://")
+                    .map(|(scheme, _)| scheme)
+                    .filter(|s| {
+                        s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
+                    })
+                    .unwrap_or("?");
+                write!(f, "Storage({scheme}, {} bytes)", uri.len())
+            }
+            Self::Name(name) => f.debug_tuple("Name").field(name).finish(),
+            Self::Id(id) => f.debug_tuple("Id").field(id).finish(),
+        }
+    }
 }
 
 /// The surface a deploy came from. It selects the default for a changed member.
@@ -402,6 +442,11 @@ pub enum Effect {
 pub struct MemberPlan {
     /// The dataset's name.
     pub name: DatasetName,
+    /// Its kind; for a removed member, the kind it was deployed as.
+    pub kind: MemberKind,
+    /// The datasets its queries name in the new graph, qualified, a temporary view of the graph by
+    /// its name alone. Empty for a removed member.
+    pub reads: Vec<DatasetName>,
     /// How it differs.
     pub class: MemberClass,
     /// The decision that applies, for a changed member.
@@ -417,9 +462,29 @@ pub struct MemberPlan {
     /// Whether the run refreshes it only because it reads a selected dataset, directly or not.
     /// Always false without a [selection](DeployRequest::selection).
     pub downstream: bool,
+    /// Whether it runs code a user wrote: a Python, native or WebAssembly function, or a Python
+    /// data source, directly or in a view it reads. For a removed member, whether client code was
+    /// deployed with it.
+    pub user_code: bool,
+    /// Whether an AUTO CDC flow writes it.
+    pub auto_cdc: bool,
+    /// The actions of the checks its table properties declare (`krishiv.check.<name>.action`),
+    /// each once, in lower case. A run applies them to the rows it
+    /// writes ([`checks`]).
+    pub check_actions: Vec<String>,
+    /// What it uses outside the catalog, each name once: the format of a source read by path or of
+    /// a sink, in lower case, and the scope of each secret the options of a read refer to. Never
+    /// the value of a secret. For a removed member, the format of its sink.
+    pub connections: Vec<String>,
 }
 
 /// What a deploy did, or would do.
+///
+/// A deploy sent again with the `krishiv.pipelines.deployId` of a kept version changes nothing:
+/// the answer names that version and has no members. An id is forgotten when retention removes
+/// its version. The id of a deploy that changed nothing is also forgotten after 1,000 later
+/// such ids of the pipeline. `krishiv.pipelines.expectedParentVersion` refuses a late repeat
+/// of a forgotten id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DeployPlan {
@@ -427,6 +492,10 @@ pub struct DeployPlan {
     pub pipeline_id: Option<String>,
     /// The deployment version now current, `None` when nothing is deployed.
     pub version: Option<u64>,
+    /// The fingerprint of the requested graph: its definitions and who reads whom.
+    pub graph_fingerprint: String,
+    /// The deployment version the graph was compared with, `None` when nothing was deployed.
+    pub compared_version: Option<u64>,
     /// Every member of the old and new graphs.
     pub members: Vec<MemberPlan>,
 }
@@ -501,6 +570,10 @@ pub struct RunEvent {
     pub member: Option<DatasetName>,
     /// The text shown to the user.
     pub message: String,
+    /// How the member is refreshed, on the events of its refresh.
+    pub refresh_kind: Option<RefreshKind>,
+    /// Why, as on [`MemberRun::refresh_reasons`].
+    pub refresh_reasons: Vec<String>,
 }
 
 /// A finished run.
@@ -527,7 +600,54 @@ impl Session {
     }
 }
 
+impl Session {
+    /// `ALTER PIPELINE name OWNER TO owner`.
+    pub(crate) async fn exec_alter_pipeline(
+        &self,
+        a: &krishiv_sql::ast::AlterPipeline,
+    ) -> Result<DataFrame, KrishivError> {
+        let kind = if a.service {
+            PrincipalKind::Service
+        } else {
+            PrincipalKind::User
+        };
+        let key = PipelineKey::Name(a.name.clone());
+        self.pipelines().transfer(&key, kind, &a.owner).await?;
+        self.empty_frame().await
+    }
+}
+
 impl Pipelines<'_> {
+    /// The request with the datasets a client named as text. A name may leave out its catalog and schema when
+    /// one member has it; the run refuses a name that is no member or fits more than one.
+    ///
+    /// # Errors
+    /// `KRISHIV_PIPELINE_SELECTION_INVALID` for a named dataset beside `full_refresh_all` or one named in both
+    /// lists, and the parser's error for a name that is no identifier.
+    pub fn select(
+        &self,
+        mut request: RunRequest,
+        full_refresh_all: bool,
+        refresh: &[String],
+        full_refresh: &[String],
+    ) -> Result<RunRequest, KrishivError> {
+        let parser = self.session.parser_options();
+        let catalog = self.session.catalog();
+        let scope = NameScope {
+            catalog: catalog.current_catalog(),
+            database: catalog.current_database(),
+        };
+        // Spark's checks of the two lists; the names stay as written for the run to resolve.
+        RunSelection::new(full_refresh_all, refresh, full_refresh, &scope, &parser)?;
+        let names = |list: &[String]| -> Result<Vec<DatasetName>, KrishivError> {
+            list.iter().map(|name| parse_name(name, &parser)).collect()
+        };
+        request.refresh_selection = names(refresh)?;
+        request.full_refresh_selection = names(full_refresh)?;
+        request.full_refresh_all = full_refresh_all;
+        Ok(request)
+    }
+
     /// Deploys a pipeline, or plans it when `dry_run` is set.
     ///
     /// # Errors
@@ -537,7 +657,6 @@ impl Pipelines<'_> {
     /// for definitions given as Spark Connect relations or with client code, and for `quarantine`
     /// checks on a dataset of a declared catalog. A dry run fails as the deploy would.
     pub async fn deploy(&self, request: DeployRequest) -> Result<DeployPlan, KrishivError> {
-        check_member_checks(&request.graph)?;
         deploy::deploy(self.session, request).await
     }
 
@@ -558,6 +677,20 @@ impl Pipelines<'_> {
         events: &mut (dyn FnMut(RunEvent) + Send),
     ) -> Result<PipelineRun, KrishivError> {
         run::run(self.session, request, events).await
+    }
+
+    /// Queues a run and returns its id at once; [`Self::runs`] tells how it goes.
+    ///
+    /// The run goes on after this call and holds the session's state until it ended, so the session may be
+    /// dropped. Only [`Self::stop`] ends it early. A call made while another run waits for its turn returns
+    /// the id of that run.
+    ///
+    /// # Errors
+    /// Everything [`Self::run`] refuses before a run exists: an unknown, paused or stopped pipeline, one that
+    /// awaits its owner, an unknown dataset in the selection and a read-only session. A later failure is in
+    /// the run's record.
+    pub async fn start(&self, request: RunRequest) -> Result<String, KrishivError> {
+        run::start(self.session, request).await
     }
 
     /// [`run`](Self::run), returning a run that failed with what failed it instead of the error
@@ -595,12 +728,35 @@ impl Pipelines<'_> {
         lifecycle::change(self.session, key, StateChange::Resume).await
     }
 
+    /// Gives the pipeline to another owner: it stops, and no run starts until the new owner
+    /// resumes it. The new owner keeps the tenant of the old one.
+    ///
+    /// # Errors
+    /// As [`Self::stop`]; `INSUFFICIENT_PERMISSIONS` without `MANAGE` on the cluster.
+    pub async fn transfer(
+        &self,
+        key: &PipelineKey,
+        kind: PrincipalKind,
+        owner: &str,
+    ) -> Result<PipelineStatus, KrishivError> {
+        lifecycle::transfer(self.session, key, kind, owner).await
+    }
+
     /// The state of one pipeline.
     ///
     /// # Errors
     /// As [`Self::stop`].
     pub async fn status(&self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> {
         lifecycle::status(self.session, key).await
+    }
+
+    /// Whether the caller is the pipeline's owner: the same name, kind and tenant. The name in
+    /// [`PipelineStatus::owner`] alone does not tell a user from a service of that name.
+    ///
+    /// # Errors
+    /// As [`Self::stop`].
+    pub async fn is_owner(&self, key: &PipelineKey) -> Result<bool, KrishivError> {
+        Ok(lifecycle::resolve(self.session, key).await?.owned)
     }
 
     /// The pipelines the caller owns or manages.
@@ -624,25 +780,6 @@ impl Pipelines<'_> {
     }
 }
 
-/// Refuses a member whose `krishiv.check.*` properties are not valid.
-fn check_member_checks(graph: &PipelineGraph) -> Result<(), KrishivError> {
-    for member in &graph.members {
-        let dataset = member.name.join(".");
-        let found = checks::checks_from_properties(&dataset, &member.table_properties, false)?;
-        if let (MemberKind::TemporaryView | MemberKind::Sink, Some(check)) =
-            (member.kind, found.first())
-        {
-            return Err(krishiv_common::error::KrishivPipelineCheckInvalid {
-                check: check.name.clone(),
-                dataset,
-                reason: "only materialized views and streaming tables take checks".to_owned(),
-            }
-            .into());
-        }
-    }
-    Ok(())
-}
-
 fn unsupported(feature: &str) -> KrishivError {
     KrishivUnsupportedFeature {
         feature: feature.to_owned(),
@@ -654,6 +791,7 @@ fn unsupported(feature: &str) -> KrishivError {
 mod shared_tests;
 #[cfg(test)]
 mod tests {
+    use super::deploy::check_member_checks;
     use super::*;
 
     #[test]
@@ -693,28 +831,44 @@ mod tests {
     }
 
     #[test]
+    fn debug_of_a_storage_key_writes_only_the_scheme() {
+        for (uri, scheme) in [
+            ("s3://user:hunter2@bucket/p", "s3"),
+            ("abfss://c@a.dfs.core.windows.net/p?sig=hunter2", "abfss"),
+            ("user:hunter2@bucket/p", "?"),
+            ("hunter2@x://bucket", "?"),
+        ] {
+            let request = RunRequest::new(PipelineKey::Storage(uri.to_owned()), RunTrigger::Manual);
+            let text = format!("{request:?}");
+            assert!(!text.contains("hunter2"), "{text}");
+            assert!(
+                text.contains(&format!("Storage({scheme}, {} bytes)", uri.len())),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn a_member_check_that_is_not_valid_is_refused() {
-        let graph = |kind, action: &str| {
+        let member = |kind, action: &str| {
             let mut member = MemberSpec::new(vec!["d".to_owned()], kind);
             member.table_properties = BTreeMap::from([
                 ("krishiv.check.c.expr".to_owned(), "id > 0".to_owned()),
                 ("krishiv.check.c.action".to_owned(), action.to_owned()),
             ]);
-            PipelineGraph {
-                members: vec![member],
-            }
+            member
         };
         for (kind, action) in [
             (MemberKind::MaterializedView, "ignore"),
             (MemberKind::TemporaryView, "warn"),
             (MemberKind::Sink, "warn"),
         ] {
-            let error = check_member_checks(&graph(kind, action)).unwrap_err();
+            let error = check_member_checks(&member(kind, action), false).unwrap_err();
             assert_eq!(
                 error.error_class(),
                 krishiv_common::error::ErrorClass::KrishivPipelineCheckInvalid
             );
         }
-        check_member_checks(&graph(MemberKind::StreamingTable, "warn")).unwrap();
+        check_member_checks(&member(MemberKind::StreamingTable, "warn"), false).unwrap();
     }
 }

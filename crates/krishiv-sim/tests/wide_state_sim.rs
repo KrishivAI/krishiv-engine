@@ -12,6 +12,7 @@
 #![expect(clippy::unwrap_used, reason = "test code")]
 
 use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path as FsPath;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -24,8 +25,8 @@ use krishiv_memory::{
 use krishiv_state::wide::encode::{sort_bytes, sort_i64};
 use krishiv_state::wide::{OverlaySpill, Row, RowValue, WideKeyLimits, WideKeyState};
 use krishiv_state::{
-    KeyGroup, SlateDbBackend, SlateDbOptions, StateBackend, StateNamespace, StateOperatorId,
-    StateSnapshot, StateStore,
+    KeyGroup, Restore, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle, StateNamespace,
+    StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore,
 };
 use krishiv_types::stream::{EpochId, QueryId};
 use object_store::ObjectStore;
@@ -227,16 +228,29 @@ impl Model {
 // ---------------------------------------------------------------------------------------------
 // The host.
 
-async fn load(s: &mut WideKeyState) {
+/// The state's slot.
+const SLOT: StateSlot = StateSlot(3);
+
+/// The operator: its handle and the one state in it.
+struct Host {
+    handle: Box<dyn StateHandle>,
+    state: WideKeyState,
+}
+
+async fn load(s: &mut Host) {
     let keys: Vec<(KeyGroup, &[u8])> = KEYS.iter().map(|k| (g0(), *k)).collect();
-    s.load_headers(&keys).await.unwrap();
+    s.state.load_headers(&*s.handle, &keys).await.unwrap();
 }
 
 /// Every row of a key, read in small chunks.
-async fn all_rows(s: &WideKeyState, key: &[u8]) -> Vec<Row> {
+async fn all_rows(s: &Host, key: &[u8]) -> Vec<Row> {
     let (mut out, mut cursor) = (Vec::new(), None);
     loop {
-        let (rows, next) = s.rows(g0(), key, None, cursor, 64).await.unwrap();
+        let (rows, next) = s
+            .state
+            .rows(&*s.handle, g0(), key, None, cursor, 64)
+            .await
+            .unwrap();
         out.extend(rows);
         match next {
             Some(c) => cursor = Some(c),
@@ -245,16 +259,30 @@ async fn all_rows(s: &WideKeyState, key: &[u8]) -> Vec<Row> {
     }
 }
 
-async fn apply(s: &mut WideKeyState, section: &[Op]) {
+async fn apply(s: &mut Host, section: &[Op]) {
     load(s).await;
     for op in section {
         match op {
             Op::Put(k, sort, payload) if *k < 2 => {
-                s.append(g0(), KEYS[*k], sort, RowValue::new(payload.clone()))
+                s.state
+                    .append(
+                        &mut *s.handle,
+                        g0(),
+                        KEYS[*k],
+                        sort,
+                        RowValue::new(payload.clone()),
+                    )
                     .unwrap();
             }
             Op::Put(k, sort, payload) => {
-                s.upsert(g0(), KEYS[*k], sort, RowValue::new(payload.clone()))
+                s.state
+                    .upsert(
+                        &mut *s.handle,
+                        g0(),
+                        KEYS[*k],
+                        sort,
+                        RowValue::new(payload.clone()),
+                    )
                     .await
                     .unwrap();
             }
@@ -265,20 +293,25 @@ async fn apply(s: &mut WideKeyState, section: &[Op]) {
                 }
                 let row = &rows[n % rows.len()];
                 if matches!(op, Op::Delete(..)) {
-                    assert!(s.delete(g0(), KEYS[*k], row).unwrap());
+                    assert!(s.state.delete(&mut *s.handle, g0(), KEYS[*k], row).unwrap());
                 } else {
-                    s.set_matched(g0(), KEYS[*k], row).unwrap();
+                    s.state
+                        .set_matched(&mut *s.handle, g0(), KEYS[*k], row)
+                        .unwrap();
                 }
             }
             Op::Evict(k, bound) => {
-                s.evict_below(g0(), KEYS[*k], bound).await.unwrap();
+                s.state
+                    .evict_below(&mut *s.handle, g0(), KEYS[*k], bound)
+                    .await
+                    .unwrap();
             }
-            Op::Clear(k) => s.clear(g0(), KEYS[*k]).unwrap(),
+            Op::Clear(k) => s.state.clear(&mut *s.handle, g0(), KEYS[*k]).unwrap(),
         }
     }
 }
 
-async fn check(s: &mut WideKeyState, model: &Model, what: &str) {
+async fn check(s: &mut Host, model: &Model, what: &str) {
     load(s).await;
     for (key, want) in KEYS.iter().zip(&model.0) {
         let what = format!("{what}, key {}", String::from_utf8_lossy(key));
@@ -293,7 +326,7 @@ async fn check(s: &mut WideKeyState, model: &Model, what: &str) {
             })
             .collect();
         assert_eq!(got, want.rows, "{what}: rows");
-        let header = s.header(g0(), key).unwrap();
+        let header = s.state.header(g0(), key).unwrap();
         assert_eq!(header.rows, want.rows.len() as u64, "{what}: header rows");
         let bytes: u64 = rows.iter().map(Row::size).sum();
         assert_eq!(header.bytes, bytes, "{what}: header bytes");
@@ -359,11 +392,7 @@ async fn reach(o: &Shared, epoch: u64, point: Point) {
     }
 }
 
-async fn open(
-    store: &Arc<dyn ObjectStore>,
-    o: &Shared,
-    from: Option<&StateSnapshot>,
-) -> WideKeyState {
+async fn open(store: &Arc<dyn ObjectStore>, o: &Shared, from: Option<&StateSnapshot>) -> Host {
     let opens = Arc::clone(&lock(o).opens);
     let be = SlateDbBackend::new(
         StateStore::for_tests(Arc::clone(store)),
@@ -374,41 +403,46 @@ async fn open(
     let ns = StateNamespace {
         query: QueryId(1),
         operator: StateOperatorId(9),
-        name: Arc::from("wide"),
     };
     let spill = lock(o).spill.clone();
-    WideKeyState::with_spill(
-        be.open(&ns, 1, 0..1, from.map_or(&[], std::slice::from_ref))
+    let slots = StateSlots::new([SLOT], []);
+    let from = from.map_or(&[][..], std::slice::from_ref);
+    Host {
+        handle: be
+            .open(&ns, 1, 0..1, &slots, Restore::for_tests(from))
             .await
             .unwrap(),
-        limits(),
-        spill,
-    )
+        state: WideKeyState::with_spill(SLOT, limits(), spill),
+    }
 }
 
 /// Runs epochs `from + 1 ..= to`, each recorded once its commit returns.
-async fn run_epochs(s: &mut WideKeyState, o: &Shared, seed: u64, from: u64, to: u64) {
+async fn run_epochs(s: &mut Host, o: &Shared, seed: u64, from: u64, to: u64) {
     let spills = lock(o).spill.is_some();
     for epoch in from + 1..=to {
         for (i, section) in ops(seed, epoch).iter().enumerate() {
             apply(s, section).await;
             reach(o, epoch, Point::BeforeBarrier(i)).await;
-            s.barrier().await.unwrap();
+            s.state.barrier(&mut *s.handle).await.unwrap();
             if spills {
-                s.flush().await.unwrap();
+                s.state.spill().await.unwrap();
+                s.handle.flush().await.unwrap();
                 let mut o = lock(o);
-                o.most_runs = o.most_runs.max(s.spill_runs());
+                o.most_runs = o.most_runs.max(s.state.spill_runs());
             }
             reach(o, epoch, Point::AfterBarrier(i)).await;
         }
-        s.flush().await.unwrap();
+        s.state.spill().await.unwrap();
+        s.handle.flush().await.unwrap();
         reach(o, epoch, Point::AfterFlush).await;
         let interrupted = lock(o)
             .kills
             .first()
             .is_some_and(|k| k.epoch == epoch && matches!(k.point, Point::MidCommit(_)));
         lock(o).in_commit = interrupted;
-        let (snapshot, _) = s.commit_epoch(EpochId(epoch)).await.unwrap();
+        s.state.barrier(&mut *s.handle).await.unwrap();
+        let snapshot = s.handle.commit_epoch(EpochId(epoch)).await.unwrap();
+        s.state.committed();
         reach(o, epoch, Point::AfterCommit).await;
         lock(o).committed.insert(epoch, snapshot);
         reach(o, epoch, Point::AfterRecord).await;
@@ -458,7 +492,11 @@ struct Disk {
 
 impl Disk {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        // Private, as the spill manager requires, whatever the umask.
+        let dir = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
         let manager = SpillManager::open(&SpillConfig {
             // Missing, so the manager creates it private whatever the umask is.
             dir: dir.path().join("spill"),

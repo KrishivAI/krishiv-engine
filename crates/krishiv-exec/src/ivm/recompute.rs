@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The state of `RecomputeGroupsOp` (0.4 M1 design §2 rows "SUM over float/double; AVG non-decimal; VAR/STDDEV"
-//! and "first/last/any_value/collect_*", R10 one rule per node, §3 states `groups` and `out`; engine commit 7a,
+//! The state of `RecomputeGroupsOp` (0.4 M1 design §2 rows "SUM over float/double; AVG non-decimal; VAR/STDDEV",
+//! "MIN/MAX" (ADR 0017 update 2026-12-23) and "first/last/any_value/collect_*", R10 one rule per node, §3 states `groups` and `out`; engine commit 7a,
 //! pure: no state backend, no epochs).
 //!
 //! An aggregate node with a call that has no invertible state (`recompute_touched_groups(float_aggregate |
-//! order_dependent_aggregate)`) keeps each group's whole input multiset and re-evaluates the aggregates of every
+//! order_dependent_aggregate | non_linear_aggregate)`) keeps each group's whole input multiset and re-evaluates the aggregates of every
 //! group a Δ touches:
 //!
 //! - `groups` (`WeightedSet` (`super::weighted`)): `norm(g) ‖ RowValue(g, args)` → weight. The group-key part of
@@ -50,7 +50,8 @@ pub struct Group<'a> {
 pub struct OutputRow {
     /// The output row, as the evaluator built it.
     pub row: Vec<u8>,
-    /// `-1` (the previous row) or `+1` (the new one).
+    /// `-1` (the previous row) or `+1` (the new one); an operator with many output rows per key sums the
+    /// weights of equal rows.
     pub weight: i64,
 }
 
@@ -101,6 +102,34 @@ impl RecomputeGroups {
     /// The `out` entries: (`norm(g)`, last emitted row), in key order.
     pub fn out(&self) -> impl Iterator<Item = (&[u8], &[u8])> {
         self.out.iter().map(|(k, v)| (k.as_slice(), v.as_slice()))
+    }
+
+    /// The encoder of the group key.
+    #[must_use]
+    pub fn encoder(&self) -> &NormKeyEncoder {
+        &self.encoder
+    }
+
+    /// Loads a stored `groups` entry.
+    pub fn load_row(&mut self, state_key: Vec<u8>, weight: i64) {
+        self.groups.load(state_key, weight);
+    }
+
+    /// Loads the stored `out` row of a group.
+    pub fn load_out(&mut self, norm_key: Vec<u8>, row: Vec<u8>) {
+        self.out.insert(norm_key, row);
+    }
+
+    /// The weight of a `groups` entry, zero when there is none.
+    #[must_use]
+    pub fn weight(&self, state_key: &[u8]) -> i64 {
+        self.groups.weight(state_key)
+    }
+
+    /// The last emitted row of a group.
+    #[must_use]
+    pub fn out_row(&self, norm_key: &[u8]) -> Option<&[u8]> {
+        self.out.get(norm_key).map(Vec::as_slice)
     }
 
     /// Consolidates a Δ batch (`group` the group-key columns, `args` the aggregate argument columns, one weight

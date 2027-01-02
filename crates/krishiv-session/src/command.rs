@@ -330,6 +330,11 @@ impl Session {
         let analysis = df.analyzed_in(env.clone()).await?;
         env.catalog
             .check_reference_options(analysis.analyzed.plan.root())?;
+        // With the views it reads inlined: the read may be in one of them. After the analysis, which authorizes.
+        if collation != krishiv_types::Collation::UTF8_BINARY {
+            let expanded = self.expand_plan(plan.root(), &env).await?;
+            crate::lerobot::refuse_in_views(std::iter::once(&expanded.plan))?;
+        }
         let output: Vec<String> =
             crate::char_write::refuse_indeterminate_schema(&analysis.analyzed)?
                 .output
@@ -419,71 +424,6 @@ impl Session {
         }
         self.state.cache.forget_view(&v.name.value, case_sensitive);
         self.empty_frame().await
-    }
-
-    /// The name the cache knows the table `parts` by: a temporary view or table by its name, a
-    /// permanent table as `namespace.name`. `None` when there is no such relation.
-    ///
-    /// # Errors
-    /// `KRISHIV_UNSUPPORTED_FEATURE` for a permanent table's name while a declared catalog is
-    /// current ([`Session::refuse_declared_current`]); [`Session::refuse_nested_name`]'s.
-    fn cache_key(&self, parts: &[String]) -> Result<Option<String>, KrishivError> {
-        let env = self.query_env();
-        let case_sensitive = env.analysis.conf.case_sensitive;
-        let fold = |s: &str| {
-            if case_sensitive {
-                s.to_owned()
-            } else {
-                krishiv_types::fold_name(s)
-            }
-        };
-        let store = &self.state.catalog.store;
-        if let Some(view) = self.session_view(parts) {
-            return Ok(Some(view.clone()));
-        }
-        self.refuse_nested_name(parts)?;
-        match parts {
-            [only] => {
-                if self.state.catalog.exists(only, case_sensitive) {
-                    return Ok(Some(only.clone()));
-                }
-                self.refuse_declared_current()?;
-                let Ok(namespace) = self.stored_namespace() else {
-                    return Ok(None);
-                };
-                Ok(store
-                    .table(&namespace, &fold(only))
-                    .map(|_| format!("{namespace}.{}", fold(only))))
-            }
-            [namespace, name]
-                if namespace.eq_ignore_ascii_case(crate::catalog::GLOBAL_NAMESPACE)
-                    && self
-                        .state
-                        .catalog
-                        .exists(&crate::catalog::global_key(name), case_sensitive) =>
-            {
-                // The cache records a view by the last part of the name it was read by.
-                Ok(Some(name.clone()))
-            }
-            [namespace, name] => {
-                if !namespace.eq_ignore_ascii_case(crate::catalog::GLOBAL_NAMESPACE) {
-                    self.refuse_declared_current()?;
-                }
-                if self.stored_namespace().is_err() {
-                    return Ok(None);
-                }
-                Ok(store
-                    .table(&fold(namespace), &fold(name))
-                    .map(|_| format!("{}.{}", fold(namespace), fold(name))))
-            }
-            // `spark_catalog.ns.t`: the embedded table, whatever catalog is current.
-            [catalog, namespace, name] if catalog.eq_ignore_ascii_case(crate::catalog::CATALOG) => {
-                Ok(store
-                    .table(&fold(namespace), &fold(name))
-                    .map(|_| format!("{}.{}", fold(namespace), fold(name))))
-            }
-            _ => Ok(None),
-        }
     }
 
     /// Runs `CACHE [LAZY] TABLE name [AS query]`, `CLEAR CACHE` and `UNCACHE TABLE [IF EXISTS] name`,
@@ -588,7 +528,11 @@ impl Session {
                 // rewrote fails there (the count's own aggregate would rewrite it).
                 let filled = match frame.analysis().await {
                     Ok(a) => {
-                        match krishiv_plan::analyzer::refuse_unplannable(a.analyzed.plan.root()) {
+                        let root = a.analyzed.plan.root();
+                        // A stream is refused here for `CACHE LAZY TABLE` too, as Spark refuses it.
+                        match krishiv_plan::analyzer::refuse_unplannable(root)
+                            .and_then(|()| Ok(krishiv_plan::analyzer::check_batch(root)?))
+                        {
                             Ok(()) if *lazy => frame.is_cached().await.map(drop),
                             Ok(()) => frame.clone().internal().count().await.map(drop),
                             Err(e) => Err(e),
@@ -659,6 +603,18 @@ impl Session {
                     self.refresh_function(name).await?;
                 }
             }
+            #[cfg(feature = "delta")]
+            RefreshKind::MaterializedView { name, full, .. } => {
+                // Only a view Krishiv recorded is refreshed; every other name stays refused.
+                let refreshed = match ddl_table_parts(name) {
+                    Some(parts) => self.refresh_materialized_view(&parts, *full).await?,
+                    None => false,
+                };
+                if !refreshed {
+                    return Err(unsupported("REFRESH MATERIALIZED VIEW"));
+                }
+            }
+            #[cfg(not(feature = "delta"))]
             RefreshKind::MaterializedView { .. } => {
                 return Err(unsupported("REFRESH MATERIALIZED VIEW"));
             }
@@ -1007,7 +963,7 @@ impl Session {
     ///
     /// # Errors
     /// `KRISHIV_UNSUPPORTED_FEATURE` for persisted functions (without
-    /// `TEMPORARY`), `LANGUAGE` other than SQL, `IDENTIFIER(...)` names
+    /// `TEMPORARY`), `IDENTIFIER(...)` names
     /// and table functions (`RETURNS TABLE`); `ROUTINE_ALREADY_EXISTS`
     /// without `OR REPLACE`; Spark's `USER_DEFINED_FUNCTIONS.*` and
     /// `DUPLICATE_ROUTINE_*` errors for the declaration; whatever the
@@ -1021,10 +977,9 @@ impl Session {
         if let Some(language) = &f.characteristics.language
             && !language.value.eq_ignore_ascii_case("SQL")
         {
-            return Err(unsupported(&format!(
-                "LANGUAGE {} functions",
-                language.value
-            )));
+            return self
+                .exec_create_language_function(f, redacted, &language.value)
+                .await;
         }
         let (namespace, part) = if f.temporary {
             // The parser admits a qualifier only from Spark 4.2 and only the session's.
@@ -1569,7 +1524,8 @@ impl Session {
                 return Err(crate::catalog::schema_not_found(namespace));
             }
             let current = store.functions();
-            if !f.or_replace && current.get(namespace, &entry.def.name).is_some() {
+            let exists = !f.or_replace && current.get(namespace, &entry.def.name).is_some();
+            if exists && !f.if_not_exists {
                 return Err(RoutineAlreadyExists {
                     new_routine_type: "function".to_owned(),
                     routine_name: quote_all(&qualified),
@@ -1598,6 +1554,10 @@ impl Session {
                 .await?;
             self.refuse_session_variables(&object, &entry.def, unvaried, redacted)
                 .await?;
+            // Spark analyses the body first, then `IF NOT EXISTS` leaves the existing function alone.
+            if exists {
+                return self.empty_frame().await;
+            }
             let mut entry = entry.clone();
             self.describe_determinism(f, &mut entry, &*candidate);
             entry.described = crate::sql_functions::with_columns(&entry, columns);
@@ -1668,7 +1628,7 @@ impl Session {
 const MAX_DEFINE_ATTEMPTS: usize = 16;
 
 /// `KRISHIV_UNSUPPORTED_FEATURE` for `feature`.
-fn unsupported(feature: &str) -> KrishivError {
+pub(crate) fn unsupported(feature: &str) -> KrishivError {
     KrishivUnsupportedFeature {
         feature: feature.to_owned(),
     }
@@ -1676,7 +1636,7 @@ fn unsupported(feature: &str) -> KrishivError {
 }
 
 /// `NOT_NULL_ON_FUNCTION_PARAMETERS`, quoting `span` of the statement.
-fn not_null(redacted: &RedactedSql, span: Span) -> KrishivError {
+pub(crate) fn not_null(redacted: &RedactedSql, span: Span) -> KrishivError {
     UserDefinedFunctionsNotNullOnFunctionParameters {
         input: redacted.fragment(span.range()).to_owned(),
     }
@@ -1694,7 +1654,7 @@ fn origin(source: krishiv_plan::SourceId, span: Span) -> Origin {
 
 /// The type `spec` names. `CHAR` and `VARCHAR` are for table schemas only:
 /// Spark rejects them in a function's signature.
-fn data_type(spec: &DataTypeSpec) -> Result<DataType, KrishivError> {
+pub(crate) fn data_type(spec: &DataTypeSpec) -> Result<DataType, KrishivError> {
     if spec.has_char_or_varchar() {
         return Err(UnsupportedCharOrVarcharAsString {}.into());
     }
@@ -1716,7 +1676,7 @@ fn has_subquery(e: &PlanExpr) -> bool {
 }
 
 /// A name as Spark quotes it in errors: `` `name` ``.
-fn quote(name: &str) -> String {
+pub(crate) fn quote(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
 
@@ -1746,7 +1706,7 @@ fn table_not_found(parts: &[String], search_path: String) -> KrishivError {
 }
 
 /// Column names as Spark lists them in errors: `` `a`, `b` ``.
-fn list(names: &[String]) -> String {
+pub(crate) fn list(names: &[String]) -> String {
     names
         .iter()
         .map(|n| quote(n))

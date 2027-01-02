@@ -23,6 +23,7 @@ use krishiv_common::error::{
 use krishiv_exec::planner::IDEMPOTENCY_KEY_OPTION;
 use krishiv_plan::{Expr, ExprNode};
 
+use super::plan_fields::check_property;
 use crate::functions::{array, array_compact, coalesce, count, count_if, expr, lit, when};
 use crate::{Column, DataFrame};
 
@@ -114,6 +115,13 @@ pub struct CheckRun {
     pub failed: u64,
 }
 
+impl CheckRun {
+    /// Whether rows that failed the check are kept out of the dataset.
+    pub(super) fn leaves_rows_out(&self) -> bool {
+        self.failed > 0 && matches!(self.action, CheckAction::Drop | CheckAction::Quarantine)
+    }
+}
+
 /// What a write is checked for.
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
@@ -150,7 +158,8 @@ pub struct PassedRows {
     pub rows: DataFrame,
     /// The counts per check, in declaration order.
     pub checks: Vec<CheckRun>,
-    input: DataFrame,
+    /// The input [`apply`] cached.
+    cached: Option<DataFrame>,
 }
 
 impl PassedRows {
@@ -159,7 +168,10 @@ impl PassedRows {
     /// # Errors
     /// The error of releasing the cache.
     pub async fn release(self) -> Result<(), KrishivError> {
-        self.input.unpersist().await.map(|_| ())
+        match self.cached {
+            Some(input) => input.unpersist().await.map(|_| ()),
+            None => Ok(()),
+        }
     }
 }
 
@@ -199,19 +211,21 @@ pub fn checks_from_properties(
 ) -> Result<Vec<CheckDef>, KrishivError> {
     let mut names = BTreeSet::new();
     for key in properties.keys() {
-        let Some(rest) = key.strip_prefix(CHECK_PROPERTY_PREFIX) else {
+        let Some((name, part)) = check_property(key) else {
             continue;
         };
-        match rest.rsplit_once('.') {
-            Some((name, "expr" | "action")) if !name.is_empty() => names.insert(name),
-            _ => {
-                return Err(invalid(
-                    dataset,
-                    rest,
-                    format!("the property \"{key}\" is neither \".expr\" nor \".action\""),
-                ));
-            }
-        };
+        let known = key.starts_with(CHECK_PROPERTY_PREFIX) && matches!(part, "expr" | "action");
+        if name.is_empty() || !known {
+            return Err(invalid(
+                dataset,
+                name,
+                format!(
+                    "the property \"{key}\" is neither \"{CHECK_PROPERTY_PREFIX}<name>.expr\" nor \
+                     \"{CHECK_PROPERTY_PREFIX}<name>.action\""
+                ),
+            ));
+        }
+        names.insert(name);
     }
     names
         .into_iter()
@@ -316,7 +330,8 @@ fn counts(batches: &[RecordBatch], width: usize) -> Result<Vec<u64>, KrishivErro
         .collect()
 }
 
-/// Applies `checks` to `rows`, the rows a run is about to write to `context.dataset`.
+/// Applies `checks` to `rows`, the rows a run is about to write to `context.dataset`. The rows are
+/// cached, so the query runs once.
 ///
 /// # Errors
 /// `KRISHIV_PIPELINE_CHECK_INVALID` for a check that cannot be applied, and the errors of running
@@ -327,32 +342,16 @@ pub async fn apply(
     context: CheckContext<'_>,
     checks: &[CheckDef],
 ) -> Result<Checked, KrishivError> {
-    let passing = checks
-        .iter()
-        .map(|c| Ok((c, passes(context.dataset, c)?)))
-        .collect::<Result<Vec<_>, KrishivError>>()?;
+    let passing = passing(context, checks)?;
     let input = rows.persist(crate::StorageLevel::MEMORY_AND_DISK);
-    let result = apply_cached(&input, context, &passing).await;
-    match result {
-        Ok((None, runs)) => {
-            let kept = passes_all(&passing, &[CheckAction::Drop, CheckAction::Quarantine]);
-            let rows = match kept {
-                Some(kept) => input.filter(kept),
-                None => input.clone(),
-            };
-            Ok(Checked::Passed(Box::new(PassedRows {
-                rows,
-                checks: runs,
-                input,
-            })))
+    match apply_to(&input, context, &passing).await {
+        Ok(Checked::Passed(mut passed)) => {
+            passed.cached = Some(input);
+            Ok(Checked::Passed(passed))
         }
-        Ok((Some((error, sample)), runs)) => {
+        Ok(failed) => {
             input.unpersist().await?;
-            Ok(Checked::Failed(FailedChecks {
-                error,
-                checks: runs,
-                sample,
-            }))
+            Ok(failed)
         }
         Err(e) => {
             // The first error is the one to report.
@@ -362,10 +361,55 @@ pub async fn apply(
     }
 }
 
+/// [`apply`] for rows that every read gives the same, such as rows in memory: nothing is cached. A
+/// frame that reads no cache ([`DataFrame::refreshing`]) needs this one.
+pub(super) async fn apply_held(
+    rows: DataFrame,
+    context: CheckContext<'_>,
+    checks: &[CheckDef],
+) -> Result<Checked, KrishivError> {
+    apply_to(&rows, context, &passing(context, checks)?).await
+}
+
+/// Each check with the expression that is TRUE for a passing row.
+fn passing<'a>(
+    context: CheckContext<'_>,
+    checks: &'a [CheckDef],
+) -> Result<Vec<(&'a CheckDef, Column)>, KrishivError> {
+    checks
+        .iter()
+        .map(|c| Ok((c, passes(context.dataset, c)?)))
+        .collect()
+}
+
+async fn apply_to(
+    input: &DataFrame,
+    context: CheckContext<'_>,
+    passing: &[(&CheckDef, Column)],
+) -> Result<Checked, KrishivError> {
+    let (failure, checks) = run_checks(input, context, passing).await?;
+    if let Some((error, sample)) = failure {
+        return Ok(Checked::Failed(FailedChecks {
+            error,
+            checks,
+            sample,
+        }));
+    }
+    let rows = match passes_all(passing, &[CheckAction::Drop, CheckAction::Quarantine]) {
+        Some(kept) => input.filter(kept),
+        None => input.clone(),
+    };
+    Ok(Checked::Passed(Box::new(PassedRows {
+        rows,
+        checks,
+        cached: None,
+    })))
+}
+
 type Failure = Option<(KrishivError, Vec<RecordBatch>)>;
 
 /// Counts, then either takes the failing sample or writes the quarantine table.
-async fn apply_cached(
+async fn run_checks(
     input: &DataFrame,
     context: CheckContext<'_>,
     passing: &[(&CheckDef, Column)],

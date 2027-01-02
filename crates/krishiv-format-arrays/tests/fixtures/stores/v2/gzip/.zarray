@@ -1,0 +1,18 @@
+{
+  "shape": [
+    800
+  ],
+  "chunks": [
+    600
+  ],
+  "dtype": "<i4",
+  "fill_value": 0,
+  "order": "C",
+  "filters": null,
+  "dimension_separator": ".",
+  "compressor": {
+    "id": "gzip",
+    "level": 5
+  },
+  "zarr_format": 2
+}

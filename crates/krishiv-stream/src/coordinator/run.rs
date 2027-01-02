@@ -43,10 +43,13 @@ use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::exchange::stream::BarrierKind;
 use krishiv_types::stream::{
-    EpochContext, EpochId, EpochRecord, ProfileKind, SourceId, SourceSplit, TaskId,
+    EpochContext, EpochId, EpochRecord, NoDataEpoch, ProfileKind, SourceEntry, SourceId,
+    SourceSplit, TaskId, WatermarkId,
 };
 
+use super::commit_retry::GroupCommit;
 use super::cut::{NoDataRule, OperatorNoData, first_seen, has_new_data, read_starts};
+use super::data_time::DataTime;
 use super::epoch::EpochPhase;
 use super::io::{CoordinatorIo, Offsets};
 use super::loop_core::{Generation, LoopCore, internal, raced};
@@ -56,11 +59,15 @@ use super::store::CheckpointStore;
 use super::watermark::{TaskAck, WatermarkTracker};
 use super::write::{Write, WriteKind};
 use crate::checkpoint_file::WriterId;
+use crate::data_loss::{LossTally, SourceLoss};
+use crate::late_rows::LateRowsTally;
 use crate::log_entry::EntryHeader;
 use crate::marker::{encode_marker, marker_path};
+use crate::propagate::StatefulOpId;
 use crate::record::{RecordHeader, encode_record, record_path};
 use crate::released::ReleasedThrough;
-use crate::source::ReadLimit;
+use crate::source::{ReadLimit, ReadUnit};
+use crate::tally::RowTally;
 use crate::task::{AckKind, SourceControl};
 
 /// What one call of [`EpochBatchedLoop::run_epoch`] did.
@@ -76,6 +83,16 @@ pub enum EpochOutcome {
     Cancelled,
 }
 
+/// The rows of an epoch, summed over its tasks' acks. With one stage, `rows_in` is what the
+/// sources read and `rows_out` what went to the sink.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EpochRows {
+    /// Rows the tasks read.
+    pub rows_in: u64,
+    /// Rows the tasks wrote.
+    pub rows_out: u64,
+}
+
 /// What a run is fixed with.
 #[derive(Debug, Clone)]
 pub struct LoopConfig {
@@ -83,14 +100,17 @@ pub struct LoopConfig {
     pub generation: u32,
     /// This generation's writer id, in every file's header (R13).
     pub writer: WriterId,
+    /// The query's streaming sources in plan order; every record lists them (design D9).
+    pub sources: Vec<SourceEntry>,
     /// The slot of this start's log entry, in the header of every record and cut it writes.
     pub start_slot: u64,
     /// The header of that entry: the first checkpoint entry's header follows from it.
     pub start_header: EntryHeader,
-    /// The query's streaming sources.
-    pub sources: Vec<SourceId>,
     /// The live source tasks (R3).
     pub tasks: Vec<TaskId>,
+    /// The source each of them reads: a split goes only to a task of its source. A task without an
+    /// entry takes splits of any source.
+    pub task_sources: BTreeMap<TaskId, SourceId>,
     /// The tasks past the sources (operators and sinks, R4): every epoch waits for their acks
     /// too, and the close waits for their `Closed` (R16 (a)). They get no control message: their
     /// barriers come in band, and those that hold state read `released`.
@@ -103,6 +123,9 @@ pub struct LoopConfig {
     pub commit_every: u32,
     /// `krishiv.stream.recovery.closeTimeout`: the longest wait for the tasks' `Closed` (R16 (a)).
     pub close_timeout: Duration,
+    /// `krishiv.stream.sinkCommitRetryTimeout`: how long a failed sink commit is repeated (zero:
+    /// never).
+    pub commit_retry: Duration,
     /// The previous generation, whose `Closed` the first manifest waits for (R16 (a)); `None` for
     /// a new query.
     pub previous: Option<PreviousGeneration>,
@@ -160,6 +183,20 @@ pub struct Resume {
     /// The positions each retained usable manifest holds; the caller leaves unreadable ones
     /// out, and those past `durable` are ignored.
     pub manifests: BTreeMap<EpochId, Offsets>,
+    /// The `durable` manifest's late rows per operator ([`Manifest::late_rows`]).
+    ///
+    /// [`Manifest::late_rows`]: crate::manifest::Manifest::late_rows
+    pub late_rows: BTreeMap<StatefulOpId, u64>,
+    /// The `durable` manifest's future rows per watermark.
+    pub future_rows: BTreeMap<WatermarkId, u64>,
+    /// The `durable` manifest's left-out records.
+    pub bad_records: u64,
+    /// The `durable` manifest's lost records per split.
+    pub source_loss: BTreeMap<SourceSplit, SourceLoss>,
+    /// The `committed` epoch's data time ([`Manifest::data_time_us`]).
+    ///
+    /// [`Manifest::data_time_us`]: crate::manifest::Manifest::data_time_us
+    pub data_time_us: Option<i64>,
     /// After a fall-back, the newest epoch a skipped checkpoint may have had: no epoch up to it
     /// gets a manifest or a commit marker again. The restored checkpoint's lake-commit group stays
     /// open and is closed by the first checkpoint epoch above it.
@@ -227,8 +264,11 @@ pub struct EpochBatchedLoop<'a> {
     core: LoopCore<'a>,
     watermarks: WatermarkTracker,
     no_data: NoDataRule,
+    /// What the query's own stateful operators ask for ([`Self::with_no_data_epochs`]).
+    no_data_epochs: Vec<NoDataEpoch>,
     /// The next epoch to cut.
     next: EpochId,
+    last_rows: EpochRows,
     /// The epoch the next record follows (its `prev_epoch`): the last one opened or replayed here,
     /// at first the restored one.
     prev_epoch: Option<EpochId>,
@@ -251,6 +291,10 @@ pub struct EpochBatchedLoop<'a> {
     profile: ProfileKind,
     /// What bounds each cut (S4 §3).
     bound: CutBound,
+    /// When the `AvailableNow` targets were asked for.
+    targets_at_us: Option<i64>,
+    /// The head of each wrapped source when its target was asked for; `None` when it knew none.
+    wrapped_heads: BTreeMap<SourceId, Option<Offsets>>,
     /// Starts resolved for the targets (S4 §3.2), kept for the record that first assigns the
     /// split, so no start is asked twice (R2).
     pending_starts: Offsets,
@@ -288,6 +332,7 @@ impl<'a> EpochBatchedLoop<'a> {
             ),
             watermarks,
             no_data,
+            no_data_epochs: Vec::new(),
             next: first,
             prev_epoch: None,
             previous_end: None,
@@ -297,10 +342,13 @@ impl<'a> EpochBatchedLoop<'a> {
             b_max: None,
             last_eviction_us: 0,
             open_in_group: 0,
+            last_rows: EpochRows::default(),
             last_durable: None,
             poisoned: false,
             profile: ProfileKind::EpochBatched,
             bound: CutBound::Limit,
+            targets_at_us: None,
+            wrapped_heads: BTreeMap::new(),
             pending_starts: Offsets::new(),
         }
     }
@@ -312,9 +360,24 @@ impl<'a> EpochBatchedLoop<'a> {
         self
     }
 
+    /// When the query's stateful operators ask for an epoch with no new data (R8). The input watermark of each is
+    /// the global one, so this is for a query with one watermark; the operators a caller gives to
+    /// [`Self::run_epoch`] come on top.
+    #[must_use]
+    pub fn with_no_data_epochs(mut self, asked: Vec<NoDataEpoch>) -> Self {
+        self.no_data_epochs = asked;
+        self
+    }
+
     /// Sets what bounds the cuts from the next one on (S4 §3).
     pub fn set_bound(&mut self, bound: CutBound) {
         self.bound = bound;
+    }
+
+    /// The rows of the last epoch that ran (zero before the first).
+    #[must_use]
+    pub fn last_rows(&self) -> EpochRows {
+        self.last_rows
     }
 
     /// The epoch the next cut takes.
@@ -350,8 +413,10 @@ impl<'a> EpochBatchedLoop<'a> {
     pub async fn available_now_targets(
         &mut self,
         wrapped: &BTreeSet<SourceId>,
+        at_us: i64,
     ) -> Result<Option<Offsets>, KrishivError> {
         self.enter()?;
+        self.targets_at_us = Some(at_us);
         let outcome = self.targets(wrapped).await;
         self.leave(outcome, Option::is_none).await
     }
@@ -364,7 +429,7 @@ impl<'a> EpochBatchedLoop<'a> {
         let sources = self.core.config.sources.clone();
         let mut listed = Vec::new();
         for source in &sources {
-            listed.extend(raced!(self.core, io.splits(*source), Ok(None)));
+            listed.extend(raced!(self.core, io.splits(source.id), Ok(None)));
         }
         let mut known = self.resolved.clone();
         for record in &self.replay {
@@ -395,15 +460,21 @@ impl<'a> EpochBatchedLoop<'a> {
         for source in &sources {
             let from: Offsets = starts
                 .iter()
-                .filter(|(s, _)| s.source == *source)
+                .filter(|(s, _)| s.source == source.id)
                 .map(|(s, o)| (s.clone(), o.clone()))
                 .collect();
-            let call = if wrapped.contains(source) {
-                io.latest_offset(*source, &from, &ReadLimit::All)
+            let is_wrapped = wrapped.contains(&source.id);
+            let call = if is_wrapped {
+                io.latest_offset(source.id, &from, &ReadLimit::All)
             } else {
-                io.prepare_available_now(*source, &from)
+                io.prepare_available_now(source.id, &from)
             };
-            targets.extend(raced!(self.core, call, Ok(None)));
+            let target = raced!(self.core, call, Ok(None));
+            if is_wrapped {
+                let head = io.head(source.id, &target);
+                self.wrapped_heads.insert(source.id, head);
+            }
+            targets.extend(target);
         }
         Ok(Some(targets))
     }
@@ -464,8 +535,31 @@ impl<'a> EpochBatchedLoop<'a> {
                 durable.0
             )));
         }
+        // A split the durable record read is known, also when the record that resolved its start is
+        // not loaded: its start is not asked for again, and no epoch runs for it alone (R2, R9).
+        for (split, end) in previous_end.iter().flatten() {
+            resolved.entry(split.clone()).or_insert_with(|| end.clone());
+        }
         for split in &resume.ended_splits {
             self.core.assignment.retire(split);
+        }
+        self.core.late_rows = LateRowsTally::restored(resume.late_rows);
+        self.core.future_rows = RowTally::restored(resume.future_rows);
+        self.core.bad_records = RowTally::restored_total(resume.bad_records);
+        self.core.source_loss = LossTally::restored(resume.source_loss);
+        self.core.data_time = DataTime::new(
+            self.core.config.sources.iter().map(|s| s.id),
+            resume.data_time_us,
+        );
+        if let (Some(durable), Some(ends)) = (resume.durable, &previous_end) {
+            let ended = resume.ended_splits.clone();
+            self.core.data_time.note(durable, ends.clone(), ended);
+            if resume.committed >= Some(durable) {
+                let io = self.core.io;
+                self.core
+                    .data_time
+                    .commit(durable, &|s, at, head| io.reached(s, at, head));
+            }
         }
         self.core.ended_splits = resume.ended_splits;
         self.core.source_commits =
@@ -698,8 +792,11 @@ impl<'a> EpochBatchedLoop<'a> {
     async fn commit_group(&mut self, epoch: EpochId) -> Result<Option<()>, KrishivError> {
         self.open_in_group = 0;
         let io = self.core.io;
-        // The sinks' commit is not cut short by an event (R12): it is waited for.
-        let Some(()) = self.core.race(io.writer().commit(epoch), true).await? else {
+        let mut commit = GroupCommit::new(io, epoch, self.core.config.commit_retry);
+        let outcome = self.core.race(Box::pin(commit.outcome())).await;
+        // A commit in flight is not cut short by an event (R12): it is waited for.
+        commit.finish().await;
+        let Some(()) = outcome? else {
             return Ok(None);
         };
         // §5.3 step 4: `commits/<c>` once every sink returned, then `Committed`.
@@ -784,24 +881,33 @@ impl<'a> EpochBatchedLoop<'a> {
         self.core
             .tracker
             .inject(epoch, tasks.iter().copied().chain(aligned))?;
+        // The units of all tasks are planned together: a source may cut by the size of the epoch.
+        let mut ranges = BTreeMap::new();
+        for split in tasks
+            .iter()
+            .flat_map(|t| self.core.assignment.splits_of(*t))
+        {
+            // A split whose end did not move has nothing to read: a no-data epoch's tasks
+            // get empty `units` (R3) whatever the source would cut from an empty range.
+            if let (Some(from), Some(to)) = (starts.get(split), ends.get(split))
+                && from != to
+            {
+                ranges.insert(split.clone(), (from.clone(), to.clone()));
+            }
+        }
+        let mut planned: BTreeMap<SourceSplit, Vec<ReadUnit>> = BTreeMap::new();
+        let read = raced!(
+            self.core,
+            io.read_epoch_units(&ranges),
+            Ok(EpochOutcome::Cancelled)
+        );
+        for (split, unit) in read {
+            planned.entry(split).or_default().push(unit);
+        }
         for task in &tasks {
             let mut units = Vec::new();
-            let splits: Vec<SourceSplit> = self.core.assignment.splits_of(*task).cloned().collect();
-            for split in splits {
-                let (Some(from), Some(to)) = (starts.get(&split), ends.get(&split)) else {
-                    continue;
-                };
-                // A split whose end did not move has nothing to read: a no-data epoch's tasks
-                // get empty `units` (R3) whatever the source would cut from an empty range.
-                if from == to {
-                    continue;
-                }
-                let read = raced!(
-                    self.core,
-                    io.read_units(&split, from, Some(to)),
-                    Ok(EpochOutcome::Cancelled)
-                );
-                for unit in read {
+            for split in self.core.assignment.splits_of(*task) {
+                for unit in planned.remove(split).unwrap_or_default() {
                     units.push((split.clone(), unit));
                 }
             }
@@ -843,14 +949,18 @@ impl<'a> EpochBatchedLoop<'a> {
                 .collect();
             self.watermarks.observe(&acks)?;
         }
+        let mut rows = EpochRows::default();
+        for ack in self.core.tracker.acks(epoch) {
+            rows.rows_in += ack.rows_in;
+            rows.rows_out += ack.rows_out;
+        }
+        self.last_rows = rows;
         self.core.note_ended(epoch);
         for split in &self.core.ended_splits {
             self.core.assignment.retire(split);
         }
         self.last_eviction_us = view.for_eviction_us;
-        if checkpoint {
-            self.core.source_commits.note(epoch, ends.clone());
-        }
+        self.core.note_ends(epoch, ends.clone(), checkpoint);
         self.previous_end = Some(ends);
         if !checkpoint {
             // Finished at `Aligned`.
@@ -870,7 +980,8 @@ impl<'a> EpochBatchedLoop<'a> {
             };
         }
         // `Durable`.
-        self.core.push_manifest(epoch)?;
+        self.core
+            .push_manifest(epoch, self.watermarks.manifest_values())?;
         let Some(()) = self.core.wait_write(epoch, WriteKind::Manifest).await? else {
             return Ok(EpochOutcome::Cancelled);
         };
@@ -922,10 +1033,11 @@ impl<'a> EpochBatchedLoop<'a> {
             Ok(Err(EpochOutcome::Cancelled));
         let io = self.core.io;
         let sources = self.core.config.sources.clone();
+        let limit = self.core.config.limit.clone();
         // R2: list, resolve each new split's start once.
         let mut listed = Vec::new();
         for source in &sources {
-            listed.extend(raced!(self.core, io.splits(*source), CANCELLED));
+            listed.extend(raced!(self.core, io.splits(source.id), CANCELLED));
         }
         // AvailableNow: a split found after the run's start is not read in this run (S4 §3.2).
         if let CutBound::UpTo { targets, .. } = &self.bound {
@@ -946,23 +1058,47 @@ impl<'a> EpochBatchedLoop<'a> {
         let starts = read_starts(&previous_end, &all_starts, &self.core.ended_splits);
         // The cut, per source.
         let mut ends = Offsets::new();
-        let limit = self.core.config.limit.clone();
         for source in &sources {
             let from: Offsets = starts
                 .iter()
-                .filter(|(s, _)| s.source == *source)
+                .filter(|(s, _)| s.source == source.id)
                 .map(|(s, o)| (s.clone(), o.clone()))
                 .collect();
-            ends.extend(raced!(
+            let cut = raced!(
                 self.core,
-                Box::pin(source_cut(io, &self.bound, &limit, *source, &from)),
+                Box::pin(source_cut(io, &self.bound, &limit, source.id, &from)),
                 CANCELLED
-            ));
+            );
+            self.core
+                .source_loss
+                .record(epoch, &io.take_gaps(source.id));
+            // Data time: what the source had when it was asked, and when that was. Only the source
+            // knows its head: its own options can end a cut early, whatever limit it was given.
+            let (head, at_us) = match &self.bound {
+                CutBound::All | CutBound::Limit => {
+                    (io.head(source.id, &cut), Some(batch_timestamp_us))
+                }
+                CutBound::UpTo { wrapped, .. } if wrapped.contains(&source.id) => (
+                    self.wrapped_heads.get(&source.id).cloned().flatten(),
+                    self.targets_at_us,
+                ),
+                CutBound::UpTo { .. } => (io.head(source.id, &cut), self.targets_at_us),
+            };
+            if let Some(at_us) = at_us {
+                self.core.observe_head(source.id, head, at_us);
+            }
+            ends.extend(cut);
         }
         // R9 / R8.
         let first_epoch = self.previous_end.is_none() && epoch == EpochId::FIRST;
         let data = has_new_data(first_epoch, &new_starts, &starts, &ends);
-        let wanted_no_data = !data && self.no_data.wants(operators, self.last_eviction_us);
+        let input_watermark_us = self.watermarks.global_us();
+        let own = self.no_data_epochs.iter().map(|&policy| OperatorNoData {
+            policy,
+            input_watermark_us,
+        });
+        let operators: Vec<OperatorNoData> = own.chain(operators.iter().copied()).collect();
+        let wanted_no_data = !data && self.no_data.wants(&operators, self.last_eviction_us);
         // A run that fell back needs a checkpoint above the skipped ones, also with no new data.
         if !data && !wanted_no_data && !self.is_recovering() {
             return Ok(Err(EpochOutcome::NoData));
@@ -974,6 +1110,7 @@ impl<'a> EpochBatchedLoop<'a> {
                 batch_timestamp_us,
                 watermark: self.watermarks.next_record_view(),
             },
+            sources: self.core.config.sources.clone(),
             end_offsets: Some(ends),
             start_offsets: new_starts,
             static_versions: BTreeMap::new(),

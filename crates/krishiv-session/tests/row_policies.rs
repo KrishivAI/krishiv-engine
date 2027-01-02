@@ -802,10 +802,9 @@ fn a_guarded_table_is_no_target_of_a_row_level_statement() {
     }
 }
 
-/// A materialized view of a filtered table writes nothing: the engine runs no materialized view
-/// yet, so creating one over the table and refreshing it are refused before any read, with the
-/// refusal every reader gets, and no view appears. Once the views run, the refresh is a write of
-/// a filtered read and the write guard refuses it (design §3, QOD-R1 (b)).
+/// A materialized view of a filtered table writes nothing: Spark's plain form is refused before
+/// any read, and with a maintenance clause the view is a write of a filtered read, which the
+/// write guard refuses (design §3, QOD-R1 (b)). No view appears.
 #[test]
 fn a_materialized_view_of_a_filtered_table_writes_nothing() {
     let s = session_with(
@@ -814,7 +813,6 @@ fn a_materialized_view_of_a_filtered_table_writes_nothing() {
     );
     for sql in [
         "CREATE MATERIALIZED VIEW mv AS SELECT a FROM t",
-        "CREATE MATERIALIZED VIEW mv INCREMENTAL ALWAYS AS SELECT a FROM t",
         "CREATE MATERIALIZED VIEW mv AS SELECT 1 AS a",
     ] {
         assert_eq!(
@@ -823,6 +821,15 @@ fn a_materialized_view_of_a_filtered_table_writes_nothing() {
             "{sql}"
         );
     }
+    let maintained = if cfg!(feature = "delta") {
+        DENIED
+    } else {
+        "UNSUPPORTED_FEATURE.CREATE_PIPELINE_DATASET_QUERY_EXECUTION"
+    };
+    for mode in ["AUTO", "ALWAYS"] {
+        let sql = format!("CREATE MATERIALIZED VIEW mv INCREMENTAL {mode} AS SELECT a FROM t");
+        assert_eq!(class(run(&s, &sql)), maintained, "{sql}");
+    }
     assert_eq!(
         class(run(&s, "REFRESH MATERIALIZED VIEW mv FULL")),
         "KRISHIV_UNSUPPORTED_FEATURE"
@@ -830,6 +837,53 @@ fn a_materialized_view_of_a_filtered_table_writes_nothing() {
     assert_eq!(
         class(run(&s, "SELECT * FROM mv")),
         "TABLE_OR_VIEW_NOT_FOUND"
+    );
+}
+
+/// A view made before the filter existed is not refreshed through it: its table would hold the
+/// filtered rows for every reader.
+#[cfg(feature = "delta")]
+#[test]
+fn a_refresh_of_a_view_of_a_newly_filtered_table_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = krishiv_session::EngineRuntime::builder()
+        .config(
+            "spark.sql.warehouse.dir",
+            dir.path().join("wh").to_str().unwrap(),
+        )
+        .build()
+        .unwrap();
+    let tokio = tokio::runtime::Runtime::new().unwrap();
+    let run = |s: &Session, sql: &str| tokio.block_on(async { s.sql(sql).await?.collect().await });
+    let open = Session::builder()
+        .runtime(Arc::clone(&rt))
+        .principal(Principal::new("ana", PrincipalKind::User))
+        .build()
+        .unwrap();
+    run(&open, "CREATE TABLE t (a INT) USING delta").unwrap();
+    run(&open, "INSERT INTO t VALUES (1), (2)").unwrap();
+    run(
+        &open,
+        "CREATE MATERIALIZED VIEW mv INCREMENTAL AUTO AS SELECT a FROM t",
+    )
+    .unwrap();
+    run(&open, "INSERT INTO t VALUES (3)").unwrap();
+    let filtered = Session::builder()
+        .runtime(rt)
+        .principal(Principal::new("ana", PrincipalKind::User))
+        .access_policy(Arc::new(OnlyT(policy(Some("a > 1"), &[]))))
+        .build()
+        .unwrap();
+    for sql in [
+        "REFRESH MATERIALIZED VIEW mv",
+        "REFRESH MATERIALIZED VIEW mv FULL",
+    ] {
+        let refused = run(&filtered, sql).unwrap_err();
+        assert_eq!(refused.error_class().name(), DENIED, "{sql}: {refused}");
+    }
+    assert_eq!(
+        ints(&run(&open, "SELECT a FROM mv ORDER BY a").unwrap()),
+        [1, 2]
     );
 }
 
@@ -907,6 +961,8 @@ fn what_describes_the_data_of_a_filtered_table_is_refused() {
         "DESCRIBE TABLE u PARTITION (p = 'x')",
         "DESCRIBE EXTENDED u a",
         "DESCRIBE EXTENDED u",
+        // delta-spark's statement only in a build with Delta.
+        #[cfg(feature = "delta")]
         "DESCRIBE HISTORY u",
     ] {
         let e = run(&s, sql).unwrap_err();
@@ -914,6 +970,12 @@ fn what_describes_the_data_of_a_filtered_table_is_refused() {
             e.to_string().contains("row filters and column masks"),
             "{sql}: {e}"
         );
+    }
+    // Without Delta it is Spark's: the column `u` of a table `HISTORY`, so no history is shown.
+    #[cfg(not(feature = "delta"))]
+    {
+        let e = run(&s, "DESCRIBE HISTORY u").unwrap_err();
+        assert!(e.to_string().contains("TABLE_OR_VIEW_NOT_FOUND"), "{e}");
     }
     // What needs only `Browse` still answers.
     run(&s, "DESCRIBE TABLE u").unwrap();

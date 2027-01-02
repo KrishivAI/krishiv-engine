@@ -513,15 +513,18 @@ impl Resolver<'_> {
         };
         let values = &bound[1..];
         let width = values.len().div_ceil(rows);
-        // Spark compares row by row, each value with its column's first typed value.
-        let mut base: Vec<Option<(usize, &DataType)>> = vec![None; width];
+        // Spark compares row by row, each value with the type of its column: that of the first
+        // value that is not a literal NULL. An untyped NULL that is no literal (a column, a cast)
+        // has the type VOID, which meets no other.
+        let mut base: Vec<Option<&DataType>> = vec![None; width];
         for (i, b) in values.iter().enumerate() {
             let col = i % width;
-            let Some(ty) = b.ty.data_type.as_ref().filter(|t| **t != DataType::Null) else {
+            if matches!(b.expr.node, ExprNode::Literal(Literal::Null(None))) {
                 continue;
-            };
-            let Some((left, left_ty)) = base[col] else {
-                base[col] = Some((i, ty));
+            }
+            let ty = b.ty.data_type.as_ref().unwrap_or(&DataType::Null);
+            let Some(left_ty) = base[col] else {
+                base[col] = Some(ty);
                 continue;
             };
             if left_ty != ty {
@@ -530,7 +533,7 @@ impl Resolver<'_> {
                         sql_expr: shown,
                         column_index: col.to_string(),
                         left_type: quoted_type(Some(left_ty)),
-                        left_param_index: (left + 1).to_string(),
+                        left_param_index: (col + 1).to_string(),
                         right_type: quoted_type(Some(ty)),
                         right_param_index: (i + 1).to_string(),
                     },

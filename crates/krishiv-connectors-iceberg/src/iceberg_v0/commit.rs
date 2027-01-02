@@ -76,6 +76,10 @@
 //!   never cleans up after an unknown outcome either). The error then says
 //!   the files were kept (`<files>`), except a plain failure
 //!   ([`CommitOutcome::Failed`] or a local error), which is returned as is.
+//!   A [`CommitOutcome::Refused`] is final (ADR 0075 A point 8): the write's
+//!   key is looked for once, then the write stops with
+//!   `KRISHIV_ICEBERG_COMMIT_REFUSED`, or, when any request of the write had
+//!   an unknown answer, as state unknown naming the refusal.
 //!   The error can still be wrong in that schedule (`FAILED`, then the rows
 //!   appear): the accepted remainder. Any outcome unresolved →
 //!   `KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN` (40003) and **nothing is deleted**:
@@ -89,7 +93,8 @@
 //!   a refused update: one extra request on a failure that was fatal anyway)
 //!   of a request carrying `set-statistics` is resent once without it, the
 //!   statistics dropped for the rest of the write (counted as skipped), so a
-//!   catalog that does not take the update never fails the data commit.
+//!   catalog that does not take the update never fails the data commit. A
+//!   [`CommitOutcome::Refused`] is about the write, not the update: no resend.
 //!
 //! This differs from Java, which never resends and throws
 //! `CommitStateUnknownException` once its status check gives up (R:B2).
@@ -103,13 +108,14 @@ use iceberg::io::FileIO;
 use iceberg::spec::{FormatVersion, Snapshot, TableMetadata};
 use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::{
-    KrishivError, KrishivIcebergCommitConflict, KrishivIcebergCommitFailed,
-    KrishivIcebergCommitStateUnknown, KrishivIcebergOverwritePartialFile,
-    KrishivUnsupportedFeature,
+    ErrorClass, KrishivError, KrishivIcebergCommitConflict, KrishivIcebergCommitFailed,
+    KrishivIcebergCommitRefused, KrishivIcebergCommitStateUnknown,
+    KrishivIcebergOverwritePartialFile, KrishivUnsupportedFeature,
 };
 
 use super::append::{
-    Attempt, IDEMPOTENCY_KEY_PROP, NewManifests, WRITE_ID_PROP, WriteIds, prepare,
+    Attempt, NewManifests, WRITE_ID_PROP, WriteIds, carries_key, check_ingest_streams,
+    held_ingest_mark, prepare,
 };
 use super::filter::FilterError;
 use super::scan::{read_manifest_files, snapshot_refs};
@@ -152,6 +158,7 @@ const COMMIT_STATUS_CHECKS_MAX_WAIT_MS: &str = "commit.status-check.max-wait-ms"
 /// | Response | Outcome |
 /// |---|---|
 /// | 200 | [`Committed`](Self::Committed), the response's metadata |
+/// | any 4xx with a `krishiv_error_class` and another `type` than `CommitFailedException` (checked before the rows below) | [`Refused`](Self::Refused) |
 /// | 409 `CommitFailedException` | [`Conflict`](Self::Conflict) `{ stale: false }` |
 /// | 400 or 409 *stale* (sequence number, `first-row-id` or `timestamp-ms` behind the table) | [`Conflict`](Self::Conflict) `{ stale: true }` |
 /// | 400 *duplicate snapshot id* | [`Unknown`](Self::Unknown): probably committed, never "failed" |
@@ -168,11 +175,32 @@ pub(crate) enum CommitOutcome {
     Conflict {
         /// The request was behind the table (a commit on another branch).
         stale: bool,
+        /// The catalog's `krishiv_error_class`, for the last error's text.
+        class: Option<String>,
     },
     /// It may have been applied; why the answer says nothing.
     Unknown(String),
-    /// Refused.
+    /// The catalog decided against this write and said why (a lost lease, a
+    /// quota): final, never sent again (ADR 0075 A point 8).
+    Refused {
+        /// The catalog's `krishiv_error_class` as sent; it need not be in the
+        /// engine's registry.
+        class: String,
+        /// The HTTP status.
+        status: u16,
+    },
+    /// Refused without a class.
     Failed(KrishivError),
+}
+
+/// The error of a [`CommitOutcome::Refused`] to a commit to `table`.
+pub(crate) fn refused_error(table: String, class: String, status: u16) -> KrishivError {
+    KrishivIcebergCommitRefused {
+        table,
+        catalog_class: class,
+        status: status.to_string(),
+    }
+    .into()
 }
 
 /// A catalog's commit endpoint for one table (design note §7.2: Krishiv's,
@@ -194,7 +222,9 @@ pub(crate) trait CommitTable: Send + Sync {
     /// snapshot (REST `snapshots=all`), not only those refs point at.
     ///
     /// # Errors
-    /// The load's failure; the loop counts it as "still unknown".
+    /// The load's failure; the loop counts it as "still unknown" and asks again, except for
+    /// `KRISHIV_UNSUPPORTED_FEATURE` and `KRISHIV_CATALOG_TABLE_UNSUPPORTED`: the table was read and may not be
+    /// written, so no request follows.
     async fn load(&self, all_snapshots: bool) -> Result<TableMetadata, KrishivError>;
 
     /// [`Self::load`] with the answer's `metadata-location`, `None` when it names none (the
@@ -249,7 +279,8 @@ pub(crate) struct CommitContext<'a> {
 /// `KRISHIV_ICEBERG_COMMIT_CONFLICT` for a format-version change other than
 /// v2 → v3 or a replaced table, `KRISHIV_UNSUPPORTED_FEATURE` for a commit
 /// property that is not a number, a failure answered to an attempt's first
-/// request, or [`prepare_attempt`](super::append::prepare_attempt)'s errors. A refresh after a conflict that
+/// request, `KRISHIV_ICEBERG_COMMIT_REFUSED` for a refusal with a class (state
+/// unknown instead once any request had an unknown answer), or [`prepare_attempt`](super::append::prepare_attempt)'s errors. A refresh after a conflict that
 /// never succeeds is `KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN`.
 ///
 /// # Cancellation
@@ -306,6 +337,7 @@ pub(crate) async fn commit_validated(
             return Err(e);
         }
     };
+    let makes_branch = makes_branch(base, ids.branch, validation);
     let mut run = Loop {
         table,
         cx,
@@ -319,7 +351,8 @@ pub(crate) async fn commit_validated(
         schema_last_column_id: new.schema_last_column_id,
         s0: validation
             .start
-            .unwrap_or_else(|| branch_head(base, ids.branch).flatten()),
+            .unwrap_or_else(|| write_head(base, ids.branch, makes_branch)),
+        makes_branch,
         validation,
         requests: 0,
         lists: Vec::new(),
@@ -337,8 +370,26 @@ pub(crate) async fn commit_validated(
     }
 }
 
+/// Whether a load failed because the table it read may not be written ([`CommitTable::load`]).
+fn may_not_write(e: &KrishivError) -> bool {
+    matches!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature | ErrorClass::KrishivCatalogTableUnsupported
+    )
+}
+
 /// Why the loop stopped without a commit.
 enum End {
+    /// The catalog's final refusal ([`CommitOutcome::Refused`]).
+    Refused {
+        /// The catalog's class.
+        class: String,
+        /// The HTTP status.
+        status: u16,
+        /// Why the look for the write's key failed: a copy of the request may
+        /// have landed, so nothing may be deleted.
+        look_failed: Option<String>,
+    },
     /// The budget (requests or time) ran out.
     Exhausted,
     /// A conflict with the table (§7.3), kept apart so that a run with a
@@ -356,6 +407,9 @@ enum End {
         /// The data file.
         file: String,
     },
+    /// The branch's history since an attempt's base is no longer whole, and this write's
+    /// snapshot is not in the rest: it may have landed and been expired since.
+    HistoryGap(String),
     /// An error; its own request's outcome (if any) known.
     Error(KrishivError),
 }
@@ -451,8 +505,11 @@ struct Loop<'a> {
     /// [`NewManifests::schema_last_column_id`]: a rebase onto a base whose last column id is
     /// another is refused.
     schema_last_column_id: Option<i32>,
-    /// The branch's head when the write started (S0; `None`: no snapshot).
+    /// The snapshot the write started from (S0; `None`: no snapshot): its branch's head, or the
+    /// current snapshot when the write makes the branch.
     s0: Option<i64>,
+    /// Whether the write makes its branch ([`makes_branch`]).
+    makes_branch: bool,
     /// What every rebase validates (`validate.rs`).
     validation: &'a Validation,
     /// Requests sent.
@@ -488,6 +545,7 @@ impl Loop<'_> {
             delete_all(self.cx.io, new, &[]).await;
             return Ok(current);
         }
+        self.check_ingest_mark(new, &current)?;
         self.check_writer(&current)?;
         // An explicit start validates the first attempt too (Java's
         // `validate` runs on every `apply`); S0 itself has nothing between.
@@ -588,6 +646,22 @@ impl Loop<'_> {
                         return Err(End::Error(e));
                     }
                     CommitOutcome::Failed(e) => self.last_answer = e.to_string(),
+                    CommitOutcome::Refused { class, status } => {
+                        // One look for the key, outside the budget: a lost or
+                        // duplicated request may have landed before the
+                        // refusal. If the look fails, that stays unknown and
+                        // the write's files must stay.
+                        let look_failed = match self.table.load(true).await {
+                            Ok(m) if matches!(self.found(&m), Ok(Some(_))) => return Ok(m),
+                            Ok(_) => None,
+                            Err(e) => Some(e.to_string()),
+                        };
+                        return Err(End::Refused {
+                            class,
+                            status,
+                            look_failed,
+                        });
+                    }
                     CommitOutcome::Unknown(reason) => {
                         if !unknown {
                             unknown = true;
@@ -596,12 +670,15 @@ impl Loop<'_> {
                         }
                         self.last_answer = reason;
                     }
-                    CommitOutcome::Conflict { stale } => {
+                    CommitOutcome::Conflict { stale, class } => {
                         self.last_answer = if stale {
                             "a stale request (the table moved on another branch)".to_owned()
                         } else {
                             "a conflict (the branch moved)".to_owned()
                         };
+                        if let Some(class) = class {
+                            self.last_answer = format!("{}, class {class}", self.last_answer);
+                        }
                         // A 409 is known for this request, not for the
                         // write: until the own-key search has run on a
                         // successful load, the write is unresolved (§7.3
@@ -612,9 +689,11 @@ impl Loop<'_> {
                         if self.found(&m)?.is_some() {
                             return Ok(m);
                         }
+                        self.check_history(&m, base)?;
                         self.resolve(&m);
                         self.check_writer(&m)?;
                         self.check_rebase(&m)?;
+                        self.check_ingest_mark(new, &m)?;
                         self.validate(&m).await?;
                         current = m;
                         continue 'attempts;
@@ -624,6 +703,7 @@ impl Loop<'_> {
                     Probe::Found(m) => return Ok(m),
                     Probe::Moved(m) => {
                         self.check_rebase(&m)?;
+                        self.check_ingest_mark(new, &m)?;
                         self.validate(&m).await?;
                         current = m;
                         continue 'attempts;
@@ -683,7 +763,7 @@ impl Loop<'_> {
                 Ok(m) => return Ok(m),
                 Err(e) => {
                     failures += 1;
-                    if failures > self.budget.status_checks {
+                    if may_not_write(&e) || failures > self.budget.status_checks {
                         return Err(End::Error(e));
                     }
                     self.wait(self.budget.status, failures).await?;
@@ -698,13 +778,18 @@ impl Loop<'_> {
             if n > 0 {
                 self.wait(self.budget.status, n).await?;
             }
-            let Ok(m) = self.table.load(true).await else {
+            let m = match self.table.load(true).await {
+                Ok(m) => m,
+                // A resend could commit to a table that may no longer be written.
+                Err(e) if may_not_write(&e) => return Err(End::Error(e)),
                 // A failed probe is "still unknown" (§7.2.1 step 1).
-                continue;
+                Err(_) => continue,
             };
             if self.found(&m)?.is_some() {
                 return Ok(Probe::Found(m));
             }
+            // An expired snapshot may be this write's: never "not applied".
+            self.check_history(&m, base)?;
             self.resolve(&m);
             self.check_writer(&m)?;
             if matches!(self.head(&m), Some(head) if head != base) {
@@ -742,7 +827,7 @@ impl Loop<'_> {
                 || self
                     .ids
                     .idempotency_key
-                    .is_some_and(|k| props.get(IDEMPOTENCY_KEY_PROP).is_some_and(|v| v == k))
+                    .is_some_and(|k| carries_key(s, k, self.ids.branch))
                 // An MV sink's group at its epoch or above, landed by a replay (§3.2 step 5).
                 || (self.validation.is_own_at_or_above(props)
                     && ancestry.contains(&s.snapshot_id()))
@@ -789,16 +874,9 @@ impl Loop<'_> {
 
     /// §7.3 steps 2 and 3 against the refreshed table `m` (`validate.rs`).
     async fn validate(&self, m: &TableMetadata) -> Result<(), End> {
-        if !self.validation.runs() {
-            return Ok(());
-        }
-        let head = self.head(m).flatten();
         // The write was checked against a snapshot of its ref: a ref dropped since must not be made
         // again from the table's other lineage by the next attempt.
-        if matches!(self.validation.start, Some(Some(_)))
-            && head.is_none()
-            && self.head(m).is_some()
-        {
+        if !self.makes_branch && self.s0.is_some() && self.head(m) == Some(None) {
             return Err(self.conflict(
                 m,
                 CHECK_REF_DROPPED,
@@ -808,10 +886,13 @@ impl Loop<'_> {
                 ),
             ));
         }
+        if !self.validation.runs() {
+            return Ok(());
+        }
         match validate(
             self.cx.io,
             m,
-            head,
+            write_head(m, self.ids.branch, self.makes_branch),
             self.s0,
             self.validation,
             self.cx.max_metadata_bytes,
@@ -832,6 +913,20 @@ impl Loop<'_> {
         }
     }
 
+    /// Passes when the write has no push-ingest marks or `m` holds the offset each expects. This
+    /// write's own late commit was looked for before; the attempt's branch-ref requirement
+    /// excludes a move between this base and the catalog applying the request, since every ingest
+    /// commit adds a snapshot.
+    fn check_ingest_mark(&self, new: &NewManifests, m: &TableMetadata) -> Result<(), End> {
+        let mut added = 0;
+        for mark in &new.ingest_marks {
+            let held = held_ingest_mark(m, mark.stream()).map_err(End::Error)?;
+            mark.check(held, &self.table.name()).map_err(End::Error)?;
+            added += usize::from(held.is_none());
+        }
+        check_ingest_streams(m, added).map_err(End::Error)
+    }
+
     /// The sink's newest commit in `m` must be of this write's lineage
     /// ([`Validation::admit_writer`]). Runs after [`Self::found`] and [`Self::resolve`]: this
     /// write's own snapshot is absent, so an attempt whose base the branch left is settled.
@@ -842,6 +937,31 @@ impl Loop<'_> {
         self.validation
             .admit_writer(m, self.ids.branch, &self.table.name())
             .map_err(End::Error)
+    }
+
+    /// After a request based on `base` whose snapshot is not in `m`: "not applied" follows only
+    /// from a whole history. An expiry since may have removed the snapshot, so a gap ends the
+    /// write as unknown, an append too, and before any conflict check (a conflict would tell the
+    /// client to run the write again). A replaced table is left to [`Self::check_rebase`].
+    fn check_history(&self, m: &TableMetadata, base: Option<i64>) -> Result<(), End> {
+        if m.uuid().to_string() != self.s0_uuid {
+            return Ok(());
+        }
+        let Some(head) = self.head(m) else {
+            return Ok(());
+        };
+        let parent_of = |id| m.snapshot_by_id(id).map(|s| s.parent_snapshot_id());
+        if super::validate::history_complete(head, base, parent_of) {
+            return Ok(());
+        }
+        let text = |id: Option<i64>| id.map_or_else(|| "none".to_owned(), |id| id.to_string());
+        Err(End::HistoryGap(format!(
+            "the history of {} between snapshot {} and its head {} is not complete: snapshots \
+             were expired after the request was sent, and this write's may be one of them",
+            self.ids.branch,
+            text(base),
+            text(head)
+        )))
     }
 
     /// §7.3 step 4a.0 for an append: a rebase across a v2 → v3 upgrade only.
@@ -1014,7 +1134,18 @@ impl Loop<'_> {
 
     /// The error of a run that ended without a commit, after its cleanup.
     async fn finish(&self, end: End, new: &NewManifests) -> KrishivError {
-        if !self.unresolved.is_empty() || self.searching {
+        // A refusal after any unknown answer is reported as unknown even when
+        // the branch has left that attempt's base (ADR 0075 A point 4).
+        // So is one whose look for the key failed.
+        let refused_unknown = match &end {
+            End::Refused { look_failed, .. } => self.ever_unknown || look_failed.is_some(),
+            _ => false,
+        };
+        if !self.unresolved.is_empty()
+            || self.searching
+            || refused_unknown
+            || matches!(end, End::HistoryGap(_))
+        {
             let reason = match end {
                 End::Exhausted => format!(
                     "the retry budget ran out after {} requests, the last answered with: {}",
@@ -1025,15 +1156,22 @@ impl Loop<'_> {
                     c.conflicting_snapshot_id, c.check, c.message
                 ),
                 End::Partial { filter, file } => FilterError::partial_text(&filter, &file),
+                End::HistoryGap(reason) => reason,
                 End::Error(e) => e.to_string(),
+                End::Refused {
+                    class,
+                    status,
+                    look_failed: Some(e),
+                } => format!(
+                    "the catalog refused the write with {class} (HTTP {status}), and the table \
+                     could not be read to see whether a copy of the request had landed: {e}"
+                ),
+                End::Refused { class, status, .. } => format!(
+                    "an earlier request had no definite answer, and the catalog then refused \
+                     the write with {class} (HTTP {status})"
+                ),
             };
-            return KrishivIcebergCommitStateUnknown {
-                table: self.table.name(),
-                snapshot_id: self.snapshot_id.to_string(),
-                write_id: self.ids.write_id.to_owned(),
-                reason,
-            }
-            .into();
+            return self.state_unknown(reason);
         }
         let files = if self.ever_unknown {
             KEPT.to_owned()
@@ -1063,8 +1201,21 @@ impl Loop<'_> {
                 files,
             }
             .into(),
+            End::HistoryGap(reason) => self.state_unknown(reason),
             End::Error(e) => e,
+            End::Refused { class, status, .. } => refused_error(self.table.name(), class, status),
         }
+    }
+
+    /// `KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN` for `reason`.
+    fn state_unknown(&self, reason: String) -> KrishivError {
+        KrishivIcebergCommitStateUnknown {
+            table: self.table.name(),
+            snapshot_id: self.snapshot_id.to_string(),
+            write_id: self.ids.write_id.to_owned(),
+            reason,
+        }
+        .into()
     }
 }
 
@@ -1097,6 +1248,22 @@ fn branch_head(m: &TableMetadata, branch: &str) -> Option<Option<i64>> {
         None if branch == "main" => m.current_snapshot_id(),
         None => None,
     })
+}
+
+/// Whether a write to `branch` makes it: a statement's write to a branch that `base` does not have
+/// starts from the current snapshot. An MV's sink names the head it checked itself (`None`: its ref
+/// has no snapshot), so its ref's absence is never read as the table's current snapshot.
+fn makes_branch(base: &TableMetadata, branch: &str, validation: &Validation) -> bool {
+    validation.own_mark.is_none() && branch_head(base, branch) == Some(None)
+}
+
+/// The snapshot the next attempt on `branch` of `m` builds on: the branch's head, or the current
+/// snapshot while a write that makes the branch has not made it.
+fn write_head(m: &TableMetadata, branch: &str, makes_branch: bool) -> Option<i64> {
+    match branch_head(m, branch) {
+        Some(None) if makes_branch => m.current_snapshot_id(),
+        head => head.flatten(),
+    }
 }
 
 /// The base an attempt asserts for its branch (`assert-ref-snapshot-id`).

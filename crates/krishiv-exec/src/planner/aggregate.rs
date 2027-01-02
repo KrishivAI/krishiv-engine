@@ -17,13 +17,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use arrow_schema::Field;
+use arrow_schema::{DataType as ArrowType, Field, Schema};
 use krishiv_functions::registry::{Lookup, builtins};
 use krishiv_functions::signature::SparkProfile;
 use krishiv_functions::sketch::count_min;
+use krishiv_plan::event_time::EventTimes;
 use krishiv_plan::{
     AttrId, BoundColumn, Builtin, Expr, ExprNode, FunctionId, FunctionKind, Grouping, Literal,
-    NullOrdering, ResolvedExpr, ResolvedFunction, SortDirection,
+    LogicalPlan, NullOrdering, ResolvedExpr, ResolvedFunction, SortDirection,
 };
 
 use super::build::{Planned, Planner, column_of, internal, list, unsupported};
@@ -33,8 +34,65 @@ use crate::aggregate::{
 };
 use crate::error::Result;
 use crate::physical::{
-    AggregatePlan, PhysNode, ProjectItemPlan, aggregate_node, aggregate_spec, merge_of,
+    AggregatePlan, OperatorId, PhysNode, ProjectItemPlan, StreamAggregatePlan, StreamDedupTime,
+    aggregate_node, aggregate_spec, merge_of,
 };
+
+/// The id of a stateful operator above `input` when it reads a stream, else
+/// `None`: one above the greatest id below it, from 1 (0 is the serving-index
+/// slot of an incremental view).
+pub(super) fn next_stream_operator(input: &PhysNode) -> Option<OperatorId> {
+    let mut greatest = 0;
+    let mut streaming = false;
+    let mut pending = vec![input];
+    while let Some(node) = pending.pop() {
+        match node {
+            PhysNode::StreamSource(_) => streaming = true,
+            PhysNode::StreamIncAggregate(a) => greatest = greatest.max(a.operator_id.0),
+            PhysNode::StreamDedup(d) => greatest = greatest.max(d.operator_id.0),
+            _ => {}
+        }
+        pending.extend(node.children());
+    }
+    streaming.then(|| OperatorId(greatest + 1))
+}
+
+/// Whether `is` holds for `input` or a node below it.
+fn below(input: &PhysNode, is: impl Fn(&PhysNode) -> bool) -> bool {
+    let mut pending = vec![input];
+    while let Some(node) = pending.pop() {
+        if is(node) {
+            return true;
+        }
+        pending.extend(node.children());
+    }
+    false
+}
+
+/// The event time among the grouping `keys` over the rows of `from`: the key whose column has a watermark, at its
+/// position `columns` in `schema`.
+fn event_time_key(
+    from: &LogicalPlan,
+    keys: &[Arc<Expr>],
+    columns: &[usize],
+    schema: &Schema,
+) -> Result<Option<StreamDedupTime>> {
+    let times = EventTimes::of(from);
+    let mut timed = (keys.iter().zip(columns)).filter(|(key, _)| times.marks_expr(from, key));
+    let Some((_, &column)) = timed.next() else {
+        return Ok(None);
+    };
+    // One watermark cannot say which of them closes a group.
+    if timed.next().is_some() {
+        return Err(unsupported(
+            "a streaming aggregate grouped by more than one event time column",
+        ));
+    }
+    Ok(Some(StreamDedupTime {
+        column,
+        window: matches!(schema.field(column).data_type(), ArrowType::Struct(_)),
+    }))
+}
 
 /// One aggregate call of the output expressions.
 struct Call {
@@ -55,6 +113,7 @@ impl Planner<'_> {
         grouping: &Grouping,
         outputs: &[Arc<Expr>],
         unsorted_map_keys_from: Option<usize>,
+        logical: Option<(&LogicalPlan, &LogicalPlan)>,
     ) -> Result<Planned> {
         let Grouping::GroupBy(keys) = grouping else {
             return Err(unsupported("ROLLUP, CUBE and GROUPING SETS"));
@@ -174,7 +233,12 @@ impl Planner<'_> {
         };
         // Sort aggregation (design `P3-sortagg-morsel-runs.md` §1): a
         // candidate only; the scan proves its key ranges at run time.
-        let sorted_key = self.sorted_runs_candidate(&input, &single);
+        // A streaming aggregate has none: it reads no file ranges.
+        let stream_id = next_stream_operator(&input.node);
+        let sorted_key = match stream_id {
+            Some(_) => None,
+            None => self.sorted_runs_candidate(&input, &single),
+        };
         // The mark goes on the final aggregate only: when the two phases are
         // fused, that is the breaker whose `sorted_*` metrics say whether the
         // scan proved its ranges (unfused, the partial's sink prints them;
@@ -183,11 +247,33 @@ impl Planner<'_> {
         if sorted_key.is_some() {
             detail.push_str(&format!(", sorted runs candidate: {}", list(&keys[..1])));
         }
+        // What the aggregation holds, all its phases together.
+        let memory = match logical {
+            // A stream has no row count to estimate from.
+            Some((node, from)) if stream_id.is_none() => {
+                Some(self.aggregate_memory(node, from, &input, &single)?)
+            }
+            _ => None,
+        };
         // Phases where rows must move (design P2-T174 §2.1): each task's
         // partial states cross the exchange instead of its rows.
         // Instantiation fuses the phases back into one aggregation on one
         // worker.
-        let (input, plan) = if input.placement.satisfies(required) {
+        let (input, plan) = if stream_id.is_some() {
+            // One stateful operator: its state is the partial states, and its
+            // rows reach the task owning their key group, not a partition.
+            if single.distinct.iter().any(|d| *d) {
+                return Err(unsupported("a DISTINCT aggregate of a streaming query"));
+            }
+            // The analyzer writes a session window as window functions over the sorted rows: right for all rows at
+            // once, wrong for one batch of a stream.
+            if below(&input.node, |n| matches!(n, PhysNode::Window { .. })) {
+                return Err(unsupported(
+                    "a session window or window function below an aggregate in a streaming query",
+                ));
+            }
+            (input, single)
+        } else if input.placement.satisfies(required) {
             (
                 input,
                 AggregatePlan {
@@ -250,21 +336,47 @@ impl Planner<'_> {
             crate::aggregate::distinct_count_at_merge(None),
             plan.unsorted_map_keys_from.is_some(),
         )?;
+        let time = match (stream_id, logical) {
+            (Some(_), Some((_, from))) => {
+                event_time_key(from, keys, &plan.group_by, &input.schema)?
+            }
+            _ => None,
+        };
         let mut layout: Vec<AttrId> = plan.group_by.iter().map(|c| input.layout[*c]).collect();
         layout.extend(calls.iter().map(|c| c.id));
         // Grouping keys keep their attributes: a filter on one drops whole
         // groups, which the producer above would drop anyway.
         let sites = super::runtime_filter::kept(&input.sites, &layout[..k]);
         let placement = input.placement.clone().restrict(&layout);
+        let child = Box::new(input.node);
+        let (name, node) = match stream_id {
+            Some(operator_id) => (
+                "StreamIncAggregate",
+                PhysNode::StreamIncAggregate(StreamAggregatePlan {
+                    input: child,
+                    operator_id,
+                    aggregate: plan,
+                    time,
+                }),
+            ),
+            None => (
+                "HashAggregate",
+                PhysNode::Aggregate {
+                    input: child,
+                    aggregate: plan,
+                },
+            ),
+        };
         let agg = Planned {
             ordering: Vec::new(),
-            node: PhysNode::Aggregate {
-                input: Box::new(input.node),
-                aggregate: plan,
-            },
+            node,
             schema,
             layout,
-            explain: super::explain::ExplainNode::new("HashAggregate", detail, vec![input.explain]),
+            explain: super::explain::ExplainNode::new(name, detail, vec![input.explain])
+                .with_facts(super::NodeFacts {
+                    memory,
+                    ..Default::default()
+                }),
             sites,
             placement,
         };
@@ -311,7 +423,8 @@ impl Planner<'_> {
     /// The input column of `plan`'s one grouping key when the aggregate may
     /// run sorted (design `P3-sortagg-morsel-runs.md` §1): no distinct call,
     /// an `Int8..Int64` key that is a plain column of a scan reached through
-    /// filters and column-only projections, `krishiv.exec.agg.sortedRuns` on
+    /// filters and column-only projections, no `count_min_sketch` (its copies
+    /// are reserved on the hash path only), `krishiv.exec.agg.sortedRuns` on
     /// and `krishiv.deterministicOrder` off.
     fn sorted_runs_candidate(&self, input: &Planned, plan: &AggregatePlan) -> Option<usize> {
         use krishiv_common::config::{ConfigValue, DETERMINISTIC_ORDER, EXEC_AGG_SORTED_RUNS};
@@ -322,7 +435,9 @@ impl Planner<'_> {
         let [key] = plan.group_by[..] else {
             return None;
         };
-        if plan.distinct.iter().any(|d| *d) {
+        if plan.distinct.iter().any(|d| *d)
+            || crate::aggregate::copies_large_groups(&plan.aggregates)
+        {
             return None;
         }
         let integer = matches!(
@@ -567,7 +682,7 @@ fn scan_column(node: &PhysNode, column: usize) -> bool {
 
 /// `e` with aggregate calls and computed grouping keys replaced by the
 /// columns holding them.
-fn replace(
+pub(super) fn replace(
     e: &Arc<Expr>,
     keys: &HashMap<String, BoundColumn>,
     calls: &HashMap<&str, BoundColumn>,

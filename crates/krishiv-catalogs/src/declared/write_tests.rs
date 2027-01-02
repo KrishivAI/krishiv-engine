@@ -10,17 +10,20 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use arrow_array::{Int64Array, RecordBatch};
+use arrow_schema::{DataType, Field, Schema};
 use futures::executor::block_on;
 use krishiv_common::config::Config;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connectors_iceberg::testing::{
-    LocalIo, WrittenTable, append, apply_commit, write_table,
+    LocalIo, WrittenTable, append, append_batch, apply_commit, write_table,
 };
 use krishiv_exec::planner::TableProvider;
 use krishiv_session::catalog_decl::DeclMode;
 use krishiv_session::catalog_registry::{
     CallerCatalog, CatalogCaller, CatalogFactory, ScanInputs, ScopedStores,
 };
+use krishiv_session::{PushStart, PushTarget};
 use krishiv_store::egress::PrivateAddresses;
 
 use super::IcebergRestFactory;
@@ -30,6 +33,13 @@ use crate::iceberg_rest::test_server::{Reply, Seen, Server, serve};
 
 const TABLE: &str = "/v1/namespaces/db/tables/t";
 
+/// The catalog offers the table's load and commit, and the planning of its scans.
+const CONFIG: &str = r#"{"defaults": {}, "overrides": {}, "endpoints": [
+    "GET /v1/{prefix}/namespaces/{namespace}/tables/{table}",
+    "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}",
+    "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/plan"
+]}"#;
+
 /// What the fake catalog does with the next commit.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Fault {
@@ -37,7 +47,14 @@ pub(super) enum Fault {
     Answer,
     /// Applied; the connection closes without an answer.
     LostAfterApply,
+    /// Not applied: a 503.
+    Unavailable,
+    /// Not applied: a 403 with a `krishiv_error_class` ([`LEASE_LOST`]).
+    RefusedWithClass,
 }
+
+/// The class of a [`Fault::RefusedWithClass`] answer.
+pub(super) const LEASE_LOST: &str = "KRISHIV_TRACKING_LEASE_LOST";
 
 /// The catalog's one table.
 pub(super) struct Lake {
@@ -49,6 +66,10 @@ pub(super) struct Lake {
     /// Where another writer moves the table (metadata, its location) before the next commit.
     overtaking: Option<(serde_json::Value, String)>,
     pub(super) rival: Option<Version>,
+    /// `loadTable` says that the catalog plans the table's scans.
+    server_planned: bool,
+    /// Whether the catalog offers the planning call ([`CONFIG`]).
+    offers_plan: bool,
 }
 
 /// A version of the table: its metadata and the metadata file's location.
@@ -81,7 +102,11 @@ impl Lake {
         serde_json::json!({
             "metadata-location": self.location,
             "metadata": self.metadata,
-            "config": {},
+            "config": if self.server_planned {
+                serde_json::json!({"scan-planning-mode": "server"})
+            } else {
+                serde_json::json!({})
+            },
         })
         .to_string()
     }
@@ -95,6 +120,18 @@ impl Lake {
             (self.metadata, self.location) = rival;
         }
         let fault = self.script.pop_front().unwrap_or(Fault::Answer);
+        if matches!(fault, Fault::RefusedWithClass) {
+            let error = serde_json::json!({"error": {
+                "message": "the writer no longer holds the lease",
+                "type": "ForbiddenException",
+                "code": 403,
+                "krishiv_error_class": LEASE_LOST,
+            }});
+            return Reply::Json(403, error.to_string());
+        }
+        if matches!(fault, Fault::Unavailable) {
+            return Reply::Json(503, "{}".to_owned());
+        }
         self.version += 1;
         let next = format!(
             "{}/metadata/v{}-rest.metadata.json",
@@ -106,7 +143,10 @@ impl Lake {
                 self.location = next;
                 match fault {
                     Fault::Answer => Reply::Json(200, self.load_body()),
-                    Fault::LostAfterApply => Reply::Raw(Vec::new()),
+                    // The other two returned above.
+                    Fault::LostAfterApply | Fault::Unavailable | Fault::RefusedWithClass => {
+                        Reply::Raw(Vec::new())
+                    }
                 }
             }
             Err(refusal) => Reply::Json(refusal.status, refusal.body()),
@@ -124,6 +164,8 @@ pub(super) fn catalog(table: &WrittenTable, script: &[Fault]) -> (Server, Arc<Mu
         script: script.iter().copied().collect(),
         overtaking: None,
         rival: None,
+        server_planned: false,
+        offers_plan: true,
     })
 }
 
@@ -139,6 +181,8 @@ pub(super) fn fork(lake: &Mutex<Lake>) -> (Server, Arc<Mutex<Lake>>) {
         script: VecDeque::new(),
         overtaking: None,
         rival: None,
+        server_planned: false,
+        offers_plan: true,
     })
 }
 
@@ -146,7 +190,14 @@ fn serve_lake(lake: Lake) -> (Server, Arc<Mutex<Lake>>) {
     let lake = Arc::new(Mutex::new(lake));
     let state = Arc::clone(&lake);
     let server = serve(move |r: &Seen| match (r.method.as_str(), path(r)) {
-        (_, "/v1/config") => Reply::Json(200, r#"{"defaults": {}, "overrides": {}}"#.into()),
+        (_, "/v1/config") => {
+            let mut config: serde_json::Value = serde_json::from_str(CONFIG).unwrap();
+            if !state.lock().unwrap().offers_plan {
+                let endpoints = config["endpoints"].as_array_mut().unwrap();
+                endpoints.retain(|e| !e.as_str().unwrap().ends_with("/plan"));
+            }
+            Reply::Json(200, config.to_string())
+        }
         ("GET", TABLE) => Reply::Json(200, state.lock().unwrap().load_body()),
         ("POST", TABLE) => state.lock().unwrap().commit(r.body.as_bytes()),
         _ => Reply::Json(
@@ -178,7 +229,7 @@ fn open(catalog: &Arc<dyn CallerCatalog>, io: &LocalIo) -> Arc<dyn TableProvider
     let loaded = block_on(catalog.load_declared(
         &CatalogCaller::server("lake"),
         &ident(&["db"], "t"),
-        None,
+        krishiv_plan::TableRead::Current,
         FORM,
     ))
     .unwrap()
@@ -256,6 +307,73 @@ fn an_append_commits_through_the_rest_catalog() {
     );
 }
 
+/// An append with `mergeSchema` whose rows bring a column sends one commit: the wider schema and
+/// the snapshot together, on condition that the schema is the one the write read. The rows of
+/// before read NULL in the new column. The lost 200 is found by the probe, so neither the rows
+/// nor the column are added twice.
+#[test]
+fn an_append_adds_a_column_in_its_own_commit() {
+    for script in [&[][..], &[Fault::LostAfterApply]] {
+        let dir = tempfile::tempdir().unwrap();
+        let table = write_table(dir.path()).unwrap();
+        let (server, lake) = catalog(&table, script);
+        let io = LocalIo::new(dir.path()).unwrap();
+        let cat = built(&server, Some("true")).unwrap();
+        let schema_before = table.metadata["current-schema-id"].clone();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("score", DataType::Int64, true),
+            Field::new("id", DataType::Int64, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Int64Array::from(vec![40])),
+                Arc::new(Int64Array::from(vec![4])),
+            ],
+        )
+        .unwrap();
+        let options = [("mergeSchema", "true")];
+        append_batch(&*open(&cat, &io), batch, &options, None).unwrap();
+
+        assert_eq!(commits(&server), 1);
+        let post = server
+            .seen()
+            .into_iter()
+            .find(|s| s.method == "POST")
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_str(&post.body).unwrap();
+        let actions: Vec<&str> = body["updates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|u| u["action"].as_str().unwrap())
+            .collect();
+        for action in ["add-schema", "set-current-schema", "add-snapshot"] {
+            assert!(actions.contains(&action), "{action}: {actions:?}");
+        }
+        assert!(
+            body["requirements"].as_array().unwrap().iter().any(|r| {
+                r["type"] == "assert-current-schema-id" && r["current-schema-id"] == schema_before
+            }),
+            "{body}"
+        );
+        assert_ne!(
+            lake.lock().unwrap().metadata["current-schema-id"],
+            schema_before
+        );
+        let sql = "SELECT id, coalesce(name, concat('score ', score)) FROM lake.db.t";
+        assert_eq!(
+            rows(&session(&server, None), sql),
+            pairs(&[(1, "a"), (2, "b"), (3, "c"), (4, "score 40")])
+        );
+        let sql = "SELECT id, name FROM lake.db.t WHERE score IS NULL";
+        assert_eq!(
+            rows(&session(&server, None), sql),
+            pairs(&[(1, "a"), (2, "b"), (3, "c")])
+        );
+    }
+}
+
 /// The 200 is lost after the catalog applied the commit: the loop probes with `snapshots=all`,
 /// finds its snapshot and stops; nothing is sent twice.
 #[test]
@@ -294,6 +412,54 @@ fn a_409_after_a_foreign_commit_is_rebased() {
         read_back(&server),
         pairs(&[(1, "a"), (2, "b"), (3, "c"), (4, "d"), (5, "e")])
     );
+}
+
+/// The catalog takes over the planning of the table's scans after a write began: the write does not go on to read
+/// the table's manifests itself. Not applied after a conflict; unknown, its files kept, after a lost answer.
+#[test]
+fn a_write_stops_when_the_catalog_takes_over_the_planning() {
+    let data_files =
+        |dir: &std::path::Path| std::fs::read_dir(dir.join("db/t/data")).unwrap().count();
+    let faults = [None, Some(Fault::LostAfterApply), Some(Fault::Unavailable)];
+    // A catalog that offers no planning call has another error for such a table.
+    for (fault, offers_plan) in faults.iter().flat_map(|f| [(*f, true), (*f, false)]) {
+        let lost = fault.is_some();
+        let dir = tempfile::tempdir().unwrap();
+        let mut table = write_table(dir.path()).unwrap();
+        for (key, value) in [
+            ("num-retries", "1"),
+            ("min-wait-ms", "1"),
+            ("max-wait-ms", "1"),
+        ] {
+            table.metadata["properties"][format!("commit.status-check.{key}")] = value.into();
+        }
+        let (server, lake) = catalog(&table, fault.as_slice());
+        lake.lock().unwrap().offers_plan = offers_plan;
+        let io = LocalIo::new(dir.path()).unwrap();
+        let cat = built(&server, Some("true")).unwrap();
+        let writer = open(&cat, &io);
+        if !lost {
+            append(&*open(&cat, &io), &[(4, "d")]).unwrap();
+        }
+        let (sent, files) = (commits(&server), data_files(dir.path()));
+        lake.lock().unwrap().server_planned = true;
+        let e = append(&*writer, &[(5, "e")]).unwrap_err();
+        // Never sent again: a request that was not applied the first time would commit now.
+        assert_eq!(commits(&server), sent + 1, "{fault:?}, {offers_plan}: {e}");
+        let why = if offers_plan {
+            "whose scans the catalog plans"
+        } else {
+            "server-side scan planning"
+        };
+        assert!(e.to_string().contains(why), "{e}");
+        if lost {
+            assert_eq!(
+                e.error_class(),
+                ErrorClass::KrishivIcebergCommitStateUnknown
+            );
+            assert!(data_files(dir.path()) > files, "the files were deleted");
+        }
+    }
 }
 
 /// A landed commit drops the table's cached `loadTable` answer: with a 30 s TTL a writer opened
@@ -351,4 +517,105 @@ fn declared_tables_are_read_only_by_default() {
     let e = built(&server, Some("maybe")).unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::KrishivInvalidConfigValue);
     assert!(e.to_string().contains("option.write"), "{e}");
+}
+
+#[test]
+fn create_table_sends_not_null_as_required_iceberg_fields() {
+    // The catalog is an Iceberg one, so `NOT NULL` is kept with or without `USING iceberg`.
+    for using in [" USING iceberg", ""] {
+        let server = serve(|seen| {
+            if seen.target.starts_with("/v1/config") {
+                Reply::Json(200, r#"{"defaults":{},"overrides":{}}"#.to_owned())
+            } else if seen.method == "POST" {
+                Reply::Json(400, "{}".to_owned())
+            } else {
+                Reply::Json(404, "{}".to_owned())
+            }
+        });
+        let s = super::read_tests::session_with(
+            DeclMode::Embedded,
+            &[
+                ("krishiv.catalog.lake.type", "iceberg-rest"),
+                ("krishiv.catalog.lake.uri", server.base.as_str()),
+                ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+                ("krishiv.catalog.lake.option.write", "true"),
+            ],
+            &[],
+        );
+        let sql = format!(
+            "CREATE TABLE lake.db.t (a INT NOT NULL, b INT, s STRUCT<y: INT NOT NULL, z: INT>){using}"
+        );
+        let outcome = futures::executor::block_on(async { s.sql(&sql).await?.collect().await });
+        assert!(outcome.is_err(), "the server refuses the create");
+        let body = server
+            .seen()
+            .into_iter()
+            .find(|r| r.method == "POST" && r.target.ends_with("/tables"))
+            .map(|r| r.body)
+            .expect("a createTable request");
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let required = |fields: &serde_json::Value| -> Vec<serde_json::Value> {
+            let fields = fields.as_array().unwrap();
+            fields.iter().map(|f| f["required"].clone()).collect()
+        };
+        let fields = &body["schema"]["fields"];
+        assert_eq!(required(fields), [true, false, false], "{sql}");
+        assert_eq!(
+            required(&fields[2]["type"]["fields"]),
+            [true, false],
+            "{sql}"
+        );
+    }
+}
+
+/// Push ingest opens a declared table at the version the catalog has and commits against the one
+/// its previous commit left there.
+#[test]
+fn push_ingest_commits_twice_through_the_rest_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let (server, _lake) = catalog(&table, &[]);
+    let s = super::read_tests::session_with(
+        DeclMode::Embedded,
+        &[
+            ("krishiv.catalog.lake.type", "iceberg-rest"),
+            ("krishiv.catalog.lake.uri", server.base.as_str()),
+            ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+            ("krishiv.catalog.lake.option.write", "true"),
+        ],
+        &[],
+    );
+    let batch = |id: i64, name: &str| {
+        let ids: arrow_array::ArrayRef = Arc::new(arrow_array::Int64Array::from(vec![id]));
+        let names: arrow_array::ArrayRef = Arc::new(arrow_array::StringArray::from(vec![name]));
+        arrow_array::RecordBatch::try_from_iter([("id", ids), ("name", names)]).unwrap()
+    };
+    let target = || PushTarget {
+        catalog: Some("lake".to_owned()),
+        schema: Some("db".to_owned()),
+        table: "t".to_owned(),
+        stream: "a".to_owned(),
+    };
+    block_on(async {
+        let schema = batch(0, "").schema();
+        let mut push = s
+            .open_push(target(), Arc::clone(&schema), PushStart::New)
+            .await
+            .unwrap();
+        for (offset, id, name) in [(1, 4, "d"), (2, 5, "e")] {
+            let group = futures::stream::iter([Ok((batch(id, name), offset))]);
+            assert_eq!(push.append(group).await.unwrap(), 1);
+        }
+        drop(push);
+        let again = s
+            .open_push(target(), schema, PushStart::Resume)
+            .await
+            .unwrap();
+        assert_eq!(again.committed(), Some(2));
+    });
+    assert_eq!(commits(&server), 2);
+    assert_eq!(
+        read_back(&server),
+        pairs(&[(1, "a"), (2, "b"), (3, "c"), (4, "d"), (5, "e")])
+    );
 }

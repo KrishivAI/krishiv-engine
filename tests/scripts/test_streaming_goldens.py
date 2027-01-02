@@ -48,6 +48,12 @@ def test_scrub_replaces_traceback_paths() -> None:
     assert scrub(frame, "/work") == '  File "clientserver.py", line <n>, in _call_proxy\nValueError: boom'
 
 
+def test_scrub_replaces_every_form_of_the_work_directory() -> None:
+    work = "/tmp/a b/é[1]"
+    for form in (work, "/tmp/a%20b/é[1]", "/tmp/a%20b/%C3%A9%5B1%5D"):
+        assert scrub(f"file:{form}/t", work) == "file:<dir>/t"
+
+
 def test_scrub_drops_the_underline_of_a_traceback_frame_only() -> None:
     frame = '  File "/x/a.py", line 3, in f\n    return g(1)\n           ^^^^\nValueError: boom'
     assert scrub(frame, "/work") == '  File "a.py", line <n>, in f\n    return g(1)\nValueError: boom'

@@ -300,18 +300,16 @@ def test_same_semantics(df) -> None:
     assert -(2**31) <= df.semanticHash() < 2**31
 
 
-@pytest.mark.parametrize(
-    "call",
-    [
-        lambda df: df.inputFiles(),
-        lambda df: df.writeStream,
-        lambda df: df.withWatermark("a", "1 minute"),
-        lambda df: df.dropDuplicatesWithinWatermark(),
-    ],
-)
-def test_names_the_engine_cannot_run_are_not_implemented(df, call) -> None:
-    with pytest.raises(errors.PySparkNotImplementedError, match="NOT_IMPLEMENTED"):
-        call(df)
+def test_input_files(spark, tmp_path) -> None:
+    path = str(tmp_path / "a b")
+    spark.range(3).coalesce(1).write.parquet(path)
+    read = spark.read.parquet(path)
+    files = read.inputFiles()
+    assert len(files) == 1
+    assert files[0].startswith("file:///")
+    assert "/a%20b/" in files[0]
+    assert read.union(read).inputFiles() == files
+    assert spark.range(3).inputFiles() == []
 
 
 # the deprecated grouped-map apply takes only a grouped-map pandas_udf (PySpark 4.2.1) --------------
@@ -334,11 +332,9 @@ def test_reader_table_and_text(spark: SparkSession, df, tmp_path) -> None:
     assert spark.read.text(str(path), wholetext=True).collect() == [Row(value="one\ntwo\n")]
 
 
-def test_orc_reads_and_unsupported_writers(spark: SparkSession, df, tmp_path) -> None:
-    # S2-3: a named refusal (whatever the path), not an AttributeError.
-    refused = r"KRISHIV_UNSUPPORTED_FEATURE.*orc"
-    with pytest.raises(errors.UnsupportedOperationException, match=refused):
-        df.write.orc(str(tmp_path / "o"))
+def test_orc_reads_and_writes_and_unsupported_writers(spark: SparkSession, df, tmp_path) -> None:
+    df.write.orc(str(tmp_path / "o"))
+    assert spark.read.orc(str(tmp_path / "o")).count() == df.count()
     # ORC reads (F7): the Spark 4.2.0 fixture file has 64 rows.
     orc = Path(__file__).resolve().parents[2] / "tests/fixtures/orc/spark-4.2.0/zstd.orc"
     assert spark.read.orc(str(orc)).count() == 64
@@ -391,32 +387,16 @@ def test_active_session() -> None:
         s.stop()
 
 
-@pytest.mark.parametrize(
-    "name",
-    ["readStream", "streams", "tvf"],
-)
-def test_session_properties_the_engine_lacks_are_not_implemented(spark: SparkSession, name: str) -> None:
-    with pytest.raises(errors.PySparkNotImplementedError, match="NOT_IMPLEMENTED"):
-        getattr(spark, name)
-    # ... and an AttributeError, so probing code still works.
-    assert hasattr(spark, name) is False
-    assert getattr(spark, name, "fallback") == "fallback"
-
-
-def test_spark_context_is_an_unsupported_attribute(spark: SparkSession) -> None:
-    with pytest.raises(errors.UnsupportedFeatureAttributeError, match="KRISHIV_UNSUPPORTED_FEATURE"):
-        _ = spark.sparkContext
-    assert hasattr(spark, "sparkContext") is False
-
-
 def test_session_udtf_is_an_unsupported_attribute(spark: SparkSession) -> None:
     with pytest.raises(errors.UnsupportedFeatureAttributeError, match="KRISHIV_UNSUPPORTED_FEATURE"):
         _ = spark.udtf
     assert hasattr(spark, "udtf") is False
 
 
-def test_write_stream_is_an_attribute_error_too(df) -> None:
-    assert hasattr(df, "writeStream") is False
+def test_write_stream_of_a_batch_frame_is_an_analysis_error(df) -> None:
+    with pytest.raises(errors.AnalysisException) as caught:
+        _ = df.writeStream
+    assert caught.value.getCondition() == "WRITE_STREAM_NOT_ALLOWED"
 
 
 @pytest.mark.parametrize(
@@ -539,3 +519,34 @@ def test_with_columns_empty_keeps_duplicate_named_columns(spark: SparkSession) -
     right = spark.createDataFrame([(3, 2)], "a int, k int").alias("r")
     joined = left.join(right, F.col("l.k") == F.col("r.k"))
     assert joined.withColumns({}).columns == ["a", "k", "a", "k"]
+
+
+def test_with_watermark_changes_nothing_on_a_batch_frame(df) -> None:
+    rows = df.collect()
+    assert df.withWatermark("a", "1 minute").collect() == rows
+    # Spark drops the node of a batch input before it looks the column up.
+    assert df.withWatermark("nope", "1 minute").collect() == rows
+
+
+@pytest.mark.parametrize(
+    ("args", "name", "got"),
+    [
+        ((1, "1 minute"), "eventTime", "int"),
+        (("", "1 minute"), "eventTime", "str"),
+        (("a", 5), "delayThreshold", "int"),
+        (("a", None), "delayThreshold", "NoneType"),
+    ],
+)
+def test_with_watermark_checks_its_arguments(df, args, name, got) -> None:
+    with pytest.raises(errors.PySparkTypeError) as e:
+        df.withWatermark(*args)
+    assert e.value.getErrorClass() == "NOT_EXPECTED_TYPE"
+    assert e.value.getMessageParameters() == {"arg_name": name, "expected_type": "str", "arg_type": got}
+
+
+def test_with_watermark_reads_the_delay_at_the_call(df) -> None:
+    with pytest.raises(errors.AnalysisException) as e:
+        df.withWatermark("a", "soon")
+    assert e.value.getErrorClass() == "CANNOT_PARSE_INTERVAL"
+    with pytest.raises(errors.IllegalArgumentException, match="should not be negative"):
+        df.withWatermark("a", "-1 seconds")

@@ -18,6 +18,7 @@
 //!   `left - right` (except) copies.
 //! - `DISTINCT` is an aggregate grouping every column
 //!   (`ReplaceDistinctWithAggregate`).
+//! - Over a stream, `INTERSECT`, `EXCEPT` and `DISTINCT` stay as written, for the checks of [`super::streaming`].
 //! - A hint passes rows through; [`super::hints`] resolves it once the
 //!   whole plan is resolved (a hint names relations of its subtree).
 
@@ -641,12 +642,7 @@ impl Resolver<'_> {
         }
         let kids = self.widen_inputs(&[l, r], op.sql(all), o)?;
         let (l, r) = (&kids[0], &kids[1]);
-        no_map_columns(l, o)?;
-        let rel = if all {
-            self.set_op_all(l, r, op, env)?
-        } else {
-            self.set_op_distinct(l, r, op, env)?
-        };
+        no_map_columns(&l.out.iter().map(|a| &a.col), o)?;
         // The left attributes; an intersection's are nullable only where
         // both sides' columns are.
         let out: Vec<Attr> = l
@@ -659,6 +655,22 @@ impl Resolver<'_> {
                 a
             })
             .collect();
+        // Over a stream the operation stays as written: the checks of a streaming query name it, and the joins and
+        // aggregates below would hide it.
+        if self.streams(&l.plan) || self.streams(&r.plan) {
+            let node = PlanNode::SetOp {
+                left: Arc::clone(&l.plan),
+                right: Arc::clone(&r.plan),
+                op,
+                all,
+            };
+            return Ok(self.make(o, node, out, &[l, r]));
+        }
+        let rel = if all {
+            self.set_op_all(l, r, op, env)?
+        } else {
+            self.set_op_distinct(l, r, op, env)?
+        };
         let exprs = out
             .iter()
             .map(|a| col_expr(&a.col, Origin::UNKNOWN))
@@ -905,7 +917,7 @@ impl Resolver<'_> {
         env: &Arc<Env>,
     ) -> Result<Rel, AnalysisError> {
         let c = self.child(input, env)?;
-        no_map_columns(&c, p.origin)?;
+        no_map_columns(&c.out.iter().map(|a| &a.col), p.origin)?;
         self.distinct_rel(p.origin, &c)
     }
 
@@ -917,11 +929,17 @@ impl Resolver<'_> {
             .map(|a| col_expr(&a.col, Origin::UNKNOWN))
             .collect();
         self.refuse_session_range(cols.iter().map(|e| &**e), origin)?;
-        let node = PlanNode::Aggregate {
-            input: Arc::clone(&c.plan),
-            grouping: Grouping::GroupBy(cols.clone()),
-            aggregates: cols,
-            unsorted_map_keys_from: None,
+        let input = Arc::clone(&c.plan);
+        // Kept over a stream, as a set operation is.
+        let node = if self.streams(&c.plan) {
+            PlanNode::Distinct { input }
+        } else {
+            PlanNode::Aggregate {
+                input,
+                grouping: Grouping::GroupBy(cols.clone()),
+                aggregates: cols,
+                unsorted_map_keys_from: None,
+            }
         };
         Ok(self.make(origin, node, c.out.to_vec(), &[c]))
     }
@@ -1107,13 +1125,16 @@ fn alias(e: Arc<Expr>, name: &str) -> Arc<Expr> {
     }))
 }
 
-/// Spark's check that no column of a `DISTINCT`, `INTERSECT` or `EXCEPT`
-/// holds a map (`UNSUPPORTED_FEATURE.SET_OPERATION_ON_MAP_TYPE`) or a variant
+/// Spark's check that no column of a `DISTINCT`, `INTERSECT` or `EXCEPT`, and
+/// no key of a `dropDuplicates` over a stream, holds a map (`UNSUPPORTED_FEATURE.SET_OPERATION_ON_MAP_TYPE`) or a variant
 /// (`SET_OPERATION_ON_VARIANT_TYPE`; a column with both reports the map).
-fn no_map_columns(k: &Rel, origin: Origin) -> Result<(), AnalysisError> {
+pub(super) fn no_map_columns<'c>(
+    columns: &(impl Iterator<Item = &'c crate::BoundColumn> + Clone),
+    origin: Origin,
+) -> Result<(), AnalysisError> {
     // As `CheckAnalysis`: a map in any column, then a variant in any
     // column, then any other type that cannot be ordered.
-    let find = |holds: fn(&DataType) -> bool| k.out.iter().find(|a| holds(&a.col.data_type));
+    let find = |holds: fn(&DataType) -> bool| columns.clone().find(|c| holds(&c.data_type));
     let (found, variant) = if let Some(a) = find(super::holds_map) {
         (a, false)
     } else if let Some(a) = find(holds_variant) {
@@ -1123,8 +1144,8 @@ fn no_map_columns(k: &Rel, origin: Origin) -> Result<(), AnalysisError> {
     } else {
         return Ok(());
     };
-    let col_name = quoted(std::slice::from_ref(&found.col.name));
-    let data_type = quoted_type(Some(&found.col.data_type));
+    let col_name = quoted(std::slice::from_ref(&found.name));
+    let data_type = quoted_type(Some(&found.data_type));
     Err(if variant {
         AnalysisError::new(
             UnsupportedFeatureSetOperationOnVariantType {
@@ -1145,10 +1166,11 @@ fn no_map_columns(k: &Rel, origin: Origin) -> Result<(), AnalysisError> {
 }
 
 /// Whether `t` is, or nests, a variant.
-fn holds_variant(t: &DataType) -> bool {
+pub(in crate::analyzer) fn holds_variant(t: &DataType) -> bool {
     match t {
         DataType::Variant => true,
         DataType::Array(a) => holds_variant(a.element_type()),
+        DataType::Map(m) => holds_variant(m.key_type()) || holds_variant(m.value_type()),
         DataType::Struct(s) => s.fields().iter().any(|f| holds_variant(f.data_type())),
         _ => false,
     }

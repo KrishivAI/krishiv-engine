@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use krishiv_exec::exchange::stream::InputState;
 use krishiv_plan_codec::ReaderFeatures;
-use krishiv_state::{StateNamespace, StateOperatorId, StateSnapshot};
+use krishiv_state::{StateNamespace, StateOperatorId, StateSlot, StateSnapshot, ValueSchemaId};
 use krishiv_types::stream::{
     EpochId, QueryId, SinkId, SourceId, SourceIdentity, SourceOffset, SourceSplit, SplitId,
     WatermarkId,
@@ -17,10 +17,13 @@ use krishiv_types::stream::{
 use serde::{Deserialize, Serialize};
 
 use crate::checkpoint_file::{self, CheckpointFileError, RawFile, WriterId, WrittenBy};
+use crate::data_loss::SourceLoss;
 use crate::plan_check::{
     OperatorDescriptor, OperatorKind, StateSchemas, StoredOperator, check_names,
 };
+use crate::propagate::StatefulOpId;
 use crate::sink::{PreparedTxn, TxnPayload};
+use crate::state_layout::{STATE_SLOTS, StatePlace};
 use crate::ttl::{StateTtl, TtlClock};
 
 /// The plan feature of a checkpoint whose state was ever written with a TTL (S14). It is a
@@ -54,7 +57,7 @@ pub struct Manifest {
     pub epoch: EpochId,
     /// Per split, the offset after the epoch: the restore point in every profile.
     pub source_offsets: BTreeMap<SourceSplit, SourceOffset>,
-    /// Per stateful operator, its handles' snapshots.
+    /// Per stateful operator, its handles' snapshots: one per key-group range, for all its states.
     pub state: BTreeMap<StateOperatorId, Vec<StateSnapshot>>,
     /// The global value per watermark operator, microseconds.
     pub watermarks: BTreeMap<WatermarkId, i64>,
@@ -81,12 +84,32 @@ pub struct Manifest {
     /// The id the next new operator gets; ids are never reused, so every id in `operators` is
     /// below it. Every id in `state` is one of `operators` (decode checks both).
     pub next_operator_id: u32,
+    /// The slot the next new state gets, at most [`STATE_SLOTS`]; slots are never reused, so every
+    /// slot in `operators` is below it. A restart from an older manifest takes it back too, which
+    /// is safe: the slots given since are in no state that manifest names.
+    pub next_state_slot: u32,
     /// The version of the build that wrote this manifest (`ENGINE_VERSION`); named in a refusal.
     pub engine_version: String,
     /// The ADR 0040 plan features the query's plan uses (E22). A build that lacks one refuses to
     /// restore, under both `onCorruptCheckpoint` values (design D5). Unknown ids are kept, so the
     /// refusal can name them.
     pub plan_features: BTreeSet<String>,
+    /// Late input rows per operator from the query's start through this epoch. Empty when none
+    /// were dropped, and in a manifest written before the field.
+    pub late_rows: BTreeMap<StatefulOpId, u64>,
+    /// Input rows whose event time was too far ahead of the clock, per watermark, from the
+    /// query's start through this epoch. Empty when none were seen, and in a manifest written
+    /// before the field.
+    pub future_rows: BTreeMap<WatermarkId, u64>,
+    /// Records left out (`onBadRecord=skip|dead_letter`) from the query's start through this
+    /// epoch. Zero in a manifest written before the field.
+    pub bad_records: u64,
+    /// What each split lost before the query read it, from the query's start through this epoch
+    /// (`failOnDataLoss` off). Empty when nothing was, and in a manifest written before the field.
+    pub source_loss: BTreeMap<SourceSplit, SourceLoss>,
+    /// The query's data time once this epoch is committed, in microseconds since the epoch;
+    /// `None` when unknown, and in a manifest written before the field.
+    pub data_time_us: Option<i64>,
     /// Per source that has one, what it read ([`StreamSource::identity`](crate::source::StreamSource::identity)),
     /// taken with `source_offsets`. A restart refuses another one.
     pub source_identities: BTreeMap<SourceId, SourceIdentity>,
@@ -254,9 +277,20 @@ mod wire {
         sinks: Vec<SinkJson>,
         operators: Vec<OperatorJson>,
         next_operator_id: u32,
+        next_state_slot: u32,
         engine_version: String,
         /// Sorted and unique (ADR 0040).
         plan_features: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        late_rows: Vec<LateRowsJson>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        future_rows: Vec<FutureRowsJson>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bad_records: Option<u64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        source_loss: Vec<SourceLossJson>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data_time_us: Option<i64>,
         /// Absent when no source has one.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         source_identities: Vec<IdentityJson>,
@@ -271,6 +305,31 @@ mod wire {
         version: u16,
         /// Hex.
         bytes: String,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LateRowsJson {
+        operator: u32,
+        rows: u64,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct FutureRowsJson {
+        watermark: u32,
+        rows: u64,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SourceLossJson {
+        source: u32,
+        split: String,
+        gaps: u64,
+        missing: u64,
+        unknown_gaps: u64,
+        last_from: OffsetJson,
     }
 
     #[derive(Serialize, Deserialize)]
@@ -305,9 +364,21 @@ mod wire {
     #[serde(deny_unknown_fields)]
     struct StateJson {
         name: String,
+        slot: u16,
         key_schema: String,
-        value_schema: String,
+        /// The schemas its values may be in, by the id each value starts with. This version writes
+        /// and reads one.
+        value_schemas: Vec<ValueSchemaJson>,
+        /// The id of the schema new values are written in.
+        value_schema_id: u16,
         value_encoding_version: u8,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ValueSchemaJson {
+        id: u16,
+        schema: String,
     }
 
     #[derive(Serialize, Deserialize)]
@@ -337,9 +408,9 @@ mod wire {
     struct SnapshotJson {
         query_id: String,
         operator: u32,
-        name: String,
         groups_start: u32,
         groups_end: u32,
+        epoch: u64,
         backend: String,
         format_version: u16,
         handle: String,
@@ -531,10 +602,18 @@ mod wire {
                     .states
                     .iter()
                     .map(|(name, s)| {
+                        let place = op.places.get(name).ok_or_else(|| {
+                            format!("operator {} has no place for state {name:?}", id.0)
+                        })?;
                         Ok(StateJson {
                             name: name.clone(),
+                            slot: place.slot.0,
                             key_schema: schema_json(&s.key)?,
-                            value_schema: schema_json(&s.value)?,
+                            value_schemas: vec![ValueSchemaJson {
+                                id: place.value_schema.0,
+                                schema: schema_json(&s.value)?,
+                            }],
+                            value_schema_id: place.value_schema.0,
                             value_encoding_version: s.value_encoding_version,
                         })
                     })
@@ -554,12 +633,32 @@ mod wire {
             let detail = u64::from_str_radix(&self.detail, 16)
                 .map_err(|_| format!("bad detail {:?}", self.detail))?;
             let mut states = BTreeMap::new();
+            let mut places = BTreeMap::new();
             for s in self.states {
+                let [value] = &s.value_schemas[..] else {
+                    return Err(format!(
+                        "state {:?} of operator {} has {} value schemas, not 1",
+                        s.name,
+                        self.id,
+                        s.value_schemas.len()
+                    ));
+                };
+                if value.id != s.value_schema_id {
+                    return Err(format!(
+                        "state {:?} of operator {} is written in value schema {}, which it does not list",
+                        s.name, self.id, s.value_schema_id
+                    ));
+                }
                 let schemas = StateSchemas {
                     key: schema_fields(&s.key_schema)?,
-                    value: schema_fields(&s.value_schema)?,
+                    value: schema_fields(&value.schema)?,
                     value_encoding_version: s.value_encoding_version,
                 };
+                let place = StatePlace {
+                    slot: StateSlot(s.slot),
+                    value_schema: ValueSchemaId(s.value_schema_id),
+                };
+                places.insert(s.name.clone(), place);
                 if states.insert(s.name.clone(), schemas).is_some() {
                     return Err(format!(
                         "operator {} lists state {:?} twice",
@@ -594,6 +693,7 @@ mod wire {
                         previous: None,
                         states,
                     },
+                    places,
                     ttl,
                 },
             ))
@@ -620,14 +720,61 @@ mod wire {
         Ok(())
     }
 
+    /// Every slot below `next` and used once; `next` itself no more than one past the last slot.
+    fn check_slots(ops: &BTreeMap<StateOperatorId, StoredOperator>, next: u32) -> Parse<()> {
+        if next > STATE_SLOTS {
+            return Err(format!("next_state_slot {next} is over {STATE_SLOTS}"));
+        }
+        let mut seen = BTreeSet::new();
+        for (id, op) in ops {
+            for (name, place) in &op.places {
+                let slot = place.slot;
+                if u32::from(slot.0) >= next {
+                    return Err(format!(
+                        "slot {slot} of state {name:?} of operator {} is not below next_state_slot {next}",
+                        id.0
+                    ));
+                }
+                if !seen.insert(slot) {
+                    return Err(format!("two states have slot {slot}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// No key group of an operator is in two of its snapshots.
+    fn check_ranges(id: StateOperatorId, snapshots: &[StateSnapshot]) -> Parse<()> {
+        let mut ranges: Vec<_> = snapshots
+            .iter()
+            .map(|s| (s.groups.start, s.groups.end))
+            .collect();
+        ranges.sort_unstable();
+        match ranges.windows(2).find(|w| matches!(w, [a, b] if b.0 < a.1)) {
+            Some(w) => Err(format!("snapshots of operator {} overlap: {w:?}", id.0)),
+            None => Ok(()),
+        }
+    }
+
+    /// No snapshot is newer than the checkpoint; one of an idle range is older.
+    fn check_epochs(id: StateOperatorId, snapshots: &[StateSnapshot], epoch: EpochId) -> Parse<()> {
+        match snapshots.iter().find(|s| s.epoch > epoch) {
+            Some(s) => Err(format!(
+                "a snapshot of operator {} has epoch {}, after the checkpoint's epoch {}",
+                id.0, s.epoch.0, epoch.0
+            )),
+            None => Ok(()),
+        }
+    }
+
     impl From<&StateSnapshot> for SnapshotJson {
         fn from(s: &StateSnapshot) -> Self {
             Self {
                 query_id: s.namespace.query.to_string(),
                 operator: s.namespace.operator.0,
-                name: s.namespace.name.to_string(),
                 groups_start: s.groups.start,
                 groups_end: s.groups.end,
+                epoch: s.epoch.0,
                 backend: s.backend.to_string(),
                 format_version: s.format_version,
                 handle: hex(&s.handle),
@@ -649,9 +796,9 @@ mod wire {
                 namespace: StateNamespace {
                     query: query_id(&self.query_id)?,
                     operator: StateOperatorId(self.operator),
-                    name: Arc::from(self.name),
                 },
                 groups,
+                epoch: EpochId(self.epoch),
                 backend: Arc::from(self.backend),
                 format_version: self.format_version,
                 handle: unhex(&self.handle)?,
@@ -807,8 +954,39 @@ mod wire {
                     .map(|(id, op)| OperatorJson::from_operator(*id, op))
                     .collect::<Parse<_>>()?,
                 next_operator_id: m.next_operator_id,
+                next_state_slot: m.next_state_slot,
                 engine_version: m.engine_version.clone(),
                 plan_features: m.plan_features.iter().cloned().collect(),
+                late_rows: m
+                    .late_rows
+                    .iter()
+                    .map(|(&operator, &rows)| LateRowsJson { operator, rows })
+                    .collect(),
+                future_rows: m
+                    .future_rows
+                    .iter()
+                    .map(|(&watermark, &rows)| FutureRowsJson {
+                        watermark: watermark.0,
+                        rows,
+                    })
+                    .collect(),
+                bad_records: (m.bad_records > 0).then_some(m.bad_records),
+                source_loss: m
+                    .source_loss
+                    .iter()
+                    .map(|(s, loss)| SourceLossJson {
+                        source: s.source.0,
+                        split: s.split.as_str().to_owned(),
+                        gaps: loss.gaps,
+                        missing: loss.missing,
+                        unknown_gaps: loss.unknown_gaps,
+                        last_from: OffsetJson {
+                            version: loss.last_from.version,
+                            bytes: hex(&loss.last_from.bytes),
+                        },
+                    })
+                    .collect(),
+                data_time_us: m.data_time_us,
                 source_identities: m
                     .source_identities
                     .iter()
@@ -844,7 +1022,10 @@ mod wire {
                         .into_iter()
                         .map(SnapshotJson::into_snapshot)
                         .collect::<Parse<Vec<_>>>()?;
-                    Ok((StateOperatorId(op.operator), snaps))
+                    let id = StateOperatorId(op.operator);
+                    check_ranges(id, &snaps)?;
+                    check_epochs(id, &snaps, epoch)?;
+                    Ok((id, snaps))
                 }),
             )?;
             let mut operators = BTreeMap::new();
@@ -855,6 +1036,7 @@ mod wire {
                 }
             }
             check_operators(&operators, self.next_operator_id)?;
+            check_slots(&operators, self.next_state_slot)?;
             // Every state belongs to an operator the plan check sees (Fable r1 nit 3).
             if let Some(id) = state.keys().find(|id| !operators.contains_key(id)) {
                 return Err(format!(
@@ -957,8 +1139,36 @@ mod wire {
                 sinks,
                 operators,
                 next_operator_id: self.next_operator_id,
+                next_state_slot: self.next_state_slot,
                 engine_version: self.engine_version,
                 plan_features: self.plan_features.into_iter().collect(),
+                late_rows: unique(
+                    "late_rows",
+                    self.late_rows.into_iter().map(|l| Ok((l.operator, l.rows))),
+                )?,
+                future_rows: unique(
+                    "future_rows",
+                    self.future_rows
+                        .into_iter()
+                        .map(|f| Ok((WatermarkId(f.watermark), f.rows))),
+                )?,
+                bad_records: self.bad_records.unwrap_or(0),
+                source_loss: unique(
+                    "source_loss",
+                    self.source_loss.into_iter().map(|l| {
+                        let loss = SourceLoss {
+                            gaps: l.gaps,
+                            missing: l.missing,
+                            unknown_gaps: l.unknown_gaps,
+                            last_from: SourceOffset {
+                                version: l.last_from.version,
+                                bytes: unhex(&l.last_from.bytes)?,
+                            },
+                        };
+                        Ok((source_split(l.source, &l.split), loss))
+                    }),
+                )?,
+                data_time_us: self.data_time_us,
                 source_identities: unique(
                     "source_identities",
                     self.source_identities.into_iter().map(|e| {
@@ -977,3 +1187,8 @@ mod wire {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::{MANIFEST_FORMAT_VERSION, Manifest, SinkGroup, SinkManifest};
+}

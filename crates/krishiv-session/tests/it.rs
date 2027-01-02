@@ -74,6 +74,8 @@ mod analysis_cancel;
 mod analyze;
 #[path = "analyzer_fold_cases.rs"]
 mod analyzer_fold_cases;
+#[path = "app_sessions.rs"]
+mod app_sessions;
 #[path = "approx_top_k_goldens.rs"]
 mod approx_top_k_goldens;
 #[path = "approx_top_k_limits.rs"]
@@ -92,6 +94,8 @@ mod array_scan_functions;
 mod array_set_functions;
 #[path = "array_shape_functions.rs"]
 mod array_shape_functions;
+#[path = "array_struct_field.rs"]
+mod array_struct_field;
 #[path = "asof_join.rs"]
 mod asof_join;
 #[path = "auto_traits.rs"]
@@ -124,10 +128,14 @@ mod cast_named_functions;
 mod char_varchar_write;
 #[path = "charset_switches.rs"]
 mod charset_switches;
+#[path = "check_statement.rs"]
+mod check_statement;
 #[path = "checkpoint.rs"]
 mod checkpoint;
 #[path = "clause_forms.rs"]
 mod clause_forms;
+#[path = "clone_read_only.rs"]
+mod clone_read_only;
 #[path = "clone_working_directory.rs"]
 mod clone_working_directory;
 #[path = "collation_analysis.rs"]
@@ -188,6 +196,8 @@ mod dataframe_writer;
 mod dataframe_writer_tables;
 #[path = "dataframe_writer_v2.rs"]
 mod dataframe_writer_v2;
+#[path = "dataset_metadata_column.rs"]
+mod dataset_metadata_column;
 #[path = "datasource_temp_view.rs"]
 mod datasource_temp_view;
 #[path = "datepart_time.rs"]
@@ -212,6 +222,8 @@ mod decimal_rounding_goldens;
 mod declared_catalogs;
 #[path = "declared_metric_views.rs"]
 mod declared_metric_views;
+#[path = "declared_views.rs"]
+mod declared_views;
 #[path = "decode_case.rs"]
 mod decode_case;
 #[path = "delta_disabled.rs"]
@@ -222,6 +234,8 @@ mod derived_frame_text;
 mod deterministic_order;
 #[path = "distinct_constant_args.rs"]
 mod distinct_constant_args;
+#[path = "distinct_rewrite_output.rs"]
+mod distinct_rewrite_output;
 #[path = "distribute_by.rs"]
 mod distribute_by;
 #[path = "distribute_by_goldens.rs"]
@@ -310,8 +324,8 @@ mod grouping_analytics_api;
 mod hash_map_type;
 #[path = "having_resolution.rs"]
 mod having_resolution;
-#[path = "hf_missing.rs"]
-mod hf_missing;
+#[path = "hf.rs"]
+mod hf;
 #[path = "higher_order.rs"]
 mod higher_order;
 #[path = "identifier_clause.rs"]
@@ -324,6 +338,10 @@ mod idle_runs;
 mod ignore_corrupt_parquet;
 #[path = "ignored_settings_goldens.rs"]
 mod ignored_settings_goldens;
+#[path = "image_source_goldens.rs"]
+mod image_source_goldens;
+#[path = "image_source_memory.rs"]
+mod image_source_memory;
 #[path = "in_null_semantics.rs"]
 mod in_null_semantics;
 #[path = "in_subquery_positions.rs"]
@@ -334,6 +352,8 @@ mod information_schema;
 mod inline_values;
 #[path = "input_file_goldens.rs"]
 mod input_file_goldens;
+#[path = "input_files.rs"]
+mod input_files;
 #[path = "insert_overwrite_directory.rs"]
 mod insert_overwrite_directory;
 #[path = "insert_replace_where.rs"]
@@ -346,6 +366,10 @@ mod interval_storage;
 mod intervals;
 #[path = "introspection.rs"]
 mod introspection;
+#[path = "jdbc_read.rs"]
+mod jdbc_read;
+#[path = "jdbc_write.rs"]
+mod jdbc_write;
 #[path = "join_condition_exprs.rs"]
 mod join_condition_exprs;
 #[path = "join_condition_subqueries.rs"]
@@ -372,8 +396,13 @@ mod lateral_join;
 mod lateral_view_generators;
 #[path = "legacy_interval_literal.rs"]
 mod legacy_interval_literal;
+#[path = "lerobot.rs"]
+#[expect(clippy::unwrap_used, reason = "test support")]
+mod lerobot;
 #[path = "list_compare.rs"]
 mod list_compare;
+#[path = "literal_alter_goldens.rs"]
+mod literal_alter_goldens;
 #[path = "local_path_names.rs"]
 mod local_path_names;
 #[path = "location_swap.rs"]
@@ -444,6 +473,8 @@ mod nearest_by_join;
 mod nested_cast_zone;
 #[path = "nested_nullability_union.rs"]
 mod nested_nullability_union;
+#[path = "nested_parity.rs"]
+mod nested_parity;
 #[path = "nested_string_carriers.rs"]
 mod nested_string_carriers;
 #[path = "nested_types.rs"]
@@ -464,6 +495,8 @@ mod observe_goldens;
 mod observe_python_udf;
 #[path = "offset_regexp.rs"]
 mod offset_regexp;
+#[path = "on_bad_record.rs"]
+mod on_bad_record;
 #[path = "openlineage.rs"]
 mod openlineage;
 #[path = "orc_reads.rs"]
@@ -502,6 +535,10 @@ mod pivot_unpivot;
 mod plan_round_trip;
 #[path = "plan_timing.rs"]
 mod plan_timing;
+#[path = "procedure_path.rs"]
+mod procedure_path;
+#[path = "procedure_source.rs"]
+mod procedure_source;
 #[path = "profile_ansi.rs"]
 mod profile_ansi;
 #[path = "profile_json_tpch.rs"]
@@ -516,6 +553,8 @@ mod python_relations;
 mod python_udf;
 #[path = "python_udtf.rs"]
 mod python_udtf;
+#[path = "qa3_23.rs"]
+mod qa3_23;
 #[path = "query_group_limits.rs"]
 mod query_group_limits;
 #[path = "query_history.rs"]
@@ -534,10 +573,14 @@ mod range_string_bounds;
 mod range_temp_view;
 #[path = "range_tvf.rs"]
 mod range_tvf;
+#[path = "read_files_excel.rs"]
+mod read_files_excel;
 #[path = "read_only_use.rs"]
 mod read_only_use;
 #[path = "read_user_schema_goldens.rs"]
 mod read_user_schema_goldens;
+#[path = "reader_changes.rs"]
+mod reader_changes;
 #[path = "reader_table_options.rs"]
 mod reader_table_options;
 #[path = "recursion.rs"]
@@ -658,6 +701,8 @@ mod sql_query;
 mod statement_info;
 #[path = "stream_join_temporal_goldens.rs"]
 mod stream_join_temporal_goldens;
+#[path = "streaming_support_table.rs"]
+mod streaming_support_table;
 #[path = "string_function_goldens.rs"]
 mod string_function_goldens;
 #[path = "struct_array_order_by.rs"]
@@ -704,6 +749,8 @@ mod system_tables;
 mod table_commands;
 #[path = "table_constraint_goldens.rs"]
 mod table_constraint_goldens;
+#[path = "table_functions.rs"]
+mod table_functions;
 #[path = "table_ref_options.rs"]
 mod table_ref_options;
 #[path = "tablesample.rs"]
@@ -816,6 +863,9 @@ mod variant_error_timing;
 mod variant_get_names;
 #[path = "variant_parquet.rs"]
 mod variant_parquet;
+#[expect(clippy::unwrap_used, reason = "test code")]
+#[path = "variant_pruning.rs"]
+mod variant_pruning;
 #[path = "vector_alloc.rs"]
 mod vector_alloc;
 #[path = "vector_carrier.rs"]
@@ -832,6 +882,8 @@ mod views_alter;
 mod views_schema_binding;
 #[path = "warehouse_restart.rs"]
 mod warehouse_restart;
+#[path = "wasm_functions_off.rs"]
+mod wasm_functions_off;
 #[path = "width_bucket.rs"]
 mod width_bucket;
 #[path = "window_agg_order_by.rs"]
@@ -850,8 +902,12 @@ mod window_range;
 mod window_range_interval_keys;
 #[path = "window_range_month_goldens.rs"]
 mod window_range_month_goldens;
+#[path = "with_metadata.rs"]
+mod with_metadata;
 #[path = "write_modes_oracle.rs"]
 mod write_modes_oracle;
+#[path = "write_semantics_oracle.rs"]
+mod write_semantics_oracle;
 #[path = "write_under_file.rs"]
 mod write_under_file;
 #[path = "xml_functions.rs"]

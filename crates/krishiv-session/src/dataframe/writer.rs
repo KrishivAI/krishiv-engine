@@ -26,6 +26,8 @@ pub struct DataFrameWriter {
     /// path has no name check for csv). `df.write.csv` still refuses them here, which differs from
     /// Spark (it writes them too); the check moves onto the csv format when that is fixed.
     pub(crate) skip_duplicate_check: bool,
+    /// Set by [`Self::save`]: a schema without columns is refused.
+    pub(crate) refuse_empty_schema: bool,
     /// Whether [`Self::format`] was called: a table writer without one uses
     /// `spark.sql.sources.default`.
     pub(super) format_set: bool,
@@ -33,6 +35,8 @@ pub struct DataFrameWriter {
     pub(crate) replace_under: Option<String>,
     /// [`WriteTarget::overwrite_dynamic`](crate::session::WriteTarget).
     pub(crate) overwrite_dynamic: Option<bool>,
+    /// [`WriteTarget::bad_records`](crate::session::WriteTarget).
+    pub(crate) bad_records: Option<crate::dead_letters::DeadLetters>,
     /// [`WriteTarget::table`](crate::session::WriteTarget).
     pub(crate) table: Option<String>,
 }
@@ -155,11 +159,19 @@ impl DataFrameWriter {
     /// Analysis and planning errors; `INVALID_SAVE_MODE` (checked before
     /// partitioning, so a bad mode wins over a partitioned write);
     /// `PATH_ALREADY_EXISTS` (`errorifexists` on an existing path, or an
-    /// append to a file); the format's option errors; write failures;
+    /// append to a file); `EMPTY_SCHEMA_NOT_SUPPORTED_FOR_DATASOURCE` (no
+    /// columns, or a struct column without fields); the format's option errors; write failures;
     /// `PARTITION_COLUMN_NOT_FOUND_IN_SCHEMA` for a `partition_by` column
     /// the output has not; `ALL_PARTITION_COLUMNS_NOT_ALLOWED` when every
     /// output column is a partition column.
-    pub async fn save(self, path: &str) -> Result<(), KrishivError> {
+    pub async fn save(mut self, path: &str) -> Result<(), KrishivError> {
+        // DP-E2: an app writes to tables, never to a path of its choice.
+        self.df
+            .session
+            .refuse_app(krishiv_sql::StatementClass::Write, "a write to a path")?;
+        #[cfg(feature = "streaming")]
+        self.df.refuse_batch_write("write").await?;
+        self.refuse_empty_schema = true;
         self.save_reporting(path, None).await.map(drop)
     }
 
@@ -215,6 +227,22 @@ impl DataFrameWriter {
                 .await
                 .map(|()| Vec::new());
         }
+        #[cfg(feature = "jdbc")]
+        if crate::jdbc_write::handles(&self.format) {
+            self.assert_not_bucketed("save")?;
+            // The table is in the options: a path means nothing here, as in Spark.
+            let df = self.df;
+            let session = df.session.clone();
+            let (mode, options, partition_by) = (self.mode, self.options, self.partition_by);
+            return session
+                .on_executor(async move {
+                    df.session
+                        .save_jdbc(&df, &mode, &options, &partition_by, admitted, dry)
+                        .await
+                })
+                .await
+                .map(|()| Vec::new());
+        }
         if !dry
             && self
                 .df
@@ -259,8 +287,10 @@ impl DataFrameWriter {
             table_options: self.table_options,
             partition_by: self.partition_by,
             skip_duplicate_check: self.skip_duplicate_check,
+            refuse_empty_schema: self.refuse_empty_schema,
             replace_under: self.replace_under,
             overwrite_dynamic: self.overwrite_dynamic,
+            bad_records: self.bad_records,
             table: self.table,
         };
         let df = match &target.bucket {
@@ -402,6 +432,7 @@ impl DataFrameWriter {
         };
         Ok(crate::table_commands::V2WriteSpec {
             bucket,
+            condition: None,
             table: table.to_owned(),
             provider: self.format_set.then(|| self.format.clone()),
             options: self.options.clone(),
@@ -437,6 +468,12 @@ impl DataFrameWriter {
     /// `UNSUPPORTED_OVERWRITE.TABLE`;
     /// `TABLE_OR_VIEW_ALREADY_EXISTS`; analysis and write errors.
     pub async fn save_as_table(self, table: &str) -> Result<(), KrishivError> {
+        // In every mode, an append to a table that exists included: `insert_into` is the call for it.
+        self.df
+            .session
+            .refuse_app(krishiv_sql::StatementClass::Write, "saveAsTable")?;
+        #[cfg(feature = "streaming")]
+        self.df.refuse_batch_write("write").await?;
         let mode = krishiv_io::SaveMode::parse(&self.mode)?;
         if let (None, Some(_)) = (&self.bucket_by, &self.sort_by) {
             return Err(krishiv_common::error::SortByWithoutBucketing {}.into());
@@ -487,6 +524,9 @@ impl DataFrameWriter {
     /// `PARTITION_BY_NOT_ALLOWED_WITH_INSERT_INTO` after `partition_by`;
     /// `TABLE_OR_VIEW_NOT_FOUND`; the arity and write errors of `INSERT INTO`.
     pub async fn insert_into(self, table: &str) -> Result<(), KrishivError> {
+        self.df.session.refuse_app_schema_options(&self.options)?;
+        #[cfg(feature = "streaming")]
+        self.df.refuse_batch_write("write").await?;
         let mode = krishiv_io::SaveMode::parse(&self.mode)?;
         self.assert_not_bucketed("insertInto")?;
         if !self.partition_by.is_empty() {
@@ -590,6 +630,42 @@ impl DataFrameWriter {
     pub async fn xml(self, path: &str) -> Result<(), KrishivError> {
         self.format("xml").save(path).await
     }
+
+    /// Writes the rows into `table` of the `PostgreSQL` server at `url` (PySpark's `write.jdbc`).
+    /// `properties` are options and connection properties such as `user` and `password`; `url` and
+    /// `table` win over a `url` or `dbtable` among them.
+    ///
+    /// Every partition is one transaction of its own, so a write that fails can leave the rows of some
+    /// partitions in the table.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// # let schema = std::sync::Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new("a", arrow_schema::DataType::Int32, false)]));
+    /// # s.register_batches("t", schema, vec![])?;
+    /// // Only `jdbc:postgresql:` addresses are written to.
+    /// let written = s.table("t").write().jdbc("jdbc:other://host/db", "t", [("user", "me")]);
+    /// assert!(futures::executor::block_on(written).is_err());
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// A refused option, address, column type or right, before anything is written; the server's own
+    /// refusals; as [`Self::save`].
+    #[cfg(feature = "jdbc")]
+    pub async fn jdbc(
+        self,
+        url: &str,
+        table: &str,
+        properties: impl IntoIterator<Item = (impl AsRef<str>, impl AsRef<str>)>,
+    ) -> Result<(), KrishivError> {
+        // The table is in the options; the path is not read.
+        self.format(crate::jdbc_write::JDBC)
+            .options(properties)
+            .option("url", url)
+            .option("dbtable", table)
+            .save("")
+            .await
+    }
 }
 
 /// Writes a DataFrame's rows to a table ([`DataFrame::write_to_table`];
@@ -602,9 +678,12 @@ impl DataFrameWriter {
 /// code path. The table's schema is the DataFrame's; a failed write leaves
 /// no table and no files behind. `append` is `INSERT INTO .. BY NAME`;
 /// `replace` and `create_or_replace` need `using("delta")` and replace a
-/// Delta table in place; `overwrite` and `overwrite_partitions` fail with
-/// `KRISHIV_UNSUPPORTED_FEATURE` naming `INSERT OVERWRITE`. No table is
-/// created with `cluster_by`; `append` ignores it.
+/// Delta table in place; `overwrite_partitions` writes a declared catalog's
+/// table. `overwrite(condition)` is supported for some tables and conditions
+/// (see [`DataFrameWriterV2::overwrite`]). Where it is not, and for
+/// `overwrite_partitions` of any other table, the write fails
+/// with `KRISHIV_UNSUPPORTED_FEATURE` naming `INSERT OVERWRITE`; `cluster_by`
+/// fails the same way at the write, except for `append`, which ignores it.
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct DataFrameWriterV2 {
@@ -721,12 +800,47 @@ impl DataFrameWriterV2 {
             partitioned_by: self.partitioned_by.clone(),
             cluster_by: self.cluster_by.clone(),
             bucket: None,
+            condition: None,
         }
     }
 
     /// Runs the request with `mode` on the session's executor.
     async fn run(self, mode: crate::table_commands::V2Mode) -> Result<(), KrishivError> {
         let spec = self.spec();
+        self.run_checked(spec, mode).await
+    }
+
+    /// [`Self::run_spec`] after the refusals every mode has: what an app session may not do,
+    /// and a streaming DataFrame.
+    async fn run_checked(
+        self,
+        spec: crate::table_commands::V2WriteSpec,
+        mode: crate::table_commands::V2Mode,
+    ) -> Result<(), KrishivError> {
+        use crate::table_commands::V2Mode;
+        let refused = match mode {
+            V2Mode::Create => Some("writeTo(...).create"),
+            V2Mode::Replace => Some("writeTo(...).replace"),
+            V2Mode::CreateOrReplace => Some("writeTo(...).createOrReplace"),
+            V2Mode::Append | V2Mode::OverwritePartitions | V2Mode::Overwrite => None,
+        };
+        match refused {
+            Some(what) => self
+                .df
+                .session
+                .refuse_app(krishiv_sql::StatementClass::Ddl, what)?,
+            None => self.df.session.refuse_app_schema_options(&self.options)?,
+        }
+        #[cfg(feature = "streaming")]
+        self.df.refuse_batch_write("writeTo").await?;
+        self.run_spec(spec, mode).await
+    }
+
+    async fn run_spec(
+        self,
+        spec: crate::table_commands::V2WriteSpec,
+        mode: crate::table_commands::V2Mode,
+    ) -> Result<(), KrishivError> {
         let df = self.df;
         let session = df.session.clone();
         session
@@ -822,25 +936,32 @@ impl DataFrameWriterV2 {
         self.run(crate::table_commands::V2Mode::Append).await
     }
 
-    /// Overwrites the rows `condition` selects (`INSERT OVERWRITE`): always
-    /// fails naming it. The condition is
-    /// checked by the caller (a column or SQL text); it never runs.
+    /// Replaces the rows `condition` (SQL text over the table's columns)
+    /// selects by the rows of this DataFrame, by column name; `true` replaces
+    /// them all. The new rows need not match the condition. Only a declared
+    /// catalog's table that overwrites by filter (Iceberg) takes it.
     ///
     /// # Errors
-    /// `KRISHIV_UNSUPPORTED_FEATURE`.
-    pub async fn overwrite(self, _condition: &str) -> Result<(), KrishivError> {
-        Err(KrishivUnsupportedFeature {
-            feature: "INSERT OVERWRITE".to_owned(),
-        }
-        .into())
+    /// `TABLE_OR_VIEW_NOT_FOUND`; the errors of the condition and the
+    /// store-assignment errors of `INSERT`;
+    /// `KRISHIV_ICEBERG_OVERWRITE_PARTIAL_FILE` when the condition selects a
+    /// part of a data file; `KRISHIV_UNSUPPORTED_FEATURE` for any other table
+    /// and for a condition the table cannot evaluate exactly.
+    pub async fn overwrite(self, condition: &str) -> Result<(), KrishivError> {
+        let mut spec = self.spec();
+        spec.condition = Some(condition.to_owned());
+        self.run_checked(spec, crate::table_commands::V2Mode::Overwrite)
+            .await
     }
 
-    /// Replaces the partitions of a Delta table that the rows fall in; an
-    /// unpartitioned table is replaced whole. Columns match by name.
+    /// Replaces the partitions of the table that the rows reach, by column
+    /// name, whatever `spark.sql.sources.partitionOverwriteMode` says; a
+    /// table without partitions is replaced whole. A Delta table and a
+    /// declared catalog's table that tells its partitioning (Iceberg) take it.
     ///
     /// # Errors
-    /// `TABLE_OR_VIEW_NOT_FOUND` for a missing table, `_LEGACY_ERROR_TEMP_1012`
-    /// for a table that is not Delta, else the errors of an insert.
+    /// `TABLE_OR_VIEW_NOT_FOUND` for a missing table; `_LEGACY_ERROR_TEMP_1012`
+    /// for any other table of the session's catalog; else the errors of an insert.
     pub async fn overwrite_partitions(self) -> Result<(), KrishivError> {
         self.run(crate::table_commands::V2Mode::OverwritePartitions)
             .await

@@ -34,8 +34,10 @@
 //!   `PathPrefixPolicy(RolePolicy(role))` (design §3.6).
 
 mod act_as;
+pub(crate) mod app;
 mod layer;
 pub(crate) mod read_only;
+mod session_grant;
 pub mod session_open;
 
 use std::net::SocketAddr;
@@ -63,7 +65,7 @@ use tonic::{Request, Status};
 
 pub use act_as::{ACT_AS_GROUPS, ACT_AS_TENANT, ACT_AS_TOKEN, ACT_AS_USER};
 pub use layer::{AuthLayer, AuthService, surface_of_path};
-pub use session_open::{SessionOpenCheck, SessionOpenGate};
+pub use session_open::{Admitted, SessionOpenCheck, SessionOpenGate};
 
 use crate::manager::SessionFactory;
 use crate::status::status_of;
@@ -463,13 +465,17 @@ impl std::fmt::Debug for ExtraProvider {
 /// The policy of one caller's session, by its role: `PathPrefixPolicy` over the role matrix, joined
 /// with the extra provider when there is one.
 fn caller_policy(
+    base: &Session,
     config: &Config,
     extra: Option<ExtraProvider>,
 ) -> impl Fn(Option<Role>) -> Result<PathPrefixPolicy, KrishivError> + Send + Sync + use<> {
     let config = config.clone();
+    let operator_scopes = base.runtime().operator_secret_scopes();
     move |role: Option<Role>| {
-        let roles: Arc<dyn AccessPolicy> =
-            Arc::new(RolePolicy::new(role, Role::Admin, PolicyVersion(0)));
+        let roles: Arc<dyn AccessPolicy> = Arc::new(
+            RolePolicy::new(role, Role::Admin, PolicyVersion(0))
+                .with_operator_scopes(Arc::clone(&operator_scopes)),
+        );
         let inner = match &extra {
             None => roles,
             Some(extra) => {
@@ -540,7 +546,7 @@ fn mcp_factory(
     extra: Option<ExtraProvider>,
     open: fn(&Session, Principal, Arc<dyn AccessPolicy>, SparkProfile) -> Session,
 ) -> Result<Box<McpSessionFactory>, KrishivError> {
-    let policy = caller_policy(config, extra);
+    let policy = caller_policy(&base, config, extra);
     policy(None)?;
     Ok(Box::new(move |principal: Principal, role: Role| {
         let policy: Arc<dyn AccessPolicy> = Arc::new(policy(Some(role))?);
@@ -562,22 +568,14 @@ pub fn provider_sessions(
     denials: Arc<DeniedCounts>,
     extra: Option<ExtraProvider>,
 ) -> Result<Box<SessionFactory>, KrishivError> {
-    let policy = caller_policy(config, extra);
+    let policy = caller_policy(&base, config, extra);
     policy(None)?;
     Ok(Box::new(
         move |caller: &Authenticated, transport: Transport, profile: Option<SparkProfile>| {
             let policy: Arc<dyn AccessPolicy> = Arc::new(policy(caller.role)?);
-            let principal = caller.principal.clone();
             let profile = profile.unwrap_or_else(|| base.spark_profile());
-            // ON-E1: a caller that asked for less gets a session that only reads, for its life.
-            let session = if caller.read_only {
-                base.new_read_only_session_as_with_profile(principal, policy, profile)
-            } else if caller.no_paths {
-                // WR-1: reads and writes under its grants, no path, no client code.
-                base.new_no_paths_session_as_with_profile(principal, policy, profile)
-            } else {
-                base.new_session_as_with_profile(principal, policy, profile)
-            };
+            // Read-only (ON-E1), no-paths (WR-1) and data-only are the session's for its life.
+            let session = base.new_session_for(caller, policy, profile);
             // The manager builds sessions for its listener's services only (Connect, Flight SQL).
             let surface = Surface::of(transport).unwrap_or(Surface::Connect);
             session.count_denials(Arc::clone(&denials), surface);
@@ -607,9 +605,14 @@ pub struct SessionOwner {
     no_paths: bool,
     /// The agent a confirmed program acts for: two agents of one person never share a session.
     actor: Option<String>,
+    /// The app the session acts for (DP-E1): two apps of one person, or an app and the person,
+    /// never share a session.
+    acting_app: Option<String>,
     /// The id of the token a confirmed program checked: a new token is a new session, and a new
     /// check with the platform.
     token_id: Option<String>,
+    /// Whether the session is a data-only one (`impersonationDataOnly`), for the same reason.
+    data_only: bool,
 }
 
 impl SessionOwner {
@@ -633,14 +636,17 @@ impl SessionOwner {
             read_only: caller.read_only,
             no_paths: caller.no_paths,
             actor: caller.principal.actor.clone(),
+            acting_app: caller.principal.acting_app.clone(),
             // Other callers have a token id too, which changes at each refresh of one session.
             token_id: caller.program.as_ref().and(caller.token_id.clone()),
+            data_only: caller.data_only,
         }
     }
 
     /// The owner a statement of the statement API belongs to: every part but the token id, which
     /// changes while a program polls one statement. Another front end's groups, another agent and
-    /// a caller with other modes (read-only, no paths) are other owners.
+    /// a caller with other modes (read-only, no paths) are other owners. So is the app: it never reads or
+    /// replays the person's own statements, nor another app's, and the person never replays an app's.
     #[must_use]
     pub(crate) fn statement_key(&self) -> Self {
         Self {
@@ -665,7 +671,9 @@ impl SessionOwner {
             act_as_groups,
             read_only,
             no_paths,
+            data_only,
             actor,
+            acting_app,
             token_id: _,
         } = self;
         let method = format!("{method:?}");
@@ -691,10 +699,18 @@ impl SessionOwner {
         ] {
             part(&mut hash, p);
         }
-        hash.update([u8::from(*read_only), u8::from(*no_paths)]);
+        hash.update([
+            u8::from(*read_only),
+            u8::from(*no_paths),
+            u8::from(*data_only),
+        ]);
         hash.update((act_as_groups.len() as u64).to_le_bytes());
         for group in act_as_groups {
             part(&mut hash, Some(group));
+        }
+        // Only when there is one, so a digest kept before there were apps still matches.
+        if let Some(app) = acting_app {
+            part(&mut hash, Some(app));
         }
         hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
     }
@@ -703,7 +719,8 @@ impl SessionOwner {
     /// act-as groups, which are the front end's own claim (review m1), so one front end acting
     /// for one user has one cap whatever groups it sends. Flight SQL's per-principal handle caps
     /// count under it too (P3-T101 §2 H6, §4.1). The read-only flag is dropped too: a caller's
-    /// read-only and writable sessions count under one cap.
+    /// read-only and writable sessions count under one cap. So is the app: its own, smaller share
+    /// of that cap is counted beside it ([`Self::acting_app`]).
     #[must_use]
     pub fn cap_key(&self) -> Self {
         Self {
@@ -711,9 +728,28 @@ impl SessionOwner {
             read_only: false,
             no_paths: false,
             actor: None,
+            acting_app: None,
             token_id: None,
+            data_only: false,
             ..self.clone()
         }
+    }
+
+    /// Whose slot an idempotency key of `/api/sql/v1` takes: [`Self::cap_key`] with the app, so one
+    /// person's callers share a key (and are answered with a conflict when they differ, by
+    /// [`Self::statement_key`]) while an app's keys are its own.
+    #[must_use]
+    pub(crate) fn key_owner(&self) -> Self {
+        Self {
+            acting_app: self.acting_app.clone(),
+            ..self.cap_key()
+        }
+    }
+
+    /// The app the owner's sessions act for, if any.
+    #[must_use]
+    pub fn acting_app(&self) -> Option<&str> {
+        self.acting_app.as_deref()
     }
 }
 
@@ -763,6 +799,11 @@ pub enum Check {
     /// (a viewer is refused even for a plan that reads no table): [`enforce`] asks `Operate` on
     /// `System("cache")` before anything is registered or held.
     SideEffect,
+    /// `StartRun`: [`Check::SideEffect`], except in a no-paths session, which
+    /// runs it without the operator floor (its policy refuses `Operate` to
+    /// every role): the deploy and the run ask the caller's grants about each
+    /// dataset, and the pipeline's own statements keep the no-path rule.
+    PipelineRun,
     /// The `Write` class: `Modify` on the target, plus `Create` when the save mode makes one,
     /// plus the source plan's securables, through the session's write path (P3-T012 runs it).
     Write,
@@ -868,6 +909,14 @@ pub fn check_command(command: &pb::Command) -> Check {
             Check::Unsupported("create_resource_profile_command")
         }
         CommandType::ExecuteExternalCommand(_) => Check::Unsupported("execute_external_command"),
+        // A query writes to its sink; the session checks what it reads and where it writes.
+        #[cfg(feature = "streaming")]
+        CommandType::WriteStreamOperationStart(_) => Check::Write,
+        // The session's own queries.
+        #[cfg(feature = "streaming")]
+        CommandType::StreamingQueryCommand(_) | CommandType::StreamingQueryManagerCommand(_) => {
+            Check::OwnSession
+        }
         // Defining a graph only changes the session; running one writes its datasets, whose own
         // privileges the deploy and the run check.
         CommandType::PipelineCommand(c) => match &c.command_type {
@@ -878,13 +927,14 @@ pub fn check_command(command: &pb::Command) -> Check {
                 | PipelineCommandType::DefineFlow(_)
                 | PipelineCommandType::DefineSqlGraphElements(_),
             ) => Check::OwnSession,
-            Some(PipelineCommandType::StartRun(_)) => Check::SideEffect,
+            Some(PipelineCommandType::StartRun(_)) => Check::PipelineRun,
             _ => Check::Unsupported("pipeline_command"),
         },
+        #[cfg(not(feature = "streaming"))]
         CommandType::WriteStreamOperationStart(_)
         | CommandType::StreamingQueryCommand(_)
-        | CommandType::StreamingQueryManagerCommand(_)
-        | CommandType::StreamingQueryListenerBusCommand(_) => {
+        | CommandType::StreamingQueryManagerCommand(_) => Check::Unsupported("streaming commands"),
+        CommandType::StreamingQueryListenerBusCommand(_) => {
             Check::Unsupported("streaming commands")
         }
         // `PersistPythonFunction` keeps client code another session will run: the class of `register_function`.
@@ -923,7 +973,8 @@ pub async fn enforce(check: &Check, session: &Session) -> Result<(), KrishivErro
         }
         // The operator floor of the non-durable side-effect row: `Operate` on the session's cache
         // (an operator and an admin hold it, a viewer does not, whatever the plan reads).
-        Check::SideEffect => {
+        Check::PipelineRun if session.is_no_paths() => Ok(()),
+        Check::SideEffect | Check::PipelineRun => {
             session
                 .authorize_privilege(
                     &Securable::System(SYSTEM_CACHE.to_owned()),

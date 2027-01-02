@@ -242,6 +242,7 @@ pub(crate) fn all_resolved(root: Node<'_>) -> bool {
                         && matches!(condition, JoinCondition::None | JoinCondition::On(_))
                 }
                 PlanNode::Scan(_)
+                | PlanNode::StreamScan(_)
                 | PlanNode::Range { .. }
                 | PlanNode::OneRowRelation
                 | PlanNode::CteRef(_)
@@ -260,6 +261,8 @@ pub(crate) fn all_resolved(root: Node<'_>) -> bool {
                 | PlanNode::JoinHint { .. }
                 | PlanNode::Repartition { .. }
                 | PlanNode::CollectMetrics { .. }
+                | PlanNode::EventTimeWatermark { .. }
+                | PlanNode::StreamDeduplicate { .. }
                 | PlanNode::Expand { .. }
                 | PlanNode::Window { .. }
                 | PlanNode::Sample { .. }
@@ -285,6 +288,7 @@ pub(crate) fn all_resolved(root: Node<'_>) -> bool {
                 | ExprNode::Pipe { .. }
                 | ExprNode::Collate { .. }
                 | ExprNode::StoredField { .. }
+                | ExprNode::WithMetadata { .. }
                 | ExprNode::MultiAlias { .. } => false,
                 ExprNode::Cast { mode, .. } => match mode {
                     CastMode::Default => false,
@@ -369,6 +373,7 @@ impl Teardown {
         match node {
             PlanNode::Read(_)
             | PlanNode::Scan(_)
+            | PlanNode::StreamScan(_)
             | PlanNode::Range { .. }
             | PlanNode::UnionLoopRef { .. }
             | PlanNode::CteRef(_)
@@ -534,6 +539,10 @@ impl Teardown {
                 self.plans.push(input);
                 self.exprs.extend(params);
             }
+            PlanNode::EventTimeWatermark { input, column, .. } => {
+                self.plans.push(input);
+                self.exprs.push(column);
+            }
             PlanNode::MetricViewRead {
                 input,
                 dimensions,
@@ -548,7 +557,8 @@ impl Teardown {
                 self.plans.extend([left, right]);
             }
             PlanNode::MapPartitions { input, .. } => self.plans.push(input),
-            PlanNode::GroupMap { input, keys, .. } => {
+            PlanNode::GroupMap { input, keys, .. }
+            | PlanNode::StreamDeduplicate { input, keys, .. } => {
                 self.plans.push(input);
                 self.exprs.extend(keys);
             }
@@ -623,6 +633,7 @@ impl Teardown {
             ExprNode::Cast { expr, .. }
             | ExprNode::Collate { expr, .. }
             | ExprNode::StoredField { expr, .. }
+            | ExprNode::WithMetadata { expr, .. }
             | ExprNode::Alias { expr, .. }
             | ExprNode::Pipe { expr, .. }
             | ExprNode::MultiAlias { expr, .. }

@@ -493,6 +493,7 @@ impl Optimize {
                 table: table.name().to_owned(),
                 write_id: write_id.clone(),
                 idempotency_key: None,
+                ingest_marks: krishiv_exec::planner::IngestMarks::default(),
                 operation: if self.spec.purge {
                     CommitOperation::Reorg
                 } else {
@@ -717,6 +718,8 @@ async fn removes_of(
                         files.push(FileAction {
                             path,
                             partition_values: partition_values_of(&scan_rows, i)?,
+                            // OPTIMIZE rewrites rows the table already holds.
+                            data_change: false,
                         });
                     }
                 }

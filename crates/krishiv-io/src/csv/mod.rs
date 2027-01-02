@@ -13,8 +13,10 @@
 pub(crate) mod convert;
 mod decode;
 mod encode;
+mod header;
 mod infer;
 mod options;
+mod rescue;
 pub(crate) mod sampling;
 mod tokenizer;
 
@@ -155,10 +157,14 @@ pub(crate) mod charset_tests;
 #[cfg(test)]
 mod corrupt_tests;
 #[cfg(test)]
+mod header_tests;
+#[cfg(test)]
 mod memory_tests;
+#[cfg(test)]
+mod rescue_tests;
 #[cfg(test)]
 mod spark_text_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 mod time_tests;

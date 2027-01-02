@@ -7,9 +7,11 @@
 //! so an OIDC user or a user certificate carrying the same name never holds them:
 //!
 //! ```text
-//! krishiv.auth.principals.<name>.privileges  = impersonate          (closed list; default none)
+//! krishiv.auth.principals.<name>.privileges  = impersonate, check-statement   (closed list; default none)
 //! krishiv.auth.principals.<name>.impersonates = alice, team-*, group:analysts
 //! krishiv.auth.principals.<name>.expires      = 2027-03-01           (UTC date: a static token stops working, and the privileges end)
+//! krishiv.auth.principals.<name>.impersonationRole     = operator   (viewer | operator | admin; default the principal's own role)
+//! krishiv.auth.principals.<name>.impersonationDataOnly = true       (default false)
 //! ```
 //!
 //! A principal name may contain dots (`etl.prod`, a DNS name from a certificate): the field is
@@ -18,13 +20,17 @@
 //! `impersonates` lists the end users the principal may act for: a name, a glob with `*`, or
 //! `group:<g>` for any member of a group. An empty list with `impersonate` granted means no one
 //! (explicit, §4.2 rule 2); `impersonates` without `impersonate` is refused, so a list that
-//! would do nothing never looks like it works.
+//! would do nothing never looks like it works. The same holds for `impersonationRole` (the
+//! highest role of a session opened for an end user) and `impersonationDataOnly` (such a session
+//! runs no client code and manages nothing). Both are about the sessions the principal opens for
+//! others; neither gives the principal itself anything.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use krishiv_common::error::KrishivError;
 
+use super::Role;
 use super::secret_ref::invalid;
 
 /// A right a principal holds by name, beyond its role.
@@ -33,6 +39,8 @@ use super::secret_ref::invalid;
 pub enum PrincipalPrivilege {
     /// Act for another principal (trusted impersonation, ADR 0046 §5).
     Impersonate,
+    /// Ask which objects a statement would use without running it (`CheckStatement`, ADR 0077).
+    CheckStatement,
 }
 
 impl PrincipalPrivilege {
@@ -41,11 +49,12 @@ impl PrincipalPrivilege {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Impersonate => "impersonate",
+            Self::CheckStatement => "check-statement",
         }
     }
 
     fn parse(s: &str) -> Option<Self> {
-        [Self::Impersonate]
+        [Self::Impersonate, Self::CheckStatement]
             .into_iter()
             .find(|p| p.as_str().eq_ignore_ascii_case(s))
     }
@@ -83,6 +92,12 @@ pub struct PrincipalRights {
     /// When its static tokens stop working and its privileges end (the start of a UTC day), if
     /// set.
     pub expires: Option<SystemTime>,
+    /// The highest role a session it opens for an end user may have; `None` is its own role.
+    /// It gives the principal itself nothing: without act-as only its own role counts.
+    pub impersonation_role: Option<Role>,
+    /// Whether a session it opens for an end user is data-only
+    /// ([`Authenticated::data_only`](super::Authenticated::data_only)); `None` is false.
+    pub impersonation_data_only: Option<bool>,
 }
 
 impl PrincipalRights {
@@ -98,6 +113,27 @@ impl PrincipalRights {
     pub fn may_impersonate(&self, name: &str, groups: &[String]) -> bool {
         self.has(PrincipalPrivilege::Impersonate)
             && self.impersonates.iter().any(|t| t.matches(name, groups))
+    }
+
+    /// The [`Self::impersonation_role`] when it is above `own`, the principal's own role. Then a
+    /// claimed group gives a role only when [`Self::named_groups`] keeps it.
+    #[must_use]
+    pub fn role_cap_above(&self, own: Role) -> Option<Role> {
+        self.impersonation_role.filter(|cap| *cap > own)
+    }
+
+    /// The `groups` that a `group:<g>` entry of `impersonates` names.
+    #[must_use]
+    pub fn named_groups(&self, groups: &[String]) -> Vec<String> {
+        groups
+            .iter()
+            .filter(|g| {
+                self.impersonates
+                    .iter()
+                    .any(|t| matches!(t, ImpersonationTarget::Group(named) if named == *g))
+            })
+            .cloned()
+            .collect()
     }
 
     /// Whether its credentials have expired at `now`.
@@ -154,17 +190,33 @@ impl PrincipalTable {
             "privileges" => entry.privileges = parse_privileges(key, raw)?,
             "impersonates" => entry.impersonates = parse_targets(key, raw)?,
             "expires" => entry.expires = Some(parse_date(key, raw)?),
+            "impersonationRole" => entry.impersonation_role = Some(parse_role(key, raw)?),
+            "impersonationDataOnly" => {
+                entry.impersonation_data_only = Some(parse_bool(key, raw)?);
+            }
             _ => return Err(invalid(key, key, "not a known authentication setting")),
         }
         Ok(())
     }
 
-    /// Refuses an `impersonates` list on a principal without `impersonate`.
+    /// Refuses an `impersonates` list, an `impersonationRole` or an `impersonationDataOnly` on a
+    /// principal without `impersonate`.
     pub(super) fn validate(&self) -> Result<(), KrishivError> {
         for (name, rights) in &self.by_name {
-            if !rights.impersonates.is_empty() && !rights.has(PrincipalPrivilege::Impersonate) {
+            if rights.has(PrincipalPrivilege::Impersonate) {
+                continue;
+            }
+            let set = [
+                ("impersonates", !rights.impersonates.is_empty()),
+                ("impersonationRole", rights.impersonation_role.is_some()),
+                (
+                    "impersonationDataOnly",
+                    rights.impersonation_data_only.is_some(),
+                ),
+            ];
+            if let Some((field, _)) = set.into_iter().find(|(_, is_set)| *is_set) {
                 return Err(invalid(
-                    &format!("krishiv.auth.principals.{name}.impersonates"),
+                    &format!("krishiv.auth.principals.{name}.{field}"),
                     "",
                     "needs `impersonate` in krishiv.auth.principals.<name>.privileges",
                 ));
@@ -196,8 +248,13 @@ fn items(raw: &str) -> impl Iterator<Item = &str> {
 fn parse_privileges(key: &str, raw: &str) -> Result<Vec<PrincipalPrivilege>, KrishivError> {
     let mut out = Vec::new();
     for item in items(raw) {
-        let p = PrincipalPrivilege::parse(item)
-            .ok_or_else(|| invalid(key, item, "expected a list of: impersonate"))?;
+        let p = PrincipalPrivilege::parse(item).ok_or_else(|| {
+            invalid(
+                key,
+                item,
+                "expected a list of: impersonate, check-statement",
+            )
+        })?;
         if !out.contains(&p) {
             out.push(p);
         }
@@ -213,6 +270,23 @@ fn parse_targets(key: &str, raw: &str) -> Result<Vec<ImpersonationTarget>, Krish
             None => Ok(ImpersonationTarget::Name(item.to_owned())),
         })
         .collect()
+}
+
+/// A role by its exact name: the other spellings [`Role::parse`] reads are refused, as in the
+/// impersonation role lists.
+fn parse_role(key: &str, raw: &str) -> Result<Role, KrishivError> {
+    let name = raw.trim();
+    Role::parse(name)
+        .filter(|r| r.as_str() == name)
+        .ok_or_else(|| invalid(key, raw, "expected viewer, operator or admin"))
+}
+
+fn parse_bool(key: &str, raw: &str) -> Result<bool, KrishivError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(invalid(key, raw, "expected true or false")),
+    }
 }
 
 /// `YYYY-MM-DD`, as the start of that day in UTC.
@@ -414,6 +488,43 @@ mod tests {
             ("krishiv.auth.principals.p.expires", "tomorrow"),
         ] {
             assert!(table(&[(k, v)]).is_err(), "{k} = {v}");
+        }
+    }
+
+    #[test]
+    fn the_impersonation_settings_need_the_privilege_and_a_known_value() {
+        const PRIVILEGE: (&str, &str) =
+            ("krishiv.auth.principals.portal.privileges", "impersonate");
+        const LIST: (&str, &str) = ("krishiv.auth.principals.portal.impersonates", "alice");
+        for (field, good, bad) in [
+            (
+                "impersonationRole",
+                ["viewer", "operator", "admin"].as_slice(),
+                ["", "root", "Admin", "none"].as_slice(),
+            ),
+            (
+                "impersonationDataOnly",
+                ["true", "false"].as_slice(),
+                ["", "yes", "1"].as_slice(),
+            ),
+        ] {
+            let key = format!("krishiv.auth.principals.portal.{field}");
+            for value in good {
+                assert!(
+                    table(&[PRIVILEGE, LIST, (&key, value)]).is_ok(),
+                    "{field}={value}"
+                );
+                let e = table(&[(&key, value)])
+                    .expect_err("no privilege")
+                    .to_string();
+                assert!(e.contains(field), "{e}");
+            }
+            for value in bad {
+                let e = table(&[PRIVILEGE, LIST, (&key, value)])
+                    .expect_err("unknown value")
+                    .to_string();
+                assert!(e.contains(field), "{e}");
+            }
         }
     }
 }

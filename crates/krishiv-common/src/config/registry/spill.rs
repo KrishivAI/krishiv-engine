@@ -6,6 +6,15 @@ use std::borrow::Cow;
 use super::MIB;
 use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &SPILL_DIR,
+    &SPILL_MAX_BYTES,
+    &SPILL_COMPRESSION,
+    &SPILL_ZSTD_LEVEL,
+    &SPILL_DROP_BEHIND_BYTES,
+];
+
 /// Directory for spill files.
 pub static SPILL_DIR: ConfigEntry = ConfigEntry {
     key: "krishiv.spill.dir",
@@ -28,13 +37,13 @@ pub static SPILL_DIR: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
-/// Byte cap on spill files.
+/// Byte cap on spill files and shuffle files.
 pub static SPILL_MAX_BYTES: ConfigEntry = ConfigEntry {
     key: "krishiv.spill.maxBytes",
     value_type: ValueType::Size,
     default: Some(ConfigValue::Size(64 * 1024 * MIB)),
-    doc: "Most bytes spill files may occupy on disk at once, over all queries of the process. \
-          A spill that would exceed it fails with `KRISHIV_SPILL_CAP_EXCEEDED`.",
+    doc: "Most bytes spill files and shuffle files together may occupy on disk at once, over \
+          all queries of the process. A write that would exceed it fails with `KRISHIV_SPILL_CAP_EXCEEDED`.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     group: ConfigGroup::General,

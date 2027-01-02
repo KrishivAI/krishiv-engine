@@ -147,6 +147,8 @@ pub struct ScanPushdowns {
     /// is returned as the struct of its fields. Only for a scan that
     /// [`supports_variant_requests`](ScanPushdown::supports_variant_requests).
     pub variant_requests: Vec<krishiv_io::VariantRequest>,
+    /// Predicates on fields of `variant_requests`, which may only skip row groups.
+    pub variant_predicates: Vec<krishiv_io::PushdownExpr>,
 }
 
 /// The rows of one file [`ScanPushdown::take`] reads.
@@ -211,8 +213,23 @@ pub trait ScanPushdown: Send + Sync {
     fn decides_once(&self) -> bool {
         false
     }
-    /// Decides every conjunct at once, once per physical plan, and only when the query has a filter over the scan (the planner
-    /// does not call it otherwise: Spark's `explain()` of an unfiltered scan calls nothing).
+    /// Whether a scan that decides once is asked even when it has nothing to decide: with no filter over it, or
+    /// under a security barrier, whose filter is never offered. [`Self::decide`] then gets no conjunct and binds
+    /// the read. For a scan that can only read through its [`BoundScan`](super::BoundScan), such as one whose
+    /// files a catalog plans just before the query runs. Default false.
+    fn decides_without_filter(&self) -> bool {
+        false
+    }
+    /// Whether a scan that decides once is offered its filter whole, as one conjunct and with nothing inferred,
+    /// instead of Spark's list of conjuncts. For a scan that takes none of them: what it leaves is then the
+    /// filter as written, whose conjuncts keep their order (an error one of them raises stays, and a row the
+    /// one before it drops still raises none). Default false.
+    fn decides_whole_filter(&self) -> bool {
+        false
+    }
+    /// Decides every conjunct at once, once per physical plan, and only when the query has a filter over the scan or
+    /// [`Self::decides_without_filter`] (the planner does not call it otherwise: Spark's `explain()` of an unfiltered
+    /// scan calls nothing).
     /// May run user code; never reads rows.
     ///
     /// # Errors
@@ -238,6 +255,13 @@ pub trait ScanPushdown: Send + Sync {
     ) -> Result<Arc<dyn ScanPushdown>> {
         let _ = (files, partitions);
         Err(internal("this scan does not read files".to_owned()))
+    }
+    /// How a driver shares this scan's rows out over the tasks of a stage:
+    /// its listed files and the partitions a local run reads, which
+    /// [`Self::with_file_splits`] takes back. `None` (the default) for a scan
+    /// that cannot be dealt: its stage runs as one task.
+    fn deal(&self) -> Option<crate::physical::ScanDeal> {
+        None
     }
     /// The same scan reading exactly `batches`, as a distributed task does.
     /// The default refuses: only in-memory scans honour it.

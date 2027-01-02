@@ -9,7 +9,9 @@ use std::time::Duration;
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use krishiv_common::error::{ErrorClass, InternalError, KrishivError};
-use krishiv_types::stream::{EpochId, SourceId, SourceOffset, SourceSplit, SplitId, TaskId};
+use krishiv_types::stream::{
+    EpochId, SourceEntry, SourceId, SourceOffset, SourceSplit, SplitId, TaskId,
+};
 use tokio::sync::{Notify, mpsc};
 
 use super::{ContinuousLoop, ContinuousStart};
@@ -25,7 +27,7 @@ use crate::coordinator::store::{CheckpointStore, MemoryCheckpointStore, PutOutco
 use crate::coordinator::watermark::WatermarkTracker;
 use crate::log_entry::{EntryHeader, LOG_DIR, decode_entry, entry_path, entry_slot};
 use crate::manifest::Manifest;
-use crate::manifest::tests::sample;
+use crate::manifest::tests::sample_at;
 use crate::marker::marker_path;
 use crate::record::{EpochCut, RecordHeader, cut_path, decode_record, record_path};
 use crate::source::{ReadLimit, ReadUnit};
@@ -79,13 +81,17 @@ fn ack(
         event_time: Vec::new(),
         watermarks: Vec::new(),
         split_watermarks: Vec::new(),
-        late_rows: Vec::new(),
         ended_splits: Vec::new(),
         new_splits: Vec::new(),
         state: Vec::new(),
         prepared: Vec::new(),
         rows_in: 0,
         rows_out: 0,
+        late_rows: Vec::new(),
+        key_load: Vec::new(),
+        future_rows: Vec::new(),
+        bad_records: 0,
+        source_gaps: Vec::new(),
     }
 }
 
@@ -175,6 +181,8 @@ impl CheckpointStore for LogStore {
 /// One `read_units` call: the split, its units' start and end.
 type Read = (SourceSplit, SourceOffset, Option<SourceOffset>);
 
+mod commit_retry;
+
 /// One ack a fake manifest got: its task partition and its positions' splits.
 type ManifestAck = (u32, Vec<SourceSplit>);
 
@@ -186,6 +194,8 @@ struct FakeWriter {
     manifests: Mutex<Vec<(u64, Vec<ManifestAck>)>>,
     /// Per manifest built, by epoch: the ended splits it was given (S0 §5.5).
     ended: Mutex<BTreeMap<u64, BTreeSet<SourceSplit>>>,
+    /// The errors of the next commits, the last one first.
+    failures: Mutex<Vec<KrishivError>>,
 }
 
 impl CheckpointWriter for FakeWriter {
@@ -209,9 +219,8 @@ impl CheckpointWriter for FakeWriter {
             manifests.push((epoch.0, tasks));
         }
         Ok(Manifest {
-            epoch,
             generation: acks.first().map_or(GEN, |a| a.generation),
-            ..sample()
+            ..sample_at(epoch)
         })
     }
 
@@ -219,6 +228,10 @@ impl CheckpointWriter for FakeWriter {
         Box::pin(async move {
             note(&self.log, format!("commit start {}", epoch.0));
             tokio::time::sleep(self.commit_takes).await;
+            if let Some(error) = self.failures.lock().ok().and_then(|mut f| f.pop()) {
+                note(&self.log, format!("commit failed {}", epoch.0));
+                return Err(error);
+            }
             note(&self.log, format!("commit end {}", epoch.0));
             Ok(())
         })
@@ -228,7 +241,11 @@ impl CheckpointWriter for FakeWriter {
 struct NoHook;
 
 impl BatchSinkHook for NoHook {
-    fn call(&self, _epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
+    fn call(
+        &self,
+        _epoch: EpochId,
+        _txns: Vec<crate::sink::PreparedTxn>,
+    ) -> BoxFuture<'_, Result<(), KrishivError>> {
         Box::pin(async { Ok(()) })
     }
 
@@ -307,6 +324,7 @@ impl FakeIo {
                 commit_takes: Duration::ZERO,
                 manifests: Mutex::new(Vec::new()),
                 ended: Mutex::new(BTreeMap::new()),
+                failures: Mutex::default(),
             },
             hook: None,
         }
@@ -534,13 +552,18 @@ fn config() -> LoopConfig {
         writer: WriterId([7; 16]),
         start_slot: START_SLOT,
         start_header: EntryHeader::start(None, None, GEN),
-        sources: vec![SourceId(0)],
+        sources: vec![SourceEntry {
+            id: SourceId(0),
+            name: None,
+        }],
         tasks: vec![task(0), task(1)],
+        task_sources: BTreeMap::new(),
         aligned_tasks: Vec::new(),
         limit: ReadLimit::All,
         conf: BTreeMap::new(),
         commit_every: 1,
         close_timeout: Duration::from_secs(10),
+        commit_retry: Duration::from_secs(60),
         previous: None,
         cancel_grace_period: Duration::from_secs(30),
         destructive_hold_back: false,
@@ -560,6 +583,7 @@ fn cadence(checkpoint: Duration, max_in_flight: u32, commit_every: u32) -> Caden
         max_epoch_attempts: 3,
         cancel_grace_period: Duration::from_secs(30),
         close_timeout: Duration::from_secs(10),
+        commit_retry: Duration::from_secs(60),
     }
 }
 
@@ -705,6 +729,8 @@ async fn requests_wait_at_max_in_flight_checkpoints_and_resume_when_durable() {
         held.release_all();
     });
     run_for(&mut lp, Duration::from_secs(12)).await;
+    // e2's barrier was due at 3 s and held to 5.5 s: the ticks at 4 s and 5 s started nothing.
+    assert_eq!(lp.held_ticks(), 2);
     let log = lines(&log);
     let released = index_of(&log, "released");
     let requests = |lines: &[String]| lines.iter().filter(|l| l.starts_with("request")).count();
@@ -724,6 +750,7 @@ async fn at_most_64_barriers_wait_for_their_acks() {
     let _start = started(&mut lp, &io).await;
     run_for(&mut lp, Duration::from_secs(100)).await;
     assert_eq!(io.requests(), 2 * 64, "the 65th barrier waits (R11)");
+    assert!(lp.held_ticks() >= 34, "{} ticks held", lp.held_ticks());
 }
 
 #[tokio::test(start_paused = true)]

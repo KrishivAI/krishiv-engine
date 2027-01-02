@@ -250,6 +250,37 @@ fn shapes_the_operators_do_not_take_are_internal_errors() {
             Arc::clone(&agg),
             vec![delta_scan("t", None, 1), delta_scan("t", None, 1)],
         ),
+        // A window cause over an aggregate.
+        (
+            IvmOp::RecomputeGroups(RecomputeCause::WindowPartition),
+            Arc::clone(&agg),
+            vec![delta_scan("t", None, 1)],
+        ),
+        // A top-N keeps a sort, an as-of state an as-of join.
+        (
+            IvmOp::TopN {
+                offset: 0,
+                limit: Some(3),
+            },
+            Arc::clone(&agg),
+            vec![delta_scan("t", None, 1)],
+        ),
+        (
+            IvmOp::DeltaAsOf,
+            Arc::clone(&agg),
+            vec![delta_scan("t", None, 1), delta_scan("u", None, 2)],
+        ),
+        (
+            IvmOp::DeltaThetaJoin,
+            Arc::clone(&agg),
+            vec![delta_scan("t", None, 1), delta_scan("u", None, 2)],
+        ),
+        (
+            IvmOp::DeltaLoop,
+            Arc::clone(&agg),
+            vec![delta_scan("t", None, 1), delta_scan("u", None, 2)],
+        ),
+        (IvmOp::LoopDelta, Arc::clone(&agg), Vec::new()),
         // Unary operators with no input.
         (IvmOp::IncDistinct, Arc::clone(&agg), Vec::new()),
         (
@@ -275,6 +306,28 @@ fn shapes_the_operators_do_not_take_are_internal_errors() {
             vec![
                 arrange(delta_scan("r", None, 1), "k"),
                 arrange(delta_scan("s", None, 1), "k"),
+            ],
+        ),
+        // DeltaMatchJoin over an inner join, with one input, with an input that is not arranged.
+        (
+            IvmOp::DeltaMatchJoin,
+            Arc::new(table("r").join(table("s"), JoinKind::Inner, JoinCondition::None)),
+            vec![
+                arrange(delta_scan("r", None, 1), "k"),
+                arrange(delta_scan("s", None, 1), "k"),
+            ],
+        ),
+        (
+            IvmOp::DeltaMatchJoin,
+            Arc::new(table("r").join(table("s"), JoinKind::LeftSemi, JoinCondition::None)),
+            vec![arrange(delta_scan("r", None, 1), "k")],
+        ),
+        (
+            IvmOp::DeltaMatchJoin,
+            Arc::new(table("r").join(table("s"), JoinKind::LeftAnti, JoinCondition::None)),
+            vec![
+                arrange(delta_scan("r", None, 1), "k"),
+                delta_scan("s", None, 1),
             ],
         ),
         // Constant over a scan, and with an input.
@@ -303,4 +356,23 @@ fn shapes_the_operators_do_not_take_are_internal_errors() {
         let err = IvmPlan::try_new(op, of, inputs).expect_err(name);
         assert!(err.to_string().contains("IVM plan shape"), "{name}: {err}");
     }
+}
+
+/// `DeltaScan` reads two versions of a table; a stream has none, so it is never one's input.
+#[test]
+fn a_delta_scan_over_a_stream_is_refused() {
+    let stream = Arc::new(LogicalPlan::new(crate::PlanNode::StreamScan(
+        crate::StreamScan {
+            source: crate::ReadSource::table(
+                vec!["t".to_owned()],
+                std::collections::BTreeMap::new(),
+            ),
+            output: Vec::new(),
+        },
+    )));
+    let op = IvmOp::DeltaScan {
+        from: None,
+        to: Some(TableVersion(1)),
+    };
+    assert!(IvmPlan::try_new(op, stream, Vec::new()).is_err());
 }

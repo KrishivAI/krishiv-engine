@@ -16,16 +16,20 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use krishiv_common::error::KrishivError;
 use krishiv_connect::proto::v4_3 as pb;
 use krishiv_connect::proto::v4_3::execute_plan_response::ResponseType;
+use krishiv_connect::proto::v4_3::expression::{ExprType, UnresolvedAttribute};
 use krishiv_connect::proto::v4_3::pipeline_command::define_flow::{
-    Details, WriteRelationFlowDetails,
+    AutoCdcFlowDetails, Details, WriteRelationFlowDetails,
 };
 use krishiv_connect::proto::v4_3::pipeline_command::{self as wire, CommandType};
 use krishiv_connect::proto::v4_3::pipeline_command_result::ResultType;
 use krishiv_connect::proto::v4_3::plan::OpType;
 use krishiv_connect::proto::v4_3::relation::RelType;
 use krishiv_connect_server::{ConnectServer, ConnectServerConfig, SessionLimits, SessionManager};
+use krishiv_plan::FunctionId;
+use krishiv_plan::analyzer::{BuiltinFunctions, FunctionLookup, FunctionRegistry, SparkProfile};
 use krishiv_session::Session;
 use prost::Message;
 use tokio::net::TcpListener;
@@ -41,10 +45,16 @@ struct Running {
 }
 
 async fn start() -> Running {
-    let factory =
-        |_: &krishiv_session::auth::Authenticated,
-         _: krishiv_session::Transport,
-         _: Option<krishiv_plan::analyzer::SparkProfile>| Session::new();
+    start_with(Session::new).await
+}
+
+/// A server whose sessions `session` makes.
+async fn start_with(
+    session: impl Fn() -> Result<Session, KrishivError> + Send + Sync + 'static,
+) -> Running {
+    let factory = move |_: &krishiv_session::auth::Authenticated,
+                        _: krishiv_session::Transport,
+                        _: Option<SparkProfile>| session();
     let manager = Arc::new(SessionManager::new(
         Box::new(factory),
         SessionLimits::default(),
@@ -509,6 +519,66 @@ async fn a_run_refuses_a_contradictory_selection() {
     }
 }
 
+fn column(name: &str) -> pb::Expression {
+    pb::Expression {
+        expr_type: Some(ExprType::UnresolvedAttribute(UnresolvedAttribute {
+            unparsed_identifier: name.to_owned(),
+            ..Default::default()
+        })),
+        ..Default::default()
+    }
+}
+
+/// A type 1 Auto CDC flow into `target` with key `id`, after `change`.
+fn auto_cdc(
+    graph: &str,
+    target: &str,
+    change: impl FnOnce(&mut AutoCdcFlowDetails),
+) -> CommandType {
+    let mut details = AutoCdcFlowDetails {
+        source: Some("changes".to_owned()),
+        keys: vec![column("id")],
+        sequence_by: Some(column("id")),
+        ..Default::default()
+    };
+    change(&mut details);
+    define(wire::DefineFlow {
+        details: Some(Details::AutoCdcFlowDetails(Box::new(details))),
+        ..flow(graph, "f", target)
+    })
+}
+
+/// An Auto CDC flow is part of the graph, with Spark's errors for its definition; a run of it is refused, never
+/// applied in part.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_auto_cdc_flow_is_defined_and_its_run_is_refused() {
+    let run = start().await;
+    let g = create(&run).await;
+    assert_eq!(
+        refused(&run, auto_cdc(&g, "t", |d| d.source = None)).await,
+        "AUTOCDC_MISSING_SOURCE"
+    );
+    assert_eq!(
+        refused(&run, auto_cdc(&g, "t", |d| d.keys.clear())).await,
+        "AUTOCDC_EMPTY_KEYS"
+    );
+    pipeline(&run, output(&g, "t", pb::OutputType::Table))
+        .await
+        .expect("output");
+    pipeline(&run, auto_cdc(&g, "t", |_| ()))
+        .await
+        .expect("the flow is accepted");
+    let status = pipeline(&run, run_of(&g, |_| ()))
+        .await
+        .expect_err("nothing applies the changes yet");
+    assert_eq!(error_class(&status), "KRISHIV_UNSUPPORTED_FEATURE");
+    assert!(
+        status.message().contains("AUTO CDC flows"),
+        "{}",
+        status.message()
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_needs_datasets_and_their_flows() {
     let run = start().await;
@@ -536,13 +606,38 @@ async fn a_graph_is_started_once() {
     let dry = responses_in(&run, SESSION, run_of(&g, |r| r.dry = Some(true)))
         .await
         .expect("a dry run");
-    match dry.as_slice() {
-        [ResponseType::PipelineEventResult(r)] => assert_eq!(
-            r.event.as_ref().and_then(|e| e.message.as_deref()),
-            Some("Run is COMPLETED.")
-        ),
-        other => panic!("{other:?}"),
-    }
+    let messages: Vec<_> = dry
+        .iter()
+        .map(|response| match response {
+            ResponseType::PipelineEventResult(r) => r
+                .event
+                .as_ref()
+                .and_then(|e| e.message.as_deref())
+                .expect("a message"),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let [plan, completed] = messages[..] else {
+        panic!("{messages:?}");
+    };
+    assert_eq!(completed, "Run is COMPLETED.");
+    let plan: serde_json::Value =
+        serde_json::from_str(plan.strip_prefix("Plan: ").expect("a plan")).expect("JSON");
+    assert_eq!(plan["change"], "added", "{plan}");
+    assert_eq!(plan["kind"], "materialized_view", "{plan}");
+    assert_eq!(plan["reads"], serde_json::json!([]), "{plan}");
+    let fingerprint = plan["graph_fingerprint"].as_str().expect("a fingerprint");
+    assert!(
+        fingerprint.len() == 32 && fingerprint.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{plan}"
+    );
+    assert_eq!(
+        plan.get("compared_version"),
+        Some(&serde_json::Value::Null),
+        "{plan}"
+    );
+    assert_eq!(plan["effect"], "initial", "{plan}");
+    assert_eq!(plan["schema"]["type"], "struct", "{plan}");
     let again = pipeline(&run, run_of(&g, |_| ()))
         .await
         .expect_err("started already");
@@ -555,4 +650,103 @@ async fn a_graph_is_started_once() {
         "{}",
         error_classes(&again)
     );
+}
+
+/// The plan of a dry run of `graph`, by the last part of each member's name.
+async fn dry_run(run: &Running, graph: &str) -> BTreeMap<String, serde_json::Value> {
+    let responses = responses_in(run, SESSION, run_of(graph, |r| r.dry = Some(true)))
+        .await
+        .expect("a dry run");
+    responses
+        .iter()
+        .filter_map(|response| match response {
+            ResponseType::PipelineEventResult(r) => r.event.as_ref()?.message.as_deref(),
+            other => panic!("{other:?}"),
+        })
+        .filter_map(|message| message.strip_prefix("Plan: "))
+        .map(|plan| {
+            let plan: serde_json::Value = serde_json::from_str(plan).expect("JSON");
+            let name = plan["name"].as_str().expect("a name");
+            let last = name.rsplit('.').next().expect("a part").to_owned();
+            (last, plan)
+        })
+        .collect()
+}
+
+/// The four fields of a member, each of which must be there.
+fn fields(plan: &serde_json::Value) -> serde_json::Value {
+    let field = |name: &str| plan.get(name).expect(name).clone();
+    serde_json::json!([
+        field("user_code"),
+        field("auto_cdc"),
+        field("check_actions"),
+        field("connections")
+    ])
+}
+
+/// The built-ins and `my_udf`, a function a user wrote.
+struct WithUserFunction(BuiltinFunctions);
+
+impl FunctionRegistry for WithUserFunction {
+    fn lookup(&self, name: &[String], profile: SparkProfile) -> FunctionLookup {
+        if let [only] = name
+            && only.eq_ignore_ascii_case("my_udf")
+            && let FunctionLookup::Found(mut entry) = self.0.lookup(&["abs".to_owned()], profile)
+        {
+            entry.id = FunctionId::Udf {
+                name: "my_udf".to_owned(),
+                version: 1,
+            };
+            return FunctionLookup::Found(entry);
+        }
+        self.0.lookup(name, profile)
+    }
+
+    fn version(&self) -> u64 {
+        1
+    }
+}
+
+/// Every member of a dry run says whether it runs user code, whether an Auto CDC flow writes it, which checks it
+/// declares and what it uses outside the catalog. A graph with an Auto CDC flow has no plan yet
+/// (`an_auto_cdc_flow_is_defined_and_its_run_is_refused`), so `auto_cdc` is false on every member.
+/// No flow of a client can write a sink yet either: what a sink reports is tested in `krishiv-session`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dry_run_says_what_each_member_runs_and_uses() {
+    let run = start_with(|| {
+        Session::builder()
+            .functions(Arc::new(WithUserFunction(BuiltinFunctions::new())))
+            .build()
+    })
+    .await;
+    let dir = tempfile::tempdir().expect("a folder");
+    let file = dir.path().join("rows.json");
+    std::fs::write(&file, "{\"a\": 1}\n").expect("a file");
+    let g = create(&run).await;
+    let text = format!(
+        "CREATE MATERIALIZED VIEW plain AS SELECT 1 AS a;
+         CREATE MATERIALIZED VIEW coded AS SELECT my_udf(1) AS a;
+         CREATE MATERIALIZED VIEW checked
+           TBLPROPERTIES ('krishiv.check.known.expr' = 'a > 0', 'krishiv.check.known.action' = 'warn')
+           AS SELECT 1 AS a;
+         CREATE MATERIALIZED VIEW loaded AS SELECT a FROM json.`{0}`;
+         CREATE TEMPORARY VIEW whole AS FROM json.`{0}`;
+         CREATE MATERIALIZED VIEW through AS SELECT a FROM whole",
+        file.display()
+    );
+    pipeline(&run, sql(&g, &text)).await.expect("sql");
+    let plans = dry_run(&run, &g).await;
+    let got: BTreeMap<_, _> = plans
+        .iter()
+        .map(|(name, plan)| (name.as_str(), fields(plan)))
+        .collect();
+    let expected = BTreeMap::from([
+        ("plain", serde_json::json!([false, false, [], []])),
+        ("coded", serde_json::json!([true, false, [], []])),
+        ("checked", serde_json::json!([false, false, ["warn"], []])),
+        ("loaded", serde_json::json!([false, false, [], ["json"]])),
+        ("whole", serde_json::json!([false, false, [], ["json"]])),
+        ("through", serde_json::json!([false, false, [], ["json"]])),
+    ]);
+    assert_eq!(got, expected);
 }

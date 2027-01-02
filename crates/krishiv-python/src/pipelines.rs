@@ -23,7 +23,8 @@ use krishiv_session::pipeline_graph::{
     SourceLocation, SpecError, parse_name, parse_schema, register_sql,
 };
 use krishiv_session::pipelines::{
-    Decision, DeployPlan, PipelineKey, PipelineRun, PipelineStatus, RunEvent, RunRecord,
+    Decision, DeployPlan, PipelineKey, PipelineRun, PipelineStatus, RefreshKind, RunEvent,
+    RunRecord,
 };
 use krishiv_types::{DataType, StructType};
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
@@ -62,10 +63,12 @@ impl PyPipelineGraph {
     }
 
     fn new_of(session: &Session, spec: PipelineSpec) -> Self {
-        let graph = spec.graph(NameScope {
-            catalog: session.catalog().current_catalog(),
-            database: session.catalog().current_database(),
-        });
+        let graph = spec
+            .graph(NameScope {
+                catalog: session.catalog().current_catalog(),
+                database: session.catalog().current_database(),
+            })
+            .case_sensitive(session.parser_options().case_sensitive);
         Self {
             session: session.clone(),
             spec,
@@ -508,6 +511,10 @@ fn plan_dict<'py>(py: Python<'py>, plan: &DeployPlan) -> PyResult<Bound<'py, PyD
         let schema = member.schema.clone().map(|s| DataType::Struct(s).json());
         row.set_item("schema", schema)?;
         row.set_item("downstream", member.downstream)?;
+        row.set_item("user_code", member.user_code)?;
+        row.set_item("auto_cdc", member.auto_cdc)?;
+        row.set_item("check_actions", member.check_actions.clone())?;
+        row.set_item("connections", member.connections.clone())?;
         members.append(row)?;
     }
     let dict = PyDict::new(py);
@@ -549,6 +556,8 @@ fn run_dict<'py>(py: Python<'py>, run: &RunRecord) -> PyResult<Bound<'py, PyDict
         row.set_item("status", member.status.as_str())?;
         row.set_item("refresh_id", member.refresh_id.as_deref())?;
         row.set_item("error_class", member.error_class.as_deref())?;
+        row.set_item("refresh_kind", member.refresh_kind.map(RefreshKind::as_str))?;
+        row.set_item("refresh_reasons", &member.refresh_reasons)?;
         row.set_item("downstream", member.downstream)?;
         members.append(row)?;
     }

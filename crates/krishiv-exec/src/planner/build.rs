@@ -38,7 +38,7 @@ use super::properties::{Distribution, Placement, range_keys};
 use super::python_udf::has_python_udf;
 use super::runtime_filter::{Settings, Site, column_type, kept, key_source, renamed};
 pub(crate) use super::subquery::has_subquery;
-use super::subquery::{ByPlan, Found, SubqueryValue, subqueries, with_subquery_columns};
+use super::subquery::{ByPlan, SubqueryValue, subqueries, with_subquery_columns};
 use crate::error::Result;
 use crate::operator::{Operator, Source};
 use crate::operators::{FilterPushdown, Limit, Project, ProjectItem, ScanPushdowns, SortKey, TopN};
@@ -112,6 +112,7 @@ fn kept_order(node: &PhysNode, order: &[OrderKey], layout: &[AttrId]) -> Vec<Ord
         | PhysNode::Limit { .. }
         | PhysNode::Sample { .. }
         | PhysNode::CollectMetrics { .. }
+        | PhysNode::StreamWatermark(_)
         | PhysNode::Window { .. }
         | PhysNode::WindowGroupLimit { .. } => order
             .iter()
@@ -252,6 +253,8 @@ pub(crate) struct Planner<'a> {
     /// Nesting depth of the relations whose rows are never read (under a
     /// `LIMIT 0`): `observe` plans no node there.
     pub(super) unobserved: u32,
+    /// How many watermarks the plan has so far: the id of the next one.
+    pub(super) watermarks: u32,
     /// The rank the next observing node takes (`PhysNode::CollectMetrics::instance`), in plan
     /// order.
     pub(super) observers: u32,
@@ -259,19 +262,18 @@ pub(crate) struct Planner<'a> {
     shared_reads: super::observe::SharedReads,
     /// The attributes the whole plan reads (`util::referenced_attrs`), for the corrupt-record-only check.
     referenced: HashSet<AttrId>,
-    /// The columns the parent of the relation planned next reads from it, when that parent
-    /// says (a projection or an aggregate, through filters, aliases and self-join shifts):
-    /// a scan reached that way reads only these. [`Self::plan`] takes it on entry, so every
-    /// other node plans its children without one. A table read several times shares one
-    /// logical scan whose columns are the union over its readers (`krishiv_optimizer`'s
-    /// pruning); each instance is planned once per parent, so each can read only its own.
+    /// The columns the parent of the relation planned next reads from it, when that parent says (a
+    /// projection or an aggregate, through filters, aliases and self-join shifts): a scan reached that
+    /// way reads only these. [`Self::plan`] takes it on entry. A table read several times shares one
+    /// logical scan with its readers' columns; each instance can so read only its own.
     pub(super) demand: Option<HashSet<AttrId>>,
     /// `krishiv.exec.scan.instanceProjection`: whether a scan reads only its `demand`.
     instance_projection: bool,
+    pub(super) transfer: super::transfer::Edges,
 }
 
 impl<'a> Planner<'a> {
-    fn new(cx: &'a PlanningContext, root: &Arc<LogicalPlan>) -> Self {
+    pub(super) fn new(cx: &'a PlanningContext, root: &Arc<LogicalPlan>) -> Self {
         let next_id = max_id(root).saturating_add(1).max(1 << 62);
         let mut env = EvalEnv::new(&cx.config, Arc::clone(&cx.user));
         env.kernels = env.kernels.with_spark_version(cx.spark_version);
@@ -311,10 +313,12 @@ impl<'a> Planner<'a> {
             moves: super::build_project::Moves::default(),
             unseeded_samples: 0,
             unobserved: 0,
+            watermarks: 0,
             observers: 0,
             shared_reads: super::observe::SharedReads::default(),
             referenced: referenced_attrs(root),
             demand: None,
+            transfer: super::transfer::Edges::default(),
             instance_projection: cx
                 .config
                 .get(&krishiv_common::config::EXEC_SCAN_INSTANCE_PROJECTION)
@@ -386,9 +390,17 @@ impl<'a> Planner<'a> {
                         input,
                         self.window_group_limit_threshold(),
                     );
+                    let below_plan = below;
                     let below = self.plan(below)?;
-                    let window =
-                        self.window_relation(below, exprs, partition_by, order_by, limit)?;
+                    let window = self.window_relation(
+                        below_plan,
+                        below,
+                        exprs,
+                        partition_by,
+                        order_by,
+                        limit,
+                    )?;
+                    let window = self.annotate_window(below_plan, window)?;
                     return self.filter(window, predicate);
                 }
                 self.demand = with_columns_of(demand, predicate);
@@ -432,6 +444,9 @@ impl<'a> Planner<'a> {
                 self.demand = demand;
                 self.plan(input)
             }
+            // Under a `LIMIT 0` Spark has an empty relation: no shuffle
+            // evaluates its expressions, which a whole-batch input would.
+            PlanNode::Repartition { input, .. } if self.unobserved > 0 => self.plan(input),
             PlanNode::Repartition { input, exprs } => self.repartition(input, exprs),
             PlanNode::Shift { input, offset } => {
                 // Every id above is an id below plus `offset`.
@@ -548,6 +563,16 @@ impl<'a> Planner<'a> {
                 name,
                 metrics,
             } => self.collect_metrics(input, name, metrics),
+            PlanNode::EventTimeWatermark {
+                input,
+                column,
+                delay_ms,
+            } => self.event_time_watermark(input, column, *delay_ms),
+            PlanNode::StreamDeduplicate {
+                input,
+                keys,
+                within_watermark,
+            } => self.stream_deduplicate(input, keys, *within_watermark),
             PlanNode::Offset { input, offset } => self.limit(input, limit_value(offset)?, u64::MAX),
             PlanNode::Tail { input, limit } => self.tail(input, limit_value(limit)?),
             PlanNode::Sort {
@@ -555,8 +580,9 @@ impl<'a> Planner<'a> {
                 order,
                 global,
             } => {
+                let logical = input;
                 let input = self.plan(input)?;
-                self.sort(input, order, *global)
+                self.sort(logical, input, order, *global)
             }
             PlanNode::SecurityBarrier { input, policy } => self.barrier(input, policy),
             PlanNode::JoinHint { input, strategy } => {
@@ -618,8 +644,10 @@ impl<'a> Planner<'a> {
                 partition_by,
                 order_by,
             } => {
-                let input = self.plan(input)?;
-                self.window_relation(input, exprs, partition_by, order_by, None)
+                let planned = self.plan(input)?;
+                let window =
+                    self.window_relation(input, planned, exprs, partition_by, order_by, None)?;
+                self.annotate_window(input, window)
             }
             PlanNode::UnionLoop {
                 id,
@@ -631,6 +659,7 @@ impl<'a> Planner<'a> {
             } => self.union_loop(*id, anchor, recursive, *max_level, *limit, output),
             PlanNode::UnionLoopRef { id, output } => self.loop_ref(*id, output),
             PlanNode::OneRowRelation => Ok(one_row()),
+            PlanNode::StreamScan(scan) => Ok(stream_source(scan)),
             PlanNode::Range {
                 start,
                 end,
@@ -872,8 +901,9 @@ impl<'a> Planner<'a> {
             if let Some(fetched) = self.late_fetch(sorted, order, skip, n, deterministic)? {
                 return Ok(fetched);
             }
+            let logical_sorted = sorted;
             let sorted = self.plan(sorted)?;
-            let top = self.top_n(sorted, order, total, deterministic)?;
+            let top = self.top_n(logical_sorted, sorted, order, total, deterministic)?;
             if skip == 0 {
                 return Ok(top);
             }
@@ -1022,7 +1052,7 @@ impl<'a> Planner<'a> {
                 .sites
                 .iter()
                 .filter(|s| !cast.contains(&s.attr))
-                .cloned()
+                .map(Site::of_a_branch)
                 .collect();
             sites.extend(renamed(&passing, &branch, &layout));
             let input_layout = planned.layout.clone();
@@ -1075,8 +1105,10 @@ impl<'a> Planner<'a> {
     /// Plans the uncorrelated subqueries `exprs` read and replaces each by
     /// the column of its value.
     pub(crate) fn prepare(&mut self, exprs: &[&Expr]) -> Result<Prepared> {
+        // The keys hold addresses: `roots` is read here and replaced below.
+        let roots: Vec<_> = exprs.iter().map(|e| Arc::new((*e).clone())).collect();
         let mut found = Vec::new();
-        for e in exprs {
+        for e in &roots {
             subqueries(e, &mut found);
         }
         let mut by_plan: ByPlan = HashMap::new();
@@ -1086,11 +1118,8 @@ impl<'a> Planner<'a> {
             values: Vec::new(),
             explain: Vec::new(),
         };
-        for Found { kind, plan, site } in found {
-            let key = (
-                kind == SubqueryValueKind::Scalar,
-                Arc::as_ptr(&plan) as usize,
-            );
+        for f in found {
+            let (key, kind, plan, site) = (f.key, f.kind, f.plan, f.site);
             if by_plan.contains_key(&key) {
                 continue;
             }
@@ -1154,8 +1183,7 @@ impl<'a> Planner<'a> {
                 },
             );
         }
-        for e in exprs {
-            let e = Arc::new((*e).clone());
+        for e in roots {
             prepared.exprs.push(if by_plan.is_empty() {
                 e
             } else {
@@ -1280,17 +1308,26 @@ impl<'a> Planner<'a> {
         let mut detail = format!("{} [{}]", source_name(scan), columns(&scan.output));
         // A scan that decides once (a Python data source) sees every conjunct at once; a plan that
         // is only looked at, or a row-level probe, keeps the whole filter above the scan instead.
-        let deciding = filter.is_some() && factory.decides_once();
+        // One that can only read through its decision is asked without a filter too.
+        let always = factory.decides_once() && factory.decides_without_filter();
+        let deciding = always || (filter.is_some() && factory.decides_once());
         // Under a security barrier the filter over the scan is the policy's (design E14 §6): it is
         // not offered to the source's code, which could take it out of the plan, and the scan reads
-        // with no filter pushed, so it needs no decision (fail closed).
+        // with no filter pushed, so it needs no decision (fail closed). A scan that is always asked
+        // is offered nothing, and the whole filter stays above it.
         let withheld = deciding && self.barriers > 0;
         let mut decision = None;
         if deciding {
-            if let (false, Some(predicate)) = (withheld, filter) {
+            let offered = filter.filter(|_| !withheld);
+            if offered.is_some() || always {
                 if self.decide && !row_id {
-                    decision =
-                        Some(self.decide_scan(&*factory, &table, scan, predicate, &projection)?);
+                    decision = Some(self.decide_scan(
+                        &*factory,
+                        &table,
+                        scan,
+                        offered.map(|p| &**p),
+                        &projection,
+                    )?);
                 } else if self.cx.decisions && !row_id {
                     self.deferred = true;
                 }
@@ -1321,6 +1358,7 @@ impl<'a> Planner<'a> {
             row_id,
             metadata,
             variant_requests: scan.variant_requests.clone(),
+            variant_predicates: variant::offered(scan, whole, self.env.ansi),
             ..ScanPushdowns::default()
         };
         if let Some(v) = variant::shown(scan) {
@@ -1352,7 +1390,9 @@ impl<'a> Planner<'a> {
             scan.output
                 .iter()
                 .zip(&projection)
-                .map(|(c, column)| Site {
+                .zip(schema.fields())
+                .map(|((c, column), field)| Site {
+                    keys: super::runtime_filter::scan_key(&*factory, column, field),
                     attr: c.id,
                     partition: factory.is_partition_column(column),
                     dpp_only: false,
@@ -1384,7 +1424,7 @@ impl<'a> Planner<'a> {
                 row_id,
                 decided: match &decision {
                     Some(d) => Some(Box::new(d.decided.clone())),
-                    None if deciding && !withheld && !self.decide => {
+                    None if deciding && (!withheld || always) && !self.decide => {
                         Some(Box::new(crate::operators::DecidedScan::undecided()))
                     }
                     None => None,
@@ -1409,6 +1449,8 @@ impl<'a> Planner<'a> {
             return self.filter(planned, predicate);
         }
         match (decision, filter) {
+            // Nothing was offered: the residual does not know the filter.
+            (Some(_), Some(predicate)) if withheld => self.filter(planned, predicate),
             (Some(d), _) => match d.residual {
                 Some(residual) => self.filter(planned, &residual),
                 None => Ok(planned),
@@ -1802,195 +1844,15 @@ impl<'a> Planner<'a> {
             columns,
         ))
     }
-
-    /// A sort; a global one (`ORDER BY`) needs its input in ranges of the
-    /// keys, a local one (`SORT BY`) sorts each partition.
-    fn sort(&mut self, input: Planned, order: &[SortOrder], global: bool) -> Result<Planned> {
-        let (input, keys) = self.sort_keys(input, order)?;
-        let input = if global {
-            let by = range_keys(&keys, &input.layout)?;
-            self.require(input, Distribution::Ordered(&by))?
-        } else {
-            input
-        };
-        let schema = sort_op(&input.schema, &keys, None)?.schema();
-        let layout = input.layout.clone();
-        let sites = input.sites.clone();
-        let ordering = OrderKey::of(&keys, &layout).unwrap_or_default();
-        let mut planned = input.wrap(
-            |input| PhysNode::Sort { input, keys },
-            schema,
-            layout,
-            ("Sort", orders(order)),
-        );
-        planned.sites = sites;
-        planned.ordering = ordering;
-        Ok(planned)
-    }
-
-    /// `input` cut to its first `n` rows by `keys` in each partition,
-    /// shown with `detail`.
-    pub(crate) fn local_top_n(
-        input: Planned,
-        keys: &[SortKey],
-        n: u64,
-        detail: String,
-        bound: Option<FilterId>,
-    ) -> Result<Planned> {
-        let schema = top_n_op(&input.schema, keys, n)?.schema();
-        let layout = input.layout.clone();
-        let local = keys.to_vec();
-        let mut local = input.wrap(
-            |input| PhysNode::TopN {
-                input,
-                keys: local,
-                limit: n,
-                bound,
-            },
-            schema,
-            layout,
-            ("LocalTopN", detail),
-        );
-        // A runtime filter below would drop rows the top-N ranks.
-        local.sites.clear();
-        Ok(local)
-    }
-
-    /// `input` cut to `n` rows in each partition.
-    pub(crate) fn local_limit(input: Planned, n: u64) -> Planned {
-        let schema = Arc::clone(&input.schema);
-        let layout = input.layout.clone();
-        let mut local = input.wrap(
-            |input| PhysNode::Limit {
-                input,
-                offset: 0,
-                limit: n,
-            },
-            schema,
-            layout,
-            ("LocalLimit", n.to_string()),
-        );
-        local.sites.clear();
-        local
-    }
-
-    /// The runtime filter a top-N of `n` rows over `input` offers its bound
-    /// on `keys`' first key through (design P2-T063), if a scan can use it:
-    /// the key is a column of a scan directly below, read in byte order.
-    /// `deterministic`: nothing below changes with the rows it sees (dropping
-    /// rows moves what `rand()` returns for later ones). A conjunct that may
-    /// raise has already cleared the scan's sites: the filter above must see
-    /// every row.
-    fn top_n_bound(
-        &mut self,
-        input: &Planned,
-        keys: &[SortKey],
-        n: u64,
-        deterministic: bool,
-    ) -> Option<FilterId> {
-        fn scan_below(node: &PhysNode) -> Option<&ScanNode> {
-            match node {
-                PhysNode::Scan(s) => Some(s),
-                PhysNode::Filter { input, .. } => scan_below(input),
-                // Column pruning puts a column-only projection between the
-                // top-N and its filter (ClickBench q25-q27: the sort key is
-                // not selected). It evaluates nothing, so it raises on no
-                // row the bound drops; the site below still checks that the
-                // key is the scan's own column. A computed item may raise.
-                PhysNode::Project {
-                    input,
-                    items,
-                    subqueries,
-                    ..
-                } if subqueries.is_empty()
-                    && items.iter().all(|i| {
-                        matches!(
-                            i,
-                            ProjectItemPlan::Column { .. } | ProjectItemPlan::NullOf { .. }
-                        )
-                    }) =>
-                {
-                    scan_below(input)
-                }
-                _ => None,
-            }
-        }
-        if n == 0 || !deterministic {
-            return None;
-        }
-        let key = keys.first()?;
-        let attr = *input.layout.get(key.column)?;
-        let key_type = input.schema.fields().get(key.column)?.data_type().clone();
-        let scan = scan_below(&input.node)?;
-        let bound_column = scan.scan.output.iter().find(|c| c.id == attr)?;
-        if !krishiv_io::runtime_filter::supported_key_type(&key_type)
-            || bound_column.data_type.contains_collation()
-        {
-            return None;
-        }
-        let site = input
-            .sites
-            .iter()
-            .find(|s| s.attr == attr && s.scan == scan.id && !s.dpp_only)?;
-        let id = FilterId(self.next_filter);
-        self.next_filter += 1;
-        self.scan_filters
-            .entry(site.scan)
-            .or_default()
-            .push(ScanRuntimeFilter {
-                id,
-                column: site.column.clone(),
-                key_type,
-                spark_dpp: false,
-            });
-        Some(id)
-    }
-
-    pub(super) fn top_n(
-        &mut self,
-        input: Planned,
-        order: &[SortOrder],
-        n: u64,
-        deterministic: bool,
-    ) -> Result<Planned> {
-        let (input, keys) = self.sort_keys(input, order)?;
-        let bound = self.top_n_bound(&input, &keys, n, deterministic);
-        let detail = |bound: Option<FilterId>| match bound {
-            Some(id) => format!("{n}, {}, bound {id}", orders(order)),
-            None => format!("{n}, {}", orders(order)),
-        };
-        // Each partition keeps its best `n` rows before the gather, and that
-        // is where the rows are ranked first, so that top-N offers the bound.
-        let (input, bound) = if input.placement.satisfies(Distribution::Single) {
-            (input, bound)
-        } else {
-            let local = Self::local_top_n(input, &keys, n, detail(bound), bound)?;
-            (local, None)
-        };
-        let input = self.require(input, Distribution::Single)?;
-        let schema = top_n_op(&input.schema, &keys, n)?.schema();
-        let layout = input.layout.clone();
-        let mut planned = input.wrap(
-            |input| PhysNode::TopN {
-                input,
-                keys,
-                limit: n,
-                bound,
-            },
-            schema,
-            layout,
-            ("TopN", detail(bound)),
-        );
-        planned.sites.clear();
-        Ok(planned)
-    }
 }
 
 #[cfg(test)]
 mod attach_tests;
+mod order;
 mod passes;
-mod variant;
+pub(super) mod variant;
 pub use passes::DefaultPlanner;
+pub(crate) use variant::field_predicates;
 
 pub(super) mod util;
 pub(crate) use util::*;

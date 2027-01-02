@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Session methods that plan an analyzed query: listing and opening its files, optimizing, the physical plan.
 
+use krishiv_exec::planner::MemoryTarget;
+
 use super::*;
 
 /// The most times a plan is optimized again after key counts proved a new key
@@ -15,6 +17,12 @@ fn query_start_micros() -> i64 {
         .and_then(|d| i64::try_from(d.as_micros()).ok())
         .unwrap_or_default()
 }
+
+/// The query start of each plan made, with the address of its session's state (the tests that
+/// compare the clocks of one statement's queries).
+#[cfg(test)]
+pub(crate) static PLAN_STARTS: std::sync::Mutex<Vec<(usize, i64)>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// What a plan is made for.
 #[derive(Clone, Copy, Debug, Default)]
@@ -33,9 +41,25 @@ struct PlanFor {
     decisions: bool,
     /// Aggregates may be answered from table metadata (`krishiv.optimizer.metadataAnswers`).
     answers: bool,
+    /// A sort under a limit also orders by its remaining columns (`krishiv_optimizer::ivm::total_order`).
+    total_order: bool,
 }
 
 impl Session {
+    /// This session with its query start fixed (now, unless it is already): the queries of one
+    /// statement read one clock, so `current_timestamp()` holds for the same rows in each.
+    pub(crate) fn at_one_start(&self) -> Self {
+        let mut fixed = self.clone();
+        fixed.query_start = Some(self.query_start.unwrap_or_else(query_start_micros));
+        fixed
+    }
+
+    /// `frame`, which a statement made [`Self::at_one_start`], on this session and its clock.
+    pub(crate) fn hand_back(&self, mut frame: crate::DataFrame) -> crate::DataFrame {
+        frame.session = self.clone();
+        frame
+    }
+
     /// The physical plan of `analyzed`, once the files it scans are
     /// listed and their footers read.
     pub(crate) async fn physical(
@@ -71,6 +95,28 @@ impl Session {
                 PlanFor {
                     decisions: true,
                     answers: true,
+                    ..PlanFor::default()
+                },
+            )
+            .await?;
+        Ok((optimized, physical))
+    }
+
+    /// As [`Self::physical_read`] for a materialized view's recompute: which of the rows tied at a
+    /// limit it keeps depends on the rows alone, as in a refresh from changes.
+    pub(crate) async fn physical_refresh(
+        &self,
+        analyzed: &AnalyzedPlan,
+        env: &QueryEnv,
+    ) -> Result<(Plan, Planned), KrishivError> {
+        let (optimized, physical, _) = self
+            .physical_with(
+                analyzed,
+                env,
+                PlanFor {
+                    decisions: true,
+                    answers: true,
+                    total_order: true,
                     ..PlanFor::default()
                 },
             )
@@ -186,6 +232,41 @@ impl Session {
         Ok((optimized, physical))
     }
 
+    /// What `env`'s memory estimates are for: the target it asked for, else the session's task
+    /// slots with its effective memory limit (design 4.3).
+    pub(crate) fn memory_target(&self, env: &QueryEnv) -> MemoryTarget {
+        env.memory_target.unwrap_or_else(|| {
+            let limit = self.state.memory.effective_limit();
+            MemoryTarget::new(
+                self.state.runtime.executor.parallelism(),
+                limit.and_then(|l| u64::try_from(l).ok()),
+            )
+        })
+    }
+
+    /// The physical plan of a streaming query, whose leaf is its source. Nothing is read to make it:
+    /// no file is listed, no key counted and no scalar function of the user run ahead.
+    #[cfg(feature = "streaming")]
+    pub(crate) fn physical_stream(
+        &self,
+        analyzed: &AnalyzedPlan,
+        env: &QueryEnv,
+    ) -> Result<PhysicalPlan, KrishivError> {
+        krishiv_plan::analyzer::refuse_unplannable(analyzed.plan.root())?;
+        krishiv_plan::analyzer::refuse_kept_for_stream(analyzed.plan.root())?;
+        let optimized = krishiv_optimizer::optimize_stream(&analyzed.plan)?;
+        let tables =
+            Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>;
+        let cx = PlanningContext::new(tables, Arc::clone(&env.config))
+            .with_query_start(self.query_start.unwrap_or_else(query_start_micros))
+            .with_sample_salt(env.sample_salt)
+            .with_user(self.state.principal.name.as_str())
+            .with_udfs(Arc::clone(&self.state.udfs))
+            .with_inspection(false)
+            .with_spark_version(self.state.profile.kernel_version());
+        self.state.planner.plan(&optimized, &cx)
+    }
+
     /// A plan made to run adds its planning time to the query's clock (`system.queries.planning_ns`,
     /// MODES-2); one only inspected (EXPLAIN, estimates) does not, nor does a planning that fails.
     async fn physical_with(
@@ -198,13 +279,26 @@ impl Session {
             inspected,
             decisions,
             answers,
+            total_order,
         }: PlanFor,
     ) -> Result<(Plan, Planned, Vec<krishiv_optimizer::RuleStep>), KrishivError> {
         let began = std::time::Instant::now();
         let start = self.query_start.unwrap_or_else(query_start_micros);
+        #[cfg(test)]
+        PLAN_STARTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((Arc::as_ptr(&self.state) as usize, start));
+        // Of the plan as analyzed: before the cache or the file-metadata binding rewrite it.
+        if !inspected && !env.command_rows {
+            env.planning
+                .set_shape(krishiv_plan::plan_shape_hash(&analyzed.plan));
+        }
         // A metric-view read no aggregate rewrote, or a `measure(..)` left over, is analyzable but
         // never plannable (design note `P3-metric-views.md` §4).
         krishiv_plan::analyzer::refuse_unplannable(analyzed.plan.root())?;
+        // Nor is a stream, by a batch action (`EXPLAIN` included, as in Spark).
+        krishiv_plan::analyzer::check_batch(analyzed.plan.root())?;
         // A recursive CTE runs as an operator of the physical plan; the
         // session only tells each loop how many rows its readers need.
         let limited;
@@ -221,10 +315,7 @@ impl Session {
             env.catalog.scan_file_metadata(s)
         })? {
             Some(plan) => {
-                bound = AnalyzedPlan {
-                    plan,
-                    ..analyzed.clone()
-                };
+                bound = analyzed.clone().with_plan(plan);
                 &bound
             }
             None => analyzed,
@@ -315,6 +406,10 @@ impl Session {
             }
             (optimized, steps) = optimize()?;
         }
+        if total_order {
+            // Last: the columns left to order by are those of the optimized sort's input.
+            optimized = Plan::try_new(krishiv_optimizer::ivm::total_order(optimized.root())?)?;
+        }
         let cx = PlanningContext::new(tables, Arc::clone(&env.config))
             .with_query_start(start)
             .with_sample_salt(env.sample_salt)
@@ -323,7 +418,8 @@ impl Session {
             .with_inspection(inspected)
             .with_spark_version(self.state.profile.kernel_version())
             .with_decisions(decisions)
-            .with_metadata_answers(answers);
+            .with_metadata_answers(answers)
+            .with_memory_target(self.memory_target(env));
         // Planning recurses on a `krishiv-deep` thread this worker joins, and a data source's
         // `decide` may run user code there: tell the runtime the worker is blocked so its core
         // goes to another task (a one-thread executor would otherwise stall every other query).
@@ -346,6 +442,7 @@ impl Session {
                 &optimized,
                 &physical,
                 &env.catalog,
+                self.memory_target(env),
             ));
         }
         // Spark logs what analysis and planning ignore (hints) as

@@ -21,13 +21,18 @@ use krishiv_exec::python_eval::{
     ARG_NAMES_CONF, PreparedUdf, UdfCallSpec, UdfRuntime, arg_names_conf,
 };
 use krishiv_exec::python_relation::{PreparedRelationUdf, RelationCallSpec};
+use krishiv_memory::{MemoryPool, Reservation};
 use krishiv_plan::function::PythonEvalType;
+use krishiv_stream::stateful::SharedCallerFactory;
 use std::os::fd::OwnedFd;
 
 use crate::artifacts::{ArtifactSet, PythonArchive};
+use crate::foreach::ForeachFunction;
 use crate::pool::{CallWatch, Owner, Pool};
 use crate::relation::PoolSlots;
 use crate::sources::{SourceClass, SourcePayload};
+use crate::stateful::StatefulCallSpec;
+use crate::stateful::caller::CallerFactory;
 use crate::worker::{PythonPayload, Worker, kill_via};
 
 /// Ids of loaded payloads, unique in the process: a worker keeps what it has loaded by id.
@@ -102,6 +107,17 @@ impl SessionUdfs {
     }
 
     /// The artifact set calls prepared now see.
+    /// `host` with this session's workers and files.
+    pub(crate) fn host_of(&self, host: &crate::sources::Host) -> crate::sources::Host {
+        crate::sources::Host {
+            pool: self.pool.clone(),
+            owner: self.owner.clone(),
+            artifacts: self.artifacts(),
+            registered: host.registered.clone(),
+            conf: Arc::clone(&host.conf),
+        }
+    }
+
     fn artifacts(&self) -> Arc<ArtifactSet> {
         Arc::clone(
             &self
@@ -152,6 +168,20 @@ impl SessionUdfs {
         )
     }
 
+    /// A streaming `foreach` function, with the artifacts and the runner conf the session has now: `command` is
+    /// the client's pickled function, `python_ver` its `major.minor`. Starts no worker.
+    #[must_use]
+    pub fn foreach_function(&self, command: Arc<[u8]>, python_ver: &str) -> ForeachFunction {
+        ForeachFunction::new(
+            &self.pool,
+            &self.owner,
+            self.artifacts(),
+            self.runner_conf(),
+            command,
+            python_ver,
+        )
+    }
+
     /// Stops this session's workers (idle ones now, busy ones when their call ends).
     pub fn release(&self) {
         self.pool.release(&self.owner);
@@ -181,6 +211,40 @@ impl SessionUdfs {
             Some(source) => Arc::new(source()),
             None => Arc::clone(&self.conf.read().unwrap_or_else(PoisonError::into_inner)),
         }
+    }
+
+    /// The callers that run a stateful streaming operator's Python code (`transformWithState`,
+    /// `applyInPandasWithState`). Each holds one worker for as long as its streaming task runs; a task that finds
+    /// none free fails at once.
+    ///
+    /// # Errors
+    ///
+    /// The function is not registered, has another eval type, or `spec` does not fit its eval type.
+    pub fn stateful_callers(
+        &self,
+        mut spec: StatefulCallSpec,
+    ) -> Result<SharedCallerFactory, KrishivError> {
+        let registered = self.registered(&spec.name, spec.version)?;
+        check_eval_type(
+            &spec.name,
+            spec.version,
+            &registered,
+            spec.eval_type,
+            "a stateful operator",
+            |registered, called| registered == called,
+        )?;
+        let mut settings = self.runner_conf().as_ref().clone();
+        settings.append(&mut spec.conf.settings);
+        spec.conf.settings = settings;
+        let factory = CallerFactory {
+            pool: self.pool.clone(),
+            owner: self.owner.clone(),
+            registered,
+            artifacts: self.artifacts(),
+            spec,
+        };
+        factory.check()?;
+        Ok(Arc::new(factory))
     }
 }
 
@@ -366,6 +430,25 @@ impl Drop for CancelOnDrop {
 
 impl PreparedUdf for Prepared {
     fn call(&self, args: RecordBatch) -> BoxFuture<'static, krishiv_exec::Result<ArrayRef>> {
+        self.submit(None, args)
+    }
+
+    fn call_in(
+        &self,
+        pool: &Arc<dyn MemoryPool>,
+        args: RecordBatch,
+    ) -> BoxFuture<'static, krishiv_exec::Result<ArrayRef>> {
+        self.submit(Some(Arc::clone(pool)), args)
+    }
+}
+
+impl Prepared {
+    /// One call; the worker's memory and the call's copies are charged to `memory`, its query's pool.
+    fn submit(
+        &self,
+        memory: Option<Arc<dyn MemoryPool>>,
+        args: RecordBatch,
+    ) -> BoxFuture<'static, krishiv_exec::Result<ArrayRef>> {
         let (done, result) = oneshot::channel();
         let call = Arc::new(Mutex::new(CallState {
             args: Some(args),
@@ -398,6 +481,7 @@ impl PreparedUdf for Prepared {
                         &conf,
                         &return_type,
                         &call,
+                        memory.as_ref(),
                     ),
                     // Cancelled while it was queued.
                     None => Err(OperationCanceled {}.into()),
@@ -410,12 +494,14 @@ impl PreparedUdf for Prepared {
         }
         Box::pin(async move {
             let _cancel = cancel;
-            result.await.unwrap_or_else(|_| {
+            let answer = result.await.unwrap_or_else(|_| {
                 Err(InternalError {
                     message: "a Python UDF call ended without a result".to_owned(),
                 }
                 .into())
-            })
+            });
+            // The operator has the column now, so the call's reservation of it ends.
+            answer.map(|(column, _held)| column)
         })
     }
 }
@@ -433,9 +519,10 @@ fn run(
     conf: &BTreeMap<String, String>,
     return_type: &DataType,
     call: &Mutex<CallState>,
-) -> Result<ArrayRef, KrishivError> {
+    memory: Option<&Arc<dyn MemoryPool>>,
+) -> Result<(ArrayRef, Option<Reservation>), KrishivError> {
     let max_result = pool.max_result_bytes();
-    with_worker(pool, owner, registered, artifacts, call, |worker| {
+    with_worker(pool, owner, registered, artifacts, call, memory, |worker| {
         worker.run_batch(registered.id, args, conf, return_type, max_result)
     })
 }
@@ -443,17 +530,20 @@ fn run(
 /// Runs `body` on a worker of `owner` that has `registered` loaded and reads `artifacts`, for the call `call`: a
 /// cancel kills the
 /// worker while it starts or while `body` runs, and a worker killed so is never given back (the call then
-/// ends with `OPERATION_CANCELED`). The worker is given back (or stopped) before this returns.
+/// ends with `OPERATION_CANCELED`). While it is leased its memory is charged to `memory`, the query's pool, and a
+/// worker the pool has no room for is killed (`KRISHIV_PYTHON_WORKER_MEMORY`). The worker is given back (or stopped) before this returns.
 pub(crate) fn with_worker<T>(
     pool: &Pool,
     owner: &Owner,
     registered: &Registered,
     artifacts: &ArtifactSet,
     call: &Mutex<CallState>,
+    memory: Option<&Arc<dyn MemoryPool>>,
     body: impl FnOnce(&mut Worker) -> Result<T, KrishivError>,
 ) -> Result<T, KrishivError> {
     let lock = || call.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut lease = match pool.checkout(owner, &registered.payload.python_ver, artifacts, call) {
+    let python_ver = &registered.payload.python_ver;
+    let mut lease = match pool.checkout(owner, python_ver, artifacts, call, memory) {
         Ok(lease) => lease,
         Err(e) => {
             // A start that failed (or was killed by the cancel) left its pidfd behind; that worker is reaped.
@@ -491,6 +581,16 @@ pub(crate) fn with_worker<T>(
         return Err(OperationCanceled {}.into());
     }
     drop(state);
+    let meter = lease.meter();
+    let refused = match &result {
+        Ok(_) => meter.settle().err(),
+        // The worker may have died of the refusal: that is the reason to give.
+        Err(_) => meter.refused(),
+    };
+    if let Some(e) = refused {
+        lease.discard();
+        return Err(e);
+    }
     result
 }
 
@@ -537,6 +637,7 @@ mod tests {
             version: 1,
             eval_type: PythonEvalType::ArrowBatched,
             thread_safe: true,
+            digest: None,
             arg_types: vec![SparkType::Long],
             arg_names: Vec::new(),
             return_type: SparkType::Long,

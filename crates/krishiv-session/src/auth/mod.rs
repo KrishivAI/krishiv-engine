@@ -55,12 +55,13 @@ mod principals;
 mod program;
 mod revocations;
 mod roles;
-mod secret_ref;
+mod scope;
+pub(crate) mod secret_ref;
 mod server;
 mod throttle;
 #[cfg(feature = "tls")]
 mod tls;
-mod tls_config;
+pub(crate) mod tls_config;
 mod tokens;
 
 #[cfg(test)]
@@ -91,7 +92,7 @@ mod oidc_tests;
 #[cfg(feature = "oidc")]
 mod revocations_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::fmt;
 use std::net::SocketAddr;
@@ -117,8 +118,9 @@ pub use oidc_config::OidcConfig;
 pub use principals::{ImpersonationTarget, PrincipalPrivilege, PrincipalRights, PrincipalTable};
 pub use program::{ConfirmedProgram, ProgramRoles};
 pub use revocations::{Revoke, RevokeError, RevokedEntry, RevokedKind};
-pub use roles::RolePolicy;
 pub(crate) use roles::SYSTEM_UDF;
+pub use roles::{RolePolicy, ScopedRolePolicy};
+pub use scope::ScopeCheck;
 pub use secret_ref::SecretRef;
 pub use server::{FailureCount, ImpersonationCount, ServerAuth};
 pub use throttle::FailureThrottle;
@@ -383,6 +385,10 @@ pub struct Authenticated {
     /// The program behind a certificate of a confirmed role. It has no role of its own and may only open sessions
     /// that the platform's access check confirms.
     pub program: Option<ConfirmedProgram>,
+    /// Whether the operator lets this impersonated caller work with data only
+    /// (`krishiv.auth.principals.<name>.impersonationDataOnly` of the service acting for it): its session
+    /// refuses client code and the `Monitor`, `Operate` and `Manage` privileges, whatever its role.
+    pub data_only: bool,
 }
 
 impl Authenticated {
@@ -398,6 +404,7 @@ impl Authenticated {
             read_only: false,
             no_paths: false,
             program: None,
+            data_only: false,
         }
     }
 
@@ -412,6 +419,13 @@ impl Authenticated {
     #[must_use]
     pub fn with_read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;
+        self
+    }
+
+    /// This result bound to a data-only session when `data_only` is true ([`Self::data_only`]).
+    #[must_use]
+    pub fn with_data_only(mut self, data_only: bool) -> Self {
+        self.data_only = data_only;
         self
     }
 

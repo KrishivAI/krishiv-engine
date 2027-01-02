@@ -3,10 +3,33 @@
 //! catalog parse limits (P3-T021 design note section 3.2, P3 lakehouse design section 5.6) and
 //! the Iceberg manifest cache (P3-T026 design note section 2.3).
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use super::MIB;
 use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
+
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &DELTA_LOG_THREADS,
+    &DELTA_SNAPSHOT_CACHE_MAX_BYTES,
+    &DELTA_MAX_COMMIT_ATTEMPTS,
+    &DELTA_OWN_COMMIT,
+    &WRITE_COMMIT_RETRY_TIMEOUT,
+    &WRITE_IDEMPOTENCY_KEY,
+    &CATALOG_MAX_METADATA_BYTES,
+    &CATALOG_MAX_COLUMNS,
+    &ICEBERG_MANIFEST_CACHE_BYTES,
+    &CATALOG_DELEGATION_MAX_EXCHANGES_PER_MINUTE,
+    &CATALOG_DELEGATION_MAX_DISTINCT_EXCHANGES_PER_MINUTE,
+    &CATALOG_VENDED_DEFAULT_TTL,
+    &CATALOG_VENDED_MAX_ENTRIES,
+    &CATALOG_REQUEST_TIMEOUT,
+    &ICEBERG_WRITE_MAX_OPEN_FILES,
+    &ICEBERG_COMMIT_MAX_INTERVENING,
+    &ICEBERG_WRITE_STATISTICS_ENABLED,
+    &ICEBERG_VIEW_SCHEMA_BINDING_MODE,
+];
 
 /// Threads of the process-wide pool that runs Delta kernel calls.
 pub static DELTA_LOG_THREADS: ConfigEntry = ConfigEntry {
@@ -55,6 +78,22 @@ pub static DELTA_MAX_COMMIT_ATTEMPTS: ConfigEntry = ConfigEntry {
     group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: Some("spark.databricks.delta.maxCommitAttempts"),
+};
+
+/// Experimental: Krishiv's own Delta commit path for every table.
+pub static DELTA_OWN_COMMIT: ConfigEntry = ConfigEntry {
+    key: "krishiv.experimental.delta.ownCommit",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Experimental: write the commits of every Delta table with Krishiv's own commit path. \
+          Off, only tables whose protocol the kernel library cannot write (writer versions 3 to \
+          6, and tables with CHECK constraints, generated or identity columns in their \
+          protocol) use it. Commits that change a table's columns do not use it.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: None,
 };
 
 /// Longest time a Delta commit retries.
@@ -298,10 +337,43 @@ pub static ICEBERG_WRITE_STATISTICS_ENABLED: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// `spark.sql.iceberg.view.schema-binding-mode`.
+pub static ICEBERG_VIEW_SCHEMA_BINDING_MODE: ConfigEntry = ConfigEntry {
+    key: "krishiv.iceberg.view.schemaBindingMode",
+    value_type: ValueType::Enum(&["BINDING", "COMPENSATION"]),
+    default: Some(ConfigValue::String(Cow::Borrowed("BINDING"))),
+    doc: "How a read of an Iceberg view turns the columns of the view's query into the types stored in \
+          the view: `BINDING` allows only up-casts, and any other change of type is an error; \
+          `COMPENSATION` casts with an ANSI cast, which fails on the values that do not fit.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.iceberg.view.schema-binding-mode"),
+};
+
 #[cfg(test)]
 mod tests {
-    use super::ICEBERG_WRITE_STATISTICS_ENABLED;
+    use super::{ICEBERG_VIEW_SCHEMA_BINDING_MODE, ICEBERG_WRITE_STATISTICS_ENABLED};
     use crate::config::{Config, ConfigValue, Scope};
+
+    #[test]
+    fn iceberg_view_schema_binding_mode_ignores_case_and_refuses_other_values() {
+        let mut c = Config::new();
+        let get = |c: &Config| {
+            c.get(&ICEBERG_VIEW_SCHEMA_BINDING_MODE)
+                .and_then(ConfigValue::as_str)
+                .map(str::to_owned)
+        };
+        assert_eq!(get(&c).as_deref(), Some("BINDING"));
+        c.set("spark.sql.iceberg.view.schema-binding-mode", "compensation")
+            .unwrap();
+        assert_eq!(get(&c).as_deref(), Some("COMPENSATION"));
+        assert!(
+            c.set("spark.sql.iceberg.view.schema-binding-mode", "EVOLUTION")
+                .is_err()
+        );
+    }
 
     /// PR-54b: statistics on Iceberg writes, off by default until U3 measures the write cost.
     #[test]

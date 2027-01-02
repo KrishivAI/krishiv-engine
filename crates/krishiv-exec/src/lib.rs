@@ -73,11 +73,13 @@
 pub mod aggregate;
 mod cancel;
 pub mod carrier;
+pub mod change_source;
 mod channel;
 mod cohort;
 pub mod connector;
 pub mod console;
 mod context;
+mod cores;
 mod driver;
 mod error;
 pub mod exchange;
@@ -91,6 +93,7 @@ mod input_coalesce;
 // (the invertible aggregate state `IncAggregateOp` in krishiv-stream wraps).
 pub mod ivm;
 mod join;
+mod kept;
 mod loops;
 mod map_keys;
 mod metrics;
@@ -108,6 +111,7 @@ pub mod profile;
 pub mod python_eval;
 pub mod python_relation;
 pub mod python_udtf;
+pub mod result_ipc;
 // Row layout (P2-T157): the join's key index (P2-T158) and the aggregate's
 // row tables (P2-T159); the key-page prototypes inside stay behind the
 // `row-table-prototype` feature.
@@ -123,9 +127,10 @@ pub mod window;
 pub use cancel::CancellationToken;
 pub use console::maybe_init_tokio_console;
 pub use context::{
-    DEFAULT_BATCH_SIZE, DEFAULT_MORSEL_ROWS, ExecConfig, LiveCounters, MemoryHandle, OperatorId,
-    QueryContext, QueryId, TaskContext,
+    Blocking, DEFAULT_BATCH_SIZE, DEFAULT_MORSEL_ROWS, ExecConfig, InFlight, LiveCounters,
+    MemoryHandle, OperatorId, QueryContext, QueryId, TaskContext,
 };
+pub use cores::{CappedExecutor, CoreBudget};
 pub use error::Result;
 pub use exchange_stats::{EXCHANGE_HLL_BITS, ExchangeStats, PartitionStats};
 pub use executor::{
@@ -138,6 +143,7 @@ pub use join::{
     NestedLoopJoin, NestedLoopJoinNode, NestedLoopSpec, SharedBuildJoinNode, SkewSplit,
     SortMergeJoin, SortMergeJoinNode, merge_join_supported, skew_split_sides,
 };
+pub use kept::{Kept, inherit, keeping, kept};
 pub use metrics::prometheus;
 pub use metrics::registry::{
     AUTH_METHOD_LABEL, BUCKETS, CACHE_LABEL, CATALOGUE, CLASS_LABEL, CounterSample,
@@ -159,11 +165,11 @@ pub use operators::{
     BoundScan, BoundScanId, BoundsRefusal, DEFAULT_MAX_MERGE_FAN_IN, DecidedScan, ExecutionReads,
     Expand, FetchSlot, FileScan, FileScanMetrics, FileScanSource, FileSelections, FileWrite,
     FileWriteSink, Filter, FilterPushdown, FnPredicate, Generate, LateFetch, Limit,
-    METADATA_COLUMN, MemoryScan, NullOf, OfferedConjunct, PathRoots, Predicate, Project,
-    ProjectItem, PushedFilter, ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ReplicateRows,
-    RowStageSettings, RuntimeFilters, Sample, ScalarExpr, ScanDecision, ScanPushdown,
-    ScanPushdowns, Sort, SortKey, SortMetrics, SortedBounds, SortedBoundsTarget, SourceConjunct,
-    SourceFilter, SourceRows, SpilledScan, TakeRows, TopN, UnionAlign,
+    METADATA_COLUMN, MemoryScan, NullOf, OfferedConjunct, PartitionedRead, PartitionedScan,
+    PathRoots, Predicate, Project, ProjectItem, PushedFilter, ROW_FILE_COLUMN, ROW_POSITION_COLUMN,
+    ReplicateRows, RowStageSettings, RuntimeFilters, Sample, ScalarExpr, ScanDecision,
+    ScanPushdown, ScanPushdowns, Sort, SortKey, SortMetrics, SortedBounds, SortedBoundsTarget,
+    SourceConjunct, SourceFilter, SourceRows, SpilledScan, TakeRows, TopN, UnionAlign,
 };
 pub use pipeline::{ExecNode, PipelineBuilder};
 pub use runner::{QueryRunner, Scheduler};

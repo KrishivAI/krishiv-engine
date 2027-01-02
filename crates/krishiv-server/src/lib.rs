@@ -6,7 +6,8 @@
 //! [`guard::Guard`] (P3-T002).
 
 #![forbid(unsafe_code)]
-// A future over a whole query is deeper than the default limit.
+// `CheckStatement` awaits a whole analysis: the `Send` check of its future nests deeper than the default limit, as in
+// `krishiv-session`.
 #![recursion_limit = "256"]
 
 use std::io;
@@ -40,8 +41,10 @@ pub mod guard;
 pub mod internal;
 #[cfg(feature = "mcp-http")]
 pub mod mcp_http;
+mod mvs;
 pub mod pages;
 pub mod readiness;
+mod serve;
 mod streams;
 #[cfg(feature = "tls")]
 pub mod tls;

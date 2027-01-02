@@ -6,7 +6,10 @@
 //!   names the catalog's audience. A signed assertion (audience Krishiv by construction) never is.
 //! - **`exchange` (RFC 8693).** The caller's token is the `subject_token`; the actor is the
 //!   server's own client-credentials token for this catalog (`actorToken = client-credentials`) or
-//!   none. The result is cached per (identity key, fingerprint of the exchange claims): a fresh
+//!   none. An IdP that gives an exchange only to a client it knows (Keycloak) gets the server's
+//!   client id and secret in the request instead (`actorToken = none` with a client); the subject
+//!   then goes as an access token, a signed assertion as a JWT. The result is cached per
+//!   (identity key, fingerprint of the exchange claims): a fresh
 //!   token with the same claims reuses it until it expires, a token with other claims (narrower
 //!   scope, other groups) gets its own exchange. The cache lives in this catalog's source, so an
 //!   exchanged token never reaches another catalog. A cached token is used until its own expiry
@@ -111,6 +114,9 @@ pub struct RestCaller {
     /// The agent that runs the statement for the user (`Principal::actor`), for the audit record only:
     /// no cache or limit counts by it.
     pub actor: Option<String>,
+    /// Only metadata is wanted (a `CheckStatement`, ADR 0077): the request does not ask for storage
+    /// credentials.
+    pub metadata_only: bool,
 }
 
 impl RestCaller {
@@ -137,6 +143,7 @@ impl RestCaller {
             authenticated_with: authenticated_with.into(),
             act_as_user: None,
             actor: None,
+            metadata_only: false,
         }
     }
 
@@ -144,6 +151,13 @@ impl RestCaller {
     #[must_use]
     pub fn with_act_as_user(mut self, name: impl Into<String>) -> Self {
         self.act_as_user = Some(name.into());
+        self
+    }
+
+    /// The same, asking for metadata only (`on`).
+    #[must_use]
+    pub fn with_metadata_only(mut self, on: bool) -> Self {
+        self.metadata_only = on;
         self
     }
 
@@ -216,7 +230,8 @@ struct State {
     distinct: HashMap<String, HashMap<[u8; 16], Instant>>,
     /// Fingerprint of a whole refused subject token -> when it was refused.
     refused: HashMap<[u8; 16], Instant>,
-    /// The last refusal of the actor token (400/401/403), and when: repeated for 30 s without
+    /// The last refusal of the actor token (400/401/403) or of the exchange's own client
+    /// (`invalid_client`), and when: repeated for 30 s without
     /// asking the IdP again, so user calls cannot drive the server's client grant (§3.3). A
     /// timeout or a 5xx is not kept: one blip must not refuse everyone.
     actor_failed: Option<(Instant, HttpError)>,
@@ -253,6 +268,8 @@ pub(crate) struct Delegated {
     endpoint: Option<Url>,
     scope: Option<String>,
     actor: Option<Tokens>,
+    /// The client id and secret of the exchange request itself.
+    client: Option<(String, SecretString)>,
     max_depth: usize,
     limits: DelegationLimits,
     form: ExchangeForm,
@@ -268,6 +285,7 @@ impl fmt::Debug for Delegated {
             .field("forward", &self.forward)
             .field("audience", &self.audience)
             .field("actor", &self.actor.is_some())
+            .field("client", &self.client.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -290,6 +308,7 @@ impl Delegated {
         endpoint: Option<Url>,
         scope: Option<String>,
         actor: Option<Tokens>,
+        client: Option<(String, SecretString)>,
         max_depth: usize,
         limits: DelegationLimits,
     ) -> Self {
@@ -300,6 +319,7 @@ impl Delegated {
             endpoint,
             scope,
             actor,
+            client,
             max_depth,
             limits,
             form: ExchangeForm::default(),
@@ -393,13 +413,13 @@ impl Delegated {
             );
         };
         // The actor first: a server whose own client is refused spends no user's budget.
+        if let Some((at, e)) = &self.state().actor_failed
+            && now.saturating_duration_since(*at) < REFUSED_FOR
+        {
+            return Err(e.clone());
+        }
         let actor = match &self.actor {
             Some(a) => {
-                if let Some((at, e)) = &self.state().actor_failed
-                    && now.saturating_duration_since(*at) < REFUSED_FOR
-                {
-                    return Err(e.clone());
-                }
                 // Its own deadline: a caller's nearly spent one must not fail the actor.
                 let started = Instant::now();
                 let own = started.checked_add(self.actor_timeout).unwrap_or(started);
@@ -424,6 +444,12 @@ impl Delegated {
             (&outcome, &self.actor, &actor)
         {
             a.invalidate(token);
+        }
+        // The exchange's own client is refused for every user alike: ask again in 30 s.
+        if let (Some(_), Err(e @ HttpError::TokenRefused { error, .. })) = (&self.client, &outcome)
+            && error.as_deref() == Some("invalid_client")
+        {
+            self.state().actor_failed = Some((Instant::now(), e.clone()));
         }
         audit(match &outcome {
             Ok(_) => "exchanged",
@@ -538,7 +564,17 @@ impl Delegated {
         match self.form {
             ExchangeForm::Rfc8693 => {
                 pairs.push(("subject_token", subject.token.expose_secret()));
-                pairs.push(("subject_token_type", JWT));
+                // An IdP that knows the client takes the user's token as the access token it issued.
+                let kind = if self.client.is_some() && !subject.assertion {
+                    ACCESS_TOKEN
+                } else {
+                    JWT
+                };
+                pairs.push(("subject_token_type", kind));
+                if let Some((id, secret)) = &self.client {
+                    pairs.push(("client_id", id));
+                    pairs.push(("client_secret", secret.expose_secret()));
+                }
                 if let Some(a) = actor {
                     pairs.push(("actor_token", a.expose_secret()));
                     pairs.push(("actor_token_type", ACCESS_TOKEN));
@@ -564,6 +600,7 @@ impl Delegated {
             form: Some(SecretString::new(form_body(&pairs))),
             json: None,
             headers: Vec::new(),
+            named_headers: Vec::new(),
         };
         let mut response = http.call(request, deadline)?;
         let result = match response.status {

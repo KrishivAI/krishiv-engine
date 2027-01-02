@@ -29,6 +29,7 @@ use crate::log_entry::decode_entry;
 use crate::record::decode_record;
 use crate::source::{ReadLimit, ReadUnit};
 use crate::task::SourceControl;
+use krishiv_state::key::encode_key;
 use krishiv_types::stream::{SourceId, SourceOffset, SourceSplit, SplitId, TaskId};
 
 /// The rows of one epoch.
@@ -252,13 +253,15 @@ impl Cluster {
             writer,
             start_slot: started.start_slot,
             start_header: started.start_header.clone(),
-            sources: vec![SourceId(0)],
+            sources: started.sources.clone(),
             tasks: vec![TASK],
+            task_sources: BTreeMap::new(),
             aligned_tasks: Vec::new(),
             limit: ReadLimit::All,
             conf: BTreeMap::new(),
             commit_every: 1,
             close_timeout: Duration::from_secs(10),
+            commit_retry: Duration::from_secs(60),
             previous: None,
             cancel_grace_period: Duration::from_secs(30),
             released: crate::ReleasedThrough::default(),
@@ -458,11 +461,12 @@ async fn load(
         .collect()
 }
 
-/// One partition's epoch: reads what the last commit holds, writes the new values and flushes them. `handles` are the
-/// operator's states in the order of their names.
+/// One partition's epoch: reads what the last commit holds, writes the new values and flushes them. `slots` are those
+/// of the operator's states, in the order of their names.
 async fn apply(
     kind: Kind,
-    mut handles: Vec<&mut Box<dyn krishiv_state::StateHandle>>,
+    handle: &mut Box<dyn krishiv_state::StateHandle>,
+    slots: &[StateSlot],
     groups: Range<u32>,
     at: Option<EpochId>,
     rows: Range<u64>,
@@ -472,21 +476,25 @@ async fn apply(
         let key = key_of_row(i);
         let group = group_of(key);
         if groups.contains(&group) {
-            let encoded =
-                krishiv_state::key::encode_key(KeyGroup::new(group).unwrap(), &key.to_be_bytes());
-            keys.entry(encoded)
+            keys.entry((KeyGroup::new(group).unwrap(), key.to_be_bytes()))
                 .or_insert_with(|| (key, Vec::new()))
                 .1
                 .push(i);
         }
     }
-    let refs: Vec<KeyRef<'_>> = keys.keys().map(|k| KeyRef(k)).collect();
+    let encoded = |slot: StateSlot| {
+        let keys = keys.iter();
+        keys.map(move |((group, key), _)| encode_key(*group, slot, key))
+            .collect::<Vec<_>>()
+    };
     let mut values = Vec::new();
-    for handle in &mut handles {
+    for slot in slots {
+        let keys = encoded(*slot);
+        let refs: Vec<KeyRef<'_>> = keys.iter().map(|k| KeyRef(k)).collect();
         values.push(load(handle, &refs, at).await);
     }
     let mut out = Vec::new();
-    for (n, (encoded, (key, rows))) in keys.iter().enumerate() {
+    for (n, (key, rows)) in keys.values().enumerate() {
         match kind {
             Kind::Count => {
                 let count = values[0][n].first().copied().unwrap_or(0) + rows.len() as u64;
@@ -504,16 +512,16 @@ async fn apply(
                 }
             }
         }
-        for (handle, values) in handles.iter_mut().zip(&values) {
-            if !values[n].is_empty() {
-                let text: Vec<String> = values[n].iter().map(u64::to_string).collect();
-                handle.put(encoded.clone(), bytes::Bytes::from(text.join(",")));
+    }
+    for (slot, values) in slots.iter().zip(&values) {
+        for (key, values) in encoded(*slot).into_iter().zip(values) {
+            if !values.is_empty() {
+                let text: Vec<String> = values.iter().map(u64::to_string).collect();
+                handle.put(key, bytes::Bytes::from(text.join(",")));
             }
         }
     }
-    for handle in handles {
-        handle.flush().await.unwrap();
-    }
+    handle.flush().await.unwrap();
     out
 }
 
@@ -532,18 +540,15 @@ impl Io<'_> {
         let Worker { open, last } = &mut *worker;
         let partitions = open.partitions;
 
-        let mut by_partition: Vec<Vec<_>> = (0..partitions).map(|_| Vec::new()).collect();
-        for handles in open.handles.values_mut() {
-            for (partition, handle) in by_partition.iter_mut().zip(handles) {
-                partition.push(handle);
-            }
-        }
+        let slots = slots_of(open, StateOperatorId(0));
+        let handles = open.handles.get_mut(&StateOperatorId(0)).unwrap();
         let mut applied = Vec::new();
-        for (p, handles) in (0..partitions).zip(by_partition) {
+        for (p, handle) in (0..partitions).zip(handles) {
             let groups = key_group_range(p, partitions);
             applied.push(apply(
                 self.cluster.kind,
-                handles,
+                handle,
+                &slots,
                 groups,
                 *last,
                 rows.clone(),
@@ -609,6 +614,10 @@ impl CoordinatorIo for Io<'_> {
                     new_splits: Vec::new(),
                     rows_in: count,
                     rows_out: count,
+                    key_load: Vec::new(),
+                    future_rows: Vec::new(),
+                    bad_records: 0,
+                    source_gaps: Vec::new(),
                 })
                 .unwrap();
             Ok(())
@@ -723,6 +732,9 @@ impl CheckpointWriter for Io<'_> {
         );
         for operator in m.operators.values_mut() {
             operator.descriptor = self.cluster.operator();
+            let names = operator.descriptor.states.keys().cloned();
+            operator.places = names.zip((0..).map(place)).collect();
+            m.next_state_slot = u32::try_from(operator.places.len()).unwrap_or(u32::MAX);
         }
         m.source_offsets = ack
             .source_positions
@@ -904,7 +916,7 @@ async fn two_operators_over_200_partitions_start_at_the_default_limit() {
     let started = start(&log, &config(&cluster.state), &checks).await.unwrap();
     let open = checks.open(&started).await.unwrap();
     let handles: usize = open.handles.values().map(Vec::len).sum();
-    assert_eq!((handles, budget.reserved()), (600, 600));
+    assert_eq!((handles, budget.reserved()), (400, 400));
     drop(open.close().await);
     assert_eq!(budget.reserved(), 0);
 }

@@ -31,6 +31,7 @@ fn kinds_of_node(plan: &LogicalPlan, out: &mut BTreeSet<&'static str>) {
         PlanNode::Sql { .. } => "PlanNode::Sql",
         PlanNode::OneRowRelation => "PlanNode::OneRowRelation",
         PlanNode::Scan(_) => "PlanNode::Scan",
+        PlanNode::StreamScan(_) => "PlanNode::StreamScan",
         PlanNode::Project { .. } => "PlanNode::Project",
         PlanNode::WithColumns { .. } => "PlanNode::WithColumns",
         PlanNode::Filter { .. } => "PlanNode::Filter",
@@ -51,6 +52,8 @@ fn kinds_of_node(plan: &LogicalPlan, out: &mut BTreeSet<&'static str>) {
         PlanNode::ColumnNames { .. } => "PlanNode::ColumnNames",
         PlanNode::Repartition { .. } => "PlanNode::Repartition",
         PlanNode::CollectMetrics { .. } => "PlanNode::CollectMetrics",
+        PlanNode::EventTimeWatermark { .. } => "PlanNode::EventTimeWatermark",
+        PlanNode::StreamDeduplicate { .. } => "PlanNode::StreamDeduplicate",
         PlanNode::MetricViewRead { .. } => "PlanNode::MetricViewRead",
         PlanNode::JoinHint { .. } => "PlanNode::JoinHint",
         PlanNode::SecurityBarrier { .. } => "PlanNode::SecurityBarrier",
@@ -98,6 +101,7 @@ fn expr_kind(expr: &Expr) -> &'static str {
         ExprNode::Cast { .. } => "ExprNode::Cast",
         ExprNode::Collate { .. } => "ExprNode::Collate",
         ExprNode::StoredField { .. } => "ExprNode::StoredField",
+        ExprNode::WithMetadata { .. } => "ExprNode::WithMetadata",
         ExprNode::Alias { .. } => "ExprNode::Alias",
         ExprNode::MultiAlias { .. } => "ExprNode::MultiAlias",
         ExprNode::Pipe { .. } => "ExprNode::Pipe",
@@ -191,6 +195,7 @@ fn slice_ops() -> Vec<(&'static str, LogicalPlan)> {
         name: vec!["a".to_owned()],
         plan_id: Some(PlanId(1)),
         by_identifier: false,
+        metadata: false,
     }));
     let parquet = LogicalPlan::new(PlanNode::Read(ReadSource::Files {
         time_travel: None,
@@ -266,6 +271,37 @@ fn slice_ops() -> Vec<(&'static str, LogicalPlan)> {
                 name: "m".to_owned(),
                 metrics: vec![Arc::new(Expr::function("count", vec![c("a")]))],
             }),
+        ),
+        (
+            "withWatermark",
+            LogicalPlan::new(PlanNode::EventTimeWatermark {
+                input: Arc::new(df(1)),
+                column: Arc::new(c("a")),
+                delay_ms: 10_000,
+            }),
+        ),
+        (
+            "dropDuplicates",
+            LogicalPlan::new(PlanNode::StreamDeduplicate {
+                input: Arc::new(df(1)),
+                keys: vec![Arc::new(c("a"))],
+                within_watermark: false,
+            }),
+        ),
+        (
+            "dropDuplicatesWithinWatermark",
+            LogicalPlan::new(PlanNode::StreamDeduplicate {
+                input: Arc::new(df(1)),
+                keys: vec![Arc::new(c("a"))],
+                within_watermark: true,
+            }),
+        ),
+        (
+            "readStream",
+            LogicalPlan::new(PlanNode::StreamScan(crate::StreamScan {
+                source: crate::ReadSource::files("rate", Vec::new(), BTreeMap::new()),
+                output: Vec::new(),
+            })),
         ),
     ]
 }

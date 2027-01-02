@@ -31,7 +31,9 @@ use arrow_array::RecordBatch;
 use krishiv_common::error::KrishivError;
 use krishiv_memory::{ConsumerHandle, SpillError, SpillFile, SpillWriter};
 
+use super::output::cut_by_bytes;
 use super::{HEADROOM, Run, Spiller, Table, bump, chunks, writer_panicked};
+use crate::cores::ExtraCore;
 use crate::error::Result;
 
 /// Writers of one run at most, the calling thread included.
@@ -76,8 +78,8 @@ struct Done {
 }
 
 /// The extra writers' consumers of one run, counted in [`LIVE_HELPERS`]
-/// while they live.
-struct Helpers(Vec<Arc<ConsumerHandle>>);
+/// while they live, each with the core its thread runs on.
+struct Helpers(Vec<(Arc<ConsumerHandle>, ExtraCore)>);
 
 impl Drop for Helpers {
     fn drop(&mut self) {
@@ -85,9 +87,13 @@ impl Drop for Helpers {
     }
 }
 
-/// One extra writer's consumer, holding [`HEADROOM`] of credit; counted in
-/// [`LIVE_HELPERS`] while it lives (X2b': the final phase's runs).
-pub(super) struct Helper(Arc<ConsumerHandle>);
+/// One extra writer's consumer, holding [`HEADROOM`] of credit, and the core
+/// its thread runs on; counted in [`LIVE_HELPERS`] while it lives (X2b': the
+/// final phase's runs).
+pub(super) struct Helper(
+    Arc<ConsumerHandle>,
+    #[expect(dead_code, reason = "held for its drop")] ExtraCore,
+);
 
 impl Drop for Helper {
     fn drop(&mut self) {
@@ -136,7 +142,7 @@ impl Spiller {
         let write = |p: usize, w: SpillWriter| self.write_part(w, &parts[p], chunk, table, state);
         let (mine, done) = std::thread::scope(|s| {
             let mut handles = Vec::new();
-            for h in &helpers.0 {
+            for (h, _) in &helpers.0 {
                 let work = || self.help(h, &claim, &write, &stop);
                 // A thread the system refuses is a writer fewer.
                 if let Ok(j) = std::thread::Builder::new()
@@ -183,7 +189,8 @@ impl Spiller {
 
     /// Consumers for the extra writers of a run of `parts` partitions from
     /// a table of `bytes`, each holding [`HEADROOM`] of credit; as many as
-    /// the pool gives room for at once, without waiting.
+    /// the pool gives room for (and the query's core limit cores) at once,
+    /// without waiting.
     fn helpers(&self, bytes: usize, parts: usize) -> Helpers {
         let mut out = Helpers(Vec::new());
         if bytes < PARALLEL_MIN_BYTES {
@@ -193,6 +200,11 @@ impl Spiller {
         let want = parts.min(MAX_WRITERS).min(threads).saturating_sub(1);
         let pool = self.consumer.pool();
         for _ in 0..want {
+            // Under a core limit a writer starts only on a core the query
+            // has free: this thread holds one, so it must not wait for more.
+            let Some(core) = self.query.try_extra_core() else {
+                break;
+            };
             // Leave room for the pool's other consumers: this is optional
             // memory, taken only while plenty is free. Checked, then
             // reserved, without a lock: a race only makes `try_grow` fail.
@@ -210,8 +222,8 @@ impl Spiller {
                 Arc::clone(self.consumer.spill_stats()),
             );
             // Counted from here: `out` gives the place back when it drops.
-            out.0.push(h);
-            let mut r = out.0[out.0.len() - 1].reservation();
+            out.0.push((h, core));
+            let mut r = out.0[out.0.len() - 1].0.reservation();
             if r.try_grow(HEADROOM).is_err() {
                 // No credit: this one writes nothing; drop it now.
                 out.0.pop();
@@ -223,11 +235,12 @@ impl Spiller {
         out
     }
 
-    /// One extra writer, if the process has a place for it and the pool
-    /// the room for its scratch now (as [`Self::helpers`] admits them, one
-    /// at a time: the final phase asks again as each run frees its task's
-    /// memory).
+    /// One extra writer, if the query has a core for it, the process a place
+    /// and the pool the room for its scratch now (as [`Self::helpers`] admits
+    /// them, one at a time: the final phase asks again as each run frees its
+    /// task's memory).
     pub(super) fn one_helper(&self) -> Option<Helper> {
+        let core = self.query.try_extra_core()?;
         let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
         let pool = self.consumer.pool();
         if pool
@@ -238,12 +251,15 @@ impl Spiller {
             return None;
         }
         // Counted from here: dropping `h` gives the place back.
-        let h = Helper(ConsumerHandle::register_counted(
-            Arc::clone(pool),
-            "HashAggregate spill writer",
-            None,
-            Arc::clone(self.consumer.spill_stats()),
-        ));
+        let h = Helper(
+            ConsumerHandle::register_counted(
+                Arc::clone(pool),
+                "HashAggregate spill writer",
+                None,
+                Arc::clone(self.consumer.spill_stats()),
+            ),
+            core,
+        );
         let mut r = h.0.reservation();
         if r.try_grow(HEADROOM).is_err() {
             return None;
@@ -368,14 +384,14 @@ impl Spiller {
         for c in chunks(ids, chunk, table) {
             self.query.check_cancelled()?;
             // A chunk of large sketch states is cut by bytes, so its `binary` column stays under the offset limit.
-            let mut rest = c;
-            while !rest.is_empty() {
-                let n = table.state_cut(rest).clamp(1, rest.len());
-                let (now, later) = rest.split_at(n);
+            for now in cut_by_bytes(table, c) {
+                let _room = match self.copy_room(table, now) {
+                    Ok(room) => room,
+                    Err(e) => return Ok(Err(e)),
+                };
                 if let Err(e) = self.write_states(&mut w, state(now)?)? {
                     return Ok(Err(e));
                 }
-                rest = later;
             }
         }
         Ok(Ok(self.finish(w)?))

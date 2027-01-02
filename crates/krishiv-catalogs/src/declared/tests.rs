@@ -5,14 +5,17 @@
 use std::sync::Arc;
 
 use krishiv_common::error::{ErrorClass, KrishivError};
-use krishiv_plan::analyzer::{NameForm, TableIdent, TableMeta};
+use krishiv_plan::TableRead;
+use krishiv_plan::analyzer::{BoxFuture, Catalog, NameForm, TableIdent, TableMeta, contract};
+use krishiv_session::EngineRuntime;
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogDeclarations, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CatalogCaller, CatalogDeps, CatalogFactory,
+    CallerCatalog, CatalogCaller, CatalogDeps, CatalogFactory, CatalogSetup,
 };
 use krishiv_store::egress::{EgressPolicy, PrivateAddresses, ProviderEndpoints};
 
 use super::IcebergRestFactory;
+use crate::auth::tokens::RestAuth;
 use crate::iceberg_rest::test_server::{Reply, Seen, Server, serve};
 
 const NO_TABLE: &str =
@@ -91,6 +94,28 @@ fn load(
     load_as(catalog, &CatalogCaller::server("lake"), id)
 }
 
+/// A declared catalog as one caller sees it, so the shared catalog contract runs on it.
+struct AsCaller(Arc<dyn CallerCatalog>, CatalogCaller);
+
+impl Catalog for AsCaller {
+    fn name(&self) -> &str {
+        "lake"
+    }
+
+    fn epoch(&self) -> u64 {
+        self.0.epoch()
+    }
+
+    fn load_table<'a>(
+        &'a self,
+        id: &'a TableIdent,
+        read: TableRead,
+        form: NameForm,
+    ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
+        self.0.load_table(&self.1, id, read, form)
+    }
+}
+
 #[expect(
     clippy::unwrap_in_result,
     reason = "a test helper: the runtime always builds"
@@ -104,7 +129,7 @@ fn load_as(
         .enable_all()
         .build()
         .unwrap();
-    rt.block_on(catalog.load_table(caller, id, None, FORM))
+    rt.block_on(catalog.load_table(caller, id, TableRead::Current, FORM))
 }
 
 #[test]
@@ -140,7 +165,7 @@ fn declared_rest_catalog_resolves_names_with_a_static_token() {
     assert_eq!(meta.ident.parts(), ["lake", "db", "t"]);
     assert_eq!(meta.columns.len(), 1);
     assert_eq!(meta.columns[0].name, "x");
-    assert_eq!(meta.version, None);
+    assert_eq!(meta.pin, None);
     for s in server.seen() {
         assert_eq!(s.header("authorization"), Some("Bearer static-token"));
     }
@@ -229,22 +254,62 @@ fn an_undeclared_private_address_is_refused_before_sending() {
 }
 
 #[test]
+fn signing_name_declares_sigv4_and_refuses_another_auth_kind() {
+    let deps = deps(DeclMode::Server, PrivateAddresses::Deny);
+    let base = [
+        ("krishiv.catalog.lake.type", "iceberg-rest"),
+        (
+            "krishiv.catalog.lake.uri",
+            "https://catalog.example.com/api",
+        ),
+        ("krishiv.catalog.lake.option.signingName", "s3tables"),
+        ("krishiv.catalog.lake.option.region", "eu-central-1"),
+        ("krishiv.catalog.lake.option.accessKeyId", "AKIDEXAMPLE"),
+        (
+            "krishiv.catalog.lake.option.secretAccessKey",
+            "env:KRISHIV_TEST_SIGV4_SECRET",
+        ),
+    ];
+    let signed = decl(&base, DeclMode::Server);
+    let auth = super::rest_auth(&signed, &deps, false).unwrap();
+    assert!(matches!(auth, RestAuth::SigV4 { .. }));
+
+    let mut both = base.to_vec();
+    both.push(("krishiv.catalog.lake.auth", "token"));
+    both.push(("krishiv.catalog.lake.token", "env:KRISHIV_TEST_TOKEN"));
+    let err = super::rest_auth(&decl(&both, DeclMode::Server), &deps, false).unwrap_err();
+    assert!(err.to_string().contains("signingName"), "{err}");
+}
+
+#[test]
 fn startup_validation_refuses_what_the_client_cannot_do() {
     let deps = deps(DeclMode::Server, PrivateAddresses::Deny);
-    let d = decl(
-        &[
-            ("krishiv.catalog.lake.type", "iceberg-rest"),
-            (
-                "krishiv.catalog.lake.uri",
-                "https://catalog.example.com/api",
-            ),
-            ("krishiv.catalog.lake.option.prefix", "p"),
-        ],
-        DeclMode::Server,
-    );
-    let e = IcebergRestFactory.validate(&d, &deps).unwrap_err();
-    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
-    assert!(e.to_string().contains("option.prefix"), "{e}");
+    for (prefix, ok) in [
+        ("p", true),
+        ("warehouses/a", true),
+        ("../admin", false),
+        ("", false),
+    ] {
+        let d = decl(
+            &[
+                ("krishiv.catalog.lake.type", "iceberg-rest"),
+                (
+                    "krishiv.catalog.lake.uri",
+                    "https://catalog.example.com/api",
+                ),
+                ("krishiv.catalog.lake.option.prefix", prefix),
+            ],
+            DeclMode::Server,
+        );
+        match IcebergRestFactory.validate(&d, &deps) {
+            Ok(()) => assert!(ok, "{prefix}"),
+            Err(e) => {
+                assert!(!ok, "{prefix}: {e}");
+                assert_eq!(e.error_class(), ErrorClass::KrishivInvalidConfigValue);
+                assert!(e.to_string().contains("option.prefix"), "{e}");
+            }
+        }
+    }
     // A uri with credentials, refused by the client's own check, never echoed.
     let d = decl(
         &[
@@ -292,12 +357,16 @@ fn load_table_outside_a_tokio_runtime() {
     let found = poll_without_runtime(catalog.load_table(
         &server_caller,
         &ident(&["db"], "missing"),
-        None,
+        TableRead::Current,
         FORM,
     ));
     assert!(found.unwrap().is_none());
-    let found =
-        poll_without_runtime(catalog.load_table(&server_caller, &ident(&["db"], "t"), None, FORM));
+    let found = poll_without_runtime(catalog.load_table(
+        &server_caller,
+        &ident(&["db"], "t"),
+        TableRead::Current,
+        FORM,
+    ));
     assert!(found.unwrap().is_some());
 }
 
@@ -324,7 +393,7 @@ fn a_v4_table_from_a_rest_catalog_is_refused() {
     let e = poll_without_runtime(catalog.load_table(
         &CatalogCaller::server("lake"),
         &ident(&["db"], "t"),
-        None,
+        TableRead::Current,
         FORM,
     ))
     .err()
@@ -429,6 +498,63 @@ fn delegated_metadata_cache_keyed_by_identity() {
         e.error_class(),
         ErrorClass::KrishivCatalogDelegationUnavailable
     );
+}
+
+/// §3.5: the `loadTable` cache belongs to a user and the claims of the token. With `delegation = forward` a token
+/// that names the catalog loads the table; the same user's token that does not name it is refused, also while the
+/// first answer is fresh. A refreshed token with the same claims is served from the cache.
+#[test]
+fn delegated_metadata_cache_keyed_by_token_claims() {
+    use krishiv_common::principal::{Principal, PrincipalKind};
+    use krishiv_session::auth::{CredentialKind, ExchangeClaims, InboundCredential, Method};
+    use krishiv_session::catalog_registry::IdentityKey;
+    let server = catalog_server();
+    let d = decl(
+        &[
+            ("krishiv.catalog.lake.type", "iceberg-rest"),
+            ("krishiv.catalog.lake.uri", server.base.as_str()),
+            ("krishiv.catalog.lake.allowInsecure", "true"),
+            ("krishiv.catalog.lake.auth", "delegated"),
+            ("krishiv.catalog.lake.audience", "lake"),
+            ("krishiv.catalog.lake.delegation", "forward"),
+        ],
+        DeclMode::Server,
+    );
+    let deps = deps(DeclMode::Server, PrivateAddresses::Deny);
+    IcebergRestFactory.validate(&d, &deps).unwrap();
+    // A cache of the test's own: a `REFRESH TABLE` of another test drops nothing here.
+    let vended = Arc::new(super::vended::VendedCache::with_clock(Arc::default()));
+    let catalog =
+        IcebergRestFactory::build_with(&d, &deps, super::table::METADATA_TTL, vended).unwrap();
+    let alice = |token: &str, audiences: &[&str]| {
+        CatalogCaller::new(
+            IdentityKey::of("lake", &Principal::new("alice", PrincipalKind::User)),
+            Some(Method::Oidc),
+            Some(InboundCredential::new(
+                CredentialKind::Oidc,
+                krishiv_common::secret::SecretString::new(token),
+                ExchangeClaims::with_audiences(audiences.iter().map(|a| (*a).to_owned()).collect()),
+                std::time::SystemTime::now() + std::time::Duration::from_secs(3600),
+            )),
+        )
+    };
+    let t = ident(&["db"], "t");
+    let first = alice("first", &["krishiv", "lake"]);
+    assert!(load_as(&catalog, &first, &t).unwrap().is_some());
+    let e = load_as(&catalog, &alice("other", &["krishiv"]), &t).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivCatalogDelegationUnavailable,
+        "{e}"
+    );
+    let refreshed = alice("refreshed", &["krishiv", "lake"]);
+    assert!(load_as(&catalog, &refreshed, &t).unwrap().is_some());
+    let loads = server
+        .seen()
+        .iter()
+        .filter(|s| path(s) == "/v1/namespaces/db/tables/t")
+        .count();
+    assert_eq!(loads, 1);
 }
 
 /// Review 58b2 F3 (§3.5): with both users granted, each gets an answer of their own (two loads,
@@ -630,4 +756,59 @@ fn delegated_config_is_kept_per_principal_and_claims() {
         .collect();
     // Other groups, same claims: the same entry; other claims: a fetch of its own.
     assert_eq!(configs, ["Bearer x-alice-jwt", "Bearer x-alice-jwt"]);
+}
+
+#[test]
+fn an_unknown_table_is_absent_and_the_contract_suite_passes() {
+    let server = catalog_server();
+    let d = decl(
+        &[
+            ("krishiv.catalog.lake.type", "iceberg-rest"),
+            ("krishiv.catalog.lake.uri", server.base.as_str()),
+        ],
+        DeclMode::Embedded,
+    );
+    let deps = deps(DeclMode::Embedded, PrivateAddresses::Allow);
+    let catalog = AsCaller(
+        IcebergRestFactory.build(&d, &deps).unwrap(),
+        CatalogCaller::server("lake"),
+    );
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(krishiv_plan::analyzer::contract::read_only_contract(
+        &catalog,
+    ))
+    .unwrap();
+}
+
+/// The contracts every catalog shares (audit F-36), on a declared `iceberg-rest` catalog over the
+/// real Java fixture (`tests/scripts/iceberg_rest_fixture.sh`): read-only as declared, then with
+/// `option.write`. Skipped without `KRISHIV_ICEBERG_REST_URL`.
+#[test]
+fn fixture_passes_the_shared_catalog_contracts() {
+    let Ok(url) = std::env::var("KRISHIV_ICEBERG_REST_URL") else {
+        return;
+    };
+    let declared = |write: bool| {
+        let mut setup = CatalogSetup::new(DeclMode::Embedded)
+            .factory(Arc::new(IcebergRestFactory))
+            .setting("krishiv.catalog.lake.type", "iceberg-rest")
+            .setting("krishiv.catalog.lake.uri", url.as_str())
+            .setting("krishiv.catalog.lake.allowInsecure", "true");
+        if write {
+            setup = setup.setting("krishiv.catalog.lake.option.write", "true");
+        }
+        let runtime = EngineRuntime::builder().catalogs(setup).build().unwrap();
+        runtime.catalogs().catalog("lake", None).unwrap()
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(contract::read_only_contract(declared(false).as_ref()))
+        .unwrap();
+    rt.block_on(contract::write_contract(declared(true).as_ref()))
+        .unwrap();
 }

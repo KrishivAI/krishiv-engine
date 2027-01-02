@@ -221,6 +221,13 @@ fn every_rpc_has_its_class() {
 
 #[test]
 fn every_command_has_its_class() {
+    let streaming = |check| {
+        if cfg!(feature = "streaming") {
+            check
+        } else {
+            Check::Unsupported("streaming commands")
+        }
+    };
     assert_eq!(check_command(&pb::Command::default()), Check::Plan);
     let cases: Vec<(CommandType, Check)> = vec![
         (CommandType::SqlCommand(Box::default()), Check::Plan),
@@ -336,7 +343,7 @@ fn every_command_has_its_class() {
             CommandType::PipelineCommand(Box::new(pb::PipelineCommand {
                 command_type: Some(PipelineCommandType::StartRun(Default::default())),
             })),
-            Check::SideEffect,
+            Check::PipelineRun,
         ),
         (
             CommandType::ExecuteExternalCommand(Box::default()),
@@ -347,7 +354,19 @@ fn every_command_has_its_class() {
             Check::Unsupported("create_resource_profile_command"),
         ),
         (
+            CommandType::WriteStreamOperationStart(Box::default()),
+            streaming(Check::Write),
+        ),
+        (
             CommandType::StreamingQueryCommand(Box::default()),
+            streaming(Check::OwnSession),
+        ),
+        (
+            CommandType::StreamingQueryManagerCommand(Box::default()),
+            streaming(Check::OwnSession),
+        ),
+        (
+            CommandType::StreamingQueryListenerBusCommand(Default::default()),
             Check::Unsupported("streaming commands"),
         ),
         (
@@ -428,6 +447,7 @@ fn the_stored_owner_digest_covers_the_whole_statement_key() {
         changed(&|o| o.actor = Some("someone".to_owned())),
         changed(&|o| o.read_only = !o.read_only),
         changed(&|o| o.no_paths = !o.no_paths),
+        changed(&|o| o.data_only = !o.data_only),
         changed(&|o| o.act_as_groups = vec!["ab".to_owned()]),
         changed(&|o| o.act_as_groups = vec!["a".to_owned(), "b".to_owned()]),
     ];

@@ -1,0 +1,24 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+Sort [i_category#35 ASC NULLS FIRST, i_class#33 ASC NULLS FIRST, i_item_id#24 ASC NULLS FIRST, i_item_desc#27 ASC NULLS FIRST, revenueratio#74 ASC NULLS FIRST]
++- Exchange rangepartitioning(i_category#35 ASC NULLS FIRST, i_class#33 ASC NULLS FIRST, i_item_id#24 ASC NULLS FIRST, i_item_desc#27 ASC NULLS FIRST, revenueratio#74 ASC NULLS FIRST)
+   +- Project [i_item_id#24, i_item_desc#27, i_category#35, i_class#33, i_current_price#28, itemrevenue#73, ((itemrevenue#73 * 100.0000) / _we0#75) AS revenueratio#74]
+      +- Window [_we0], partition=[i_class#33], order=[]
+         +- Sort [i_class#33 ASC NULLS FIRST]
+            +- Exchange hashpartitioning(i_class#33)
+               +- Project [i_item_id#24, i_item_desc#27, i_category#35, i_class#33, i_current_price#28, sum(ss_ext_sales_price#15)#4611686018427387966 AS itemrevenue#73]
+                  +- HashAggregate keys=[i_item_id#24, i_item_desc#27, i_category#35, i_class#33, i_current_price#28], functions=[sum(ss_ext_sales_price#15)]
+                     +- Exchange hashpartitioning(i_item_id#24, i_item_desc#27, i_category#35, i_class#33, i_current_price#28)
+                        +- PartialHashAggregate keys=[i_item_id#24, i_item_desc#27, i_category#35, i_class#33, i_current_price#28], functions=[sum(ss_ext_sales_price#15)]
+                           +- Project [i_item_id#24, i_item_desc#27, i_current_price#28, i_class#33, i_category#35, ss_ext_sales_price#15]
+                              +- HashJoin Inner, [i_item_sk#23] = [ss_item_sk#2], RuntimeFilter #2: i_item_sk#23 -> spark_catalog.default.item.i_item_sk
+                                 :- Scan spark_catalog.default.item [i_item_sk#23, i_item_id#24, i_item_desc#27, i_current_price#28, i_class#33, i_category#35], PushedFilters: [((i_category#35 IN ('Sports', 'Books', 'Home')) and isnotnull(i_item_sk#23))]
+                                 +- BroadcastExchange
+                                    +- Project [ss_item_sk#2, ss_ext_sales_price#15]
+                                       +- HashJoin Inner, [ss_sold_date_sk#0] = [d_date_sk#45], RuntimeFilter #1: ss_sold_date_sk#0 -> spark_catalog.default.store_sales.ss_sold_date_sk (bloom)
+                                          :- Scan spark_catalog.default.store_sales [ss_sold_date_sk#0, ss_item_sk#2, ss_ext_sales_price#15], PushedFilters: [(isnotnull(ss_item_sk#2) and isnotnull(ss_sold_date_sk#0))]
+                                          +- BroadcastExchange
+                                             +- Project [d_date_sk#45]
+                                                +- Scan spark_catalog.default.date_dim [d_date_sk#45, d_date#47], PushedFilters: [(((d_date#47 >= DATE '1999-02-22') and (d_date#47 <= DATE '1999-03-24')) and isnotnull(d_date_sk#45))]

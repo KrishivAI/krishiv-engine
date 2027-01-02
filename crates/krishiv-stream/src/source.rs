@@ -13,6 +13,8 @@ use krishiv_exec::Result;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{SourceId, SourceIdentity, SourceOffset, SplitId};
 
+use crate::data_loss::SourceGap;
+
 /// A streaming source. Offsets in records and manifests are keyed by `SourceSplit` (source id,
 /// split), so two sources never collide.
 pub trait StreamSource: Send + Sync + fmt::Debug {
@@ -34,6 +36,28 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
         false
     }
 
+    /// Whether the source may give a row again under a new offset: the broker or the caller sends a
+    /// message again when its confirmation was lost (the inbox sources; design 0.4-queues §4). The
+    /// query's effective delivery then cannot be better than at-least-once for this source, also
+    /// into an idempotent or exactly-once sink. Default: no.
+    fn may_duplicate(&self) -> bool {
+        false
+    }
+
+    /// Whether the source refuses `Trigger.AvailableNow` and `Trigger.Once`. An inbox source does:
+    /// at the start of such a run its messages are still at the broker, so the query would succeed
+    /// and read nothing (design 0.4-queues §3). The query's start then fails with
+    /// `KRISHIV_UNSUPPORTED_FEATURE`. Default: no.
+    fn refuses_bounded_triggers(&self) -> bool {
+        false
+    }
+
+    /// The gaps the source found since the last call, while it listed its splits or cut an epoch
+    /// ([`DataLossGuard::take`](crate::DataLossGuard::take)). Asked after each cut. Default: none.
+    fn take_gaps(&self) -> Vec<SourceGap> {
+        Vec::new()
+    }
+
     /// The current splits, re-listed for each epoch record.
     fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>>>;
 
@@ -52,6 +76,22 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
         start: &'a BTreeMap<SplitId, SourceOffset>,
         limit: &'a ReadLimit,
     ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>>;
+
+    /// The newest positions the source knew when it last answered [`StreamSource::latest_offset`]
+    /// with `cut`: the end of its data at that time, past `cut` when the read limit held the cut
+    /// back. `None` when it does not know; the query then has no data time.
+    fn head(
+        &self,
+        _cut: &BTreeMap<SplitId, SourceOffset>,
+    ) -> Option<BTreeMap<SplitId, SourceOffset>> {
+        None
+    }
+
+    /// Whether reading `split` through `at` covers everything before `head`. A source whose
+    /// offsets have an order compares them; the default takes equal ones only.
+    fn reached(&self, _split: &SplitId, at: &SourceOffset, head: &SourceOffset) -> bool {
+        at == head
+    }
 
     /// Whether `AvailableNow` reads this source by its read limit up to targets fixed at the
     /// run's start (Spark's `SupportsTriggerAvailableNow`, S4 §3.2). Default: no (`rate`, `socket`).
@@ -105,6 +145,25 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
         from: SourceOffset,
         to: Option<SourceOffset>,
     ) -> BoxFuture<'_, Result<Vec<ReadUnit>>>;
+
+    /// The read units of one bounded epoch: `ranges` gives each split's `[from, to)`. A source
+    /// that plans over the whole epoch (Kafka's `minPartitions`) overrides this. Deterministic, as
+    /// [`Self::read_units`]. Default: each split's own units, in split order.
+    fn read_epoch_units<'a>(
+        &'a self,
+        ranges: &'a BTreeMap<SplitId, (SourceOffset, SourceOffset)>,
+    ) -> BoxFuture<'a, Result<Vec<ReadUnit>>> {
+        Box::pin(async move {
+            let mut units = Vec::new();
+            for (split, (from, to)) in ranges {
+                units.extend(
+                    self.read_units(split.clone(), from.clone(), Some(to.clone()))
+                        .await?,
+                );
+            }
+            Ok(units)
+        })
+    }
 
     /// A reader of one unit.
     fn reader(&self, unit: ReadUnit) -> BoxFuture<'_, Result<Box<dyn SplitReader>>>;
@@ -180,9 +239,15 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
 }
 
 /// How much one epoch may read (Spark's `ReadLimit`).
+///
+/// A numeric limit holds together with the source's own options: the smaller one counts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadLimit {
-    /// Everything available.
+    /// What the source's own options allow (Spark's `getDefaultReadLimit`), everything when they
+    /// set no limit: the limit of every trigger but `Once`.
+    SourceDefault,
+    /// Everything available, whatever the source's options say (Spark's `ReadAllAvailable`, which
+    /// `Trigger.Once` uses). It wins over the other limits of a [`Self::Composite`].
     All,
     /// At most this many rows (`maxOffsetsPerTrigger`).
     MaxRows(u64),
@@ -190,8 +255,20 @@ pub enum ReadLimit {
     MaxFiles(u64),
     /// At most this many bytes (`maxBytesPerTrigger`).
     MaxBytes(u64),
-    /// Every limit holds.
+    /// Every limit holds, unless one of them is [`Self::All`].
     Composite(Vec<ReadLimit>),
+}
+
+impl ReadLimit {
+    /// Whether everything available is read and the source ignores its own limits.
+    #[must_use]
+    pub fn reads_all(&self) -> bool {
+        match self {
+            Self::All => true,
+            Self::Composite(limits) => limits.iter().any(Self::reads_all),
+            Self::SourceDefault | Self::MaxRows(_) | Self::MaxFiles(_) | Self::MaxBytes(_) => false,
+        }
+    }
 }
 
 /// One unit of reading: a logical split (files, Delta, Iceberg) yields many per epoch, spread over
@@ -215,7 +292,9 @@ pub enum SplitEvent {
     Data(Batch),
     /// A watermark hint from the source, microseconds.
     Watermark(i64),
-    /// Nothing available now.
+    /// Nothing available now, from a source that can only be polled: the task asks again after its
+    /// backoff. A reader that can wait for data waits inside [`SplitReader::next`] instead, so
+    /// rows are read as they arrive and not at the next poll.
     Idle,
     /// The unit is finished.
     End,
@@ -233,6 +312,17 @@ pub trait SplitReader: Send {
 
     /// The offset after the last row returned.
     fn position(&self) -> SourceOffset;
+
+    /// The gaps the reader found since the last call
+    /// ([`DataLossGuard::take`](crate::DataLossGuard::take)). Asked at each cut. Default: none.
+    fn take_gaps(&mut self) -> Vec<SourceGap> {
+        Vec::new()
+    }
+}
+
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
 }
 
 #[cfg(test)]
@@ -314,6 +404,20 @@ mod tests {
             true
         }
     });
+
+    source!(Redelivering {
+        fn may_duplicate(&self) -> bool {
+            true
+        }
+    });
+
+    /// Design 0.4-queues §4: a source that does not say so gives each row once.
+    #[test]
+    fn a_source_may_repeat_rows_only_when_it_says_so() {
+        let sources: [&dyn StreamSource; 2] = [&Strict, &Redelivering];
+        assert_eq!(sources.map(StreamSource::may_duplicate), [false, true]);
+        assert!(!Redelivering.may_lose());
+    }
 
     /// Design 0.4-S9 §1: the built source says whether its options let it drop rows; a source
     /// that does not say does not.

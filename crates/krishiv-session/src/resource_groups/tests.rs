@@ -902,10 +902,11 @@ fn admitted_limits(rg: &ResourceGroups, user: &str) -> crate::admission::QueryLi
 const LIMITS: &str = r#"{
   "rootGroups": [{"name": "agents", "hardConcurrencyLimit": 4, "maxQueued": 4,
                   "perQueryExecutionTimeLimit": "5m", "perQueryScanLimit": 1000,
-                  "perQueryResultRowsLimit": 100,
+                  "perQueryResultRowsLimit": 100, "perQueryCoreLimit": 4,
                   "subGroups": [
                     {"name": "agt_x", "hardConcurrencyLimit": 1, "maxQueued": 1,
-                     "perQueryScanLimit": 5000, "perQueryResultBytesLimit": 2048},
+                     "perQueryScanLimit": 5000, "perQueryResultBytesLimit": 2048,
+                     "perQueryCoreLimit": 2},
                     {"name": "rest", "hardConcurrencyLimit": 1, "maxQueued": 1}]}],
   "selectors": [{"user": "agt_x", "group": "agents.agt_x"}],
   "defaultGroup": "agents.rest"
@@ -922,6 +923,7 @@ fn a_group_without_its_own_limit_takes_its_parents() {
     assert_eq!(l.max_scan_bytes, Some(1000));
     assert_eq!(l.max_result_rows, Some(100));
     assert_eq!(l.max_result_bytes, None);
+    assert_eq!(l.max_cores, Some(4));
 }
 
 #[test]
@@ -930,6 +932,7 @@ fn a_groups_own_limit_replaces_its_parents() {
     let l = admitted_limits(&rg, "agt_x");
     assert_eq!(l.max_scan_bytes, Some(5000), "the agent's own number");
     assert_eq!(l.max_result_bytes, Some(2048));
+    assert_eq!(l.max_cores, Some(2));
     assert_eq!(l.max_result_rows, Some(100), "inherited");
     assert_eq!(
         l.max_execution_time,
@@ -952,6 +955,8 @@ fn a_reload_gives_the_next_query_the_new_limits() {
 fn a_zero_or_malformed_limit_is_refused() {
     for (key, value) in [
         ("perQueryScanLimit", "0"),
+        ("perQueryCoreLimit", "0"),
+        ("perQueryCoreLimit", "1.5"),
         ("perQueryResultRowsLimit", "0"),
         ("perQueryResultBytesLimit", "\"1k\""),
         ("perQueryExecutionTimeLimit", "\"0s\""),

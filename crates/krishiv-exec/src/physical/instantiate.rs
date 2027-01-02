@@ -86,20 +86,31 @@ mod order;
 mod python_eval;
 mod python_relation;
 mod reads;
+mod stream_ops;
 mod table_write;
+mod transfer;
 mod union;
 mod variant;
 pub(crate) use aggregate::{aggregate_node, aggregate_spec};
 pub(crate) use detached::{Detached, LoopRun};
 mod aggregate;
+mod bad_records;
 mod finalize;
 mod join;
 mod merged;
 pub(crate) use finalize::project_node_op;
 pub(crate) use merged::{check_unique_keys, fused_partial_merge, merge_of};
+pub use stream_ops::{
+    StreamOperators, stream_aggregate_rules, stream_operators, stream_operators_over,
+};
 mod compile;
 mod observe;
+mod stream_join;
+pub use stream_join::{
+    StreamJoinPredicates, delta_join_residual, match_join_residual, stream_join_predicates,
+};
 
+use bad_records::{bad_rows, item_exprs};
 pub(crate) use compile::{
     Values, compile_all, filter_op, generate_op, group_limit_op, nested_loop_join, one_row,
     project_op, replicate_op, scan_filter, sort_op, top_n_op,
@@ -134,6 +145,8 @@ pub struct WorkerContext {
     udfs: Option<Arc<UdfLibrary>>,
     /// Resolves the Python UDFs a plan names (design P2-T059).
     python: Option<Arc<dyn crate::python_eval::UdfRuntime>>,
+    /// Resolves the WebAssembly UDFs a plan names.
+    wasm: Option<Arc<dyn crate::python_eval::UdfRuntime>>,
     relations: Option<Arc<krishiv_memory::RelationStore>>,
     spill: Option<SpillScope>,
     scopes: Option<Arc<dyn SpillScopes>>,
@@ -238,6 +251,7 @@ impl WorkerContext {
             tables,
             udfs: None,
             python: None,
+            wasm: None,
             relations: None,
             spill: None,
             scopes: None,
@@ -528,7 +542,7 @@ fn instantiate_with_schemas(
                 .values
                 .clone()
                 .unwrap_or_else(|| Arc::new(LocalValues::new())),
-            ids: node_ids(plan.roots()),
+            ids: node_ids(plan.roots().chain(plan.transfers().iter().map(|s| &s.plan))),
             shared: HashMap::new(),
             shared_plans: Arc::from(plan.shared()),
             loops: HashMap::new(),
@@ -542,10 +556,17 @@ fn instantiate_with_schemas(
             stages: HashMap::new(),
             partition_ordered: HashSet::new(),
             sorted_scans: HashMap::new(),
+            variant_predicates: HashMap::new(),
             guarded: Arc::from(plan.guarded()),
         };
+        let mut declared = HashSet::new();
         for root in plan.roots() {
-            cx.declare_filters(root)?;
+            cx.declare_filters(root, &mut declared, false)?;
+        }
+        // A transfer step reads its table under the filters that apply to it, so
+        // a step's scan names filters that the plan's own scan declared.
+        for step in plan.transfers() {
+            cx.declare_filters(&step.plan, &mut declared, true)?;
         }
         cx.take_filters()?;
         cx.build_shared()?;
@@ -574,6 +595,7 @@ fn instantiate_with_schemas(
         } else {
             built.node
         };
+        let node = cx.after_transfers(plan.transfers(), node)?;
         Ok((
             node,
             PlanSchemas {
@@ -640,6 +662,8 @@ struct Instantiation<'a> {
     partition_ordered: HashSet<ScanId>,
     /// Key-bounds cells sorted-runs aggregates hand the scans below them.
     sorted_scans: HashMap<ScanId, crate::operators::SortedBoundsTarget>,
+    /// Predicates on variant request fields, from the `Filter` above each scan.
+    variant_predicates: HashMap<ScanId, Vec<krishiv_io::PushdownExpr>>,
     /// The scans below a security barrier: an error of reading one is withheld from the reader.
     guarded: Arc<[ScanId]>,
 }
@@ -1023,12 +1047,22 @@ impl Instantiation<'_> {
         Ok(())
     }
 
-    /// Declares every runtime filter a scan declares to the value service.
-    fn declare_filters(&self, n: &PhysNode) -> Result<()> {
+    /// Declares every runtime filter a scan declares to the value service and
+    /// records its id in `declared`. With `rereads` (a transfer step), an id
+    /// already there is skipped; without it, a second declaration is an error.
+    fn declare_filters(
+        &self,
+        n: &PhysNode,
+        declared: &mut HashSet<FilterId>,
+        rereads: bool,
+    ) -> Result<()> {
         let mut stack = vec![n];
         while let Some(n) = stack.pop() {
             if let PhysNode::Scan(s) = n {
                 for f in &s.runtime_filters {
+                    if !declared.insert(f.id) && rereads {
+                        continue;
+                    }
                     self.values
                         .declare_filter(f.id, f.column.clone(), f.key_type.clone())?;
                 }
@@ -1062,10 +1096,21 @@ impl Instantiation<'_> {
         match n {
             PhysNode::StreamDeltaScan(_)
             | PhysNode::StreamDeltaJoin(_)
+            | PhysNode::StreamMatchJoin(_)
+            | PhysNode::StreamSymmetricJoin(_)
+            | PhysNode::StreamDedup(_)
+            | PhysNode::StreamLimit(_)
+            | PhysNode::StreamTopN(_)
+            | PhysNode::StreamWindow(_)
             | PhysNode::StreamIncAggregate(_)
             | PhysNode::StreamDistinct(_)
-            | PhysNode::StreamRecomputeGroups(_) => Err(internal(
-                "an incremental (stream) plan node reached batch instantiation".to_owned(),
+            | PhysNode::StreamRecomputeGroups(_)
+            | PhysNode::StreamWatermark(_)
+            | PhysNode::StreamSource(_) => Err(internal(
+                "a stream plan node reached batch instantiation".to_owned(),
+            )),
+            PhysNode::StreamLookupJoin(_) => Err(internal(
+                "a stream lookup join reached batch instantiation".to_owned(),
             )),
             PhysNode::PythonEval { .. } => self.python_eval(n),
             PhysNode::PythonMap { .. }
@@ -1175,9 +1220,24 @@ impl Instantiation<'_> {
                 predicate,
                 subqueries,
             } => {
+                if let PhysNode::Scan(s) = input.as_ref() {
+                    let found = crate::planner::field_predicates(&s.scan, predicate, self.env.ansi);
+                    self.variant_predicates.insert(s.id, found);
+                }
                 self.note_output_filter(input, layout, predicate, subqueries);
+                let bad = bad_rows(
+                    &*self.worker.tables,
+                    "Filter",
+                    input,
+                    [&**predicate],
+                    !subqueries.is_empty(),
+                );
                 self.with_subqueries(input, subqueries, |input, v| {
-                    filter_op(input, layout, predicate, v)
+                    let op = filter_op(input, layout, predicate, v)?;
+                    Ok(match bad {
+                        Some(bad) => op.skipping(bad),
+                        None => op,
+                    })
                 })
             }
             PhysNode::Project {
@@ -1186,9 +1246,18 @@ impl Instantiation<'_> {
                 items,
                 nullable,
                 subqueries,
-            } => self.with_subqueries(input, subqueries, |input, v| {
-                project_node_op(input, layout, items, nullable.as_deref(), v)
-            }),
+            } => {
+                let bad = bad_rows(
+                    &*self.worker.tables,
+                    "Project",
+                    input,
+                    item_exprs(items),
+                    !subqueries.is_empty(),
+                );
+                self.with_subqueries(input, subqueries, |input, v| {
+                    project_node_op(input, layout, items, nullable.as_deref(), bad, v)
+                })
+            }
             PhysNode::CollectMetrics {
                 input,
                 name,
@@ -1213,9 +1282,22 @@ impl Instantiation<'_> {
                 outer,
                 arg,
                 subqueries,
-            } => self.with_subqueries(input, subqueries, |input, v| {
-                generate_op(input, layout, *kind, *outer, arg, v)
-            }),
+            } => {
+                let bad = bad_rows(
+                    &*self.worker.tables,
+                    "Generate",
+                    input,
+                    [&**arg],
+                    !subqueries.is_empty(),
+                );
+                self.with_subqueries(input, subqueries, |input, v| {
+                    let op = generate_op(input, layout, *kind, *outer, arg, v)?;
+                    Ok(match bad {
+                        Some(bad) => op.skipping(bad),
+                        None => op,
+                    })
+                })
+            }
             PhysNode::Expand {
                 input,
                 layout,
@@ -1544,6 +1626,11 @@ impl Instantiation<'_> {
             metadata: crate::operators::scan_metadata(&s.scan),
             sorted_bounds: self.sorted_scans.remove(&s.id),
             variant_requests: s.scan.variant_requests.clone(),
+            variant_predicates: self
+                .variant_predicates
+                .get(&s.id)
+                .cloned()
+                .unwrap_or_default(),
             ..ScanPushdowns::default()
         })?;
         Ok(source)

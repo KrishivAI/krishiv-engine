@@ -11,11 +11,13 @@ use std::task::Poll;
 
 use futures::future::{BoxFuture, Either, select};
 use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_types::stream::{EpochId, SourceOffset, SourceSplit, TaskId};
+use krishiv_types::stream::{EpochId, SourceId, SourceOffset, SourceSplit, TaskId, WatermarkId};
 
 use super::cut::Assignment;
+use super::data_time::DataTime;
 use super::epoch::{AckOutcome, EpochTracker};
-use super::io::{BatchSinkHook, CoordinatorEvent, CoordinatorIo};
+use super::facts::EpochFacts;
+use super::io::{BatchSinkHook, CoordinatorEvent, CoordinatorIo, Offsets};
 use super::retention::{Checkpoint, Leaving, Retention};
 use super::run::{CloseOutcome, LoopConfig};
 use super::source_commit::SourceCommits;
@@ -24,16 +26,19 @@ use super::write::{Write, WriteDone, WriteKind, WriteLane};
 use crate::ack::BarrierAck;
 use crate::checkpoint_file::concurrent_update;
 use crate::checkpoint_log::{HINT_DIR, hint_path, hint_slot};
+use crate::data_loss::LossTally;
+use crate::late_rows::LateRowsTally;
 use crate::log_entry::{EntryBody, EntryHeader, encode_entry, entry_path};
 use crate::record::{cut_path, record_path};
 use crate::recovery::token::replaced;
 use crate::source::ReadUnit;
+use crate::tally::RowTally;
 use crate::task::{AckKind, SourceControl};
 
-/// `$core.race($call, false)` (see [`LoopCore::race`]): its value, or `return $stop` on `Cancel`.
+/// `$core.race($call)` (see [`LoopCore::race`]): its value, or `return $stop` on `Cancel`.
 macro_rules! raced {
     ($core:expr, $call:expr, $stop:expr) => {
-        match $core.race($call, false).await? {
+        match $core.race($call).await? {
             Some(value) => value,
             None => return $stop,
         }
@@ -89,6 +94,10 @@ impl Handover {
 }
 
 /// What the `select` yielded.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one short-lived value per turn of the loop, matched at once and never stored"
+)]
 pub(crate) enum Step {
     Event(CoordinatorEvent),
     Write(WriteDone),
@@ -137,6 +146,16 @@ pub(crate) struct LoopCore<'a> {
     pub(crate) found: BTreeSet<SourceSplit>,
     /// What the sources are told once an epoch is committed (S0 §6.1).
     pub(crate) source_commits: SourceCommits,
+    /// Late rows per operator, each ack counted once, when its epoch aligns.
+    pub(crate) late_rows: LateRowsTally,
+    /// The rows dated too far ahead, per watermark.
+    pub(crate) future_rows: RowTally<WatermarkId>,
+    /// Records left out of the query's input (`onBadRecord`).
+    pub(crate) bad_records: RowTally<()>,
+    /// The gaps of sources that go on after lost records.
+    pub(crate) source_loss: LossTally,
+    /// Through which time the sources are in the output.
+    pub(crate) data_time: DataTime,
     /// A `Cancel` was read by [`LoopCore::race`]: the caller's loop ends as cancelled.
     pub(crate) cancelled: bool,
     /// A `Stop` was read: no later epoch starts.
@@ -158,7 +177,9 @@ impl<'a> LoopCore<'a> {
         retention: Retention,
     ) -> Self {
         let tracker = EpochTracker::new(config.generation, max_in_flight_checkpoints);
-        let assignment = Assignment::new(config.tasks.iter().copied());
+        let assignment =
+            Assignment::new(config.tasks.iter().copied()).reading(config.task_sources.clone());
+        let data_time = DataTime::new(config.sources.iter().map(|s| s.id), None);
         let log_end = (config.start_slot, config.start_header.clone());
         Self {
             io,
@@ -182,6 +203,11 @@ impl<'a> LoopCore<'a> {
             ended_splits: BTreeSet::new(),
             found: BTreeSet::new(),
             source_commits: SourceCommits::default(),
+            late_rows: LateRowsTally::new(),
+            future_rows: RowTally::default(),
+            bad_records: RowTally::default(),
+            source_loss: LossTally::default(),
+            data_time,
             cancelled: false,
             stopping: false,
             close: CloseOutcome {
@@ -436,7 +462,7 @@ impl<'a> LoopCore<'a> {
                 }
                 Ok(Some(hints))
             });
-        let Some(hints) = self.race(call, false).await? else {
+        let Some(hints) = self.race(call).await? else {
             return Ok(None);
         };
         self.hints = hints;
@@ -449,7 +475,7 @@ impl<'a> LoopCore<'a> {
         let path = entry_path(gone.slot);
         let delete: BoxFuture<'_, Result<bool, KrishivError>> =
             Box::pin(async move { Ok(store.delete(&path).await.is_ok()) });
-        self.race(delete, false).await
+        self.race(delete).await
     }
 
     /// One turn of the `select` (R12): the next event or the next finished write.
@@ -476,7 +502,9 @@ impl<'a> LoopCore<'a> {
         hook: &'a dyn BatchSinkHook,
         epoch: EpochId,
     ) -> Result<Option<()>, KrishivError> {
-        let mut call = hook.call(epoch);
+        let acks = self.tracker.acks(epoch);
+        let txns = acks.flat_map(|a| a.prepared.iter().cloned()).collect();
+        let mut call = hook.call(epoch, txns);
         let failure = loop {
             match select(self.io.next_event(), &mut call).await {
                 Either::Right((result, _)) => return result.map(Some),
@@ -522,11 +550,29 @@ impl<'a> LoopCore<'a> {
     /// and every split ended so far (S0 §5.5). An ended task's position of a split is carried
     /// while no other task holds the split, and for a moved split until its new owner reports
     /// it ([`Handover`]).
-    pub(crate) fn push_manifest(&mut self, epoch: EpochId) -> Result<(), KrishivError> {
+    /// `watermarks` are the tracker's values with this epoch's acks observed (R7).
+    pub(crate) fn push_manifest(
+        &mut self,
+        epoch: EpochId,
+        watermarks: BTreeMap<WatermarkId, i64>,
+    ) -> Result<(), KrishivError> {
         let carried = self
             .tracker
             .carried_acks(epoch, |task, split| self.carries(task, split, epoch));
         let acks: Vec<&BarrierAck> = self.tracker.acks(epoch).chain(&carried).collect();
+        let io = self.io;
+        let facts = EpochFacts {
+            late_rows: self.late_rows.per_operator().clone(),
+            future_rows: self.future_rows.totals().clone(),
+            watermarks,
+            bad_records: self.bad_records.total(),
+            source_loss: self.source_loss.totals().clone(),
+            data_time_us: self
+                .data_time
+                .once_committed(epoch, &|s, at, head| io.reached(s, at, head)),
+            key_load: crate::key_load::fold(acks.iter().flat_map(|a| &a.key_load)),
+        };
+        io.epoch_facts(epoch, &facts);
         let manifest = self
             .io
             .writer()
@@ -579,8 +625,7 @@ impl<'a> LoopCore<'a> {
     }
 
     /// `epoch` aligned and its cut and manifest are built: its splits that ended join
-    /// [`LoopCore::ended_splits`] (call before the manifest), and handovers no later epoch
-    /// carries are dropped (call after).
+    /// [`LoopCore::ended_splits`] and its late rows the totals. Call it before the manifest.
     pub(crate) fn note_ended(&mut self, epoch: EpochId) {
         let ended: Vec<SourceSplit> = self
             .tracker
@@ -588,6 +633,53 @@ impl<'a> LoopCore<'a> {
             .flat_map(|ack| ack.ended_splits.iter().cloned())
             .collect();
         self.ended_splits.extend(ended);
+        for ack in self.tracker.acks(epoch) {
+            self.late_rows.record(epoch, &ack.late_rows);
+            self.future_rows.record(epoch, &ack.future_rows);
+            self.bad_records.record(epoch, &[((), ack.bad_records)]);
+            self.source_loss.record(epoch, &ack.source_gaps);
+        }
+        if let Some(alert) = self.late_rows.end_epoch(epoch) {
+            self.io.late_rows(&alert, self.late_rows.per_operator());
+        }
+        if let Some((rows, _)) = self.future_rows.end_epoch(epoch) {
+            self.io.future_rows(epoch, &rows, self.future_rows.totals());
+        }
+        if let Some((_, records)) = self.bad_records.end_epoch(epoch) {
+            self.io
+                .bad_records(epoch, records, self.bad_records.total());
+        }
+        let gaps = self.source_loss.end_epoch(epoch);
+        if !gaps.is_empty() {
+            self.io.source_gaps(epoch, &gaps, self.source_loss.totals());
+        }
+    }
+
+    /// `epoch` read through `ends`: what its commit tells the sources, and what it does to the
+    /// data time.
+    /// Only an epoch that writes a manifest (`checkpoint`) has offsets to commit to the sources.
+    pub(crate) fn note_ends(&mut self, epoch: EpochId, ends: Offsets, checkpoint: bool) {
+        if checkpoint {
+            self.source_commits.note(epoch, ends.clone());
+        }
+        let ended = self
+            .tracker
+            .acks(epoch)
+            .flat_map(|ack| ack.ended_splits.iter().cloned())
+            .collect();
+        self.data_time.note(epoch, ends, ended);
+    }
+
+    /// `source`'s newest positions at `at_us` were `head`.
+    pub(crate) fn observe_head(&mut self, source: SourceId, head: Option<Offsets>, at_us: i64) {
+        let Some(head) = head else { return };
+        let io = self.io;
+        let moved = self
+            .data_time
+            .observe(source, head, at_us, &|s, at, head| io.reached(s, at, head));
+        if moved {
+            io.data_time(self.data_time.current());
+        }
     }
 
     /// Drops the handovers that no epoch after `epoch` carries; their ended tasks' positions of
@@ -694,13 +786,12 @@ impl<'a> LoopCore<'a> {
 
     /// Runs `call` (a source call, a send, a delete, a sink commit) while reading events (R12),
     /// so a lost task or a `Cancel` is seen before it returns. `Ok(None)` on `Cancel`; a failure
-    /// recorded first is returned. Either drops `call`, unless `finish` (a sink commit, which is
-    /// not cut short): it is then waited for and its outcome dropped. The write lane is not
-    /// polled here; its writes go on at the loop's next wait.
+    /// recorded first is returned. Either drops `call` (a sink commit in flight is the caller's to
+    /// wait for: `GroupCommit::finish`). The write lane is not polled here; its writes go on at
+    /// the loop's next wait.
     pub(crate) async fn race<T>(
         &mut self,
         call: BoxFuture<'_, Result<T, KrishivError>>,
-        finish: bool,
     ) -> Result<Option<T>, KrishivError> {
         let mut call = call;
         let stop = loop {
@@ -717,9 +808,6 @@ impl<'a> LoopCore<'a> {
                 },
             }
         };
-        if finish {
-            let _dropped_outcome = call.await;
-        }
         stop.map_or(Ok(None), Err)
     }
 
@@ -731,7 +819,14 @@ impl<'a> LoopCore<'a> {
         epoch: EpochId,
     ) -> Result<Option<()>, KrishivError> {
         let io = self.io;
-        for source in self.config.sources.clone() {
+        if self
+            .data_time
+            .commit(epoch, &|s, at, head| io.reached(s, at, head))
+        {
+            io.data_time(self.data_time.current());
+        }
+        for entry in self.config.sources.clone() {
+            let source = entry.id;
             let held_back =
                 self.config.destructive_hold_back && io.committed_is_destructive(source);
             let Some((manifest, offsets)) = self.source_commits.due(epoch, source, held_back)

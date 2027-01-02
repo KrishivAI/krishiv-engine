@@ -24,8 +24,8 @@ use super::append_tests::{MAX, commit, create, file, ids, now};
 use super::data_file::{WrittenDataFile, data_file};
 use super::delete_tests::{build_in, data, dv, equality, positions};
 use super::lineage::{
-    LAST_UPDATED, LAST_UPDATED_FIELD_ID, ROW_ID, ROW_ID_FIELD_ID, derive_last_updated,
-    derive_row_ids,
+    INPUTS, LAST_UPDATED, LAST_UPDATED_FIELD_ID, ROW_ID, ROW_ID_FIELD_ID, check_table,
+    derive_last_updated, derive_row_ids,
 };
 use super::provider::IcebergTableProvider;
 use super::provider_tests::{Env, env, session};
@@ -34,7 +34,7 @@ use super::write::{DataFileWriter, TaskIds};
 use crate::plan::VersionSpec;
 
 /// A provider whose scan is `p`'s lineage scan, for SQL over it.
-struct Lineage(Arc<dyn ScanPushdown>);
+pub(super) struct Lineage(pub(super) Arc<dyn ScanPushdown>);
 
 impl std::fmt::Debug for Lineage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -768,4 +768,22 @@ proptest! {
             prop_assert_eq!(got, want, "row {}", i);
         }
     }
+}
+
+/// A column named like a lineage column or like an input of the lineage scan would be read as
+/// that value and written back as the table's: such a table is refused.
+#[test]
+fn a_table_with_a_column_of_an_internal_name_is_refused() {
+    let table = |name: &str| {
+        arrow_schema::Schema::new(vec![
+            Field::new("id", A::Int64, true),
+            Field::new(name, A::Int64, true),
+        ])
+    };
+    for name in [ROW_ID, LAST_UPDATED].into_iter().chain(INPUTS) {
+        let e = check_table(3, &table(name)).unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+        assert!(e.to_string().contains(name), "{name}: {e}");
+    }
+    check_table(3, &table("name")).unwrap();
 }

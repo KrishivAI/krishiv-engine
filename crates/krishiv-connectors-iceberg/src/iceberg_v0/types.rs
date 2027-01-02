@@ -6,15 +6,98 @@
 //! its value's; a doc becomes the `comment` metadata; field ids are not carried by the Spark
 //! schema, only by the Arrow table schema a scan maps files onto ([`arrow_schema`]).
 //! This is the Spark 4.x mapping (Spark 3.5 has no `variant`). Column default values
-//! (format v3) are refused until Spark's `EXISTS_DEFAULT` / `CURRENT_DEFAULT` metadata
-//! and the fill of missing columns exist.
+//! (format v3) become Spark's `EXISTS_DEFAULT` / `CURRENT_DEFAULT` metadata (`defaults.rs`),
+//! and in a scan's schema ([`scan_schema`]) what files without the column read as.
 
+use super::defaults;
 use iceberg::spec::{NestedField, PrimitiveType, Schema, Type};
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
-use krishiv_types::{ArrayType, DataType, DecimalType, MapType, Metadata, StructField, StructType};
+use krishiv_types::geo::srid_of_crs;
+use krishiv_types::{
+    ArrayType, DataType, DecimalType, MapType, Metadata, Srid, StructField, StructType,
+};
 
 fn unsupported(message: String) -> KrishivError {
     KrishivUnsupportedFeature { feature: message }.into()
+}
+
+/// The format v3 primitive types that iceberg-rust 0.11.0 has no variants for. Krishiv builds
+/// with a fork that has them, but code built from crates.io does not (a `[patch]` stops at the
+/// workspace), so nothing here names those variants: the types are read from their text
+/// ([`later_type`]) and made from it ([`parsed_type`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LaterType {
+    /// `unknown`: every value is null.
+    Unknown,
+    /// `geometry(crs)`.
+    Geometry {
+        /// The coordinate reference system's name.
+        crs: String,
+    },
+    /// `geography(crs, edges)`.
+    Geography {
+        /// The coordinate reference system's name.
+        crs: String,
+        /// The edge interpolation algorithm.
+        edges: String,
+    },
+}
+
+/// The [`LaterType`] that `text`, a primitive type's `Display`, names.
+pub(crate) fn later_type(text: &str) -> Option<LaterType> {
+    if text == "unknown" {
+        return Some(LaterType::Unknown);
+    }
+    let of = |name: &str| text.strip_prefix(name)?.strip_suffix(')');
+    if let Some(crs) = of("geometry(") {
+        return Some(LaterType::Geometry {
+            crs: crs.to_owned(),
+        });
+    }
+    // The algorithm comes last and holds no comma; a CRS name may.
+    let (crs, edges) = of("geography(")?.rsplit_once(", ")?;
+    Some(LaterType::Geography {
+        crs: crs.to_owned(),
+        edges: edges.to_owned(),
+    })
+}
+
+/// The Iceberg primitive type that `text`, its form in a table's metadata, names.
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE` when the iceberg-rust of this build does not know the type.
+fn parsed_type(text: &str) -> Result<PrimitiveType, KrishivError> {
+    serde_json::from_value(serde_json::Value::String(text.to_owned()))
+        .map_err(|e| unsupported(format!("the Iceberg type {text}: {e}")))
+}
+
+/// Iceberg's type for Spark's `void`, geometry and geography (its `SparkTypeToType`), `None` for
+/// any other type.
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE` with Java's text for a type of mixed SRIDs (`GEOMETRY(ANY)`),
+/// and as [`parsed_type`].
+pub(crate) fn later_primitive(t: &DataType) -> Result<Option<PrimitiveType>, KrishivError> {
+    let (srid, geography) = match t {
+        DataType::Null => return parsed_type("unknown").map(Some),
+        DataType::Geometry { srid } => (*srid, false),
+        DataType::Geography { srid } => (*srid, true),
+        _ => return Ok(None),
+    };
+    let name = if geography { "geography" } else { "geometry" };
+    let Srid::Fixed(srid) = srid else {
+        return Err(unsupported(format!(
+            "Cannot convert Spark {name} with mixed SRID to Iceberg"
+        )));
+    };
+    let crs = Srid::crs(srid, geography)
+        .ok_or_else(|| unsupported(format!("a {name} of SRID {srid} in an Iceberg table")))?;
+    let text = if geography {
+        format!("geography({crs}, spherical)")
+    } else {
+        format!("geometry({crs})")
+    };
+    parsed_type(&text).map(Some)
 }
 
 /// The Spark type of `t`.
@@ -23,7 +106,8 @@ fn unsupported(message: String) -> KrishivError {
 /// `KRISHIV_UNSUPPORTED_FEATURE` for the types Spark's Iceberg integration refuses,
 /// with its message: `time` ("Spark does not support time fields") and the
 /// nanosecond timestamps ("Cannot convert unsupported type to Spark: ..."); a
-/// decimal Spark cannot represent fails with Spark's decimal class.
+/// decimal Spark cannot represent fails with Spark's decimal class, and a geometry or
+/// geography of a CRS Spark does not know with `ST_INVALID_CRS_VALUE`.
 pub(crate) fn spark_type(t: &Type) -> Result<DataType, KrishivError> {
     Ok(match t {
         Type::Primitive(p) => match p {
@@ -48,6 +132,29 @@ pub(crate) fn spark_type(t: &Type) -> Result<DataType, KrishivError> {
             }
             PrimitiveType::String | PrimitiveType::Uuid => DataType::String,
             PrimitiveType::Fixed(_) | PrimitiveType::Binary => DataType::Binary,
+            // `unknown`, `geometry` and `geography`: read by their text, as iceberg-rust
+            // 0.11.0 from crates.io has no variants for them (`later_type`).
+            other => match later_type(&other.to_string()) {
+                Some(LaterType::Unknown) => DataType::Null,
+                Some(LaterType::Geometry { crs }) => DataType::Geometry {
+                    srid: Srid::Fixed(srid_of_crs(Some(&crs), false)?),
+                },
+                Some(LaterType::Geography { crs, edges }) => {
+                    if !edges.eq_ignore_ascii_case("spherical") {
+                        return Err(unsupported(format!(
+                            "Spark does not support geography edge algorithm: {edges}"
+                        )));
+                    }
+                    DataType::Geography {
+                        srid: Srid::Fixed(srid_of_crs(Some(&crs), true)?),
+                    }
+                }
+                None => {
+                    return Err(unsupported(format!(
+                        "Cannot convert unsupported type to Spark: {other}"
+                    )));
+                }
+            },
         },
         Type::Struct(s) => DataType::Struct(StructType::new(
             s.fields()
@@ -71,22 +178,15 @@ pub(crate) fn spark_type(t: &Type) -> Result<DataType, KrishivError> {
 /// The Spark field of `f`.
 ///
 /// # Errors
-/// As [`spark_type`].
+/// As [`spark_type`]; `KRISHIV_UNSUPPORTED_FEATURE` for a default value that is not a primitive.
 pub(crate) fn spark_field(f: &NestedField) -> Result<StructField, KrishivError> {
-    if f.initial_default.is_some() || f.write_default.is_some() {
-        // Spark shows them as `EXISTS_DEFAULT`/`CURRENT_DEFAULT` SQL text and fills
-        // missing columns with them; neither is built yet, so refuse rather than read
-        // the column as NULL.
-        return Err(unsupported(format!(
-            "Iceberg column default values (column {})",
-            f.name
-        )));
+    let mut metadata = serde_json::Map::new();
+    if let Some(doc) = &f.doc {
+        metadata.insert(Metadata::COMMENT.to_owned(), doc.clone().into());
     }
+    defaults::spark_metadata(f, &mut metadata)?;
     let field = StructField::new(f.name.clone(), spark_type(&f.field_type)?, !f.required);
-    Ok(match &f.doc {
-        Some(doc) => field.with_metadata(Metadata::with_comment(doc.clone())),
-        None => field,
-    })
+    Ok(field.with_metadata(Metadata::from_map(metadata)))
 }
 
 /// The Spark schema of `schema`.
@@ -104,13 +204,102 @@ pub(crate) fn spark_schema(schema: &Schema) -> Result<StructType, KrishivError> 
     ))
 }
 
-/// The Arrow form of [`spark_schema`] (the table schema a scan maps files
-/// onto), with every field's Iceberg id in its [`krishiv_io::FIELD_ID_KEY`]
-/// metadata, nested fields included, so files are read by id.
+/// The Arrow form of [`spark_schema`], with every field's Iceberg id in its
+/// [`krishiv_io::FIELD_ID_KEY`] metadata, nested fields included, so files are read by id.
 ///
 /// # Errors
-/// As [`spark_type`].
+/// As [`spark_field`].
 pub(crate) fn arrow_schema(schema: &Schema) -> Result<arrow_schema::SchemaRef, KrishivError> {
+    arrow_schema_with(schema, |_, field| Ok(field))
+}
+
+/// [`arrow_schema`] as the table schema a scan maps files onto: fields with an initial default
+/// carry it, nested ones included, and columns their write default too (`defaults.rs`). Writers use
+/// [`arrow_schema`] and [`file_schema`], so that defaults do not reach the files they write.
+///
+/// # Errors
+/// As [`spark_field`].
+pub(crate) fn scan_schema(schema: &Schema) -> Result<arrow_schema::SchemaRef, KrishivError> {
+    let arrow = arrow_schema_with(schema, |of, field| {
+        let mut metadata = field.metadata().clone();
+        defaults::scan_metadata(of, &mut metadata)?;
+        Ok(field.with_metadata(metadata))
+    })?;
+    let fields = arrow
+        .fields()
+        .iter()
+        .zip(schema.as_struct().fields())
+        .map(|(a, f)| {
+            let mut metadata = a.metadata().clone();
+            defaults::write_metadata(f, &mut metadata)?;
+            Ok(a.as_ref().clone().with_metadata(metadata))
+        })
+        .collect::<Result<Vec<_>, KrishivError>>()?;
+    Ok(std::sync::Arc::new(arrow_schema::Schema::new(fields)))
+}
+
+/// [`arrow_schema`] as the data files hold it: `uuid` and `fixed` values, which Spark reads as
+/// strings and binaries, are fixed-size binaries, `uuid` with its Arrow extension name (the Parquet
+/// `UUID` annotation). A column's comment goes along, for the formats that keep it.
+///
+/// # Errors
+/// As [`spark_field`]; `KRISHIV_UNSUPPORTED_FEATURE` for a `fixed` too long for Arrow.
+pub(crate) fn file_schema(schema: &Schema) -> Result<arrow_schema::SchemaRef, KrishivError> {
+    arrow_schema_with(schema, |of, field| {
+        let mut field = as_stored(of, field)?;
+        if let Some(doc) = &of.doc {
+            let mut metadata = std::mem::take(field.metadata_mut());
+            metadata.insert(krishiv_io::COLUMN_DOC_KEY.to_owned(), doc.clone());
+            field.set_metadata(metadata);
+        }
+        Ok(field)
+    })
+}
+
+/// `field` with the type the data files hold for `of`.
+fn as_stored(
+    of: &NestedField,
+    field: arrow_schema::Field,
+) -> Result<arrow_schema::Field, KrishivError> {
+    match of.field_type.as_ref() {
+        Type::Primitive(PrimitiveType::Uuid) => {
+            let mut metadata = field.metadata().clone();
+            metadata.insert(
+                krishiv_io::ARROW_EXTENSION_KEY.to_owned(),
+                krishiv_io::UUID_EXTENSION.to_owned(),
+            );
+            Ok(field
+                .with_data_type(arrow_schema::DataType::FixedSizeBinary(16))
+                .with_metadata(metadata))
+        }
+        Type::Primitive(PrimitiveType::Fixed(length)) => {
+            let length = i32::try_from(*length).map_err(|_| {
+                KrishivError::from(KrishivUnsupportedFeature {
+                    feature: format!("writing the Iceberg column {} of fixed({length})", of.name),
+                })
+            })?;
+            Ok(field.with_data_type(arrow_schema::DataType::FixedSizeBinary(length)))
+        }
+        // Spark names a map's repeated group `key_value` in the file.
+        Type::Map(_) => Ok(match field.data_type() {
+            arrow_schema::DataType::Map(entries, sorted) => {
+                let entries = entries.as_ref().clone().with_name("key_value");
+                let map = arrow_schema::DataType::Map(std::sync::Arc::new(entries), *sorted);
+                field.with_data_type(map)
+            }
+            _ => field,
+        }),
+        _ => Ok(field),
+    }
+}
+
+/// What [`with_ids`] makes of the Arrow form of each Iceberg field, which has its id.
+type Annotate = fn(&NestedField, arrow_schema::Field) -> Result<arrow_schema::Field, KrishivError>;
+
+fn arrow_schema_with(
+    schema: &Schema,
+    annotate: Annotate,
+) -> Result<arrow_schema::SchemaRef, KrishivError> {
     let spark = spark_schema(schema)?;
     let fields: Vec<arrow_schema::Field> = spark
         .fields()
@@ -119,35 +308,39 @@ pub(crate) fn arrow_schema(schema: &Schema) -> Result<arrow_schema::SchemaRef, K
         .map(|(s, f)| {
             with_ids(
                 s.data_type().to_arrow_field(s.name(), s.nullable()),
-                f.id,
-                &f.field_type,
+                f,
+                annotate,
             )
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     Ok(std::sync::Arc::new(arrow_schema::Schema::new(fields)))
 }
 
-/// `field` (the Arrow form of an Iceberg field of type `ty`) with `id` and
-/// the ids of its nested fields.
-fn with_ids(field: arrow_schema::Field, id: i32, ty: &Type) -> arrow_schema::Field {
+/// `field` (the Arrow form of the Iceberg field `of`) with its id, as `annotate` makes it, and so
+/// its nested fields.
+fn with_ids(
+    field: arrow_schema::Field,
+    of: &NestedField,
+    annotate: Annotate,
+) -> Result<arrow_schema::Field, KrishivError> {
     use arrow_schema::DataType as A;
     use std::sync::Arc;
     let child = |f: &arrow_schema::FieldRef, n: &NestedField| {
-        Arc::new(with_ids(f.as_ref().clone(), n.id, &n.field_type))
+        with_ids(f.as_ref().clone(), n, annotate).map(Arc::new)
     };
-    let data_type = match (field.data_type(), ty) {
+    let data_type = match (field.data_type(), of.field_type.as_ref()) {
         (A::Struct(children), Type::Struct(s)) if children.len() == s.fields().len() => A::Struct(
             children
                 .iter()
                 .zip(s.fields())
                 .map(|(c, n)| child(c, n))
-                .collect(),
+                .collect::<Result<_, _>>()?,
         ),
-        (A::List(e), Type::List(l)) => A::List(child(e, &l.element_field)),
+        (A::List(e), Type::List(l)) => A::List(child(e, &l.element_field)?),
         (A::Map(entries, sorted), Type::Map(m)) => match entries.data_type() {
             A::Struct(kv) if kv.len() == 2 => A::Map(
                 Arc::new(entries.as_ref().clone().with_data_type(A::Struct(
-                    vec![child(&kv[0], &m.key_field), child(&kv[1], &m.value_field)].into(),
+                    vec![child(&kv[0], &m.key_field)?, child(&kv[1], &m.value_field)?].into(),
                 ))),
                 *sorted,
             ),
@@ -156,8 +349,8 @@ fn with_ids(field: arrow_schema::Field, id: i32, ty: &Type) -> arrow_schema::Fie
         _ => field.data_type().clone(),
     };
     let mut metadata = field.metadata().clone();
-    metadata.insert(krishiv_io::FIELD_ID_KEY.to_owned(), id.to_string());
-    field.with_data_type(data_type).with_metadata(metadata)
+    metadata.insert(krishiv_io::FIELD_ID_KEY.to_owned(), of.id.to_string());
+    annotate(of, field.with_data_type(data_type).with_metadata(metadata))
 }
 
 /// One field of an Iceberg name mapping as serialised (table spec "Column
@@ -229,7 +422,7 @@ pub(crate) fn parse_name_mapping(text: &str) -> Result<krishiv_io::NameMapping, 
 /// # Errors
 /// `KRISHIV_UNSUPPORTED_FEATURE` for a type Iceberg cannot hold (Java's "Cannot convert
 /// unknown type to Iceberg" types, plus Krishiv's collated strings, nanosecond timestamps
-/// and variants, which the MV table refuses until its writer takes them); an internal error
+/// and variants, which the MV table does not take yet); an internal error
 /// when the ids run out.
 pub(crate) fn mv_schema(
     q: &arrow_schema::Schema,
@@ -249,6 +442,18 @@ pub(crate) fn mv_schema(
         .with_fields(s.fields().iter().cloned())
         .build()
         .map_err(|e| unsupported(format!("the MV's schema as an Iceberg schema: {e}")))
+}
+
+/// The schema of a new table with these columns, in their order, with field ids from 1.
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE` for a type that [`mv_schema`] refuses.
+pub(crate) fn new_schema(columns: &StructType) -> Result<Schema, KrishivError> {
+    let s = mv_struct(columns.fields(), None, &mut FreshIds { next: 0 })?;
+    Schema::builder()
+        .with_fields(s.fields().iter().cloned())
+        .build()
+        .map_err(|e| unsupported(format!("the new table's schema as an Iceberg schema: {e}")))
 }
 
 /// §2.5's schema equality (r10 F1): the same column names, case-sensitive, in the same order,
@@ -447,9 +652,12 @@ fn mv_type(t: &DataType, head: Option<&Type>, ids: &mut FreshIds) -> Result<Type
                 value_field.into(),
             )))
         }
-        other => Err(unsupported(format!(
-            "an MV column of type {} in an Iceberg table",
-            other.sql()
-        ))),
+        other => match later_primitive(other)? {
+            Some(primitive) => p(primitive),
+            None => Err(unsupported(format!(
+                "an MV column of type {} in an Iceberg table",
+                other.sql()
+            ))),
+        },
     }
 }

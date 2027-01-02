@@ -10,37 +10,17 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::stream::BoxStream;
+pub use krishiv_store::TransientError;
 use object_store::path::Path;
 use object_store::{
     CopyOptions, GetOptions, GetRange, GetResult, ListResult, MultipartUpload, ObjectMeta,
-    ObjectStore, PutMultipartOptions, PutOptions, PutPayload, PutResult, Result as StoreResult,
-    UploadPart,
+    ObjectStore, PutMode, PutMultipartOptions, PutOptions, PutPayload, PutResult,
+    Result as StoreResult, UploadPart,
 };
 
 /// Marker the scheduler puts in the extensions of every request it issues.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScheduledRequest;
-
-/// A store failure that is worth retrying (throttling, unavailability). Store
-/// adapters wrap such failures in it (as `object_store::Error::Generic`'s
-/// source); the scheduler retries them, waiting at least `retry_after`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TransientError {
-    /// The server's `Retry-After`, if it sent one.
-    pub retry_after: Option<Duration>,
-}
-
-impl fmt::Display for TransientError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "service unavailable (transient)")?;
-        if let Some(d) = self.retry_after {
-            write!(f, ", retry after {d:?}")?;
-        }
-        Ok(())
-    }
-}
-
-impl std::error::Error for TransientError {}
 
 /// Counters of a [`FaultStore`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -76,6 +56,7 @@ struct FaultState {
     fail_puts: u32,
     fail_lists: u32,
     fail_deletes: u32,
+    ignore_create: bool,
     retry_after: Option<Duration>,
     latency: Duration,
     list_latency: Duration,
@@ -84,6 +65,7 @@ struct FaultState {
     get_log: Vec<GetRecord>,
     markers: Vec<Path>,
     empty_dirs: Vec<Path>,
+    deny_level_lists: bool,
 }
 
 /// One GET a [`FaultStore`] received ([`FaultStore::take_get_log`]).
@@ -144,6 +126,12 @@ impl FaultStore {
         st.retry_after = retry_after;
     }
 
+    /// Whether a conditional create overwrites instead, as on a store that ignores
+    /// `If-None-Match`.
+    pub fn ignore_create(&self, ignore: bool) {
+        lock(&self.state).ignore_create = ignore;
+    }
+
     /// The next `n` PUTs or parts fail transiently.
     pub fn fail_next_puts(&self, n: u32) {
         lock(&self.state).fail_puts = n;
@@ -192,8 +180,15 @@ impl FaultStore {
         lock(&self.state).markers.push(path);
     }
 
+    /// Every `list_with_delimiter` fails with `PermissionDenied`, as for a principal that may
+    /// not list a directory.
+    pub fn deny_level_lists(&self) {
+        lock(&self.state).deny_level_lists = true;
+    }
+
     /// `path` is an empty directory of a store with real directories (Azure Data Lake Storage
-    /// Gen2): the listing of its parent names it, its own listing is empty.
+    /// Gen2, HDFS): the listing of its parent names it, its own listing is empty, and a read of
+    /// it says it is a directory.
     pub fn set_empty_directory(&self, path: Path) {
         lock(&self.state).empty_dirs.push(path);
     }
@@ -219,7 +214,7 @@ impl ObjectStore for FaultStore {
         &self,
         location: &Path,
         payload: PutPayload,
-        opts: PutOptions,
+        mut opts: PutOptions,
     ) -> StoreResult<PutResult> {
         self.check_scheduled(opts.extensions.get::<ScheduledRequest>().is_some());
         {
@@ -228,6 +223,9 @@ impl ObjectStore for FaultStore {
             if st.fail_puts > 0 {
                 st.fail_puts -= 1;
                 return Err(transient(None));
+            }
+            if st.ignore_create {
+                opts.mode = PutMode::Overwrite;
             }
         }
         self.inner.put_opts(location, payload, opts).await
@@ -263,6 +261,12 @@ impl ObjectStore for FaultStore {
             if st.fail_gets > 0 {
                 st.fail_gets -= 1;
                 return Err(transient(st.retry_after));
+            }
+            if st.empty_dirs.contains(location) {
+                return Err(object_store::Error::NotFound {
+                    path: location.to_string(),
+                    source: Box::new(krishiv_store::IsDirectory),
+                });
             }
             if st.markers.contains(location) {
                 return Err(object_store::Error::NotFound {
@@ -350,6 +354,12 @@ impl ObjectStore for FaultStore {
         let empty_dirs = {
             let mut st = lock(&self.state);
             st.stats.level_lists += 1;
+            if st.deny_level_lists {
+                return Err(object_store::Error::PermissionDenied {
+                    path: prefix.map(ToString::to_string).unwrap_or_default(),
+                    source: "level lists are denied".into(),
+                });
+            }
             st.empty_dirs.clone()
         };
         let mut listed = self.inner.list_with_delimiter(prefix).await?;

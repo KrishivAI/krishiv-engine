@@ -12,10 +12,9 @@ use krishiv_common::secret::{OptionValue, SecretValue};
 use krishiv_exec::JoinType;
 use krishiv_exec::aggregate::{AggInput, AggregateExpr, AggregateFunction, AggregateOutput};
 use krishiv_exec::physical::{
-    AggregatePlan, ExchangeId, ExchangePlan, ExprEnv, HashJoinPlan, HashScheme, JoinDistribution,
-    JoinFilterPlan, NestedLoopPlan, Partitioning, PhysNode, PhysicalPlan, ProjectItemPlan,
-    PythonCallPlan, Residual, ScanId, SortMergeJoinPlan, StreamExchangePlan, SubqueryId,
-    SubqueryPlan, SubqueryValueKind, WritePlan,
+    AggregatePlan, ExchangeId, ExchangePlan, ExprEnv, HashJoinPlan, NestedLoopPlan, PhysNode,
+    PhysicalPlan, ProjectItemPlan, PythonCallPlan, Residual, ScanId, SortMergeJoinPlan,
+    StreamExchangePlan, SubqueryId, SubqueryPlan, SubqueryValueKind, WritePlan,
 };
 use krishiv_exec::physical::{
     ExchangeFilterPlan, MarksId, ProbeColumn, ProbeFilter, ProbeFilterColumn, ProbeRowStage,
@@ -24,22 +23,22 @@ use krishiv_exec::physical::{
 use krishiv_exec::planner::{
     ExplainNode, RowLevelOperation, RowLevelWrite, WriteMode, WriteRequest,
 };
-use krishiv_exec::window::{
-    FrameBound, FrameUnits, GroupLimitPlan, RankLike, WindowFrame, WindowFunction,
-    WindowFunctionPlan, WindowPlan,
-};
 use krishiv_exec::{FetchSlot, SortKey};
-use krishiv_io::{FilterId, KeyFilterOptions};
+use krishiv_io::FilterId;
 use krishiv_plan::{
     AttrId, BoundColumn, Builtin, CastMode, DayTimeField, Expr, ExprNode, FunctionId, FunctionKind,
     Literal, Origin, PlanId, PythonEvalType, ReadSource, ResolvedExpr, ResolvedFunction, Scan,
-    SourceId, Span, TableVersion, YearMonthField,
+    SourceId, Span, YearMonthField,
 };
 use krishiv_types::stream::EdgeId;
 use krishiv_types::{Collation, DataType, DecimalType, Srid};
 
 use crate::arrow::{schema_from, type_from};
+use crate::decode_join::{distribution, join_filter, join_type, partitioning};
+use crate::decode_python::python_relation;
 use crate::decode_sketch::ThetaKind;
+use crate::decode_stream::stream_source;
+use crate::decode_window::{group_limit, window_plan};
 use crate::error::{CodecError, Result, corrupt};
 use crate::features::{Feature, ReaderFeatures, legacy_level, plan_features};
 use crate::proto as pb;
@@ -109,10 +108,9 @@ impl PlanFeatures {
     }
 }
 
-/// The epoch and features of an encoded plan, read from its header without
-/// decoding the plan (the header is checked against the plan on decode, so
-/// it can be trusted). A plan written before the header existed is decoded
-/// under the default [`Limits`] to find its features.
+/// The epoch and features of an encoded plan, read from its header without decoding the plan (the
+/// header is checked against the plan on decode, so it can be trusted). A plan written before the
+/// header existed is decoded under the default [`Limits`] to find its features.
 ///
 /// # Errors
 /// [`CodecError::Corrupt`] for a malformed header,
@@ -454,6 +452,7 @@ macro_rules! enum_map {
         }
     };
 }
+pub(crate) use enum_map;
 
 pub(crate) struct Decoder {
     /// Decoded expressions.
@@ -742,11 +741,20 @@ impl Decoder {
             Kind::HashJoin(j) => PhysNode::HashJoin(self.hash_join(j)?),
             Kind::StreamDeltaScan(s) => self.stream_delta_scan(s)?,
             Kind::StreamDeltaJoin(j) => self.stream_delta_join(j)?,
+            Kind::StreamMatchJoin(j) => self.stream_match_join(j)?,
+            Kind::StreamSymmetricJoin(j) => self.stream_symmetric_join(j)?,
+            Kind::StreamDedup(d) => self.stream_dedup(d)?,
+            Kind::StreamLimit(l) => self.stream_limit(l)?,
+            Kind::StreamWatermark(w) => self.stream_watermark(w)?,
+            Kind::StreamTopN(t) => self.stream_top_n(t)?,
+            Kind::StreamWindow(w) => self.stream_window(w)?,
             Kind::StreamIncAggregate(a) => PhysNode::StreamIncAggregate(self.stream_aggregate(a)?),
             Kind::StreamRecomputeGroups(a) => {
                 PhysNode::StreamRecomputeGroups(self.stream_aggregate(a)?)
             }
+            Kind::StreamSource(s) => stream_source(s)?,
             Kind::StreamDistinct(d) => self.stream_distinct(d)?,
+            Kind::StreamLookupJoin(j) => self.stream_lookup_join(j)?,
             Kind::SortMergeJoin(j) => PhysNode::SortMergeJoin(self.merge_join(j)?),
             Kind::NestedLoopJoin(j) => PhysNode::NestedLoopJoin(NestedLoopPlan {
                 probe: self.boxed(j.probe)?,
@@ -841,13 +849,13 @@ impl Decoder {
         Ok(PhysNode::TableWrite {
             input: self.boxed(t.input)?,
             table: Scan {
-                source: read_source(required(&table.source, "a written table's source")?)?,
+                source: crate::decode_scan::write_source(table)?,
                 output: table
                     .output
                     .iter()
                     .map(bound_column)
                     .collect::<Result<_>>()?,
-                version: table.version.map(TableVersion),
+                version: crate::decode_scan::pin(table.version, table.schema_id)?,
                 variant_requests: Vec::new(),
             },
             request,
@@ -1150,6 +1158,7 @@ impl Decoder {
                 thread_safe: u.thread_safe,
                 arg_names: u.arg_names.iter().map(|n| n.name.clone()).collect(),
             },
+            pb::function::Id::WasmUdf(u) => crate::decode_udf::wasm(u)?,
         };
         let names = id.arg_names().len();
         if names != 0 && names != f.args.len() {
@@ -1186,7 +1195,7 @@ fn fetch_slot(s: &pb::FetchSlot) -> Result<FetchSlot> {
     })
 }
 
-fn sort_keys(v: &[pb::SortKey]) -> Result<Vec<SortKey>> {
+pub(crate) fn sort_keys(v: &[pb::SortKey]) -> Result<Vec<SortKey>> {
     v.iter()
         .map(|k| {
             Ok(SortKey {
@@ -1247,111 +1256,7 @@ fn expand_shape(e: &pb::ExpandNode) -> Result<()> {
     Ok(())
 }
 
-fn window_plan(w: &pb::WindowNode) -> Result<WindowPlan> {
-    Ok(WindowPlan {
-        partition_by: usizes(&w.partition_by)?,
-        order_by: sort_keys(&w.order_by)?,
-        functions: w
-            .functions
-            .iter()
-            .map(window_function)
-            .collect::<Result<_>>()?,
-    })
-}
-
-fn group_limit(g: &pb::WindowGroupLimitNode) -> Result<GroupLimitPlan> {
-    if g.limit == 0 {
-        return Err(corrupt("a window group limit of 0 rows"));
-    }
-    Ok(GroupLimitPlan {
-        partition_by: usizes(&g.partition_by)?,
-        order_by: sort_keys(&g.order_by)?,
-        function: enum_map!(pb::RankLikeFunction, g.function, "rank-like function", {
-            RowNumber => RankLike::RowNumber,
-            Rank => RankLike::Rank,
-            DenseRank => RankLike::DenseRank,
-        })?,
-        limit: g.limit,
-    })
-}
-
-fn window_function(f: &pb::WindowFunctionPlan) -> Result<WindowFunctionPlan> {
-    use pb::window_function_plan::Function;
-    let function = match required(&f.function, "a window function")? {
-        Function::RowNumber(_) => WindowFunction::RowNumber,
-        Function::Rank(_) => WindowFunction::Rank,
-        Function::DenseRank(_) => WindowFunction::DenseRank,
-        Function::PercentRank(_) => WindowFunction::PercentRank,
-        Function::CumeDist(_) => WindowFunction::CumeDist,
-        Function::Ntile(buckets) => {
-            if *buckets <= 0 {
-                return Err(corrupt("an ntile with a bucket count below one"));
-            }
-            WindowFunction::Ntile(*buckets)
-        }
-        Function::Aggregate(a) => WindowFunction::Aggregate(aggregate_expr(a)?),
-        Function::OffsetValue(o) => WindowFunction::Offset {
-            input: usize_of(o.input)?,
-            offset: o.offset,
-            default: o.default.map(usize_of).transpose()?,
-            ignore_nulls: o.ignore_nulls,
-            data_type: type_from(&o.data_type)?,
-        },
-        Function::NthValue(o) => {
-            if o.n <= 0 {
-                return Err(corrupt("an nth_value of a row below one"));
-            }
-            WindowFunction::NthValue {
-                input: usize_of(o.input)?,
-                n: o.n,
-                ignore_nulls: o.ignore_nulls,
-                data_type: type_from(&o.data_type)?,
-            }
-        }
-        Function::CounterDiff(o) => WindowFunction::CounterDiff {
-            counter: usize_of(o.counter)?,
-            start_time: o.start_time.map(usize_of).transpose()?,
-            data_type: type_from(&o.data_type)?,
-        },
-    };
-    let frame = required(&f.frame, "a window frame")?;
-    let bound = |b: i32, offset: i64, range: &[u8]| {
-        let bad = || corrupt("a RANGE window frame bound of the wrong width");
-        enum_map!(pb::FrameBound, b, "window frame bound", {
-            UnboundedPreceding => FrameBound::UnboundedPreceding,
-            CurrentRow => FrameBound::CurrentRow,
-            UnboundedFollowing => FrameBound::UnboundedFollowing,
-            Offset => FrameBound::Offset(offset),
-            RangeInt => FrameBound::RangeInt(i128::from_be_bytes(
-                range.try_into().map_err(|_| bad())?,
-            )),
-            RangeFloat => FrameBound::RangeFloat(u64::from_be_bytes(
-                range.try_into().map_err(|_| bad())?,
-            )),
-            RangeMonths => FrameBound::RangeMonths(i32::from_be_bytes(
-                range.try_into().map_err(|_| bad())?,
-            )),
-            RangeDayTime => FrameBound::RangeDayTime(i64::from_be_bytes(
-                range.try_into().map_err(|_| bad())?,
-            )),
-        })
-    };
-    Ok(WindowFunctionPlan {
-        function,
-        frame: WindowFrame {
-            units: enum_map!(pb::FrameUnits, frame.units, "window frame unit", {
-                Rows => FrameUnits::Rows,
-                Range => FrameUnits::Range,
-            })?,
-            lower: bound(frame.lower, frame.lower_offset, &frame.lower_range)?,
-            upper: bound(frame.upper, frame.upper_offset, &frame.upper_range)?,
-        },
-        filter: f.filter.map(usize_of).transpose()?,
-        name: f.name.clone(),
-    })
-}
-
-fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
+pub(crate) fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
     use pb::AggregateFunction as F;
     let ignore = a.ignore_nulls;
     // `listagg` carries its delimiter and ordering directions as
@@ -1511,88 +1416,6 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
                 _ => return Err(corrupt("an aggregate element that is not one field")),
             }
         },
-    })
-}
-
-fn join_type(t: i32) -> Result<JoinType> {
-    enum_map!(pb::JoinType, t, "join type", {
-        Inner => JoinType::Inner,
-        LeftOuter => JoinType::LeftOuter,
-        LeftSemi => JoinType::LeftSemi,
-        LeftAnti => JoinType::LeftAnti,
-        NullAwareAnti => JoinType::NullAwareAnti,
-        Existence => JoinType::Existence,
-        RightSemi => JoinType::RightSemi,
-        RightAnti => JoinType::RightAnti,
-        RightOuter => JoinType::RightOuter,
-        FullOuter => JoinType::FullOuter,
-    })
-}
-
-fn distribution(d: i32) -> Result<JoinDistribution> {
-    // v1 bytes carry no distribution (`UNSPECIFIED`): they predate the
-    // partitioned join, when every hash join broadcast its build.
-    Ok(match pb::JoinDistribution::try_from(d) {
-        Ok(pb::JoinDistribution::Unspecified | pb::JoinDistribution::Broadcast) => {
-            JoinDistribution::Broadcast
-        }
-        Ok(pb::JoinDistribution::Partitioned) => JoinDistribution::Partitioned,
-        Err(_) => return Err(corrupt("an unknown join distribution")),
-    })
-}
-
-fn partitioning(p: &pb::Partitioning) -> Result<Partitioning> {
-    use pb::partitioning::Kind;
-    Ok(match required(&p.kind, "a partitioning kind")? {
-        Kind::Hash(h) => Partitioning::Hash {
-            keys: usizes(&h.keys)?,
-            // Not `enum_map!`: 0 is not "unspecified" here but the scheme of
-            // plans written before the field existed.
-            scheme: match pb::HashScheme::try_from(h.scheme) {
-                Ok(pb::HashScheme::Unpinned) => HashScheme::Unpinned,
-                Ok(pb::HashScheme::KeyGroupV1) => HashScheme::KeyGroupV1,
-                Ok(pb::HashScheme::KeyGroupV2) => HashScheme::KeyGroupV2,
-                Err(_) => return Err(corrupt("an unknown hash scheme")),
-            },
-        },
-        Kind::Single(_) => Partitioning::Single,
-        Kind::Broadcast(_) => Partitioning::Broadcast,
-        Kind::RoundRobin(_) => Partitioning::RoundRobin,
-        Kind::Range(r) => Partitioning::Range {
-            keys: sort_keys(&r.keys)?,
-        },
-    })
-}
-
-fn join_filter(f: &pb::JoinFilter) -> Result<JoinFilterPlan> {
-    let o = required(&f.options, "filter options")?;
-    // A bound column is one side of a residual's comparison: a two-sided
-    // range over it would drop probe rows the residual keeps.
-    if f.bound_column.is_some() && o.side == pb::RangeSide::Both as i32 {
-        return Err(corrupt("a bound column on a two-sided range"));
-    }
-    Ok(JoinFilterPlan {
-        id: FilterId(f.id),
-        key: usize_of(f.key)?,
-        options: KeyFilterOptions {
-            max_values: usize_of(o.max_values)?,
-            exact_max_values: usize_of(o.exact_max_values)?,
-            bloom: o.bloom,
-            scan_waits: o.scan_waits,
-            bloom_max_items: o.bloom_max_items,
-            bloom_max_bytes: usize_of(o.bloom_max_bytes)?,
-            bloom_fpp: o.bloom_fpp,
-            bloom_max_fpp: o.bloom_max_fpp,
-            bloom_bytes: o.bloom_bytes,
-            bloom_spill_bytes: o.bloom_spill_bytes,
-            side: match pb::RangeSide::try_from(o.side) {
-                Ok(pb::RangeSide::Both) => krishiv_io::RangeSide::Both,
-                Ok(pb::RangeSide::Upper) => krishiv_io::RangeSide::Upper,
-                Ok(pb::RangeSide::Lower) => krishiv_io::RangeSide::Lower,
-                Err(_) => return Err(corrupt("an unknown range side")),
-            },
-        },
-        column: f.bound_column.map(usize_of).transpose()?,
     })
 }
 
@@ -1954,47 +1777,4 @@ fn day_time_field(v: i32) -> Result<DayTimeField> {
         Minute => DayTimeField::Minute,
         Second => DayTimeField::Second,
     })
-}
-
-/// A Python relation node's UDF, frame sides and declared result.
-fn python_relation(p: &pb::PythonRelation) -> Result<krishiv_exec::physical::PythonRelationPlan> {
-    let u = required(&p.udf, "a Python relation UDF identity")?;
-    if !u.arg_names.is_empty() {
-        return Err(corrupt("a Python relation UDF with argument names"));
-    }
-    let udf = krishiv_plan::PythonUdfRef {
-        name: u.name.clone(),
-        version: u32::try_from(u.version)
-            .map_err(|_| corrupt("a Python UDF version out of range"))?,
-        eval_type: PythonEvalType::from_code(u.eval_type)
-            .ok_or_else(|| corrupt("an unknown Python UDF eval type"))?,
-        thread_safe: u.thread_safe,
-        deterministic: p.deterministic,
-    };
-    let sides = p
-        .sides
-        .iter()
-        .map(|s| {
-            if s.names.len() != s.columns.len() || s.types.len() != s.columns.len() {
-                return Err(corrupt("a Python frame side of uneven lengths"));
-            }
-            Ok(krishiv_exec::physical::PythonFrameSide {
-                columns: usizes(&s.columns)?,
-                names: s.names.clone(),
-                types: s.types.iter().map(spark_type).collect::<Result<_>>()?,
-            })
-        })
-        .collect::<Result<_>>()?;
-    let output = p
-        .output
-        .iter()
-        .map(|c| {
-            Ok(krishiv_exec::physical::PythonOutputColumn {
-                name: c.name.clone(),
-                data_type: spark_type(required(&c.data_type, "a Python result type")?)?,
-                nullable: c.nullable,
-            })
-        })
-        .collect::<Result<_>>()?;
-    Ok(krishiv_exec::physical::PythonRelationPlan { udf, sides, output })
 }

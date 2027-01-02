@@ -33,18 +33,23 @@ def error_record(e: Exception) -> dict:
         return {
             "class": e.getErrorClass(),
             "sqlstate": e.getSqlState(),
+            "parameters": dict(e.getMessageParameters() or {}),
             "message": str(e).split("\n")[0],
             "java_class": java_class,
         }
     je = getattr(e, "java_exception", None)  # a Py4JJavaError PySpark did not convert
     if je is None:
-        return {"class": None, "sqlstate": None, "message": str(e).split("\n")[0][:300], "java_class": None}
+        first = str(e).split("\n")[0][:300]
+        return {"class": None, "sqlstate": None, "parameters": {}, "message": first, "java_class": None}
     cond = state = None
+    parameters = {}
     with contextlib.suppress(Exception):  # only SparkThrowable has these; py4j raises Py4JError otherwise
         cond, state = je.getCondition(), je.getSqlState()
+        parameters = dict(je.getMessageParameters())
     return {
         "class": cond,
         "sqlstate": state,
+        "parameters": parameters,
         "message": (je.getMessage() or "").split("\n")[0][:300],
         "java_class": je.getClass().getName(),
     }

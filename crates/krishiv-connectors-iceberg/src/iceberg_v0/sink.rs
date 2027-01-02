@@ -7,12 +7,9 @@
 //!   [`FileWriteSink`](krishiv_exec::FileWriteSink)): `sink` stays sync and
 //!   bounded, hands the batch over a bounded channel and reports
 //!   [`SinkStatus::Blocked`] while the channel is full. The task is spawned
-//!   on the query's compute runtime ([`krishiv_exec::console::spawn_named`]).
-//!   **Gap:** `FileWriteSink`'s tasks count as the query's blocking work, so
-//!   the query ends only after them; that counter
-//!   (`QueryContext::blocking_started`) is private to `krishiv-exec`, so a
-//!   cancelled or failed write's task may still be aborting (deleting files,
-//!   releasing its memory) for a moment after the query ended.
+//!   on the query's compute runtime ([`krishiv_exec::console::spawn_named`]). It counts as the query's
+//!   blocking work (`QueryContext::blocking_started`) until it ends, its
+//!   abort included.
 //! - **Nothing of a failed or cancelled write stays visible, and nothing is
 //!   committed.** A batch's write that fails aborts the task's writer
 //!   (deleting its files) and fails the next `sink` or `combine`. A driver
@@ -92,8 +89,9 @@ use iceberg::spec::TableMetadata;
 use krishiv_common::error::{
     InternalError, KrishivError, KrishivUnsupportedFeature, NotNullAssertViolation,
 };
-use krishiv_exec::planner::{RowLevelWrite, WriteOutcomeCell, WriteRequest};
+use krishiv_exec::planner::{IngestMarks, RowLevelWrite, WriteOutcomeCell, WriteRequest};
 use krishiv_exec::{ExtraMetrics, GlobalState, LocalState, Sink, SinkStatus, TaskContext};
+use krishiv_types::arrow::is_spatial_struct;
 use krishiv_types::batch::Batch;
 use tokio::sync::{mpsc, oneshot};
 
@@ -101,21 +99,24 @@ use super::append::{WriteIds, write_manifests_at};
 use super::commit::{CommitClock, CommitContext, CommitTable, commit_append, commit_validated};
 use super::data_file::{WrittenDataFile, data_file};
 use super::filter::{Removals, partition_key};
+use super::merge_schema::{self, Merged};
 use super::statistics_file::{SketchColumn, TaskSketches, sketch_columns, union_tasks};
 use super::storage::{Registered, delete_or_warn};
+use super::stored::holds_spatial;
 use super::types::arrow_schema;
 use super::validate::{PartitionSet, Validation};
 use super::write::{DataFileWriter, TaskIds};
 use super::write_outcome;
-
-/// The branch an append commits to.
-const BRANCH: &str = "main";
 
 /// What a write into one opened table needs: the committer, the table as the
 /// provider pinned it (S0), its I/O and limits.
 pub(crate) struct WriteTarget {
     /// The catalog's commit endpoint for the table.
     pub(crate) committer: Arc<dyn CommitTable>,
+    /// The branch the write commits to ([`MAIN_BRANCH`](super::append::MAIN_BRANCH) unless the
+    /// statement names another); one the table lacks is made by the write, from the current
+    /// snapshot.
+    pub(crate) branch: String,
     /// The table's metadata when the provider was opened (design note §7.1).
     pub(crate) base: TableMetadata,
     /// Data files are written through it.
@@ -166,11 +167,16 @@ pub(crate) struct IcebergWriteSink {
     write_id: String,
     /// The caller's `krishiv.write.idempotencyKey` (E34).
     idempotency_key: Option<String>,
+    /// The push-ingest marks the append moves with its rows.
+    ingest_marks: IngestMarks,
     clock: Arc<dyn CommitClock>,
     /// The columns sketched, when the write has statistics (PR-54b).
     sketch_columns: Option<Arc<[SketchColumn]>>,
     /// `None`: an append.
     overwrite: Option<Overwrite>,
+    /// A `mergeSchema` append whose rows are not the table's columns (`merge_schema.rs`):
+    /// `target.base` then has the wider schema, and the commit is built on the table's own.
+    merged: Option<Merged>,
     /// Files roll over at this size instead of the table's `write.target-file-size-bytes`
     /// (`rewrite_data_files`' `write-max-file-size`).
     target_file_bytes: Option<u64>,
@@ -295,21 +301,44 @@ impl IcebergWriteSink {
     ///
     /// # Errors
     /// `KRISHIV_UNSUPPORTED_FEATURE` when `request.input_schema` does not
-    /// have the table's columns and types (module docs); the table schema's
+    /// have the table's columns and types (module docs), and `merge_schema.rs`'s
+    /// refusals under `mergeSchema`, and for push-ingest marks on a branch; the table schema's
     /// conversion errors; `INTERNAL_ERROR` when the I/O scheduler has no
     /// runtime (the commit's clock sleeps on it).
     pub(crate) fn try_new(
         target: Arc<WriteTarget>,
         request: &WriteRequest,
     ) -> Result<Self, KrishivError> {
-        Self::build(
-            target,
-            &request.input_schema,
-            &request.table_name,
-            request.write_id.clone(),
-            None,
-        )
-        .map(|s| s.with_idempotency_key(request.idempotency_key()))
+        let ingest_marks = request.ingest_marks()?;
+        // The marks are the table's, not the branch's: they would outlive a dropped branch.
+        if !ingest_marks.is_empty() && target.branch != super::append::MAIN_BRANCH {
+            return Err(KrishivUnsupportedFeature {
+                feature: format!(
+                    "push ingest into branch {} of {}",
+                    target.branch, request.table_name
+                ),
+            }
+            .into());
+        }
+        let name = &request.table_name;
+        let merged = if merge_schema::requested(request) {
+            merge_schema::merge(&target, &request.input_schema, name)?
+        } else {
+            None
+        };
+        let write_id = request.write_id.clone();
+        let mut sink = match merged {
+            None => Self::build(target, &request.input_schema, name, write_id, None)?,
+            Some((target, merged)) => {
+                // `merge` matched the rows to these columns; `sink` arranges them.
+                let input = arrow_schema(target.base.current_schema())?;
+                let mut s = Self::build(Arc::new(target), &input, name, write_id, None)?;
+                s.merged = Some(merged);
+                s
+            }
+        };
+        sink.ingest_marks = ingest_marks;
+        Ok(sink.with_idempotency_key(request.idempotency_key()))
     }
 
     /// The append sink of an insert-only `MERGE` (`row_level.rs`).
@@ -419,9 +448,11 @@ impl IcebergWriteSink {
             has_required,
             write_id,
             idempotency_key: None,
+            ingest_marks: IngestMarks::default(),
             clock: Arc::new(IoClock { handle }),
             sketch_columns,
             overwrite,
+            merged: None,
             target_file_bytes: None,
             sort_order_id: None,
             outcome: WriteOutcomeCell::default(),
@@ -510,14 +541,14 @@ impl IcebergWriteSink {
                 && o.removals.row_filter.as_ref().and_then(folded_constant) == Some(false)
         }) {
             written.delete().await;
-            self.outcome.set(write_outcome::skipped(&t.base, BRANCH));
+            self.outcome.set(write_outcome::skipped(&t.base, &t.branch));
             return Ok(());
         }
         if let Some(o) = overwrite.as_mut().filter(|o| o.removals.replace_partitions) {
             // Spark skips an empty dynamic overwrite (`SparkWrite.java:341-344`).
             if entries.is_empty() {
                 written.delete().await;
-                self.outcome.set(write_outcome::skipped(&t.base, BRANCH));
+                self.outcome.set(write_outcome::skipped(&t.base, &t.branch));
                 return Ok(());
             }
             if let Err(e) = replaced_partitions(o, &t.base, &entries) {
@@ -528,12 +559,20 @@ impl IcebergWriteSink {
         // E34: the statement committed before (a retry opens the table anew, so its base has the
         // earlier snapshot): this attempt's files are orphans and nothing is committed.
         let key = self.idempotency_key.as_deref();
-        if let Some(found) = write_outcome::deduplicated(&t.base, BRANCH, key) {
+        if let Some(found) = write_outcome::deduplicated(&t.base, &t.branch, key) {
             written.delete().await;
             self.outcome.set(found);
             return Ok(());
         }
-        let snapshot_id = snapshot_id(&t.base);
+        if !self.ingest_marks.is_empty() && entries.is_empty() {
+            written.delete().await;
+            return Err(internal(
+                "a push-ingest write without rows has no commit to hold its mark".to_owned(),
+            ));
+        }
+        // The table's own metadata: `t.base` may have a schema that is not committed yet.
+        let base = self.merged.as_ref().map_or(&t.base, |m| &m.original);
+        let snapshot_id = snapshot_id(base);
         let commit_uuid = random_uuid();
         let mut new = match write_manifests_at(
             &t.file_io,
@@ -558,6 +597,7 @@ impl IcebergWriteSink {
         if let Some(columns) = &self.sketch_columns {
             new.statistics = union_tasks(columns, sketches, ctx.consumer().reservation());
         }
+        new.set_ingest_marks(self.ingest_marks.clone());
         // From here the commit loop owns cleanup (design note §7.4).
         written.armed = false;
         let query_id = ctx.query().id().0.to_string();
@@ -567,15 +607,19 @@ impl IcebergWriteSink {
             max_metadata_bytes: t.max_metadata_bytes,
         };
         let ids = WriteIds {
-            branch: BRANCH,
+            branch: &t.branch,
             write_id: &self.write_id,
             query_id: Some(&query_id),
             idempotency_key: key,
             extra: &[],
         };
-        let table = match &overwrite {
-            None => commit_append(t.committer.as_ref(), cx, &t.base, &mut new, ids).await?,
-            Some(o) => {
+        let table = match (&overwrite, &self.merged) {
+            (None, None) => commit_append(t.committer.as_ref(), cx, base, &mut new, ids).await?,
+            (None, Some(m)) => {
+                let validation = m.stage(&mut new, t.max_intervening);
+                commit_validated(t.committer.as_ref(), cx, base, &mut new, ids, &validation).await?
+            }
+            (Some(o), _) => {
                 new.removals = Some(o.removals.clone());
                 commit_validated(
                     t.committer.as_ref(),
@@ -588,7 +632,7 @@ impl IcebergWriteSink {
                 .await?
             }
         };
-        if let Some(o) = write_outcome::landed(&table, BRANCH, snapshot_id, key) {
+        if let Some(o) = write_outcome::landed(&table, &t.branch, snapshot_id, key) {
             self.outcome.set(o);
         }
         Ok(())
@@ -638,7 +682,11 @@ fn replaced_partitions(
         })?;
         o.removals.drop_partitions.insert(key);
         if let Some(spec) = base.partition_spec_by_id(*spec_id) {
-            paths.insert(spec.partition_to_path(f.partition(), Arc::clone(schema)));
+            paths.insert(super::data_file::partition_path(
+                spec,
+                schema,
+                f.partition(),
+            )?);
         }
     }
     o.validation.partitions = Some(PartitionSet {
@@ -717,7 +765,12 @@ impl Drop for Written {
             .clone()
             .or_else(|| tokio::runtime::Handle::try_current().ok());
         if let Some(h) = handle {
-            h.spawn(async move { delete_paths(&io, paths).await });
+            // A statement that is cancelled is not ended while its files go.
+            let kept = krishiv_exec::kept();
+            h.spawn(async move {
+                let _kept = kept;
+                delete_paths(&io, paths).await;
+            });
         }
     }
 }
@@ -788,12 +841,16 @@ impl Sink for IcebergWriteSink {
             file_io: self.target.file_io.clone(),
         };
         // Detached: it ends on its own once its channels close.
+        let in_flight = ctx.query().blocking_started();
         drop(krishiv_exec::console::spawn_named(
             ctx.executor(),
             ctx.query(),
             ctx.query().class(),
             &krishiv_exec::console::io_task_name("iceberg-write"),
-            Box::pin(task.run()),
+            Box::pin(async move {
+                let _in_flight = in_flight;
+                task.run().await;
+            }),
         ));
         Ok(Box::new(SinkLocal {
             batches: batches_tx,
@@ -821,7 +878,10 @@ impl Sink for IcebergWriteSink {
                 "an Iceberg append takes insert-only rows (weight 1)".to_owned(),
             ));
         }
-        let (data, _) = input.into_parts();
+        let (mut data, _) = input.into_parts();
+        if let Some(m) = &self.merged {
+            data = m.arrange(&data, &self.table)?;
+        }
         self.check_nulls(&data)?;
         match local.batches.try_send(data) {
             Ok(()) if local.batches.capacity() == 0 => {
@@ -881,7 +941,7 @@ fn check_input(input: &SchemaRef, table: &SchemaRef, name: &str) -> Result<(), K
     let show = |s: &SchemaRef| {
         s.fields()
             .iter()
-            .map(|f| format!("{}: {}", f.name(), f.data_type()))
+            .map(|f| format!("{}: {}", f.name(), shown(f)))
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -890,7 +950,7 @@ fn check_input(input: &SchemaRef, table: &SchemaRef, name: &str) -> Result<(), K
             .fields()
             .iter()
             .zip(table.fields())
-            .all(|(a, b)| a.name() == b.name() && same_shape(a.data_type(), b.data_type()));
+            .all(|(a, b)| a.name() == b.name() && same_shape(a, b));
     if fits {
         Ok(())
     } else {
@@ -905,20 +965,35 @@ fn check_input(input: &SchemaRef, table: &SchemaRef, name: &str) -> Result<(), K
     }
 }
 
-/// Whether `a` and `b` are one type up to nullability and field metadata
+/// The type of `field` for a message: a geometry or geography by its SQL name, as the Arrow type
+/// of all of them is the same.
+pub(super) fn shown(field: &Field) -> String {
+    match krishiv_types::DataType::from_arrow_field(field) {
+        Ok(t) if holds_spatial(field.data_type()) => t.sql(),
+        _ => field.data_type().to_string(),
+    }
+}
+
+/// Whether `a` and `b` have one type up to nullability and field metadata
 /// (what the writer's retyping accepts): struct fields by name in order.
-fn same_shape(a: &DataType, b: &DataType) -> bool {
-    match (a, b) {
+/// A geometry or geography's kind and SRID are in the metadata, and count:
+/// the file would call every value the table's SRID.
+pub(super) fn same_shape(a: &Field, b: &Field) -> bool {
+    if is_spatial_struct(a.data_type()) && is_spatial_struct(b.data_type()) {
+        let of = |f: &Field| krishiv_types::DataType::from_arrow_field(f).ok();
+        return of(a) == of(b);
+    }
+    match (a.data_type(), b.data_type()) {
         (DataType::Struct(x), DataType::Struct(y)) => {
             x.len() == y.len()
                 && x.iter()
                     .zip(y.iter())
-                    .all(|(p, q)| p.name() == q.name() && same_shape(p.data_type(), q.data_type()))
+                    .all(|(p, q)| p.name() == q.name() && same_shape(p, q))
         }
         (DataType::List(x), DataType::List(y))
         | (DataType::LargeList(x), DataType::LargeList(y))
-        | (DataType::Map(x, _), DataType::Map(y, _)) => same_shape(x.data_type(), y.data_type()),
-        _ => a == b,
+        | (DataType::Map(x, _), DataType::Map(y, _)) => same_shape(x, y),
+        (a, b) => a == b,
     }
 }
 
@@ -1141,7 +1216,7 @@ impl CommitClock for IoClock {
     }
 }
 
-fn internal(message: String) -> KrishivError {
+pub(super) fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
 }
 

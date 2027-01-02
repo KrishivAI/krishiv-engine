@@ -9,19 +9,22 @@ use arrow_array::cast::AsArray;
 use arrow_array::{Array, ArrayRef, RecordBatch, RecordBatchOptions, StringArray};
 use arrow_schema::{DataType, Field, Fields, SchemaRef};
 use bytes::Bytes;
+use krishiv_types::bad_record::BadRecord;
 
 use super::charset;
 use super::env::env;
 use super::options::{Mode, XmlOptions};
 use super::records::{Record, split_records};
+use crate::bad_record::{Kept, keeps_bad};
 use crate::error::{FormatError, FormatResult, internal};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::io::ByteRange;
 use crate::options::FormatOptions;
-use crate::request::{ROW_INDEX_COLUMN, ScanRequest};
+use crate::request::{FieldMapping, ROW_INDEX_COLUMN, ScanRequest};
+use crate::rescued::RescuedData;
 use crate::text::reader::WholeReader;
 use crate::text::{BATCH_ROWS, TextMetadata};
-use crate::xml::XmlReader;
+use crate::xml::{Unrescued, XmlReader, check_read_type};
 
 pub(crate) struct XmlDecoder {
     source: WholeReader,
@@ -39,8 +42,52 @@ pub(crate) struct XmlDecoder {
     next: usize,
     done: bool,
     metrics: ScanUnitMetrics,
+    kept: Kept,
     held: usize,
     row_tag: String,
+}
+
+/// What is checked for rescued data when a query reads `fields`: when its
+/// column is read, the other table columns too, and whole structs in place of
+/// the members the query asks for, so that the rescued text does not depend on
+/// the projection.
+fn checked_fields(
+    fields: &[Arc<Field>],
+    req: &ScanRequest,
+    rescued: &RescuedData,
+    corrupt: &str,
+) -> Unrescued {
+    let mut known = req.partition_columns.clone();
+    known.push(corrupt.to_owned());
+    let mut unreadable = Vec::new();
+    let mut checked = fields.to_vec();
+    if !fields.iter().any(|f| f.name() == rescued.column()) {
+        return Unrescued {
+            checked: checked.into(),
+            known,
+            unreadable,
+        };
+    }
+    for f in req.table_schema.fields() {
+        let name = f.name();
+        if name == rescued.column() || name == ROW_INDEX_COLUMN || known.contains(name) {
+            continue;
+        }
+        let readable = check_read_type(f.data_type()).is_ok();
+        match checked.iter_mut().find(|read| read.name() == name) {
+            Some(read) if readable => *read = Arc::clone(f),
+            // Some members can be read and were asked for, others cannot.
+            Some(read) if read.data_type() != f.data_type() => unreadable.push(name.clone()),
+            Some(_) => {}
+            None if readable => checked.push(Arc::clone(f)),
+            None => known.push(name.clone()),
+        }
+    }
+    Unrescued {
+        checked: checked.into(),
+        known,
+        unreadable,
+    }
 }
 
 impl XmlDecoder {
@@ -78,9 +125,24 @@ impl XmlDecoder {
                 },
             );
         }
+        let rescue = o.rescued_data().map(|r| {
+            (
+                r.clone(),
+                checked_fields(&fields, req, r, &opts.corrupt_column),
+            )
+        });
         let fields = Fields::from(fields);
-        let reader = XmlReader::new("from_xml", fields, &opts.read_pairs(), &env(o)?)
+        let mut reader = XmlReader::new("from_xml", fields, &opts.read_pairs(), &env(o)?)
             .map_err(FormatError::Other)?;
+        if let Some((settings, unrescued)) = rescue {
+            let exact = matches!(
+                req.mapping,
+                FieldMapping::ByName {
+                    case_sensitive: true
+                }
+            );
+            reader = reader.with_rescued(settings, exact, unrescued);
+        }
         reader.check_types().map_err(FormatError::Other)?;
         let charset = crate::text::file_charset(o, "XML").map_err(FormatError::Other)?;
         let split = units.units.first().map_or(ByteRange::new(0, 0), |u| {
@@ -100,6 +162,7 @@ impl XmlDecoder {
             next: 0,
             done: units.units.is_empty(),
             metrics,
+            kept: Kept::new(keeps_bad(o)),
             held: 0,
             charset,
             batch_bytes: 0,
@@ -201,8 +264,15 @@ impl XmlDecoder {
         )
         .map_err(|e| FormatError::Corrupt(e.to_string()))?;
         if let Some(k) = keep {
+            for (i, record) in self.ranges[first..first + n].iter().enumerate() {
+                if !k.value(i) {
+                    let at = u64::try_from(first + i).ok();
+                    self.kept.text(&text[record.range.clone()], at, None)?;
+                }
+            }
             batch = arrow_select::filter::filter_record_batch(&batch, &k)
                 .map_err(|e| FormatError::Corrupt(e.to_string()))?;
+            self.metrics.bad_records += (n - batch.num_rows()) as u64;
             n = batch.num_rows();
         }
         self.metrics.rows += n as u64;
@@ -262,6 +332,10 @@ impl Decoder for XmlDecoder {
 
     fn metrics(&self) -> ScanUnitMetrics {
         self.metrics
+    }
+
+    fn take_bad_records(&self) -> Vec<BadRecord> {
+        self.kept.take()
     }
 }
 

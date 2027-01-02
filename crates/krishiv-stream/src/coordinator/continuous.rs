@@ -56,7 +56,9 @@ use krishiv_exec::exchange::stream::BarrierKind;
 use krishiv_types::stream::{EpochContext, EpochId, EpochRecord, SourceSplit, TaskId};
 
 use super::cadence::{BarrierKinds, Cadence, CommitGroups};
+use super::commit_retry::GroupCommit;
 use super::cut::barrier_positions;
+use super::data_time::DataTime;
 use super::epoch::EpochPhase;
 use super::io::{CoordinatorEvent, CoordinatorIo, Offsets};
 use super::loop_core::{Generation, LoopCore, internal, raced};
@@ -66,9 +68,12 @@ use super::source_commit::SourceCommits;
 use super::store::CheckpointStore;
 use super::watermark::{TaskAck, WatermarkTracker};
 use super::write::{Write, WriteDone, WriteKind};
+use crate::data_loss::LossTally;
+use crate::late_rows::LateRowsTally;
 use crate::marker::{encode_marker, marker_path};
 use crate::record::{EpochCut, RecordHeader, cut_path, encode_record, record_path};
 use crate::source::ReadUnit;
+use crate::tally::RowTally;
 use crate::task::{AckKind, SourceControl};
 use krishiv_types::stream::SourceOffset;
 
@@ -83,6 +88,10 @@ pub struct ContinuousStart {
 }
 
 /// What one turn of the loop's `select` yielded.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one short-lived value per turn of the loop, matched at once and never stored"
+)]
 enum Turn {
     Event(CoordinatorEvent),
     Write(WriteDone),
@@ -138,10 +147,12 @@ pub struct ContinuousLoop<'a> {
     moved: Offsets,
     /// A barrier is due and waits at an R11 bound.
     due: bool,
+    /// [`ContinuousLoop::held_ticks`].
+    held_ticks: u64,
     timer: Option<BoxFuture<'a, ()>>,
     /// Durable epochs that closed a commit group, waiting for the sink commit in flight.
     to_commit: VecDeque<EpochId>,
-    committing: Option<(EpochId, BoxFuture<'a, Result<(), KrishivError>>)>,
+    committing: Option<GroupCommit<'a>>,
     /// After [`ContinuousLoop::resume`]: the stored records not yet opened, reused as they are,
     /// never created again (R1, R13).
     stored: BTreeMap<EpochId, EpochRecord>,
@@ -212,6 +223,7 @@ impl<'a> ContinuousLoop<'a> {
             positions: Offsets::new(),
             moved: Offsets::new(),
             due: false,
+            held_ticks: 0,
             timer: None,
             to_commit: VecDeque::new(),
             committing: None,
@@ -297,6 +309,14 @@ impl<'a> ContinuousLoop<'a> {
         }
         self.replay_through = newest_cut;
         self.stored_cuts = self.cuts.keys().copied().collect();
+        self.core.late_rows = LateRowsTally::restored(resume.late_rows);
+        self.core.future_rows = RowTally::restored(resume.future_rows);
+        self.core.bad_records = RowTally::restored_total(resume.bad_records);
+        self.core.source_loss = LossTally::restored(resume.source_loss);
+        self.core.data_time = DataTime::new(
+            self.core.config.sources.iter().map(|s| s.id),
+            resume.data_time_us,
+        );
         self.core.ended_splits = resume.ended_splits;
         self.core.source_commits =
             SourceCommits::resume(resume.durable, resume.committed, resume.manifests);
@@ -330,6 +350,14 @@ impl<'a> ContinuousLoop<'a> {
     #[must_use]
     pub fn retention(&self) -> &Retention {
         &self.core.retention
+    }
+
+    /// Timer ticks that started no epoch: the barrier of an earlier tick still waited, at the
+    /// bound on checkpoints in flight, on barriers without all acks, or on commits (R11). The
+    /// epoch that is open then grows instead. Ticks during a replay are not counted.
+    #[must_use]
+    pub fn held_ticks(&self) -> u64 {
+        self.held_ticks
     }
 
     /// Whether a manifest create was tried and how the last close wait ended (R16 (a)).
@@ -401,7 +429,7 @@ impl<'a> ContinuousLoop<'a> {
         // stored record's starts are known (no start asked again).
         let mut listed = Vec::new();
         for source in self.core.config.sources.clone() {
-            listed.extend(raced!(self.core, io.splits(source), Ok(None)));
+            listed.extend(raced!(self.core, io.splits(source.id), Ok(None)));
         }
         let first = self.next;
         let mut stored_starts: BTreeMap<SourceSplit, (EpochId, SourceOffset)> = BTreeMap::new();
@@ -529,9 +557,8 @@ impl<'a> ContinuousLoop<'a> {
         let outcome = self.drive().await;
         let _dropped = self.core.lane.fail();
         self.core.drain().await;
-        if let Some((_, commit)) = self.committing.take() {
-            // The sinks' commit is not cut short; its outcome no longer counts.
-            let _dropped_outcome = commit.await;
+        if let Some(commit) = self.committing.take() {
+            commit.finish().await;
         }
         outcome
     }
@@ -563,6 +590,9 @@ impl<'a> ContinuousLoop<'a> {
                 }
                 Turn::Tick => {
                     self.elapsed = self.elapsed.saturating_add(self.interval);
+                    if self.due && self.replay_through.is_none() {
+                        self.held_ticks = self.held_ticks.saturating_add(1);
+                    }
                     self.due = true;
                 }
                 Turn::Committed(epoch, outcome) => {
@@ -605,10 +635,10 @@ impl<'a> ContinuousLoop<'a> {
             if let Poll::Ready(done) = write.as_mut().poll(cx) {
                 return Poll::Ready(Turn::Write(done));
             }
-            if let Some((epoch, commit)) = committing.as_mut()
-                && let Poll::Ready(outcome) = commit.as_mut().poll(cx)
+            if let Some(commit) = committing.as_mut()
+                && let Poll::Ready(outcome) = commit.poll(cx)
             {
-                let epoch = *epoch;
+                let epoch = commit.epoch();
                 *committing = None;
                 return Poll::Ready(Turn::Committed(epoch, outcome));
             }
@@ -644,6 +674,7 @@ impl<'a> ContinuousLoop<'a> {
                 batch_timestamp_us: self.start_timestamp_us.saturating_add(since_start),
                 watermark: self.watermarks.next_record_view(),
             },
+            sources: self.core.config.sources.clone(),
             end_offsets: None,
             start_offsets,
             static_versions: BTreeMap::new(),
@@ -733,7 +764,7 @@ impl<'a> ContinuousLoop<'a> {
         // runs): a listed split it never saw joins the found ones. Found splits live in memory
         // only; after a failure `begin` lists them again, as no record holds their start.
         for source in self.core.config.sources.clone() {
-            for split in raced!(self.core, io.splits(source), Ok(None)) {
+            for split in raced!(self.core, io.splits(source.id), Ok(None)) {
                 let known = self.positions.contains_key(&split)
                     || self.core.ended_splits.contains(&split)
                     || self.moved.contains_key(&split)
@@ -945,7 +976,8 @@ impl<'a> ContinuousLoop<'a> {
         if checkpoint {
             // R16 (a): the close wait ran at the start; "tried" from before the create is sent.
             self.core.close.tried = true;
-            self.core.push_manifest(epoch)?;
+            self.core
+                .push_manifest(epoch, self.watermarks.manifest_values())?;
         }
         self.core.prune_handovers(epoch);
         self.forget()
@@ -991,7 +1023,8 @@ impl<'a> ContinuousLoop<'a> {
         if self.committing.is_none()
             && let Some(epoch) = self.to_commit.pop_front()
         {
-            self.committing = Some((epoch, self.core.io.writer().commit(epoch)));
+            let limit = self.core.config.commit_retry;
+            self.committing = Some(GroupCommit::new(self.core.io, epoch, limit));
         }
     }
 

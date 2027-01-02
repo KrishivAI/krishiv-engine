@@ -107,6 +107,14 @@ async fn stream(
     channel: &Channel,
     request: pb::ExecutePlanRequest,
 ) -> tonic::Streaming<pb::ExecutePlanResponse> {
+    try_stream(channel, request).await.expect("execute")
+}
+
+/// [`stream`], or the status of a request refused before its first response.
+async fn try_stream(
+    channel: &Channel,
+    request: pb::ExecutePlanRequest,
+) -> Result<tonic::Streaming<pb::ExecutePlanResponse>, tonic::Status> {
     let mut grpc = tonic::client::Grpc::new(channel.clone());
     grpc.ready().await.expect("ready");
     grpc.server_streaming(
@@ -115,8 +123,7 @@ async fn stream(
         tonic_prost::ProstCodec::<pb::ExecutePlanRequest, pb::ExecutePlanResponse>::default(),
     )
     .await
-    .expect("execute")
-    .into_inner()
+    .map(tonic::Response::into_inner)
 }
 
 fn relation(rel: RelType) -> pb::Relation {
@@ -563,6 +570,112 @@ async fn analyze_refusals() {
         error_class(&status).starts_with("UNRESOLVED_COLUMN"),
         "{status:?}"
     );
+}
+
+/// Review of #1782: a caller of the public `analyze_plan` may give its options an operation id. The id names
+/// the request's own statement once, also where the request translates a relation or compares two plans.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn analyze_plan_takes_its_operation_id_once() {
+    let run = start().await;
+    let entry = run.entry();
+    let requests = [
+        Analyze::Schema(Box::new(areq::Schema {
+            plan: Some(range(3)),
+        })),
+        Analyze::SameSemantics(Box::new(areq::SameSemantics {
+            target_plan: Some(range(3)),
+            other_plan: Some(range(3)),
+        })),
+        Analyze::GetStorageLevel(Box::new(areq::GetStorageLevel {
+            relation: Some(sql_relation("SELECT 1 AS a")),
+        })),
+    ];
+    for (i, analyze) in requests.into_iter().enumerate() {
+        let request = pb::AnalyzePlanRequest {
+            session_id: SESSION.to_owned(),
+            analyze: Some(analyze),
+            ..Default::default()
+        };
+        let options = krishiv_session::QueryOptions::new()
+            .operation_id(format!("00112233-4455-6677-8899-aabbccdd000{i}"));
+        let limits = krishiv_connect_server::ExecuteLimits::default();
+        krishiv_connect_server::analyze::analyze_plan(&entry, &request, &limits, &options)
+            .await
+            .unwrap_or_else(|e| panic!("request {i}: {e}"));
+        let again =
+            krishiv_connect_server::analyze::analyze_plan(&entry, &request, &limits, &options)
+                .await
+                .expect_err("the id was used");
+        assert_eq!(
+            again.error_class().name(),
+            "INVALID_HANDLE.OPERATION_ABANDONED",
+            "request {i}"
+        );
+    }
+}
+
+/// Review of #1782: translating a catalog relation performs its operation, so an operation id that is
+/// malformed or used is refused before that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn analyze_plan_refuses_an_operation_id_before_a_catalog_operation_runs() {
+    let run = start().await;
+    let entry = run.entry();
+    let view = "CREATE TEMPORARY VIEW kept AS SELECT 1 AS a";
+    entry.session().sql(view).await.expect("the view");
+    let limits = krishiv_connect_server::ExecuteLimits::default();
+    let request = |analyze| pb::AnalyzePlanRequest {
+        session_id: SESSION.to_owned(),
+        analyze: Some(analyze),
+        ..Default::default()
+    };
+    let used = "00112233-4455-6677-8899-aabbccdd0010";
+    let first = request(Analyze::Schema(Box::new(areq::Schema {
+        plan: Some(range(3)),
+    })));
+    let options = krishiv_session::QueryOptions::new().operation_id(used);
+    krishiv_connect_server::analyze::analyze_plan(&entry, &first, &limits, &options)
+        .await
+        .expect("a fresh id");
+
+    let drop_view = pb::Relation {
+        rel_type: Some(RelType::Catalog(pb::Catalog {
+            cat_type: Some(pb::catalog::CatType::DropTempView(pb::DropTempView {
+                view_name: "kept".to_owned(),
+            })),
+        })),
+        ..Default::default()
+    };
+    let drop_view = request(Analyze::GetStorageLevel(Box::new(areq::GetStorageLevel {
+        relation: Some(drop_view),
+    })));
+    for (id, class) in [
+        ("not-an-id", "INVALID_HANDLE.FORMAT"),
+        (used, "INVALID_HANDLE.OPERATION_ABANDONED"),
+    ] {
+        let options = krishiv_session::QueryOptions::new().operation_id(id);
+        let refused =
+            krishiv_connect_server::analyze::analyze_plan(&entry, &drop_view, &limits, &options)
+                .await
+                .expect_err(id);
+        assert_eq!(refused.error_class().name(), class);
+        let read = entry.session().sql("SELECT a FROM kept").await;
+        assert!(read.is_ok(), "the view was dropped under {id}");
+    }
+    let fresh = "00112233-4455-6677-8899-aabbccdd0011";
+    let options = krishiv_session::QueryOptions::new().operation_id(fresh);
+    krishiv_connect_server::analyze::analyze_plan(&entry, &drop_view, &limits, &options)
+        .await
+        .expect("a fresh id");
+    let read = entry.session().sql("SELECT a FROM kept").await;
+    assert!(read.is_err(), "the operation runs under a fresh id");
+}
+
+fn sql_relation(query: &str) -> pb::Relation {
+    let relation = match sql(query).op_type {
+        Some(PlanOp::Root(relation)) => Some(*relation),
+        _ => None,
+    };
+    relation.expect("a plan of one relation")
 }
 
 // ----------------------------------------------------------------- Config
@@ -1579,4 +1692,73 @@ async fn a_sql_commands_tags_reach_the_engine_queries() {
         1,
         "the request tag is on the sql_command's query row"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_root_sql_statement_is_recorded_under_the_requests_operation_id() {
+    use arrow_array::cast::AsArray;
+    let run = start().await;
+    let cases = [
+        (
+            "0f9d5b0e-1111-4a5e-9a39-0c2f5d8e0001",
+            "SELECT missing_column",
+            false,
+        ),
+        (
+            "0f9d5b0e-1111-4a5e-9a39-0c2f5d8e0002",
+            "SELECT 1 AS a",
+            true,
+        ),
+        (
+            "0f9d5b0e-1111-4a5e-9a39-0c2f5d8e0003",
+            "CREATE TEMPORARY VIEW recorded_v AS SELECT 1 AS a",
+            true,
+        ),
+    ];
+    for (id, statement, succeeds) in cases {
+        let request = pb::ExecutePlanRequest {
+            session_id: SESSION.to_owned(),
+            operation_id: Some(id.to_owned()),
+            plan: Some(sql(statement)),
+            ..Default::default()
+        };
+        let outcome = match try_stream(&run.channel, request).await {
+            Ok(mut live) => loop {
+                match live.message().await {
+                    Ok(Some(_)) => {}
+                    Ok(None) => break Ok(()),
+                    Err(status) => break Err(status),
+                }
+            },
+            Err(status) => Err(status),
+        };
+        assert_eq!(outcome.is_ok(), succeeds, "{statement}: {outcome:?}");
+    }
+    let count = |predicate: String| {
+        let session = run.entry().session().clone();
+        async move {
+            let batches = session
+                .sql(&format!(
+                    "select count(*) from system.queries where {predicate}"
+                ))
+                .await
+                .expect("sql")
+                .collect()
+                .await
+                .expect("collect");
+            batches[0]
+                .column(0)
+                .as_primitive::<arrow_array::types::Int64Type>()
+                .value(0)
+        }
+    };
+    for (id, statement, _) in cases {
+        for predicate in [
+            format!("query_id = '{id}'"),
+            format!("query_text = '{statement}'"),
+            format!("query_id = '{id}' and query_text = '{statement}'"),
+        ] {
+            assert_eq!(count(predicate.clone()).await, 1, "{predicate}");
+        }
+    }
 }

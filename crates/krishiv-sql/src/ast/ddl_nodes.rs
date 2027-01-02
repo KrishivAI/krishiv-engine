@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! AST nodes of DDL and utility statements (names, tables, columns, partitions, options), SHOW, DESCRIBE, cache and DML nodes, and the `impl Expr` helpers.
+//! AST nodes of DDL and utility statements (names, tables, columns, partitions, options), SHOW, DESCRIBE, cache and
+//! DML nodes, and the `impl Expr` helpers.
 
 use super::*;
 
@@ -827,7 +828,8 @@ pub enum AlterTableAction {
         /// Source text.
         span: Span,
     },
-    /// `CHANGE [COLUMN] name ...` (the legacy column change).
+    /// `CHANGE [COLUMN] name ...` (the legacy column change), and the `TYPE`, `FIRST` and `AFTER` of
+    /// `ALTER [COLUMN]`.
     ChangeColumn {
         /// The column to change.
         name: ColumnName,
@@ -836,7 +838,7 @@ pub enum AlterTableAction {
         /// Source text.
         span: Span,
     },
-    /// `ALTER [COLUMN] name ...`.
+    /// `ALTER [COLUMN] name ...`, and the `SET DEFAULT` and `DROP DEFAULT` of `CHANGE [COLUMN]`.
     AlterColumn {
         /// The column to change.
         name: ColumnName,
@@ -932,15 +934,26 @@ pub enum AlterTableAction {
         /// Source text.
         span: Span,
     },
+    /// `REPLACE COLUMNS (columns)`.
+    ReplaceColumns(Vec<ColumnDef>),
+    /// `ALTER COLUMN` of several columns: each one a [`Self::ChangeColumn`] or
+    /// [`Self::AlterColumn`].
+    AlterColumns(Vec<AlterTableAction>),
+    /// `ADD|DROP|REPLACE PARTITION FIELD ..` (Iceberg's extension grammar).
+    PartitionField(PartitionFieldChange),
+    /// `WRITE ..` (Iceberg's extension grammar).
+    WriteOrder(WriteSpec),
+    /// `SET|DROP IDENTIFIER FIELDS ..` (Iceberg's extension grammar).
+    IdentifierFields(IdentifierFields),
     /// `ADD [CONSTRAINT name] CHECK | PRIMARY KEY | UNIQUE | FOREIGN KEY ...` (Spark 4.1).
     AddConstraint(TableConstraint),
     /// `DROP CONSTRAINT [IF EXISTS] name [RESTRICT | CASCADE]` (Spark 4.1).
     DropConstraint {
-        /// The constraint.
+        /// The constraint's name.
         name: Ident,
-        /// `IF EXISTS` was written.
+        /// `IF EXISTS`.
         if_exists: bool,
-        /// Source range.
+        /// Source text.
         span: Span,
     },
 }
@@ -995,6 +1008,16 @@ pub enum ChangeColumnAction {
     SetNotNull,
     /// `DROP NOT NULL`.
     DropNotNull,
+    /// Hive's `CHANGE [COLUMN] name name type [COMMENT '...'] [FIRST | AFTER column]`, whose new
+    /// name is the old one (the parser refuses a rename).
+    Hive {
+        /// The type.
+        data_type: DataTypeSpec,
+        /// `COMMENT '...'`.
+        comment: Option<String>,
+        /// `FIRST` or `AFTER column`.
+        position: Option<Box<ChangeColumnAction>>,
+    },
 }
 
 /// The change of an `ALTER TABLE ... ALTER [COLUMN]` action.
@@ -1220,6 +1243,8 @@ pub struct Update {
 /// `MERGE INTO target USING source ON ... WHEN ...`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Merge {
+    /// `WITH SCHEMA EVOLUTION` was written.
+    pub with_schema_evolution: bool,
     /// The target table.
     pub target: DdlName,
     /// `WITH (...)` target options.
@@ -1534,16 +1559,6 @@ pub enum DescribeKind {
         extended: bool,
         /// The namespace.
         name: DdlName,
-        /// Source text.
-        span: Span,
-    },
-    /// `DESCRIBE HISTORY table [LIMIT n]` (Delta Lake's SQL, a Krishiv extension: open Spark has no
-    /// such grammar and reads `HISTORY` as a table name).
-    History {
-        /// The table.
-        table: DdlName,
-        /// `LIMIT n`, if written.
-        limit: Option<Box<Expr>>,
         /// Source text.
         span: Span,
     },

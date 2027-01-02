@@ -9,10 +9,13 @@
 pub mod adapt;
 pub mod attempts;
 pub mod cadence;
+mod commit_retry;
 pub mod continuous;
 pub mod cut;
+mod data_time;
 pub mod drive;
 pub mod epoch;
+pub mod facts;
 pub mod io;
 mod loop_core;
 pub mod retention;

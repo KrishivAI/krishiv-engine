@@ -8,18 +8,21 @@ use std::sync::Arc;
 use arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
 use arrow_schema::SchemaRef;
 use bytes::Bytes;
-use krishiv_common::error::{
-    KrishivError, MalformedCsvRecord, MalformedRecordInParsingWithoutSuggestion,
-};
+use krishiv_common::error::{KrishivError, MalformedCsvRecord};
 use krishiv_kernels::datetime_pattern::Purpose;
+use krishiv_types::bad_record::BadRecord;
 
 use super::convert::{Column, Conv, Converter, Kind, Val};
+use super::header::FirstRecord;
+use super::infer::column_names;
 use super::options::{CsvOptions, Mode};
+use super::rescue::{DataColumn, Rescue};
 use super::tokenizer::{Token, TokenizeError, Tokenizer};
+use crate::bad_record::{Kept, keeps_bad, malformed};
 use crate::error::{FormatError, FormatResult};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::io::ByteRange;
-use crate::request::{FieldMapping, ROW_INDEX_COLUMN, ScanRequest};
+use crate::request::{ROW_INDEX_COLUMN, ScanRequest};
 use crate::text::reader::{LineReader, LineRoom, ReadChunk, WholeReader};
 use crate::text::{BATCH_ROWS, Charset, Datetimes, TextMetadata, cast_invalid_input};
 
@@ -27,7 +30,10 @@ use crate::text::{BATCH_ROWS, Charset, Datetimes, TextMetadata, cast_invalid_inp
 enum Out {
     /// The column of malformed records.
     Corrupt,
-    /// A value from the record's token `index`.
+    /// The rescued data of a record ([`Rescue`]).
+    Rescued,
+    /// A value of data column `index`: the record's token at that place, or
+    /// where [`CsvDecoder::places`] says.
     Data { index: usize, kind: Kind },
     /// `_metadata.row_index`: the record's position among the file's rows.
     RowIndex,
@@ -74,8 +80,22 @@ pub(crate) struct CsvDecoder {
     /// tokenized, so no record is malformed.
     bare: bool,
     header_pending: bool,
-    /// Reads the lines before a split that starts after byte 0, to count
-    /// the rows `_metadata.row_index` continues from (only then).
+    /// What the file's first record decides, beyond Spark's header check.
+    first: FirstRecord,
+    /// The first record is still to be checked against the schema (a read
+    /// without a header; with one, the header is).
+    first_pending: bool,
+    /// Each data column's token, when columns are found by header name.
+    places: Option<Vec<Option<usize>>>,
+    /// Finds what a record holds that has no place in the schema.
+    rescue: Option<Rescue>,
+    /// How many values a record of the file has.
+    width: usize,
+    /// The rows before the split are counted, not only its header read.
+    count_prefix: bool,
+    /// Reads the lines before a split that starts after byte 0: to count the
+    /// rows `_metadata.row_index` continues from, or up to the header when
+    /// columns are found by name (only then).
     prefix: Option<LineReader>,
     /// A line of the active line reader (the prefix reader while it lasts)
     /// with its text and tokens, reserved before they are built.
@@ -88,6 +108,7 @@ pub(crate) struct CsvDecoder {
     /// A reader error held back while the rows read before it are returned.
     failed: Option<FormatError>,
     metrics: ScanUnitMetrics,
+    kept: Kept,
 }
 
 /// Spark's `filterCommentAndEmpty`: lines that are white space only or start
@@ -111,15 +132,7 @@ fn failed(cause: KrishivError) -> FormatError {
 }
 
 fn fail_fast(raw: &str, cause: Option<KrishivError>) -> FormatError {
-    let e: KrishivError = MalformedRecordInParsingWithoutSuggestion {
-        bad_record: raw.to_owned(),
-        fail_fast_mode: "FAILFAST".to_owned(),
-    }
-    .into();
-    failed(match cause {
-        Some(c) => e.with_cause(c),
-        None => e,
-    })
+    failed(malformed(raw, cause))
 }
 
 impl CsvDecoder {
@@ -134,12 +147,14 @@ impl CsvDecoder {
         let dt = Datetimes::csv(o, Purpose::Parse)?;
         let schema = req.output_schema()?;
         let table = &req.table_schema;
-        // Token positions: the table's columns without the corrupt-record one.
+        let settings = o.rescued_data();
+        let rescued = |name: &str| settings.is_some_and(|r| r.column() == name);
+        // Token positions: the table's columns without the ones the reader fills.
         let data: Vec<&str> = table
             .fields()
             .iter()
             .map(|f| f.name().as_str())
-            .filter(|n| *n != opts.corrupt_column)
+            .filter(|n| *n != opts.corrupt_column && !rescued(n))
             .collect();
         let mut outs = Vec::with_capacity(schema.fields().len());
         let mut columns = Vec::with_capacity(schema.fields().len());
@@ -149,6 +164,8 @@ impl CsvDecoder {
                 outs.push(Out::RowIndex);
             } else if f.name() == &opts.corrupt_column {
                 outs.push(Out::Corrupt);
+            } else if rescued(f.name()) {
+                outs.push(Out::Rescued);
             } else {
                 let index = data
                     .iter()
@@ -160,6 +177,19 @@ impl CsvDecoder {
                 });
             }
         }
+        let rescue = settings.map(|settings| {
+            let columns = data.iter().enumerate().map(|(at, name)| DataColumn {
+                name: (*name).to_owned(),
+                kind: table
+                    .field_with_name(name)
+                    .ok()
+                    .and_then(|f| Kind::of_field(f).ok()),
+                read: outs
+                    .iter()
+                    .any(|o| matches!(o, Out::Data { index, .. } if *index == at)),
+            });
+            Rescue::new(columns.collect(), settings)
+        });
         let required = outs
             .iter()
             .filter(|c| matches!(c, Out::Data { .. }))
@@ -188,30 +218,34 @@ impl CsvDecoder {
             units: units.units.len() as u64,
             ..ScanUnitMetrics::default()
         };
-        let prefix =
-            (req.metadata_cols.row_index && split.start > 0 && !opts.multi_line).then(|| {
-                LineReader::new(
-                    m.size,
-                    ByteRange::new(0, split.start),
-                    true,
-                    opts.line_sep.clone(),
-                )
-            });
+        let case_sensitive = req.names_case_sensitive();
+        let first = FirstRecord::new(o, &opts, req, case_sensitive);
+        let count_prefix = req.metadata_cols.row_index;
+        let read_prefix = count_prefix || (opts.header && first.by_name);
+        let prefix = (read_prefix && split.start > 0 && !opts.multi_line).then(|| {
+            LineReader::new(
+                m.size,
+                ByteRange::new(0, split.start),
+                true,
+                opts.line_sep.clone(),
+            )
+        });
         Ok(Self {
             tok: Tokenizer::new(opts.syntax.clone()),
             header_pending: opts.header && (split.start == 0 || prefix.is_some()),
+            first_pending: !opts.header && split.start == 0 && first.needed(),
+            first,
+            places: None,
+            rescue,
+            width: data.len(),
+            count_prefix,
             prefix,
             row_no: 0,
             done: units.units.is_empty(),
             failed: None,
             source,
             data_names: data.iter().map(|s| (*s).to_owned()).collect(),
-            case_sensitive: matches!(
-                req.mapping,
-                FieldMapping::ByName {
-                    case_sensitive: true
-                }
-            ),
+            case_sensitive,
             o: opts,
             dt,
             outs,
@@ -223,6 +257,7 @@ impl CsvDecoder {
             held_text: 0,
             line_room: LineRoom::default(),
             metrics,
+            kept: Kept::new(keeps_bad(o)),
         })
     }
 
@@ -235,12 +270,12 @@ impl CsvDecoder {
             let prefix = &mut self.prefix;
             match &mut self.source {
                 Source::Lines(main) => {
-                    let bare = self.bare && !self.header_pending;
+                    let bare = self.bare && !self.header_pending && !self.first_pending;
                     match self.line_room.next(prefix.as_mut().unwrap_or(main), |b| {
                         if bare {
                             bare_built(&self.o, b)
                         } else {
-                            line_built(&self.o, b, self.data_names.len())
+                            line_built(&self.o, b, self.width)
                         }
                     })? {
                         None => return Ok(Next::Reserve),
@@ -248,12 +283,13 @@ impl CsvDecoder {
                         Some(ReadChunk::End) if prefix.is_some() => {
                             // The rows before the split are counted.
                             *prefix = None;
-                            self.header_pending = false;
+                            // By name, the header may still be in the split.
+                            self.header_pending &= self.first.by_name;
                             continue;
                         }
                         Some(ReadChunk::End) => return Ok(Next::End),
                         Some(ReadChunk::Line(bytes, offset)) => {
-                            if self.bare && !self.header_pending {
+                            if bare {
                                 if skip_bare(&self.o, &bytes, offset == 0) {
                                     continue;
                                 }
@@ -263,7 +299,7 @@ impl CsvDecoder {
                             if self.skip_line(&line) {
                                 continue;
                             }
-                            let mut tokens = Vec::with_capacity(self.data_names.len());
+                            let mut tokens = Vec::with_capacity(self.width);
                             let res = self.tok.record(&line, 0, &mut tokens).map(|_| tokens);
                             return Ok(Next::Record(line, res));
                         }
@@ -370,9 +406,32 @@ impl CsvDecoder {
         };
         if self.header_pending {
             self.header_pending = false;
-            return self.check_header(tokens);
+            self.first.check(&self.o, tokens, &self.data_names)?;
+            if !self.first.by_name {
+                return self.check_header(tokens);
+            }
+            let places = self.first.positions(&self.o, tokens, &self.data_names);
+            if let Some(rescue) = &mut self.rescue {
+                let names = column_names(&self.o, tokens);
+                rescue.set_header(names, &places, |n| self.first.is_other(n));
+            }
+            self.places = Some(places);
+            self.width = tokens.len();
+            if !self.count_prefix {
+                self.prefix = None;
+            }
+            return Ok(());
         }
-        let mut bad = !self.pruned && tokens.len() != self.data_names.len();
+        if std::mem::take(&mut self.first_pending) {
+            self.first.check(&self.o, tokens, &self.data_names)?;
+        }
+        // Values after the last column are rescued, if anything is.
+        // With rescued data a short record is malformed whatever the columns
+        // read, as its text must not depend on them.
+        let short =
+            tokens.len() < self.width && (!self.pruned || (self.rescue.is_some() && !self.bare));
+        let long = !self.pruned && tokens.len() > self.width && self.rescue.is_none();
+        let mut bad = short || long;
         let count_bad = bad;
         let conv = Converter {
             o: &self.o,
@@ -382,15 +441,25 @@ impl CsvDecoder {
         // which only `FAILFAST` shows.
         let shown = matches!(self.o.mode, Mode::FailFast);
         let mut cause = (count_bad && shown).then(|| malformed_count(raw));
+        // The columns whose value is rescued.
+        let mut lost = Vec::new();
         let mut vals = Vec::with_capacity(self.outs.len());
         for out in &self.outs {
             vals.push(match out {
-                Out::Corrupt => Val::Null,
+                Out::Corrupt | Out::Rescued => Val::Null,
                 Out::RowIndex => Val::I64(self.row_no),
                 Out::Data { index, kind } => {
-                    let tok = tokens.get(*index).and_then(|t| t.as_deref());
+                    let place = match &self.places {
+                        Some(p) => p.get(*index).copied().flatten(),
+                        None => Some(*index),
+                    };
+                    let tok = place.and_then(|i| tokens.get(i)).and_then(|t| t.as_deref());
                     match conv.convert(kind, tok) {
                         Ok(v) => v,
+                        Err(Conv::Malformed) if self.rescue.is_some() => {
+                            lost.push(*index);
+                            Val::Null
+                        }
                         Err(Conv::Malformed) => {
                             // Only the default grammar's error has a class. A
                             // date has that grammar under `preferDate=false`;
@@ -411,9 +480,25 @@ impl CsvDecoder {
                 }
             });
         }
+        // A malformed record is not rescued: its raw text is in the column of
+        // malformed records.
+        let at = self.outs.iter().position(|o| matches!(o, Out::Rescued));
+        if let (false, None, Some(at), Some(rescue)) = (bad, &self.prefix, at, &self.rescue)
+            && let Some(text) = rescue.record(&conv, tokens, &lost)?
+            && let Some(v) = vals.get_mut(at)
+        {
+            *v = Val::Text(text);
+        }
         if bad {
             match self.o.mode {
-                Mode::DropMalformed => return Ok(()),
+                Mode::DropMalformed => {
+                    // A record before the split is the previous split's to count.
+                    if self.prefix.is_none() {
+                        self.metrics.bad_records += 1;
+                        self.kept.text(raw, None, cause)?;
+                    }
+                    return Ok(());
+                }
                 Mode::FailFast => {
                     return Err(fail_fast(raw, cause));
                 }
@@ -661,5 +746,9 @@ impl Decoder for CsvDecoder {
 
     fn metrics(&self) -> ScanUnitMetrics {
         self.metrics
+    }
+
+    fn take_bad_records(&self) -> Vec<BadRecord> {
+        self.kept.take()
     }
 }

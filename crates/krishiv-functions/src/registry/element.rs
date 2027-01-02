@@ -61,13 +61,17 @@ fn get(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
     element_of("get", c)
 }
 
-/// `element_at` / `try_element_at`: the array element or the map value.
+/// `element_at` / `try_element_at`: the array element or the map value. Spark analyzes
+/// `try_element_at` as the `element_at` it stands for, so the errors of both name `element_at`.
 fn element_at_named(name: &'static str, c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
     match c.data_type(0) {
-        Some(DataType::Map(m)) if key_fields_differ(m.key_type(), c.data_type(1)) => {
+        Some(DataType::Map(m))
+            if key_fields_differ(m.key_type(), c.data_type(1))
+                || no_common_type(m.key_type(), c.data_type(1)) =>
+        {
             Err(DatatypeMismatchMapFunctionDiffTypes {
-                sql_expr: call_sql(name, c),
-                function_name: format!("`{name}`"),
+                sql_expr: call_sql("element_at", c),
+                function_name: "`element_at`".to_owned(),
                 data_type: "\"MAP\"".to_owned(),
                 left_type: quoted(c.data_type(0)),
                 right_type: quoted(c.data_type(1)),
@@ -75,12 +79,17 @@ fn element_at_named(name: &'static str, c: &CallTypes<'_>) -> Result<ArgType, Kr
             .into())
         }
         Some(DataType::Map(m)) => Ok(ArgType::new(m.value_type().clone(), true)),
+        // Spark's `ElementAt` widens a `TINYINT` or `SMALLINT` index to
+        // `INT`; a `BIGINT`, fraction or other type is not cast.
+        Some(DataType::Array(_)) if !int_index(c.data_type(1)) => {
+            Err(unexpected("element_at", c, 1, "\"INT\""))
+        }
         Some(DataType::Array(a)) if name == "element_at" => Ok(ArgType::new(
             a.element_type().clone(),
             array_element_nullable(c, a),
         )),
         Some(DataType::Array(_)) => element_of(name, c),
-        _ => Err(unexpected(name, c, 0, "(\"ARRAY\" or \"MAP\")")),
+        _ => Err(unexpected("element_at", c, 0, "(\"ARRAY\" or \"MAP\")")),
     }
 }
 
@@ -155,11 +164,43 @@ fn subscript(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
 /// differ from the map's stays as it is for the result rule to refuse.
 fn element_at_inputs(c: &CallTypes<'_>) -> Vec<InputType> {
     if let Some(DataType::Map(m)) = c.data_type(0)
-        && key_fields_differ(m.key_type(), c.data_type(1))
+        && (key_fields_differ(m.key_type(), c.data_type(1))
+            || no_common_type(m.key_type(), c.data_type(1)))
     {
         return vec![InputType::Any, InputType::Any];
     }
+    if matches!(c.data_type(0), Some(DataType::Array(_))) && !int_index(c.data_type(1)) {
+        return vec![InputType::Any, InputType::Any];
+    }
     index_inputs(c)
+}
+
+/// Whether `element_at` takes `index` for an array: not an untyped `NULL`.
+fn int_index(index: Option<&DataType>) -> bool {
+    matches!(
+        index,
+        Some(DataType::Byte | DataType::Short | DataType::Integer)
+    )
+}
+
+/// Whether Spark's `findTightestCommonType` finds nothing for these key types: they are of
+/// different families (a string is not promoted to a number). Nested types are left to the cast.
+fn no_common_type(map_key: &DataType, key: Option<&DataType>) -> bool {
+    let family = |t: &DataType| match t {
+        DataType::Byte
+        | DataType::Short
+        | DataType::Integer
+        | DataType::Long
+        | DataType::Float
+        | DataType::Double
+        | DataType::Decimal(_) => Some(0),
+        DataType::String | DataType::CollatedString(_) => Some(1),
+        DataType::Binary => Some(2),
+        DataType::Boolean => Some(3),
+        DataType::Date | DataType::Timestamp | DataType::TimestampNtz => Some(4),
+        _ => None,
+    };
+    matches!((family(map_key), key.and_then(family)), (Some(a), Some(b)) if a != b)
 }
 
 /// Whether `key` is an ANSI interval of the map key's family with other fields:

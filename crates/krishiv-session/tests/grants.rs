@@ -315,6 +315,78 @@ fn granting_needs_the_grant_option_and_never_exceeds_it() {
 }
 
 #[test]
+fn a_data_only_session_changes_no_grants_or_roles() {
+    let store = tempfile::tempdir().unwrap();
+    let path = store.path().join("grants.json");
+    let w = World::over(Arc::new(FileGrantStore::open(&path).unwrap()));
+    let root = w.admin();
+    table(&w, "t");
+    ok(&root, "CREATE ROLE analysts");
+    ok(&root, "GRANT SELECT ON t TO user:ana");
+    ok(&root, "GRANT ROLE analysts TO user:ana");
+    // The store's file holds every grant, role, member and owner, and the epoch.
+    let state =
+        || -> serde_json::Value { serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap() };
+    let before = state();
+    assert_eq!(before["roles"][0]["name"], "analysts", "{before}");
+    assert_eq!(
+        before["roles"][0]["members"],
+        serde_json::json!(["user:ana"]),
+        "{before}"
+    );
+    let s = root.new_data_only_session_with_profile(root.spark_profile());
+    for sql in [
+        "GRANT MODIFY ON t TO user:bob",
+        "REVOKE SELECT ON t FROM user:ana",
+        "CREATE ROLE other",
+        "DROP ROLE analysts",
+        "GRANT ROLE analysts TO user:bob",
+        "REVOKE ROLE analysts FROM user:ana",
+        "EXECUTE IMMEDIATE 'GRANT MODIFY ON t TO user:bob'",
+        "BEGIN GRANT MODIFY ON t TO user:bob; END",
+    ] {
+        let e = run(&s, sql).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_IMPERSONATION_DATA_ONLY",
+            "{sql}: {e}"
+        );
+        assert_eq!(state(), before, "{sql}");
+    }
+    // It still reads data and sees every grant.
+    assert_eq!(ok(&s, "SELECT * FROM t"), 1);
+    let shown = ok(&root, "SHOW GRANTS");
+    assert!(shown > 0);
+    assert_eq!(ok(&s, "SHOW GRANTS"), shown);
+    // The role `other` was never made, and `analysts` was not dropped.
+    ok(&root, "CREATE ROLE other");
+    ok(&root, "DROP ROLE analysts");
+
+    // Nor may a user who is no admin pass on what a grant option or ownership lets them grant.
+    ok(&root, "GRANT CREATE ON SCHEMA default TO user:ana");
+    ok(&root, "GRANT SELECT ON t TO user:ana WITH GRANT OPTION");
+    let ana = w.user("ana");
+    ok(&ana, "CREATE TABLE own (id INT) USING parquet");
+    let s = ana.new_data_only_session_with_profile(ana.spark_profile());
+    for (table, sql) in [
+        ("t", "GRANT SELECT ON t TO user:bob"),
+        ("own", "GRANT SELECT ON own TO user:bob"),
+    ] {
+        let before = grants_on(&w, table);
+        let e = run(&s, sql).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_IMPERSONATION_DATA_ONLY",
+            "{sql}: {e}"
+        );
+        assert_eq!(grants_on(&w, table), before, "{sql}");
+        // The same statement works in the user's normal session.
+        ok(&ana, sql);
+        assert_ne!(grants_on(&w, table), before, "{sql}");
+    }
+}
+
+#[test]
 fn the_creator_owns_and_a_drop_takes_the_grants_with_it() {
     let w = World::new();
     let (root, ana, bob) = (w.admin(), w.user("ana"), w.user("bob"));
@@ -720,4 +792,49 @@ fn the_creator_of_a_metric_view_owns_it() {
         "SELECT region, measure(total) FROM mv GROUP BY region",
     );
     ok(&ana, "DROP VIEW mv");
+}
+
+/// Creating a materialized view asks what `CREATE TABLE .. AS` asks, and its creator owns it.
+#[cfg(feature = "delta")]
+#[test]
+fn a_materialized_view_belongs_to_its_creator() {
+    let tokio = tokio::runtime::Runtime::new().unwrap();
+    let run = |s: &Session, sql: &str| {
+        tokio.block_on(async {
+            let batches = s.sql(sql).await?.collect().await?;
+            Ok::<usize, KrishivError>(batches.iter().map(arrow_array::RecordBatch::num_rows).sum())
+        })
+    };
+    let ok = |s: &Session, sql: &str| run(s, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    let denied = |s: &Session, sql: &str| {
+        let e = run(s, sql).map(|_| ()).unwrap_err();
+        assert_eq!(e.error_class().name(), DENIED, "{sql}: {e}");
+    };
+    let w = World::new();
+    let (root, ana, bob) = (w.admin(), w.user("ana"), w.user("bob"));
+    ok(&root, "CREATE TABLE src (a INT) USING delta");
+    ok(&root, "INSERT INTO src VALUES (1)");
+    let create = "CREATE MATERIALIZED VIEW v INCREMENTAL AUTO AS SELECT a FROM src";
+    ok(&root, "GRANT USAGE ON SCHEMA default TO user:ana");
+    ok(&root, "GRANT CREATE ON SCHEMA default TO user:ana");
+    denied(&ana, create);
+    ok(&root, "GRANT SELECT ON TABLE src TO user:ana");
+    ok(&ana, create);
+    ok(&root, "INSERT INTO src VALUES (2)");
+    ok(&ana, "REFRESH MATERIALIZED VIEW v");
+    assert_eq!(ok(&ana, "SELECT * FROM v"), 2);
+    denied(&bob, "SELECT * FROM v");
+    run(&bob, "REFRESH MATERIALIZED VIEW v").unwrap_err();
+
+    // A view whose first refresh fails stays, and is its creator's too.
+    ok(&root, "INSERT INTO src VALUES (0)");
+    let fails = "CREATE MATERIALIZED VIEW late INCREMENTAL AUTO \
+         AS SELECT CAST(raise_error('zero') AS INT) AS q FROM src WHERE a = 0";
+    let e = run(&ana, fails).unwrap_err();
+    assert_ne!(e.error_class().name(), DENIED, "{e}");
+    ok(&root, "DELETE FROM src WHERE a = 0");
+    denied(&bob, "DROP TABLE late");
+    ok(&ana, "REFRESH MATERIALIZED VIEW late");
+    assert_eq!(ok(&ana, "SELECT * FROM late"), 0);
+    ok(&ana, "DROP TABLE late");
 }

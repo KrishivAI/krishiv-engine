@@ -73,6 +73,8 @@ pub(super) fn single_partition(root: &Arc<LogicalPlan>) -> bool {
             | PlanNode::ColumnNames { input, .. }
             | PlanNode::Sample { input, .. }
             | PlanNode::Generate { input, .. }
+            | PlanNode::EventTimeWatermark { input, .. }
+            | PlanNode::StreamDeduplicate { input, .. }
             | PlanNode::CollectMetrics { input, .. }
             | PlanNode::JoinHint { input, .. }
             | PlanNode::Shift { input, .. }
@@ -228,7 +230,8 @@ impl Hints {
     ) -> Arc<LogicalPlan> {
         let ident: Option<Vec<String>> = match &p.node {
             PlanNode::SubqueryAlias { alias, .. } => Some(alias_parts(alias)),
-            PlanNode::Scan(s) => match &s.source {
+            PlanNode::Scan(crate::Scan { source, .. })
+            | PlanNode::StreamScan(crate::StreamScan { source, .. }) => match source {
                 ReadSource::Table { name, .. } => Some(name.clone()),
                 // Neither a file read nor a local relation has a table name.
                 ReadSource::Files { .. } | ReadSource::Local(_) | ReadSource::Connector { .. } => {
@@ -242,7 +245,8 @@ impl Hints {
             } => {
                 let inner = match &input.node {
                     PlanNode::SubqueryAlias { alias, .. } => Some(alias_parts(alias)),
-                    PlanNode::Scan(s) => match &s.source {
+                    PlanNode::Scan(crate::Scan { source, .. })
+                    | PlanNode::StreamScan(crate::StreamScan { source, .. }) => match source {
                         ReadSource::Table { name, .. } => Some(name.clone()),
                         ReadSource::Files { .. }
                         | ReadSource::Local(_)

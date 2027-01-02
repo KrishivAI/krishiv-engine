@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! [`RestClient`]: Krishiv's own read client of one Iceberg REST catalog (decision 8, T067 §3.4, owner decision
-//! 2026-11-15): `GET /v1/config`, the namespace and table listings, `loadTable` and `loadCredentials`.
+//! 2026-11-15): `GET /v1/config`, the namespace and table listings, `loadTable` and `loadCredentials`; the view
+//! calls are in `client/views.rs`.
 //!
 //! - **Config.** Fetched once, on first use (with the declared `warehouse`). Only `prefix` and
 //!   `namespace-separator` are taken from it, after a check that neither can leave `/v1/` (they go into the path as
@@ -13,16 +14,18 @@
 //!   [`check_location`] before the table is returned.
 //! - **Refusals.** A table whose `read-restrictions` impose anything is refused (`KRISHIV_UNSUPPORTED_FEATURE`, T067
 //!   §4.1: Krishiv cannot apply them yet, and the spec says such a reader must fail), as is one whose `config` says
-//!   `scan-planning-mode=server`.
+//!   `scan-planning-mode=server` when the catalog does not offer the plan endpoint (or in a build without `session`,
+//!   which has nothing that asks for a plan). The planning calls are in `client/plan.rs`; a caller that reads the
+//!   manifests itself must refuse such a table.
 //! - **Limits.** Each call has one `request_timeout`, the first call's config fetch and every page of a listing
 //!   included; listings
 //!   stop at `max_pages` and `max_list_entries` and refuse a page token the server repeats or one past 4 KiB.
 //! - **Names.** An empty, `.` or `..` namespace level or table name is refused before a URL is built, and any path
 //!   the URL parser would rewrite is refused (it would address another resource).
-//! - **Not here yet (the `Catalog` step, PR-58a/b).** Which table `config` keys reach a store: endpoint and signer
-//!   overrides (`s3.endpoint`, `signer.uri`, refresh endpoints), `remote-signing-config` and the delegated-token
-//!   keys are returned as they are (secret-typed) and the `Catalog` over this client decides on them, with the
-//!   endpoint-override case of `catalog_location_confined`. `load_credentials` sends the caller's token; using a
+//! - **Table `config` keys.** `declared/table.rs` decides which reach a store. A signer URL is followed by
+//!   `signer.rs` on the catalog's own origin only, with the table's `remote-signing-config` unchanged; refresh
+//!   endpoints are never followed. The delegated-token keys are returned as they are (secret-typed)
+//!   and the `Catalog` over this client decides on them, with the endpoint-override case of `catalog_location_confined`. `load_credentials` sends the caller's token; using a
 //!   table's vended `token` for its later requests (T067 §4.1) comes with PR-58b. Copies of the client secret and
 //!   token inside `reqwest` (the form body, the header value) are not wiped.
 //!
@@ -40,19 +43,36 @@ use serde_json::Value;
 use url::Url;
 
 use super::auth::Tokens;
-use super::config::RestConfig;
+use super::config::{RestAuth, RestConfig};
 use super::delegated::RestCaller;
 use super::encode::{
     DEFAULT_NAMESPACE_SEPARATOR, namespace_path, namespace_query, path_segment, prefix_is_safe,
     separator_is_safe,
 };
 use super::error::{RestError, RestLimit, quoted};
-use super::transport::{Request, Transport};
+use super::transport::{Request, Signer, Transport};
 use super::types::{self, CatalogConfig, LoadedTable, Page, StorageCredential, TableIdent};
 use crate::location::{LocationPolicy, check_location, check_scheme};
 
+mod views;
+pub use views::ViewWrite;
+#[cfg(feature = "session")]
+#[path = "client_ddl.rs"]
+mod ddl;
+#[cfg(feature = "session")]
+pub(crate) use ddl::Ddl;
+#[cfg(feature = "session")]
+mod plan;
+
 /// The endpoint `loadCredentials` is advertised as.
 const LOAD_CREDENTIALS: &str = "GET /v1/{prefix}/namespaces/{namespace}/tables/{table}/credentials";
+
+/// The table's own signing endpoint, as a server advertises it.
+#[cfg(feature = "session")]
+const SIGN_TABLE: &str = "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/sign";
+/// The signing route when neither the table nor the server names one.
+#[cfg(feature = "session")]
+const DEFAULT_SIGN_ENDPOINT: &str = "v1/aws/s3/sign";
 
 /// `<base>/<segments...>`; each segment is already encoded (a `prefix` may hold `/`).
 pub(crate) fn join(base: &Url, segments: &[&str]) -> Result<Url, RestError> {
@@ -236,6 +256,10 @@ struct Server {
     prefix: Option<String>,
     separator: String,
     config: CatalogConfig,
+    /// `idempotency-key-lifetime`: how long a request with an `Idempotency-Key` may be sent again. `None`: the
+    /// server must be assumed to ignore the key.
+    #[cfg(feature = "session")]
+    key_lifetime: Option<std::time::Duration>,
 }
 
 /// A read client of one Iceberg REST catalog.
@@ -320,7 +344,7 @@ impl RestClient {
     ) -> Result<Self, KrishivError> {
         config.validate()?;
         let start = || -> Result<(Transport, Tokens), RestError> {
-            let http = Transport::start(
+            let http = Transport::start_with(
                 "krishiv-iceberg-rest",
                 &config.connector(),
                 config.allow_http
@@ -330,6 +354,22 @@ impl RestClient {
                         .is_some_and(|u| u.scheme() == "http"),
                 config.limits.request_timeout,
                 config.limits.max_response_bytes,
+                match &config.auth {
+                    RestAuth::SigV4 {
+                        region,
+                        service,
+                        access_key_id,
+                        secret_access_key,
+                        session_token,
+                    } => Some(Signer {
+                        region: region.clone(),
+                        service: service.clone(),
+                        access_key_id: access_key_id.clone(),
+                        secret: secret_access_key.clone(),
+                        session_token: session_token.clone(),
+                    }),
+                    _ => None,
+                },
             )?;
             let mut tokens = Tokens::new(
                 &name,
@@ -502,12 +542,21 @@ impl RestClient {
                 url.query_pairs_mut().append_pair("warehouse", w);
             }
             let value = self
-                .get(caller, &url, &[], deadline, &[])?
-                .ok_or(RestError::Status {
-                    status: 404,
-                    kind: Some("NoSuchWarehouseException".to_owned()),
+                .get(caller, &url, &[], deadline, &[])
+                .map_err(|e| match e {
+                    RestError::Status {
+                        status: 404,
+                        kind,
+                        message,
+                    } => RestError::NoConfig { kind, message },
+                    e => e,
+                })?
+                .ok_or(RestError::NoConfig {
+                    kind: None,
                     message: None,
                 })?;
+            #[cfg(feature = "session")]
+            let key_lifetime = plan::key_lifetime(&value);
             let config = CatalogConfig::from_json(value)?;
             if config.get("uri").is_some() {
                 tracing::info!(
@@ -516,7 +565,12 @@ impl RestClient {
                     "the Iceberg REST catalog's config names a `uri`; it is ignored (requests go to the declared URI only)"
                 );
             }
-            let prefix = match config.get("prefix").filter(|p| !p.is_empty()) {
+            let declared = self.config.prefix.as_deref();
+            let merged = match declared {
+                Some(p) if !config.overrides.contains_key("prefix") => Some(p),
+                _ => config.get("prefix"),
+            };
+            let prefix = match merged.filter(|p| !p.is_empty()) {
                 Some(p) if prefix_is_safe(p) => Some(p.to_owned()),
                 Some(_) => {
                     return Err(RestError::Protocol(
@@ -538,6 +592,8 @@ impl RestClient {
                 prefix,
                 separator,
                 config,
+                #[cfg(feature = "session")]
+                key_lifetime,
             })
         };
         let fetched = Arc::new(fetch().map_err(fail)?);
@@ -694,7 +750,7 @@ impl RestClient {
     /// # Errors
     /// `KRISHIV_CATALOG_FAILURE`/`KRISHIV_CATALOG_LIMIT_EXCEEDED` for a failed call;
     /// `KRISHIV_CATALOG_LOCATION_REFUSED` for a location the policy refuses; `KRISHIV_UNSUPPORTED_FEATURE` for read
-    /// restrictions or server-side scan planning.
+    /// restrictions, or server-side scan planning at a catalog that does not offer it.
     pub fn load_table(
         &self,
         namespace: &[String],
@@ -768,7 +824,12 @@ impl RestClient {
             if let Some(s) = snapshots {
                 url.query_pairs_mut().append_pair("snapshots", s.as_str());
             }
-            let headers = self.delegation_headers();
+            // A metadata-only read asks for no storage credentials.
+            let headers = if caller.metadata_only {
+                Vec::new()
+            } else {
+                self.delegation_headers()
+            };
             self.get_with(
                 &self.tokens,
                 caller,
@@ -796,11 +857,11 @@ impl RestClient {
         if loaded.restricted {
             return Err(unsupported("Iceberg REST read restrictions"));
         }
-        if loaded
-            .config
-            .get("scan-planning-mode")
-            .is_some_and(|m| m.expose_secret().eq_ignore_ascii_case("server"))
-        {
+        #[cfg(feature = "session")]
+        let plans = plan::plans_scans(&server);
+        #[cfg(not(feature = "session"))]
+        let plans = false;
+        if loaded.planned_by_server() && !plans {
             return Err(unsupported("Iceberg REST server-side scan planning"));
         }
         self.check_locations(&what, &loaded)?;
@@ -856,6 +917,45 @@ impl RestClient {
         table: &str,
         body: &[u8],
     ) -> Result<CommitReply, CommitFailure> {
+        self.post_table(caller, namespace, table, body, |ns, name| {
+            vec!["namespaces".to_owned(), ns, "tables".to_owned(), name]
+        })
+    }
+
+    /// Registers `table` from the existing metadata file `metadata_location` (`registerTable`,
+    /// `POST /v1/{prefix}/namespaces/{ns}/register`), under the rules of
+    /// [`commit_table_as`](Self::commit_table_as): one deadline, no retry except once after a 401,
+    /// and a 200 that does not validate is a failure after sending.
+    ///
+    /// # Errors
+    /// As [`commit_table_as`](Self::commit_table_as).
+    pub fn register_table_as(
+        &self,
+        caller: &RestCaller,
+        namespace: &[String],
+        table: &str,
+        metadata_location: &str,
+    ) -> Result<CommitReply, CommitFailure> {
+        let body = serde_json::json!({
+            "name": table,
+            "metadata-location": metadata_location,
+        })
+        .to_string();
+        self.post_table(caller, namespace, table, body.as_bytes(), |ns, _| {
+            vec!["namespaces".to_owned(), ns, "register".to_owned()]
+        })
+    }
+
+    /// One `POST` that answers with a `LoadTableResult`, to the path `segments` makes of the
+    /// encoded namespace and table name.
+    fn post_table(
+        &self,
+        caller: &RestCaller,
+        namespace: &[String],
+        table: &str,
+        body: &[u8],
+        segments: impl FnOnce(String, String) -> Vec<String>,
+    ) -> Result<CommitReply, CommitFailure> {
         let what = relation(namespace, Some(table));
         let unsent = |reason: String| CommitFailure {
             sent: false,
@@ -875,8 +975,9 @@ impl RestClient {
         let url = check_namespace(namespace, Some(table))
             .and_then(|()| {
                 let ns = namespace_path(namespace, &server.separator);
-                let name = path_segment(table);
-                self.url(&server, &["namespaces", &ns, "tables", &name])
+                let path = segments(ns, path_segment(table));
+                let path: Vec<&str> = path.iter().map(String::as_str).collect();
+                self.url(&server, &path)
             })
             .map_err(|e| unsent(e.detail()))?;
         let mut headers = self.delegation_headers();
@@ -947,6 +1048,153 @@ impl RestClient {
         }
     }
 
+    #[cfg(feature = "session")]
+    /// The signer URL for `endpoint` (an absolute URL, or a path under `uri`, the catalog URI when
+    /// absent). The catalog token goes there, so it has to be on the catalog's own origin.
+    pub(crate) fn signer_url(
+        &self,
+        uri: Option<&str>,
+        endpoint: Option<&str>,
+    ) -> Result<Url, RestError> {
+        let endpoint = endpoint.unwrap_or(DEFAULT_SIGN_ENDPOINT);
+        let absolute = endpoint.starts_with("http://") || endpoint.starts_with("https://");
+        let url = if absolute {
+            Url::parse(endpoint)
+        } else {
+            let base = uri.unwrap_or(self.config.uri.as_str());
+            Url::parse(&format!(
+                "{}/{}",
+                base.trim_end_matches('/'),
+                endpoint.trim_start_matches('/')
+            ))
+        }
+        .map_err(|_| RestError::Protocol("the signer URI is not a URL".to_owned()))?;
+        // An origin leaves these out, and they would go out as Basic credentials beside the caller's.
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(RestError::Protocol(
+                "the signer URI holds a user name or password".to_owned(),
+            ));
+        }
+        if url.origin() == self.config.uri.origin() {
+            Ok(url)
+        } else {
+            Err(RestError::Protocol(
+                "the signer URI is not on the catalog's origin".to_owned(),
+            ))
+        }
+    }
+
+    #[cfg(feature = "session")]
+    /// Whether the client signs its own requests to the catalog (SigV4).
+    pub(crate) fn signs_requests(&self) -> bool {
+        matches!(self.config.auth, RestAuth::SigV4 { .. })
+    }
+
+    #[cfg(feature = "session")]
+    /// The signer URL of a table that names none: the table's own signing endpoint when the server
+    /// advertises it, else the default route.
+    pub(crate) fn table_signer_url(
+        &self,
+        caller: &RestCaller,
+        namespace: &[String],
+        table: &str,
+    ) -> Result<Url, RestError> {
+        let server = self
+            .server(caller, self.deadline())
+            .map_err(|e| RestError::Transport(format!("the catalog configuration: {e}")))?;
+        if !server.config.supports(SIGN_TABLE) {
+            return self.signer_url(None, None);
+        }
+        check_namespace(namespace, Some(table))?;
+        let ns = namespace_path(namespace, &server.separator);
+        let name = path_segment(table);
+        self.url(&server, &["namespaces", &ns, "tables", &name, "sign"])
+    }
+
+    #[cfg(feature = "session")]
+    /// Asks the signer at `url` to sign a storage request, as `caller`, with the table's own token
+    /// when it has one; a token the signer refuses is cleared and the caller's used instead.
+    /// `named` are the headers the table's signing configuration names.
+    /// Returns the answer's body and whether it may be cached. Each request sent is counted.
+    pub(crate) fn sign_storage(
+        &self,
+        caller: &RestCaller,
+        table_token: &mut Option<&SecretString>,
+        url: &Url,
+        named: &[(String, SecretString)],
+        body: &[u8],
+    ) -> Result<(Vec<u8>, bool), RestError> {
+        let count = krishiv_store::signer_calls::count;
+        self.sign_storage_counted(caller, table_token, url, named, body, count)
+    }
+
+    /// [`Self::sign_storage`], with `count` called for each request sent.
+    #[cfg(feature = "session")]
+    pub(super) fn sign_storage_counted(
+        &self,
+        caller: &RestCaller,
+        table_token: &mut Option<&SecretString>,
+        url: &Url,
+        named: &[(String, SecretString)],
+        body: &[u8],
+        count: impl Fn(),
+    ) -> Result<(Vec<u8>, bool), RestError> {
+        let deadline = self.deadline();
+        let mut headers = self.delegation_headers();
+        headers.extend(self.act_as(caller)?);
+        let mut retried = false;
+        loop {
+            let bearer = match *table_token {
+                Some(t) => Some(t.clone()),
+                None => self.tokens.token(caller, &self.http, deadline)?,
+            };
+            let mut request = Request::get(url.clone());
+            request.post = true;
+            request.json = Some(body.to_vec());
+            request.headers.clone_from(&headers);
+            request.named_headers = named.to_vec();
+            request.bearer.clone_from(&bearer);
+            let sent = self.http.call_tracked(request, deadline);
+            if sent.as_ref().map_or_else(|failure| failure.sent, |_| true) {
+                count();
+            }
+            let response = sent.map_err(|failure| failure.error)?;
+            // As `get_with`: an expired table token is answered 401 or 419.
+            if matches!(response.status, 401 | 419) && table_token.is_some() {
+                *table_token = None;
+                continue;
+            }
+            if response.status == 401
+                && !retried
+                && self.tokens.refreshable()
+                && bearer.as_ref().is_none_or(|b| self.tokens.worth_retry(b))
+            {
+                if let Some(refused) = bearer.as_ref() {
+                    self.tokens.invalidate(refused);
+                }
+                retried = true;
+                continue;
+            }
+            if response.status != 200 {
+                return Err(RestError::Status {
+                    status: response.status,
+                    kind: None,
+                    message: None,
+                });
+            }
+            return Ok((response.body, response.cache_private));
+        }
+    }
+
+    #[cfg(feature = "session")]
+    /// `error` of the signer as the engine error for `relation` in this catalog. A storage request it
+    /// did not sign failed at the signer, not at the storage: the text says so.
+    pub(crate) fn signing_error(&self, error: RestError, relation: &str) -> KrishivError {
+        error
+            .of_signer()
+            .into_error(&self.name, relation, &self.config.limits)
+    }
+
     fn check_locations(&self, what: &str, t: &LoadedTable) -> Result<(), KrishivError> {
         let policy = &*self.policy;
         if let Some(m) = &t.metadata_location {
@@ -1000,6 +1248,35 @@ impl RestClient {
         table: &str,
         write: bool,
     ) -> Result<Option<Vec<StorageCredential>>, KrishivError> {
+        self.load_credentials_with(caller, table_token, namespace, table, write, None)
+    }
+
+    /// New credentials of the plan `plan_id` of a scan of this table (`planId`); `Ok(None)` on a 404. `table_token` as
+    /// [`load_credentials_for`](Self::load_credentials_for).
+    ///
+    /// # Errors
+    /// As [`load_credentials_as`](Self::load_credentials_as).
+    #[cfg(feature = "session")]
+    pub(crate) fn load_plan_credentials(
+        &self,
+        caller: &RestCaller,
+        table_token: &mut Option<&SecretString>,
+        namespace: &[String],
+        table: &str,
+        plan_id: &str,
+    ) -> Result<Option<Vec<StorageCredential>>, KrishivError> {
+        self.load_credentials_with(caller, table_token, namespace, table, false, Some(plan_id))
+    }
+
+    fn load_credentials_with(
+        &self,
+        caller: &RestCaller,
+        table_token: &mut Option<&SecretString>,
+        namespace: &[String],
+        table: &str,
+        write: bool,
+        plan_id: Option<&str>,
+    ) -> Result<Option<Vec<StorageCredential>>, KrishivError> {
         // One deadline for the whole call: the config fetch on first use, every page, the token.
         let deadline = self.deadline();
         let server = self.server(caller, deadline)?;
@@ -1022,10 +1299,13 @@ impl RestClient {
             check_namespace(namespace, Some(table))?;
             let ns = namespace_path(namespace, &server.separator);
             let name = path_segment(table);
-            let url = self.url(
+            let mut url = self.url(
                 &server,
                 &["namespaces", &ns, "tables", &name, "credentials"],
             )?;
+            if let Some(id) = plan_id {
+                url.query_pairs_mut().append_pair("planId", id);
+            }
             self.get_with(
                 &self.tokens,
                 caller,
@@ -1090,6 +1370,8 @@ mod tests {
                 prefix: None,
                 separator: DEFAULT_NAMESPACE_SEPARATOR.to_owned(),
                 config: CatalogConfig::default(),
+                #[cfg(feature = "session")]
+                key_lifetime: None,
             })
         };
         let mut cache = ConfigCache::default();

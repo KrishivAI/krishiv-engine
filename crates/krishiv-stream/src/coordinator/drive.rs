@@ -32,9 +32,9 @@ use futures::future::{BoxFuture, LocalBoxFuture};
 use krishiv_common::error::{KrishivError, KrishivInvalidConfigValue};
 use krishiv_types::stream::{EpochId, SourceId};
 
-use super::cut::OperatorNoData;
+pub use super::cut::OperatorNoData;
 use super::io::Offsets;
-use super::run::{CutBound, EpochBatchedLoop, EpochOutcome};
+use super::run::{CutBound, EpochBatchedLoop, EpochOutcome, EpochRows};
 use crate::trigger::{Profile, TriggeredKind, spark_time};
 
 /// Spark's `ProcessingTimeExecutor.nextBatchTime`: the next multiple of `interval_ms` after `now_ms`
@@ -70,6 +70,8 @@ pub enum Progress {
         started_ms: i64,
         /// When it ended.
         ended_ms: i64,
+        /// The rows it read and wrote.
+        rows: EpochRows,
     },
     /// A tick cut nothing; reported at most every `noDataProgressEventInterval`, with the batch
     /// id the next epoch will take (Spark's idle progress).
@@ -95,6 +97,21 @@ pub trait DriverEnv: Send + Sync {
 
     /// One progress fact (S4 §7).
     fn progress(&self, progress: Progress);
+
+    /// An epoch-batched tick starts: what the sources hold from here on, this tick sees.
+    fn tick(&self) {}
+
+    /// The tick found no new data, called every time: [`Progress::Idle`] is throttled, and a
+    /// caller that waits until all available data is processed must see the first one.
+    /// `started_ms` is when the tick started. A throttled [`Progress::Idle`] of the same tick
+    /// comes first.
+    fn idle(&self, _started_ms: i64) {}
+
+    /// Asked before each epoch; an error ends the query, once the epochs that already ran are
+    /// committed. A cancel of the query does not wait for the answer.
+    fn before_epoch(&self) -> BoxFuture<'_, Result<(), KrishivError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
 
     /// One of Spark's WARN lines, with its text.
     fn warn(&self, message: &str);
@@ -185,7 +202,7 @@ impl DriverConf {
 pub enum DriveEnd {
     /// A triggered run finished its data: the query is `TERMINATED` (S4 §3).
     Terminated,
-    /// The query was cancelled.
+    /// The query was cancelled or stopped; the run has no commit group left to close.
     Cancelled,
     /// A `Stop` was read: the open lake-commit group is committed and no later epoch ran.
     Stopped,
@@ -216,10 +233,14 @@ pub trait EpochRunner {
     fn available_now_targets<'a>(
         &'a mut self,
         wrapped: &'a BTreeSet<SourceId>,
+        at_us: i64,
     ) -> LocalBoxFuture<'a, Result<Option<Offsets>, KrishivError>>;
 
     /// The epoch the next cut takes (an idle progress's pending batch id).
     fn next_epoch(&self) -> EpochId;
+
+    /// [`EpochBatchedLoop::last_rows`].
+    fn last_rows(&self) -> EpochRows;
 
     /// [`EpochBatchedLoop::idle`].
     fn idle<'a>(
@@ -265,8 +286,15 @@ impl EpochRunner for EpochBatchedLoop<'_> {
     fn available_now_targets<'a>(
         &'a mut self,
         wrapped: &'a BTreeSet<SourceId>,
+        at_us: i64,
     ) -> LocalBoxFuture<'a, Result<Option<Offsets>, KrishivError>> {
-        Box::pin(EpochBatchedLoop::available_now_targets(self, wrapped))
+        Box::pin(EpochBatchedLoop::available_now_targets(
+            self, wrapped, at_us,
+        ))
+    }
+
+    fn last_rows(&self) -> EpochRows {
+        EpochBatchedLoop::last_rows(self)
     }
 
     fn next_epoch(&self) -> EpochId {
@@ -352,6 +380,33 @@ async fn one_epoch(
     runner: &mut dyn EpochRunner,
     env: &dyn DriverEnv,
 ) -> Result<(EpochOutcome, i64), KrishivError> {
+    let mut verdict = None;
+    let asked = runner
+        .idle(Box::pin(async {
+            verdict = Some(env.before_epoch().await);
+        }))
+        .await?;
+    if asked.is_none() {
+        return Ok((EpochOutcome::Cancelled, env.now_ms()));
+    }
+    // A stop ends the wait before the check has answered: no epoch runs unchecked.
+    let Some(verdict) = verdict else {
+        return Ok((runner.stop().await?, env.now_ms()));
+    };
+    if let Err(refused) = verdict {
+        // The epochs that ran were allowed, so their open commit group is closed first. A close
+        // that fails or is cancelled leaves the group to the next start, as any other failure.
+        return match runner.close_group().await {
+            Ok(None) => Ok((EpochOutcome::Cancelled, env.now_ms())),
+            Ok(Some(())) => Err(refused),
+            Err(failed) => {
+                env.warn(&format!(
+                    "The open commit group was not committed before the query ended: {failed}"
+                ));
+                Err(refused)
+            }
+        };
+    }
     let started_ms = env.now_ms();
     let operators = env.operators();
     let outcome = runner
@@ -360,6 +415,7 @@ async fn one_epoch(
     if let EpochOutcome::Ran(epoch) = outcome {
         env.progress(Progress::Epoch {
             epoch,
+            rows: runner.last_rows(),
             started_ms,
             ended_ms: env.now_ms(),
         });
@@ -385,7 +441,9 @@ async fn epoch_batched(
         }
         // One clock reading is both the epoch's start and its place on the grid: with two, a grid
         // point between them would give that point two epochs.
+        env.tick();
         let (outcome, trigger_ms) = one_epoch(runner, env).await?;
+        let next_ms = next_batch_time(trigger_ms, interval_ms);
         match outcome {
             EpochOutcome::Cancelled => return Ok(DriveEnd::Cancelled),
             EpochOutcome::Stopped => return Ok(DriveEnd::Stopped),
@@ -395,9 +453,10 @@ async fn epoch_batched(
                 if idle.idle(now) {
                     env.progress(Progress::Idle {
                         pending: runner.next_epoch(),
-                        at_ms: now,
+                        at_ms: trigger_ms,
                     });
                 }
+                env.idle(trigger_ms);
                 // Spark sleeps `pollingDelay` after a tick that cut nothing; a `Cancel` or a
                 // task's loss is seen during the sleep.
                 let sleep = env.sleep_until(now.saturating_add(millis(conf.polling_delay)));
@@ -411,7 +470,6 @@ async fn epoch_batched(
             if elapsed > interval_ms {
                 env.warn(&falling_behind(interval_ms, elapsed));
             }
-            let next_ms = next_batch_time(trigger_ms, interval_ms);
             if runner.idle(env.sleep_until(next_ms)).await?.is_none() {
                 return Ok(DriveEnd::Cancelled);
             }
@@ -436,6 +494,9 @@ async fn once(
     // A restart's stored record runs alone, as recorded; no new cut (S4 §3.1, run item 5). After a
     // fall-back all of them run, then a new epoch if none of them could be a checkpoint.
     loop {
+        if runner.stop_requested() {
+            return stop(runner).await;
+        }
         if !runner.has_replay() {
             runner.set_bound(CutBound::All);
         }
@@ -488,7 +549,8 @@ async fn available_now(
             ));
         }
     }
-    let Some(targets) = runner.available_now_targets(&wrapped).await? else {
+    let at_us = env.now_ms().saturating_mul(1000);
+    let Some(targets) = runner.available_now_targets(&wrapped, at_us).await? else {
         return Ok(DriveEnd::Cancelled);
     };
     runner.set_bound(CutBound::UpTo { targets, wrapped });

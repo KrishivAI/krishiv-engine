@@ -30,21 +30,21 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
 use arrow_schema::{DataType, Field, Schema};
 use futures::{StreamExt, TryStreamExt};
-use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::KrishivError;
 use krishiv_exec::FileSelections;
-use krishiv_io::parquet::ParquetFormat;
 use krishiv_io::{
-    ByteRange, ColumnPath, FieldMapping, FileFormat as _, FileRef, FormatOptions, IoContext,
-    PushdownExpr, RowSelection, ScalarValue, ScanOptions, ScanRequest, ScanStream,
+    ByteRange, ColumnPath, FieldMapping, FileRef, IoContext, PushdownExpr, RowSelection,
+    ScalarValue, ScanOptions, ScanRequest, ScanStream,
 };
 use krishiv_memory::{ConsumerHandle, Reservation};
 use roaring::RoaringTreemap;
 
+use super::read_format;
 use crate::plan::deletes::invalid;
-use crate::plan::{DataFileEntry, DeleteFileEntry, FileFormatKind, TaskDeletes, decode_dv};
+use crate::plan::{ContentFile, DataFileEntry, DeleteFileEntry, TaskDeletes, decode_dv};
 
 /// Delete files read at once.
-const DELETE_FILE_CONCURRENCY: usize = 8;
+pub(super) const DELETE_FILE_CONCURRENCY: usize = 8;
 /// The bytes a deleted position is charged: it is collected as a `u64`
 /// before it becomes a selection.
 const POSITION_BYTES: usize = 8;
@@ -93,8 +93,7 @@ impl FileSelections for DeleteSelections {
 /// # Errors
 /// The store's error for a delete file that is missing or unreadable;
 /// `KRISHIV_ICEBERG_INVALID_DELETES` for a corrupt DV or a negative or null
-/// position; `KRISHIV_UNSUPPORTED_FEATURE` for an Avro or ORC position
-/// delete file; `UNABLE_TO_ACQUIRE_MEMORY` when the positions do not fit.
+/// position; `UNABLE_TO_ACQUIRE_MEMORY` when the positions do not fit.
 pub(super) async fn load(
     io: &IoContext,
     locate: &(dyn Fn(&str) -> Result<FileRef, KrishivError> + Send + Sync),
@@ -127,7 +126,7 @@ pub(super) async fn load(
     let dv_reads: Vec<_> = dvs
         .iter()
         .map(|(data, dv)| async move {
-            read_dv(io, locate, mem, dv)
+            read_dv(io, locate, mem, &dv.entry.file)
                 .await
                 .map(|(p, charge)| (data.clone(), p, charge))
         })
@@ -216,7 +215,7 @@ pub(super) async fn positions_of(
     for d in files {
         match d.kind {
             crate::plan::DeleteKind::DeletionVector => {
-                let (p, charge) = read_dv(io, locate, mem, d).await?;
+                let (p, charge) = read_dv(io, locate, mem, &d.entry.file).await?;
                 out |= p;
                 drop(charge);
             }
@@ -241,15 +240,7 @@ pub(super) async fn read_position_file(
     paths: &BTreeSet<String>,
 ) -> Result<(HashMap<String, Vec<u64>>, Reservation), KrishivError> {
     let f = &d.entry.file;
-    if f.format != FileFormatKind::Parquet {
-        return Err(KrishivUnsupportedFeature {
-            feature: format!(
-                "reading Iceberg {:?} position delete files ({})",
-                f.format, f.path
-            ),
-        }
-        .into());
-    }
+    let format = read_format::format_of(f, "position delete files")?;
     let mut file = locate(&f.path)?;
     file.size = f.size;
     let schema = Arc::new(Schema::new(vec![
@@ -273,11 +264,11 @@ pub(super) async fn read_position_file(
     let mut charge = mem.reservation();
     let mut stream = ScanStream::open(
         io,
-        &ParquetFormat,
+        format.as_ref(),
         file.clone(),
         ByteRange::whole(file.size),
         &req,
-        &FormatOptions::defaults(ParquetFormat.options()),
+        &read_format::read_options(),
         mem.reservation(),
         ScanOptions::default(),
     )
@@ -328,15 +319,14 @@ pub(super) async fn read_position_file(
     Ok((out, charge))
 }
 
-/// The positions of the deletion vector `dv`, and the reservation of `mem`
+/// The positions of the deletion vector `f`, and the reservation of `mem`
 /// paying for them.
 pub(super) async fn read_dv(
     io: &IoContext,
     locate: &(dyn Fn(&str) -> Result<FileRef, KrishivError> + Send + Sync),
     mem: &Arc<ConsumerHandle>,
-    dv: &DeleteFileEntry,
+    f: &ContentFile,
 ) -> Result<(RoaringTreemap, Reservation), KrishivError> {
-    let f = &dv.entry.file;
     let (Some(offset), Some(len)) = (f.content_offset, f.content_size_in_bytes) else {
         return Err(invalid(format!(
             "Deletion vector {} has no content offset or size",

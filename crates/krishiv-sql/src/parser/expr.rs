@@ -926,7 +926,7 @@ impl Parser<'_> {
             let s = unescape_string(
                 self.text(0),
                 !self.opts.escaped_string_literals,
-                self.opts.consecutive_string_literals,
+                self.opts.consecutive_string_literals && !self.opts.escaped_string_literals,
             );
             out.get_or_insert_with(String::new).push_str(&s);
             self.bump();
@@ -943,7 +943,7 @@ impl Parser<'_> {
         let s = unescape_string(
             self.text(0),
             !self.opts.escaped_string_literals,
-            self.opts.consecutive_string_literals,
+            self.opts.consecutive_string_literals && !self.opts.escaped_string_literals,
         );
         self.bump();
         Some(s)
@@ -1186,9 +1186,10 @@ impl Parser<'_> {
         Ok(self.mk(ExprKind::Column(parts), start))
     }
 
-    /// `type_name` (consumed) followed by one string literal.
+    /// `type_name` (consumed) followed by one string literal, whose escapes Spark decodes
+    /// whatever `escapedStringLiterals` says.
     fn typed_literal(&mut self, type_name: Ident, start: usize) -> Expr {
-        let value = unescape_string(self.text(0), !self.opts.escaped_string_literals, false);
+        let value = unescape_string(self.text(0), true, false);
         self.bump();
         self.mk(
             ExprKind::Literal(Literal::Typed { type_name, value }),
@@ -1211,6 +1212,16 @@ impl Parser<'_> {
     pub(super) fn current_like(&self, word: &str) -> bool {
         CURRENT_LIKE.iter().any(|k| crate::keywords::is_kw(word, k))
             || (self.opts.spark_4_3 && crate::keywords::is_kw(word, CURRENT_LIKE_4_3))
+    }
+
+    /// Whether token `n` can start a data type: a word that does not go on
+    /// with an expression, as in `not AS = 1` or `not AS IS NULL`.
+    fn data_type_word_at(&self, n: usize) -> bool {
+        const GOES_ON: [&str; 13] = [
+            "AS", "AND", "OR", "IS", "IN", "NOT", "LIKE", "ILIKE", "RLIKE", "REGEXP", "BETWEEN",
+            "DIV", "COLLATE",
+        ];
+        self.kind(n) == Some(TokenKind::Word) && !GOES_ON.iter().any(|k| self.kw_at(n, k))
     }
 
     /// Primaries that start with a keyword; `None` if the word is not one
@@ -1245,11 +1256,14 @@ impl Parser<'_> {
             let expr = if !self.opts.enforce_reserved_keywords
                 && self.kw_at(0, "NOT")
                 && self.kw_at(1, "AS")
-                && !self.kw_at(2, "AS")
+                && self.data_type_word_at(2)
             {
-                let at = self.pos;
-                let column = ExprKind::Column(vec![self.keyword_ident()]);
-                boxed(self.mk(column, at))
+                let column = self.keyword_ident();
+                let span = column.span;
+                boxed(Expr {
+                    kind: ExprKind::Column(vec![column]),
+                    span,
+                })
             } else {
                 boxed(self.expr()?)
             };
@@ -1468,6 +1482,8 @@ impl Parser<'_> {
             };
             let expr = if table_args && p.kw_at(0, "TABLE") {
                 p.table_argument()?
+            } else if table_args && p.kw_at(0, "SELECT") {
+                p.select_argument()?
             } else {
                 p.expr()?
             };
@@ -1477,6 +1493,26 @@ impl Parser<'_> {
                 span: p.span_from(start),
             })
         })
+    }
+
+    /// An argument of a table function that starts with `SELECT`: a column of that name, never a
+    /// query, so in `f(SELECT 1)` the error is at the `1` (Spark 4.2.0 and 4.3.0 runs).
+    fn select_argument(&mut self) -> PR<Expr> {
+        let start = self.start();
+        let checkpoint = self.checkpoint();
+        match self.expr() {
+            Err(Fail::Syntax)
+                if self.far <= checkpoint.pos && !self.opts.enforce_reserved_keywords =>
+            {
+                self.restore(checkpoint);
+                let word = self.keyword_ident();
+                Ok(self.mk(ExprKind::Column(vec![word]), start))
+            }
+            expr => {
+                self.commit(checkpoint);
+                expr
+            }
+        }
     }
 
     /// `TABLE(name)`, `TABLE(query)` or the invalid `TABLE name`, with its

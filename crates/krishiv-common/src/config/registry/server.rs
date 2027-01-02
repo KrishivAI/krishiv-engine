@@ -9,6 +9,73 @@ use std::time::Duration;
 use super::MIB;
 use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &CONNECT_PORT,
+    &CONNECT_ADDRESS,
+    &CONNECT_MAX_INBOUND_MESSAGE_SIZE,
+    &CONNECT_INFLIGHT_DECODE_BYTES,
+    &CONNECT_KEEPALIVE_ENABLED,
+    &CONNECT_KEEPALIVE_TIME,
+    &CONNECT_KEEPALIVE_TIMEOUT,
+    &CONNECT_SESSION_IDLE_TIMEOUT,
+    &CONNECT_SESSION_MAINTENANCE_INTERVAL,
+    &CONNECT_SESSION_TOMBSTONES,
+    &CONNECT_SPARK_PROFILE,
+    &CONNECT_MAX_SESSIONS,
+    &CONNECT_MAX_SESSIONS_PER_PRINCIPAL,
+    &CONNECT_MAX_OPERATIONS_PER_SESSION,
+    &CONNECT_EXECUTE_AHEAD_BYTES,
+    &CONNECT_EXECUTE_RETRY_BUFFER_SIZE,
+    &CONNECT_EXECUTE_SENDER_MAX_STREAM_DURATION,
+    &CONNECT_EXECUTE_SENDER_MAX_STREAM_SIZE,
+    &CONNECT_EXECUTE_DETACHED_TIMEOUT,
+    &CONNECT_EXECUTE_MAINTENANCE_INTERVAL,
+    &CONNECT_EXECUTE_ABANDONED_TOMBSTONES,
+    &CONNECT_MAX_RESPONSE_BYTES,
+    &CONNECT_ARTIFACTS_MAX_BYTES,
+    &CONNECT_ARTIFACTS_MAX_ARTIFACT_BYTES,
+    &CONNECT_ARTIFACTS_MAX_TOTAL_BYTES,
+    &CONNECT_MAX_CONNECTIONS,
+    &CONNECT_MAX_CONCURRENT_ANALYSES_PER_PRINCIPAL,
+    &CONNECT_HANDSHAKE_TIMEOUT,
+    &CONNECT_HTTP2_MAX_CONCURRENT_STREAMS,
+    &CONNECT_HTTP2_MAX_HEADER_LIST_BYTES,
+    &CONNECT_HTTP2_MAX_PENDING_ACCEPT_RESETS,
+    &SERVER_SHUTDOWN_TIMEOUT,
+    &SERVER_SQL_SUBSTITUTE_ENVIRONMENT,
+    &SERVER_READINESS_INTERVAL,
+    &SERVER_READINESS_TIMEOUT,
+    &SERVER_READINESS_FAILURE_THRESHOLD,
+    &SERVER_READINESS_REQUIRED,
+    &SERVER_MEMBER_ID,
+    &SERVER_ALLOW_CORE_DUMPS,
+    &SERVER_METRICS_PUBLIC,
+    &SERVER_ALLOWED_HOSTS,
+    &SERVER_ROLE,
+    &COORDINATOR_DIR,
+    &WORKLOAD_RESOURCE_GROUPS_FILE,
+    &FLIGHT_SQL_ENABLED,
+    &FLIGHT_SQL_HANDLE_TTL,
+    &FLIGHT_SQL_MAX_HANDLES_PER_SESSION,
+    &FLIGHT_SQL_MAX_HANDLES_PER_PRINCIPAL,
+    &FLIGHT_SQL_MAX_BATCH_ROWS,
+    &FLIGHT_SQL_MAX_SCHEMA_TABLES,
+    &FLIGHT_SQL_METADATA_TIMEOUT,
+    &FLIGHT_SQL_PROVISIONAL_TTL,
+    &FLIGHT_SQL_FETCH_IDLE_TIMEOUT,
+    &FLIGHT_SQL_MAX_STATEMENT_BYTES,
+    &FLIGHT_SQL_MAX_COMMAND_RESULT_BYTES,
+    &FLIGHT_SQL_MAX_HANDLE_BYTES_PER_PRINCIPAL,
+    &CONNECT_PYTHON_FUNCTIONS_CATALOG,
+    &MATERIALIZED_VIEWS_CATALOG,
+    &STATEMENT_ALLOWED_ORIGINS_FILE,
+    &TELEMETRY_OTLP_ENDPOINT,
+    &TELEMETRY_OTLP_HEADERS_FILE,
+    &TELEMETRY_OTLP_QUERY_TEXT,
+    &CONNECT_MAX_PLAN_DEPTH,
+];
+
 const fn startup(
     key: &'static str,
     group: ConfigGroup,
@@ -68,9 +135,11 @@ pub static CONNECT_INFLIGHT_DECODE_BYTES: ConfigEntry = startup(
     ConfigGroup::General,
     ValueType::Size,
     ConfigValue::Size(1024 * MIB),
-    "Bytes of request messages over 64 KiB that are decoded or being handled at once, \
-     over all requests; a request past it is refused as unavailable, which clients retry. \
-     One message larger than the whole limit is still admitted alone.",
+    "Bytes of request messages over 64 KiB that are being decoded or in a handler call at \
+     once, over all requests (a running execution is not counted); a request past it is refused \
+     as unavailable, which clients retry. One message larger than the whole limit is still \
+     admitted alone, so size memory for the larger of this limit and \
+     `spark.connect.grpc.maxInboundMessageSize`.",
     None,
 );
 
@@ -534,6 +603,26 @@ pub static SERVER_ROLE: ConfigEntry = startup(
     None,
 );
 
+/// `krishiv.coordinator.dir`: where `krishiv server` keeps the cluster record.
+pub static COORDINATOR_DIR: ConfigEntry = ConfigEntry {
+    key: "krishiv.coordinator.dir",
+    value_type: ValueType::String,
+    default: None,
+    doc: "Folder in which `krishiv server` keeps its cluster record: the cluster's id and a log of the \
+          server's starts, which a later release opens when the server becomes a cluster. Created when it \
+          is missing. Use a local disk or a block volume that only this server mounts; a network file \
+          system is not supported. The folder must be apart from every root of \
+          `krishiv.io.local.allowedRoots` and from the spill, cache, result, history, event and \
+          checkpoint and warehouse folders, or the server does not start \
+          (`KRISHIV_COORDINATOR_START_REFUSED`). Never start two servers from copies of one folder. \
+          When unset, nothing is written and the server has no cluster record.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+    group: ConfigGroup::General,
+};
+
 /// `krishiv.workload.resourceGroups.file`.
 pub static WORKLOAD_RESOURCE_GROUPS_FILE: ConfigEntry = ConfigEntry {
     key: "krishiv.workload.resourceGroups.file",
@@ -688,6 +777,22 @@ pub static CONNECT_PYTHON_FUNCTIONS_CATALOG: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// Where `krishiv server` keeps materialized views.
+pub static MATERIALIZED_VIEWS_CATALOG: ConfigEntry = ConfigEntry {
+    key: "krishiv.materializedViews.catalog",
+    value_type: ValueType::String,
+    default: None,
+    doc: "Path of the SQLite catalog file where the server keeps materialized view definitions and \
+          their refresh history, so they outlive a restart. Needs a `krishiv` binary built with the \
+          `catalog-sql` and `delta` features; when unset, views are kept in memory and end with the \
+          process.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
 /// `krishiv.statement.allowedOriginsFile` (HQ-E3, ADR 0067 §1).
 pub static STATEMENT_ALLOWED_ORIGINS_FILE: ConfigEntry = ConfigEntry {
     key: "krishiv.statement.allowedOriginsFile",
@@ -705,5 +810,61 @@ pub static STATEMENT_ALLOWED_ORIGINS_FILE: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::Startup,
     group: ConfigGroup::Security,
     version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.telemetry.otlp.endpoint`.
+pub static TELEMETRY_OTLP_ENDPOINT: ConfigEntry = ConfigEntry {
+    key: "krishiv.telemetry.otlp.endpoint",
+    value_type: ValueType::String,
+    default: None,
+    doc: "The base URL of an OTLP/HTTP collector, e.g. `http://localhost:4318`: `krishiv server` sends its query spans to `/v1/traces` and its metrics to `/v1/metrics`. When unset, nothing is exported (`OTEL_*` variables alone turn nothing on). A build without the `telemetry-otlp` feature refuses to start with it set.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    group: ConfigGroup::Egress,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.telemetry.otlp.headersFile`.
+pub static TELEMETRY_OTLP_HEADERS_FILE: ConfigEntry = ConfigEntry {
+    key: "krishiv.telemetry.otlp.headersFile",
+    value_type: ValueType::String,
+    default: None,
+    doc: "Path of a file of extra request headers for the collector, one `Name: value` per line; blank lines and lines starting with `#` are skipped. Read when the server starts; a malformed file stops the start without printing its content.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    group: ConfigGroup::Credential,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.telemetry.otlp.queryText`.
+pub static TELEMETRY_OTLP_QUERY_TEXT: ConfigEntry = ConfigEntry {
+    key: "krishiv.telemetry.otlp.queryText",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Whether exported spans carry the sanitized `db.query.text`. Off by default: only `db.query.summary` leaves the process.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.connect.maxPlanDepth`.
+pub static CONNECT_MAX_PLAN_DEPTH: ConfigEntry = ConfigEntry {
+    key: "krishiv.connect.maxPlanDepth",
+    value_type: ValueType::PositiveInt,
+    default: Some(ConfigValue::Int(1024)),
+    doc: "Deepest message nesting a Spark Connect plan may have: a plan nested deeper is rejected \
+          while it is decoded, before anything recurses into it (Spark's default for \
+          `spark.connect.grpc.marshallerRecursionLimit` is also 1024). A relation or expression \
+          costs two levels, so the default allows about 500 chained operators. Values above 4096 are \
+          lowered to 4096, the most the decode stack is sized for.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
+    version_added: "0.3.0",
     spark_alias: None,
 };

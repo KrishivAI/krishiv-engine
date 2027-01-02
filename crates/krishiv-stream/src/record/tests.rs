@@ -18,6 +18,13 @@ fn split(source: u32, name: &str) -> SourceSplit {
     }
 }
 
+fn source(id: u32, name: Option<&str>) -> SourceEntry {
+    SourceEntry {
+        id: SourceId(id),
+        name: name.map(str::to_owned),
+    }
+}
+
 pub(crate) fn record(epoch: u64) -> EpochRecord {
     EpochRecord {
         profile: krishiv_types::stream::ProfileKind::EpochBatched,
@@ -29,6 +36,7 @@ pub(crate) fn record(epoch: u64) -> EpochRecord {
                 for_eviction_us: 60_000_000,
             },
         },
+        sources: vec![source(1, None), source(0, None)],
         end_offsets: Some(BTreeMap::from([
             (split(0, "t-0"), SourceOffset::new(1, b"\x00\x09")),
             (split(1, "t-0"), SourceOffset::new(2, b"x")),
@@ -44,6 +52,18 @@ pub(crate) fn record(epoch: u64) -> EpochRecord {
         checkpoint: true,
         conf: pinned_conf("4.2", |_| None),
     }
+}
+
+/// [`record`] of a query with the one source 0, not named.
+pub(crate) fn one_source_record(epoch: u64) -> EpochRecord {
+    let mut r = record(epoch);
+    r.sources = vec![source(0, None)];
+    if let Some(ends) = &mut r.end_offsets {
+        ends.retain(|split, _| split.source == SourceId(0));
+    }
+    r.start_offsets
+        .retain(|split, _| split.source == SourceId(0));
+    r
 }
 
 fn header() -> RecordHeader {
@@ -77,8 +97,64 @@ fn record_round_trips_in_both_profiles() {
     )
     .unwrap();
     assert_eq!(back.body, continuous);
+
+    let named = EpochRecord {
+        sources: vec![source(1, Some("orders")), source(0, Some("users"))],
+        ..record(4)
+    };
+    let back = decode_record(
+        named.context.epoch,
+        &encode_record(&named, &header(), writer()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(back.body, named);
     assert_eq!(record_path(EpochId(4)), "epochs/4.json");
     assert_eq!(cut_path(EpochId(4)), "epochs/4.cut.json");
+}
+
+/// Design D9: a source list that contradicts itself or the offsets is refused.
+#[test]
+fn a_record_with_a_wrong_source_list_is_refused() {
+    for (sources, want) in [
+        (
+            vec![source(0, None), source(0, None)],
+            "id 0 is listed twice",
+        ),
+        (
+            vec![source(0, Some("a")), source(1, Some("a"))],
+            "name `a` is listed twice",
+        ),
+        (
+            vec![source(0, Some("a")), source(1, None)],
+            "some sources are named",
+        ),
+        (vec![source(0, None)], "source id 1, which `sources`"),
+        (Vec::new(), "source id 0, which `sources`"),
+    ] {
+        let bad = EpochRecord {
+            sources,
+            ..record(3)
+        };
+        let e = decode_record(
+            bad.context.epoch,
+            &encode_record(&bad, &header(), writer()).unwrap(),
+        )
+        .unwrap_err();
+        assert!(matches!(e, CheckpointFileError::Body { .. }), "{e}");
+        assert!(e.to_string().contains(want), "{e}");
+    }
+    // A split's start alone is checked too.
+    let bad = EpochRecord {
+        sources: vec![source(0, None)],
+        end_offsets: None,
+        ..record(3)
+    };
+    let e = decode_record(
+        bad.context.epoch,
+        &encode_record(&bad, &header(), writer()).unwrap(),
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains("source id 1"), "{e}");
 }
 
 #[test]
@@ -145,7 +221,7 @@ fn pinned_conf_follows_the_spark_line() {
     let old = pinned_conf("3.5", |_| None);
     assert!(!old.contains_key(new_in_42));
     assert!(old.contains_key("spark.sql.streaming.multipleWatermarkPolicy"));
-    let set = pinned_conf("4.2", |k| {
+    let set = pinned_conf("4.3", |k| {
         matches!(
             k,
             "spark.sql.streaming.multipleWatermarkPolicy" | "spark.sql.ansi.enabled"
@@ -155,6 +231,69 @@ fn pinned_conf_follows_the_spark_line() {
     assert_eq!(set.len(), PINNED_SPARK_CONFS.len());
     assert_eq!(set["spark.sql.streaming.multipleWatermarkPolicy"], "max");
     assert!(!set.contains_key("spark.sql.ansi.enabled"));
+}
+
+/// The table rows of `heading` in the streaming support page, split into cells.
+fn support_rows(heading: &str) -> Vec<Vec<&'static str>> {
+    let page: &str = include_str!("../../../../docs/reference/streaming/support.md");
+    let section = page.split(&format!("\n### {heading}\n")).nth(1).unwrap();
+    section
+        .split("\n##")
+        .next()
+        .unwrap()
+        .lines()
+        .filter(|l| l.starts_with("| "))
+        .skip(1)
+        .map(|l| l.trim_matches('|').split('|').map(str::trim).collect())
+        .collect()
+}
+
+/// F-11: the page's pinned settings are the pinned list, each on the lines it is pinned on.
+#[test]
+fn support_page_lists_the_pinned_settings() {
+    const LINES: [&str; 5] = ["3.5", "4.0", "4.1", "4.2", "4.3"];
+    let rows = support_rows("Pinned settings");
+    let keys: Vec<&str> = rows.iter().map(|r| r[0].trim_matches('`')).collect();
+    let mut expected = PINNED_SPARK_CONFS.to_vec();
+    expected.sort_unstable();
+    assert_eq!(keys, expected);
+    for (key, row) in keys.iter().zip(&rows) {
+        let pinned: Vec<&str> = LINES
+            .into_iter()
+            .filter(|line| pinned_conf(line, |_| Some("x".to_owned())).contains_key(*key))
+            .collect();
+        let listed = match row[1].split_once('-') {
+            Some((from, to)) => LINES
+                .into_iter()
+                .filter(|l| (from..=to).contains(l))
+                .collect(),
+            None => vec![row[1]],
+        };
+        assert_eq!(pinned, listed, "{key}");
+    }
+}
+
+/// F-11: a documented change that Krishiv refuses names a test, and that test exists.
+#[test]
+fn support_page_restart_changes_name_their_tests() {
+    let rows = support_rows("Changes to a query");
+    for row in &rows {
+        // Only a change that nothing looks at has no test.
+        assert_eq!(row[2] != "not checked", !row[3].is_empty(), "{}", row[0]);
+        if row[3].is_empty() {
+            continue;
+        }
+        let (file, name) = row[3].trim_matches('`').split_once("::").unwrap();
+        // A path of this crate's `src`, or one that starts with another crate's directory.
+        let from = if file.starts_with("krishiv-") {
+            "/../"
+        } else {
+            "/src/"
+        };
+        let path = env!("CARGO_MANIFEST_DIR");
+        let source = std::fs::read_to_string(format!("{path}{from}{file}")).unwrap();
+        assert!(source.contains(&format!("fn {name}()")), "{file}::{name}");
+    }
 }
 
 /// S2 T18: every offset log entry of the Spark 4.2.0 run (`gen_stream_offset_log.py` in
@@ -225,6 +364,10 @@ fn t18_records_match_spark_offset_log() {
                         for_eviction_us: ms("batchWatermarkMs"),
                     },
                 },
+                sources: end_offsets
+                    .keys()
+                    .map(|s| source(s.source.0, None))
+                    .collect(),
                 end_offsets: Some(end_offsets),
                 start_offsets: BTreeMap::new(),
                 static_versions: BTreeMap::new(),

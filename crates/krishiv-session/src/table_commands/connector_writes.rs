@@ -17,7 +17,7 @@ use krishiv_common::error::{
 use krishiv_common::secret::OptionValue;
 use krishiv_connector_sdk::OpenRequest;
 use krishiv_exec::connector::{
-    ConnectorTable, SDK_KEY, krishiv_error, open_arguments, sdk_options,
+    ConnectorTable, SDK_KEY, krishiv_error, open_arguments, resolve_references, sdk_options,
 };
 use krishiv_exec::physical::TableWriteRequest;
 use krishiv_exec::planner::{WriteMode, WriteRequest};
@@ -47,6 +47,7 @@ impl Session {
     /// `save(path)` argument, when one was given).
     ///
     /// # Errors
+    /// The refusal of a read-only or no-paths session, before the query or the connector runs;
     /// `KRISHIV_EXPERIMENTAL_FEATURE_DISABLED` without the SDK key; `UNSUPPORTED_FEATURE.TABLE_OPERATION`
     /// when the table does not declare the mode; the connector's open, write and commit errors.
     pub(crate) async fn write_connector(
@@ -57,6 +58,10 @@ impl Session {
         options: &BTreeMap<String, OptionValue>,
         paths: Vec<String>,
     ) -> Result<(), KrishivError> {
+        // No grant covers a connector's target, so a restricted session writes to none.
+        if self.state.mode.restricted() {
+            return Err(self.refuse_read_only(krishiv_sql::StatementClass::Write));
+        }
         let analysis = df.action_analysis().await?;
         if !krishiv_common::experimental::is_enabled(&analysis.env.config, "connectorSdk") {
             return Err(KrishivExperimentalFeatureDisabled {
@@ -71,13 +76,16 @@ impl Session {
             _ => return Err(unsupported("the ignore save mode of a connector's table")),
         };
         let connector = self.state.connectors.get(format)?;
-        let opts = sdk_options(format, options)?;
-        let (request_options, paths) = open_arguments(format, options, paths)?;
+        let resolved = resolve_references(options, &analysis.env.io).await?;
+        let opts = sdk_options(format, &resolved)?;
+        let (request_options, paths) = open_arguments(format, &resolved, paths)?;
         let table = connector
             .open(&OpenRequest::analyze(request_options, paths, None))
             .await
             .map_err(|e| krishiv_error(format, &opts, &e))?;
-        let provider = Arc::new(ConnectorTable::new(format, opts, table));
+        let provider = Arc::new(
+            ConnectorTable::new(format, opts, table).with_secrets(options, &analysis.env.io),
+        );
         let quoted = format!("`{format}`");
         provider.check(&mode, &quoted)?;
 

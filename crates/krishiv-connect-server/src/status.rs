@@ -273,6 +273,8 @@ pub(crate) fn exception_classes(
         // throws, each seen on a Spark 4.3.0 server.
         ("INVALID_INTERVAL_FORMAT", SPARK_ILLEGAL_ARGUMENT_EXCEPTION),
         ("INVALID_TIMEZONE", SPARK_DATE_TIME_EXCEPTION),
+        // `QueryCompilationErrors.cannotParseIntervalError`: the delay of `withWatermark`, the durations of `window`.
+        ("CANNOT_PARSE_INTERVAL", ANALYSIS_EXCEPTION),
         // A file that cannot be read is a `SparkException`
         // (`QueryExecutionErrors.cannotReadFilesError`, v4.3.0); so is
         // Krishiv's own class for a store that refused the read.
@@ -461,18 +463,55 @@ pub(crate) fn status_with_id(error: &KrishivError, error_id: Option<&str>) -> St
     };
     let message = match &java {
         Some((_, text)) => abbreviate(text, MAX_MESSAGE),
-        None => abbreviate(&error.to_string(), MAX_MESSAGE),
+        None => abbreviate(&client_message(error), MAX_MESSAGE),
     };
     let details = RpcStatus {
         code: code as i32,
         message: message.clone(),
         details: vec![prost_types::Any {
-            type_url: "type.googleapis.com/google.rpc.ErrorInfo".to_owned(),
+            type_url: ERROR_INFO_TYPE.to_owned(),
             value: info.encode_to_vec(),
         }],
     };
     Status::with_details(code, message, details.encode_to_vec().into())
 }
+
+/// `details`, the encoded `google.rpc.Status` of a gRPC status, with `traceId` in its `ErrorInfo`
+/// metadata; `None` when it holds no `ErrorInfo` (Flight SQL errors carry no details).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "decodes this server's own flat status messages, never a client's bytes"
+)]
+pub(crate) fn details_with_trace_id(details: &[u8], trace_id: &str) -> Option<Vec<u8>> {
+    let mut status = RpcStatus::decode(details).ok()?;
+    let any = status
+        .details
+        .iter_mut()
+        .find(|any| any.type_url == ERROR_INFO_TYPE)?;
+    let mut info = ErrorInfo::decode(any.value.as_slice()).ok()?;
+    info.metadata
+        .insert("traceId".to_owned(), trace_id.to_owned());
+    any.value = info.encode_to_vec();
+    Some(status.encode_to_vec())
+}
+
+/// The `ErrorInfo` metadata of an encoded `google.rpc.Status`; `None` when it holds none.
+#[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "decodes this server's own flat status messages, never a client's bytes"
+)]
+pub(crate) fn error_info_metadata(details: &[u8]) -> Option<BTreeMap<String, String>> {
+    let status = RpcStatus::decode(details).ok()?;
+    let any = status
+        .details
+        .iter()
+        .find(|any| any.type_url == ERROR_INFO_TYPE)?;
+    Some(ErrorInfo::decode(any.value.as_slice()).ok()?.metadata)
+}
+
+/// The `Any` type URL of [`ErrorInfo`].
+const ERROR_INFO_TYPE: &str = "type.googleapis.com/google.rpc.ErrorInfo";
 
 /// Spark's `spark.connect.grpc.maxMetadataSize` default, in UTF-16 units
 /// (Java string length).
@@ -480,6 +519,24 @@ const MAX_METADATA_SIZE: usize = 1024;
 
 /// The longest status message Spark sends (`extractErrorMessage`).
 const MAX_MESSAGE: usize = 2048;
+
+/// The message a client gets: the error's own, and for a refused path the settings that open paths
+/// on a server. The sentence is fixed, so it tells nothing about the path.
+pub(crate) fn client_message(error: &KrishivError) -> String {
+    let mut message = error.to_string();
+    let refused_path = error.error_class() == ErrorClass::KrishivInsufficientPermissions
+        && error
+            .message_parameters()
+            .iter()
+            .any(|(name, value)| *name == "securable" && value.starts_with("path '"));
+    if refused_path {
+        message.push_str(
+            " A server also refuses, for every role, a path outside krishiv.io.local.allowedRoots \
+             and krishiv.io.objectStore.allowedPrefixes.",
+        );
+    }
+    message
+}
 
 fn utf16_len(s: &str) -> usize {
     s.chars().map(char::len_utf16).sum()
@@ -521,3 +578,27 @@ fn json_object(pairs: &[(&'static str, String)]) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod client_message_tests {
+    use krishiv_common::error::{KrishivError, KrishivInsufficientPermissions};
+
+    use super::client_message;
+
+    fn refusal(securable: &str) -> KrishivError {
+        KrishivInsufficientPermissions {
+            principal: "`ann`".to_owned(),
+            privilege: "MODIFY".to_owned(),
+            securable: securable.to_owned(),
+        }
+        .into()
+    }
+
+    #[test]
+    fn a_refused_path_names_the_settings_that_open_paths() {
+        let path = client_message(&refusal("path 'file:/data/out'"));
+        assert!(path.contains("krishiv.io.local.allowedRoots"), "{path}");
+        let table = client_message(&refusal("TABLE `t`"));
+        assert!(!table.contains("krishiv.io."), "{table}");
+    }
+}

@@ -18,10 +18,9 @@ use std::sync::Arc;
 use arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
 use arrow_schema::SchemaRef;
 use bytes::Bytes;
-use krishiv_common::error::{
-    ErrorClass, InvalidJsonRootField, KrishivError, MalformedRecordInParsingWithoutSuggestion,
-};
+use krishiv_common::error::{ErrorClass, InvalidJsonRootField, KrishivError};
 use krishiv_kernels::datetime_pattern::{Purpose, is_parse_by_new_parser};
+use krishiv_types::bad_record::BadRecord;
 
 use super::convert::{Cause, JsonConverter, NonString};
 use super::count::{no_record, prefix_rows};
@@ -30,6 +29,7 @@ use super::nested::{Fail, NVal, Shape, build, first, size_of};
 use super::options::{JsonOptions, Mode, Syntax};
 use super::replay;
 use super::utf8::Mark;
+use crate::bad_record::{Kept, keeps_bad, malformed};
 use crate::csv::convert::{Column, Kind, Val};
 use crate::error::{FormatError, FormatResult, internal};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
@@ -1176,15 +1176,7 @@ fn fail_fast(raw: &str, cause: Option<KrishivError>) -> FormatError {
     {
         return FormatError::Failed(c.clone());
     }
-    let e: KrishivError = MalformedRecordInParsingWithoutSuggestion {
-        bad_record: raw.to_owned(),
-        fail_fast_mode: "FAILFAST".to_owned(),
-    }
-    .into();
-    FormatError::Failed(match cause {
-        Some(c) => e.with_cause(c),
-        None => e,
-    })
+    FormatError::Failed(malformed(raw, cause))
 }
 
 /// What one output column is.
@@ -1195,6 +1187,8 @@ enum Out {
     Data { shape: Shape },
     /// `_metadata.row_index`: the record's position among the file's rows.
     RowIndex,
+    /// The rescued data column.
+    Rescued,
 }
 
 enum Source {
@@ -1245,6 +1239,10 @@ pub(crate) struct JsonDecoder {
     text: NonString,
     /// The record being read holds a string that cannot be decoded.
     undecoded: bool,
+    /// Set when a field outside the table schema fails the read.
+    unknown: Option<super::unknown::UnknownFields>,
+    /// Finds the rescued data, with a rescued data column.
+    rescue: Option<super::rescue::Rescue>,
     /// What a malformed record held before its syntax error.
     cut: Option<JVal>,
     /// Reads the lines before a split that starts after byte 0, to count
@@ -1268,6 +1266,7 @@ pub(crate) struct JsonDecoder {
     /// A reader error held back while the rows read before it are returned.
     failed: Option<FormatError>,
     metrics: ScanUnitMetrics,
+    kept: Kept,
 }
 
 impl JsonDecoder {
@@ -1290,6 +1289,8 @@ impl JsonDecoder {
                 outs.push(Out::RowIndex);
             } else if f.name() == &opts.corrupt_column {
                 outs.push(Out::Corrupt);
+            } else if (o.rescued_data()).is_some_and(|r| r.column() == f.name()) {
+                outs.push(Out::Rescued);
             } else {
                 if table.column_with_name(f.name()).is_none() {
                     return Err(internal(format!("no column {}", f.name())).into());
@@ -1337,6 +1338,10 @@ impl JsonDecoder {
                 )
             });
         let compact = opts.charset_named || !opts.exact_strings;
+        let unknown = (o.unknown_fields_error())
+            .then(|| super::unknown::UnknownFields::new(req, &opts))
+            .transpose()?;
+        let rescue = (o.rescued_data()).map(|r| super::rescue::Rescue::new(req, &opts, r));
         Ok(Self {
             syntax: Syntax::from(&opts),
             o: opts,
@@ -1349,6 +1354,8 @@ impl JsonDecoder {
             prefix,
             row_no: 0,
             undecoded: false,
+            unknown,
+            rescue,
             cut: None,
             text: if compact {
                 NonString::Compact
@@ -1364,6 +1371,7 @@ impl JsonDecoder {
             done: units.units.is_empty(),
             failed: None,
             metrics,
+            kept: Kept::new(keeps_bad(o)),
         })
     }
 
@@ -1533,6 +1541,9 @@ impl JsonDecoder {
             self.raise_before_cut(text)?;
             return self.malformed(raw, None);
         };
+        if let Some(unknown) = self.unknown.as_ref().filter(|_| !self.undecoded) {
+            unknown.check(top)?;
+        }
         match top {
             Top::Object(o) => {
                 let Some((vals, bad)) = self.row(&o.fields, text)? else {
@@ -1662,6 +1673,7 @@ impl JsonDecoder {
             text: self.text,
             keyed_names: self.o.syntax.keyed_names(),
             moved: std::cell::Cell::new(false),
+            rescuing: self.rescue.is_some(),
         };
         let mut bad: Option<Option<Cause<'r>>> = None;
         // The output column a member name gives, and its shape.
@@ -1669,7 +1681,7 @@ impl JsonDecoder {
             let at = self.index.get(name).copied()?;
             match self.outs.get(at)? {
                 Out::Data { shape } => Some((at, shape)),
-                Out::Corrupt | Out::RowIndex => None,
+                Out::Corrupt | Out::RowIndex | Out::Rescued => None,
             }
         };
         // A record with a string that cannot be decoded is kept or lost as
@@ -1696,6 +1708,8 @@ impl JsonDecoder {
         // (`REPEATED` in `tests/scripts/gen_json_nested_goldens.py`). The corrupt
         // text and the row index are set later.
         let mut vals = vec![NVal::Null; self.outs.len()];
+        // The members whose values are rescued rather than malformed.
+        let mut lost = Vec::new();
         for (n, (name, v)) in fields.iter().enumerate() {
             let Some((at, shape)) = column(name) else {
                 continue;
@@ -1707,6 +1721,14 @@ impl JsonDecoder {
             }
             match conv.value(shape, Some(name), Some(v), raw) {
                 Ok(v) => vals[at] = v,
+                Err(Fail::Partial(v, _)) if self.rescue.is_some() => {
+                    vals[at] = v;
+                    lost.push(n);
+                }
+                Err(Fail::Whole(_)) if self.rescue.is_some() => {
+                    vals[at] = NVal::Null;
+                    lost.push(n);
+                }
                 Err(Fail::Partial(v, cause)) => {
                     vals[at] = v;
                     first(&mut bad, cause);
@@ -1745,6 +1767,20 @@ impl JsonDecoder {
         // when one gave it, comes first (Spark's `badRecordException.orElse`).
         if bad.is_none() && replay.as_ref().is_some_and(|r| r.partial) {
             bad = Some(None);
+        }
+        if let Some(rescue) = &self.rescue
+            && bad.is_none()
+            && let Some(at) = self.outs.iter().position(|o| matches!(o, Out::Rescued))
+        {
+            let converted = |n: usize| {
+                let read = |r: &replay::Replay| r.members.get(n) == Some(&replay::Member::Read);
+                let name = &fields.get(n)?.0;
+                (replay.as_ref().is_none_or(read))
+                    .then(|| column(name).is_some() && !lost.contains(&n))
+            };
+            let text =
+                (rescue.record(&conv, fields, converted, raw)).map_err(FormatError::Other)?;
+            vals[at] = text.map_or(NVal::Null, |t| NVal::Leaf(Val::Text(t)));
         }
         Ok(Some((vals, bad)))
     }
@@ -1799,8 +1835,10 @@ impl JsonDecoder {
             // A dropped record still holds its place in the file's row
             // numbering (the prefix count above counts every record).
             Mode::DropMalformed => {
+                let at = u64::try_from(self.row_no).ok();
                 self.row_no += 1;
-                Ok(())
+                self.metrics.bad_records += 1;
+                self.kept.text(raw, at, cause)
             }
             Mode::FailFast => Err(fail_fast(raw, cause)),
             Mode::Permissive => {
@@ -1946,5 +1984,9 @@ impl Decoder for JsonDecoder {
 
     fn metrics(&self) -> ScanUnitMetrics {
         self.metrics
+    }
+
+    fn take_bad_records(&self) -> Vec<BadRecord> {
+        self.kept.take()
     }
 }

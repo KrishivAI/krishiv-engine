@@ -73,6 +73,7 @@ use krishiv_types::batch::Batch;
 
 use super::super::table::Table;
 use super::admission::Admission;
+use super::output::cut_by_bytes;
 use super::{
     Final, Global, HEADROOM, HashAggregate, Output, Run, Spiller, bump, chunks, out_chunk, regrow,
     reserve_to, tasks_of,
@@ -172,9 +173,13 @@ impl DiskTask {
     }
 
     /// Whether a split can free its memory: it has groups, is not yet
-    /// emitting them, and the hash bits are not used up.
+    /// emitting them, and the hash bits are not used up. One merged group is
+    /// left whole: its split would write and read the same group again.
     fn splittable(&self) -> bool {
-        self.emit.is_none() && self.level < self.max_level && !self.table.not_worth_spilling()
+        self.emit.is_none()
+            && !(self.merged() && self.table.len() <= 1)
+            && self.level < self.max_level
+            && !self.table.not_worth_spilling()
     }
 
     /// Whether all its input is merged: what is left is writing its groups,
@@ -294,8 +299,20 @@ impl DiskTask {
         };
         let ids = table.ids(0..table.len());
         let size = out_chunk(table.memory_size(), table.len(), s.batch_size);
-        for chunk in chunks(&ids, size, table).skip(*written) {
+        let batches = chunks(&ids, size, table).flat_map(|c| cut_by_bytes(table, c));
+        for chunk in batches.skip(*written) {
             s.query.check_cancelled()?;
+            // The copy of count-min sketches is reserved with the table and
+            // the write's scratch, and a refusal stalls the task as a refused
+            // write does.
+            let copy = table.copy_bound(chunk);
+            if copy > 0 {
+                let want = table.memory_size().saturating_add(*io).saturating_add(copy);
+                if let Err(missing) = reserve_to(reservation, want) {
+                    *emit = None;
+                    return Ok(Outcome::Stalled(missing));
+                }
+            }
             let b = Batch::new(table.output_batch(chunk)?);
             let lent = lend(reservation, *io);
             let r = w.write(&b);

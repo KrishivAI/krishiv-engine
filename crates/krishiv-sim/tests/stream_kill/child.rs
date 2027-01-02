@@ -14,8 +14,7 @@ use krishiv_exec::exchange::stream::BarrierKind;
 use krishiv_kernels::hash::routing::key_group_range;
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use krishiv_state::{
-    InstanceBudget, SlateDbBackend, SlateDbOptions, StateHandle, StateOperatorId, StateSnapshot,
-    StateStore,
+    InstanceBudget, SlateDbBackend, SlateDbOptions, StateOperatorId, StateSnapshot, StateStore,
 };
 use krishiv_stream::checkpoint_root::CheckpointRoot;
 use krishiv_stream::coordinator::cut::NoDataRule;
@@ -34,6 +33,7 @@ use krishiv_stream::recovery::{
     FallBackFacts, OpenState, QueryState, SinkLedger, StartConfig, Started, StatePlan, StateStart,
     WriterClaim, manifest_offsets, start,
 };
+use krishiv_stream::source_ids::PlanSources;
 use krishiv_stream::task::SourceControl;
 use krishiv_stream::{
     BarrierAck, CheckpointLog, Manifest, PreparedTxn, ReadLimit, ReadUnit, ReleasedThrough,
@@ -45,7 +45,7 @@ use krishiv_types::stream::{
 use object_store::path::Path;
 
 use crate::kill::{FINISHED, Point, Trap, say};
-use crate::query::{Kind, ROWS, apply, operator};
+use crate::query::{Kind, ROWS, apply, operator, places};
 use crate::sink::{FileSink, Mode, PARTITIONS, sink_id};
 use crate::skipped_entry;
 use crate::store::{Files, KillStore, ROOT};
@@ -109,20 +109,15 @@ impl Io {
     ) -> (Vec<Vec<String>>, Vec<StateSnapshot>) {
         let mut worker = self.worker.lock().await;
         let Worker { open, last, .. } = &mut *worker;
-        let mut by_partition: Vec<Vec<&mut Box<dyn StateHandle>>> =
-            (0..PARTITIONS).map(|_| Vec::new()).collect();
-        for handles in open.handles.values_mut() {
-            for (partition, handle) in by_partition.iter_mut().zip(handles) {
-                partition.push(handle);
-            }
-        }
+        let slots: Vec<_> = open.layouts[0].states.values().map(|p| p.slot).collect();
+        let handles = open.handles.get_mut(&StateOperatorId(0)).unwrap();
         let mut output = Vec::new();
-        for (p, handles) in (0..PARTITIONS).zip(by_partition) {
+        for (p, handle) in (0..PARTITIONS).zip(handles) {
             if p == PARTITIONS / 2 {
                 self.trap.at(Point::MidEpoch, epoch.0);
             }
             let groups = key_group_range(p, PARTITIONS);
-            output.push(apply(self.kind, handles, groups, *last, rows.clone()).await);
+            output.push(apply(self.kind, handle, &slots, groups, *last, rows.clone()).await);
         }
         self.store.committing(Some(epoch.0));
         let handles = open.handles.values_mut().flatten();
@@ -183,6 +178,10 @@ impl CoordinatorIo for Io {
                 new_splits: Vec::new(),
                 rows_in: count,
                 rows_out: count,
+                key_load: Vec::new(),
+                future_rows: Vec::new(),
+                bad_records: 0,
+                source_gaps: Vec::new(),
             };
             self.acks.send(ack).unwrap();
             Ok(())
@@ -294,6 +293,7 @@ impl CheckpointWriter for Io {
             ordinal: 0,
             lineage_version: LINEAGE_VERSION,
             descriptor: operator(self.kind),
+            places: places(self.kind),
             ttl: None,
         };
         Ok(Manifest {
@@ -317,10 +317,16 @@ impl CheckpointWriter for Io {
             sinks: self.ledger.manifest_sinks(epoch, acks)?,
             operators: BTreeMap::from([(id, stored)]),
             next_operator_id: 1,
+            next_state_slot: u32::try_from(places(self.kind).len()).unwrap_or(u32::MAX),
             engine_version: ENGINE_VERSION.to_owned(),
             plan_features: BTreeSet::new(),
             source_identities: BTreeMap::new(),
             high_water: BTreeMap::new(),
+            late_rows: BTreeMap::new(),
+            future_rows: BTreeMap::new(),
+            bad_records: 0,
+            source_loss: BTreeMap::new(),
+            data_time_us: None,
         })
     }
 
@@ -341,6 +347,7 @@ fn start_config(state: &QueryState) -> StartConfig {
         key_group_hash: 1,
         key_groups: 4096,
         plan_features: krishiv_plan_codec::ReaderFeatures::all(),
+        sources: PlanSources::Unnamed(1),
         started_at_ms: 1_765_000_000_000,
         claim: WriterClaim::default(),
     }
@@ -392,6 +399,7 @@ pub(crate) async fn run(dir: &DirPath, job: Job) {
     let options = SlateDbOptions {
         block_cache_bytes: 1 << 20,
         max_unflushed_bytes: 8 << 20,
+        ..SlateDbOptions::default()
     };
     let state = QueryState::slatedb(SlateDbBackend::new(
         StateStore::for_tests(Arc::clone(&store) as _),
@@ -446,13 +454,15 @@ pub(crate) async fn run(dir: &DirPath, job: Job) {
         start_slot: started.start_slot,
         start_header: started.start_header.clone(),
         writer,
-        sources: vec![SourceId(0)],
+        sources: started.sources.clone(),
         tasks: vec![TASK],
+        task_sources: BTreeMap::new(),
         aligned_tasks: Vec::new(),
         limit: ReadLimit::All,
         conf: BTreeMap::new(),
         commit_every: 1,
         close_timeout: Duration::from_secs(10),
+        commit_retry: Duration::from_secs(60),
         previous: None,
         cancel_grace_period: Duration::from_secs(30),
         released: ReleasedThrough::default(),

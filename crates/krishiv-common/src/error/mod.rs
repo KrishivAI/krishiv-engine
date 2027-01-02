@@ -122,6 +122,9 @@ struct Extra {
     /// A Spark internal error Krishiv reproduces on purpose (see
     /// [`KrishivError::reproducing_spark_internal`]).
     spark_internal: bool,
+    /// The data source whose code raised it, when only the client that ran it may read its text
+    /// (see [`KrishivError::for_its_client_only`]).
+    client_only: Option<String>,
 }
 
 /// A span of a statement's SQL text, as byte offsets (`start..end`, `end`
@@ -242,6 +245,24 @@ impl KrishivError {
         }
     }
 
+    /// An error of the class `class`, for one that arrived from another process of this engine.
+    /// Parameters that the class does not have are left out. `None` when the class is unknown or
+    /// one of its parameters is missing.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn from_class_name(class: &str, parameters: Vec<(String, String)>) -> Option<Self> {
+        let class = ErrorClass::from_name(class)?;
+        let names = class
+            .parameters_for(SparkRelease::V4_3)
+            .or_else(|| class.parameters_for(SparkRelease::V4_2))?;
+        let mut given: std::collections::HashMap<_, _> = parameters.into_iter().collect();
+        let known = names
+            .iter()
+            .map(|name| Some((*name, given.remove(*name)?)))
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self::from_parts(class, known))
+    }
+
     /// This error with its message worded as `release` words it (the default text is Spark
     /// 4.3's: `UNSUPPORTED_TIME_PRECISION` says `[0, 9]` there and `[0, 6]` in 4.2), without the
     /// parameters that release's message does not have. Unchanged when the class does not exist
@@ -254,6 +275,46 @@ impl KrishivError {
         ) {
             self.parameters.retain(|(name, _)| names.contains(name));
             self.message = template::render(template, &self.parameters);
+        }
+        self
+    }
+
+    /// This error with its `paramIndex` parameter as a number (`2`), as Spark 3.5 gives it where
+    /// 4.0 and later write the ordinal word (`second`). Unchanged without such a parameter.
+    #[must_use]
+    pub fn with_numeric_param_index(mut self) -> Self {
+        const ORDINALS: [&str; 10] = [
+            "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth",
+            "tenth",
+        ];
+        let number = self
+            .parameters
+            .iter_mut()
+            .find(|(name, _)| *name == "paramIndex")
+            .and_then(|(_, value)| {
+                let at = ORDINALS.iter().position(|word| word == value)?;
+                *value = (at + 1).to_string();
+                Some(())
+            });
+        if number.is_some() {
+            self.message = template::render(self.class.message_template(), &self.parameters);
+        }
+        self
+    }
+
+    /// This error as Spark before 4.2 words it: `TABLE_OR_VIEW_NOT_FOUND` names no search path
+    /// there. Every other class is unchanged.
+    #[must_use]
+    pub fn without_search_path(mut self) -> Self {
+        if self.class == ErrorClass::TableOrViewNotFound {
+            self.parameters.retain(|(name, _)| *name != "searchPath");
+            let template: Vec<&str> = self
+                .class
+                .message_template()
+                .lines()
+                .filter(|line| !line.contains("<searchPath>"))
+                .collect();
+            self.message = template::render(&template.join("\n"), &self.parameters);
         }
         self
     }
@@ -286,6 +347,29 @@ impl KrishivError {
     /// ([`Self::reproducing_spark_internal`]), not a Krishiv bug.
     pub fn is_spark_internal_reproduced(&self) -> bool {
         self.extra.as_ref().is_some_and(|e| e.spark_internal)
+    }
+
+    /// This error marked as raised by the code of the data source `source`, which was given secrets and may
+    /// quote one in a form no masking knows: the client that ran it reads the text, and what is kept for
+    /// other principals holds [`Self::text_for_others`] instead.
+    #[must_use]
+    pub fn for_its_client_only(mut self, source: &str) -> Self {
+        self.extra.get_or_insert_with(Box::default).client_only = Some(source.to_owned());
+        self
+    }
+
+    /// What may be kept of this error where other principals read it (the query history), when it or one
+    /// of its causes was marked by [`Self::for_its_client_only`]: its class, the source and that only the
+    /// client sees the message. `None` for any other error, whose own text may be kept.
+    #[must_use]
+    pub fn text_for_others(&self) -> Option<String> {
+        let source = std::iter::once(self)
+            .chain(self.causes())
+            .find_map(|e| e.extra.as_ref()?.client_only.as_deref())?;
+        Some(format!(
+            "[{}] data source `{source}`: the message is shown to the client only",
+            self.class.name()
+        ))
     }
 
     /// The form of this error that may leave the engine to a user of a
@@ -354,6 +438,34 @@ impl KrishivError {
         self.message = template::render(self.class.message_template(), &self.parameters);
         self.cause = None;
         self
+    }
+
+    /// This error with every occurrence of each of `values` in its message parameters, and in those of its
+    /// causes, replaced by [`crate::redact::REDACTED`] and the messages rendered again: for an error of client
+    /// code that was given secrets and may quote one without a label. Values that overlap in the text are
+    /// hidden together. The class, the SQLSTATE and the query contexts are kept; an empty value is skipped.
+    #[must_use]
+    pub fn with_values_redacted(mut self, values: &[&str]) -> Self {
+        for (_, text) in &mut self.parameters {
+            if values.iter().any(|v| !v.is_empty() && text.contains(v)) {
+                *text = redact_all_outside_key(text, values, "");
+            }
+        }
+        self.message = template::render(self.class.message_template(), &self.parameters);
+        self.cause = self
+            .cause
+            .map(|cause| Arc::new(KrishivError::clone(&cause).with_values_redacted(values)));
+        self
+    }
+
+    /// This error with `note` in place of its message, every parameter replaced by `***` and no cause: for an
+    /// error of client code that may quote a secret which cannot be masked. The class, the SQLSTATE and the
+    /// query contexts are kept.
+    #[must_use]
+    pub fn with_message_withheld(self, note: &str) -> Self {
+        let mut error = self.with_redacted_parameters();
+        note.clone_into(&mut error.message);
+        error
     }
 
     /// The same error caused by `cause` (replacing any earlier cause).
@@ -518,6 +630,12 @@ mod tests;
 /// that straddles a key's edge is replaced, key text included, so the value
 /// never stays readable.
 fn redact_outside_key(text: &str, value: &str, key: &str) -> String {
+    redact_all_outside_key(text, &[value], key)
+}
+
+/// [`redact_outside_key`] for several values at once, so that one of them cannot break up another that
+/// overlaps it and leave the rest readable. Empty values are skipped.
+fn redact_all_outside_key(text: &str, values: &[&str], key: &str) -> String {
     let all = |needle: &str| -> Vec<usize> {
         let mut found = Vec::new();
         let mut from = 0;
@@ -529,10 +647,12 @@ fn redact_outside_key(text: &str, value: &str, key: &str) -> String {
     };
     let keys = if key.is_empty() { Vec::new() } else { all(key) };
     let mut hidden = vec![false; text.len()];
-    for at in all(value) {
-        let end = at + value.len();
-        if !keys.iter().any(|&k| k <= at && end <= k + key.len()) {
-            hidden[at..end].iter_mut().for_each(|h| *h = true);
+    for value in values.iter().filter(|v| !v.is_empty()) {
+        for at in all(value) {
+            let end = at + value.len();
+            if !keys.iter().any(|&k| k <= at && end <= k + key.len()) {
+                hidden[at..end].iter_mut().for_each(|h| *h = true);
+            }
         }
     }
     let mut out = String::with_capacity(text.len());

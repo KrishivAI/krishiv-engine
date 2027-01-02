@@ -55,7 +55,7 @@ use arrow_schema::{DataType as ArrowType, Field, Schema, SchemaRef};
 use futures::future::BoxFuture;
 use futures::task::noop_waker_ref;
 use krishiv_common::error::{KrishivError, KrishivUdfNotAvailable, KrishivUnsupportedFeature};
-use krishiv_memory::{Reservation, SpillScope};
+use krishiv_memory::{MemoryPool, Reservation, SpillScope};
 use krishiv_plan::PythonEvalType;
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
@@ -86,7 +86,7 @@ pub fn arg_names_conf(names: &[Option<String>]) -> Option<String> {
     })
 }
 
-/// What a runtime prepares one call site of a Python UDF from.
+/// What a runtime prepares one call site of a Python or WebAssembly UDF from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UdfCallSpec {
     /// The UDF's canonical (lower-case) name.
@@ -97,6 +97,9 @@ pub struct UdfCallSpec {
     pub eval_type: PythonEvalType,
     /// Whether calls may overlap.
     pub thread_safe: bool,
+    /// The digest of the registered module when this is a WebAssembly UDF; the
+    /// runtime refuses a call whose registration has another.
+    pub digest: Option<[u8; 32]>,
     /// The Spark types of the arguments, in order.
     pub arg_types: Vec<DataType>,
     /// The parameter names the arguments were given by (`f(a => 1)`): empty
@@ -128,7 +131,7 @@ pub fn refuse_variant_input(input: &ArrowType) -> std::result::Result<(), Krishi
     Ok(())
 }
 
-/// Resolves the Python UDFs a plan names on the worker that runs it.
+/// Resolves the Python or WebAssembly UDFs a plan names on the worker that runs it.
 pub trait UdfRuntime: Send + Sync + fmt::Debug {
     /// The callable of `spec`.
     ///
@@ -153,6 +156,16 @@ pub trait UdfRuntime: Send + Sync + fmt::Debug {
             version: spec.version.to_string(),
         }
         .into())
+    }
+
+    /// Prepares several grouped-aggregate calls over one grouping as one call, so
+    /// they run on one worker. The result has one column per spec, in order.
+    /// `None` when this runtime keeps one call per aggregate.
+    fn prepare_grouped_aggs(
+        &self,
+        _specs: &[crate::python_relation::RelationCallSpec],
+    ) -> Result<Option<Arc<dyn crate::python_relation::PreparedRelationUdf>>> {
+        Ok(None)
     }
 
     /// Runs a Python table function's static `analyze` for one call
@@ -186,6 +199,29 @@ pub trait PreparedUdf: Send + Sync {
     /// polled without a waker that ever fires. The result must have
     /// [`UdfCallSpec::return_arrow`]'s type and one value per row.
     fn call(&self, args: RecordBatch) -> BoxFuture<'static, Result<ArrayRef>>;
+
+    /// [`Self::call`], with the memory the runtime needs outside the engine
+    /// (a worker process) reserved in `pool`, the query's. A runtime that
+    /// keeps no such memory ignores `pool`.
+    fn call_in(
+        &self,
+        pool: &Arc<dyn MemoryPool>,
+        args: RecordBatch,
+    ) -> BoxFuture<'static, Result<ArrayRef>> {
+        let _ = pool;
+        self.call(args)
+    }
+
+    /// Gives the UDF the query's memory account, once, before the first
+    /// call: a runtime that runs guests in this process charges their memory
+    /// to it. The default drops it (a Python worker's memory is limited by
+    /// its pool, not by the query).
+    fn start(&self, memory: Reservation) {
+        drop(memory);
+    }
+
+    /// No call follows: the runtime may free what it kept between calls.
+    fn finish(&self) {}
 }
 
 /// One call site of a [`PythonEvalSink`]: its argument expressions over the
@@ -435,6 +471,8 @@ struct EvalLocal {
     held_rows: usize,
     /// The reservation of the held rows' bytes.
     held_bytes: Reservation,
+    /// The query's pool, which the UDF runtime reserves its workers in.
+    pool: Arc<dyn MemoryPool>,
 }
 
 /// What a combined driver still holds: its partition id, a finished slice the
@@ -519,7 +557,7 @@ impl PythonEvalSink {
                 .calls
                 .iter()
                 .zip(args)
-                .map(|(call, args)| Slot::Pending(call.udf.call(args)))
+                .map(|(call, args)| Slot::Pending(call.udf.call_in(&l.pool, args)))
                 .collect();
             slices.push(InFlight {
                 input: slice,
@@ -572,6 +610,11 @@ impl Sink for PythonEvalSink {
     }
 
     fn global_state(&self, ctx: &TaskContext) -> Result<GlobalState> {
+        for call in &self.calls {
+            // A refused growth fails the call, it cannot spill: `unguarded`.
+            let memory = ctx.consumer().reservation().unguarded();
+            call.udf.start(memory);
+        }
         Ok(Arc::new(EvalGlobal {
             store: self.store.global_state(ctx)?,
             leftover: Mutex::new(Vec::new()),
@@ -591,6 +634,7 @@ impl Sink for PythonEvalSink {
             held: Vec::new(),
             held_rows: 0,
             held_bytes: ctx.consumer().consumer().reservation(),
+            pool: Arc::clone(ctx.query().python_pool()),
         }))
     }
 
@@ -702,6 +746,10 @@ impl Sink for PythonEvalSink {
                 }
             })
             .await?;
+            // Every call is done; the store below can be as large as the input.
+            for call in &self.calls {
+                call.udf.finish();
+            }
             for (partition, ready, slices) in leftover {
                 let mut batches: Vec<Batch> = ready.into_iter().collect();
                 for mut slice in slices {

@@ -40,7 +40,7 @@ use tonic::Status;
 
 use crate::operation::random_uuid;
 use crate::operation::replay::uuid_text;
-use crate::status::{exception_classes, java_exception, status_of, status_with_id};
+use crate::status::{client_message, exception_classes, java_exception, status_of, status_with_id};
 
 /// Errors a session keeps (`SessionHolder.ERROR_CACHE_SIZE`).
 pub const CACHE_SIZE: usize = 20;
@@ -187,7 +187,7 @@ fn one(error: &KrishivError, i: usize) -> fed::Error {
         Some((chain, message)) => (chain, message, None),
         None => (
             exception_classes(class, e.message_parameters()).to_vec(),
-            e.to_string(),
+            client_message(e),
             Some(fed::SparkThrowable {
                 error_class: Some(class.name().to_owned()),
                 message_parameters: e

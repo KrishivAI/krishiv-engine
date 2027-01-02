@@ -8,6 +8,8 @@ on:
   # No push and no schedule trigger (owner 2026-11-08: run each gate once). A push to main only measures
   # (main-measure.yml, after approved growth: budgets and wheel sizes; codspeed.yml). The nightly run is nightly.yml, which calls this
   # workflow for every job below and adds the heavy ones; `github.event_name` is then `schedule`.
+  # A manual run is the full run; dev-branch-daily.yml starts one on each `dev/*` branch, which has no merge queue.
+  workflow_dispatch:
   workflow_call:
 
 concurrency:
@@ -140,6 +142,12 @@ jobs:
             | grep -qE '^(crates/krishiv-python/|python/|integrations/krishiv-sqlalchemy/|tests/iceberg-interop/|bench/queries/|xtask/|pyproject\.toml$|\.github/workflows/(ci|wheels)\.yml$|\.github/scripts/(wheel-test|approval-label|docs-examples-test)\.sh$|tests/scripts/docs_examples_|\.github/scripts/third_party_notices\.py$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|budgets\.json$)'; then
             python=false
           fi
+          # A new docs example first runs on a wheel, so it needs one in the merge queue. An assignment, not a
+          # pipe: a failing script fails the step.
+          if [ "$python" = false ]; then
+            new=$(python3 -I tests/scripts/docs_examples_run.py --new --base "$BASE_SHA")
+            if [ -n "$new" ]; then python=true; fi
+          fi
           echo "python=$python" >> "$GITHUB_OUTPUT"
           echo "wheel targets: $python"
       # The test scope of a pull request: the changed crates and every crate that depends on them
@@ -182,7 +190,7 @@ jobs:
         run: |
           # The whole matrix, not a list of names: an `include` entry that matches no listed leg would add it back.
           abi3='{"name": "abi3-cp311", "python": "3.11", "maturin_args": "", "wheel_tag": "cp311-abi3", "coverage": true}'
-          ft='{"name": "cp314t", "python": "3.14t", "maturin_args": "--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,mcp", "wheel_tag": "cp314t", "coverage": false}'
+          ft='{"name": "cp314t", "python": "3.14t", "maturin_args": "--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,mcp,streaming", "wheel_tag": "cp314t", "coverage": false}'
           if [ "$EVENT" = "pull_request" ]; then
             legs="{\"include\": [$abi3]}"
           else
@@ -230,12 +238,12 @@ jobs:
           if [ "$EVENT" = "pull_request" ] || [ "$EVENT" = "merge_group" ]; then
             files=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
             grep -qE '^(ui/|crates/krishiv-ui-assets/|\.github/actions/setup-uv/|\.github/workflows/ci\.yml$)' <<< "$files" || ui=false
-            grep -qE '^(proto/|tools/|xtask/|crates/krishiv-(connect|connect-server|plan-codec|server|access-proto)/|tests/scripts/check_proto_manifest\.py$|tests/fixtures/spark-connect-[^/]*\.fds$|tests/connect/proto-manifest\.json$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || protos=false
+            grep -qE '^(proto/|tools/|xtask/|crates/krishiv-(connect|connect-server|metadata|plan-codec|server|access-proto)/|crates/krishiv-udf-pool/src/stateful/|tests/scripts/check_proto_manifest\.py$|tests/fixtures/spark-connect-[^/]*\.fds$|tests/connect/proto-manifest\.json$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || protos=false
             # fuzz/ and the crates it links (every krishiv-* name in fuzz/Cargo.lock, which also covers the session auth files two targets include by #[path]; state, stream and connector-sdk are listed too and only cost an extra run), plus the FFI file capsule_import includes. ci_policy_wiring checks this list against fuzz/Cargo.lock.
             grep -qE '^(fuzz/|crates/krishiv-(alloc|catalogs|common|types|memory|kernels|functions|io|sql|plan|optimizer|exec|plan-codec|state|stream|connect|connectors-cdc|connectors-delta|udf-pool|udf-sdk|connector-sdk|testkit|session|store|udf-sandbox|jose)/|crates/krishiv-python/src/stream/ffi\.rs$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || fuzz=false
             # The generated Rust API pages (`cargo xtask docs-rust`) and public-api.txt: public items and their docs, the page text, the snapshots, the generator.
             grep -qE '^(crates/[^/]+/(src/|Cargo\.toml$|public-api\.txt$)|docs/reference/rust/|xtask/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || docsref=false
-            grep -qE '^(crates/krishiv-kernels/|crates/krishiv-python/|crates/krishiv-arrow-bridge/|crates/krishiv-alloc/|crates/krishiv-common/src/cpu\.rs$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || miri=false
+            grep -qE '^(crates/krishiv-kernels/|crates/krishiv-python/|crates/krishiv-arrow-bridge/|crates/krishiv-alloc/|crates/krishiv-sql-wasm/|crates/krishiv-common/src/cpu\.rs$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || miri=false
             if [ "$EVENT" = "merge_group" ]; then
               grep -qE '(^|/)Cargo\.lock$|^deny\.toml$|^\.github/workflows/ci\.yml$' <<< "$files" || lock=false
             fi
@@ -518,6 +526,15 @@ jobs:
       - name: tests/scripts/ (release gate, candidate version, runner re-run and shard split tests)
         working-directory: tests/scripts
         run: uv run --frozen --no-sync --project ../../python pytest -q -p no:cacheprovider test_require_green_nightly.py test_rc_version.py test_rerun_lost_runners.py test_docs_examples_run.py test_shard_filter.py
+      # Shown, not failed: only a run tells whether a new block works, and the examples run in the merge queue.
+      - name: New docs examples that the merge queue will run first
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch -q --depth=1 origin "$BASE_SHA"
+          new=$(python3 -I tests/scripts/docs_examples_run.py --new --base "$BASE_SHA")
+          if [ -n "$new" ]; then sed 's/^/::notice::/' <<< "$new"; fi
       # The public Python API is a checked-in snapshot (docs/concepts/stability.md); source only, no wheel.
       - name: python/public-api.txt
         run: python3 -I tests/scripts/python_public_api.py --check
@@ -768,6 +785,9 @@ jobs:
             # Server TLS (`tls`) and OIDC (`oidc`), both off by default: the in-memory rustls handshakes,
             # the JWT verifier against keys generated per run, and the MCP tokens (`auth::mcp*`).
             cargo nextest run -p krishiv-session --features tls,oidc --lib -E 'test(/auth::mtls_tests::tls/) | test(/auth::oidc_tests/) | test(/auth::mcp/)' --locked
+            # The streaming query builders (`streaming`), off by default until a query can run.
+            cargo nextest run -p krishiv-session --features streaming --test streaming_refusals --locked
+            cargo test -p krishiv-session --features streaming --doc --locked streaming
           fi
           # The admin listener's authentication (P3-T002) is feature-gated, so default-feature runs skip it.
           if in_scope krishiv-server; then
@@ -895,12 +915,13 @@ jobs:
       - uses: $/.github/actions/install-tool
         with:
           tool: cargo-hack
-      - run: cargo hack check --each-feature --workspace --locked --partition ${{ matrix.shard }}/2
+      # `vortex` needs a C++ compiler and libclang; the `vortex` job checks it (owner 2026-12-17, option B).
+      - run: cargo hack check --each-feature --workspace --locked --exclude-features vortex --partition ${{ matrix.shard }}/2
 
   # The required check keeps its name: green when both partitions are, or when they did not run (a pull request
   # or the merge queue: tier 3, the nightly run has them).
   hack:
-    needs: [changes, hack-shard, fuzz-build, docs-rust]
+    needs: [changes, hack-shard, fuzz-build, docs-rust, vortex]
     if: always() && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.docsref == 'true')
     runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && (github.event_name == 'merge_group' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'celesto-memory' || 'ubuntu-latest' }}
     steps:
@@ -915,15 +936,16 @@ jobs:
         run: |
           echo "hack-shard: $RESULT, event: $EVENT"
           [ "$RESULT" = success ] || { [ "$RESULT" = skipped ] && { [ "$EVENT" = pull_request ] || [ "$EVENT" = merge_group ]; }; }
-      # `fuzz-build` and `docs-rust` are not required checks themselves; this required one carries them, so a red run stops the
-      # merge queue. A skipped run (paths unchanged) passes.
-      - name: The fuzz build and the Rust API pages did not fail
+      # `fuzz-build`, `docs-rust` and `vortex` are not required checks themselves; this required one carries them, so a red
+      # run stops the merge queue. A skipped run (paths unchanged) passes.
+      - name: The fuzz build, the Rust API pages and Vortex did not fail
         env:
           FUZZ: ${{ needs.fuzz-build.result }}
           DOCS: ${{ needs.docs-rust.result }}
+          VORTEX: ${{ needs.vortex.result }}
         run: |
-          echo "fuzz-build: $FUZZ, docs-rust: $DOCS"
-          for r in "$FUZZ" "$DOCS"; do [ "$r" != failure ] && [ "$r" != cancelled ] || exit 1; done
+          echo "fuzz-build: $FUZZ, docs-rust: $DOCS, vortex: $VORTEX"
+          for r in "$FUZZ" "$DOCS" "$VORTEX"; do [ "$r" != failure ] && [ "$r" != cancelled ] || exit 1; done
 
   layering:
     needs: changes
@@ -945,6 +967,11 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: $/.github/actions/setup-mold
       - run: cargo xtask layering
+      # The generated feature list of krishiv-workspace-hack matches Cargo.lock; fix with `cargo hakari generate`.
+      - uses: $/.github/actions/install-tool
+        with:
+          tool: cargo-hakari@0.9.39
+      - run: cargo hakari generate --diff
       - run: cargo xtask quarantine
       - run: cargo xtask check-format-neutral
 
@@ -998,14 +1025,19 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          workspaces: tools/plan-protogen
+          workspaces: |
+            tools/plan-protogen
+            tools/state-protogen
       - run: cargo run --locked --manifest-path tools/plan-protogen/Cargo.toml -- --check
       - run: cargo test --locked --manifest-path tools/plan-protogen/Cargo.toml
+      # PySpark's state server messages (P4-T033): krishiv-udf-pool compiles them.
+      - run: cargo run --locked --manifest-path tools/state-protogen/Cargo.toml -- --check
 
   # `krishiv.admin.v1` (design P3-T066 section 6.3): the generated code is current, the snapshots are
   # what the sources generate, and against the PR's base the surface only grew (a removed or
-  # renumbered field, a changed path or privilege fails). Before the first release that ships it,
-  # the label `admin-api-breaking` allows a non-additive change.
+  # renumbered field, a changed path or privilege fails). The label `admin-api-breaking` allows a
+  # non-additive change of shapes that the newest release tag does not have (fetch-depth 0 brings the
+  # tags).
   admin-protos:
     needs: changes
     # CI split (tier B): only when a proto, its generator or the generated code can change (`changes.protos`).
@@ -1032,9 +1064,12 @@ jobs:
           workspaces: |
             tools/admin-protogen
             tools/access-protogen
+            tools/pulsar-protogen
       - run: cargo run --locked --manifest-path tools/admin-protogen/Cargo.toml -- --check
       # `krishiv.access.v1` (ADR 0049): the messages in krishiv-access-proto, the stubs in krishiv-server.
       - run: cargo run --locked --manifest-path tools/access-protogen/Cargo.toml -- --check
+      # Pulsar's own protocol file, unchanged, and the messages of krishiv-connectors-pulsar.
+      - run: cargo run --locked --manifest-path tools/pulsar-protogen/Cargo.toml -- --check
       - uses: $/.github/actions/setup-mold
       # The label is read now, from the API, as the budget gate does.
       - name: Snapshots and the additive-only check
@@ -1064,7 +1099,9 @@ jobs:
     # links (`changes.miri` and `changes.fuzz`).
     if: needs.changes.outputs.rust == 'true' && ((github.event_name == 'pull_request' && needs.changes.outputs.miri == 'true' && needs.changes.outputs.fuzz == 'true') || (github.event_name != 'pull_request' && github.event_name != 'merge_group'))
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # A cold build of every target: main's runs took up to 27 minutes, and a pull request that adds fuzzed
+    # dependencies misses the cache and takes longer.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 60 || 150 }}
     env:
       NIGHTLY: nightly-2026-08-12
     steps:
@@ -1089,6 +1126,16 @@ jobs:
       - name: The committed fuzz/Cargo.lock is current
         working-directory: fuzz
         run: cargo metadata --locked --format-version 1 > /dev/null
+      # The runner was shut down in the middle of this build on some pull requests, with no compile error, while other
+      # runs passed: most likely out of memory, as in the release link of docker.yml. Same swap as there.
+      - name: Add swap for the fuzz build
+        run: |
+          sudo fallocate -l 8G /swap-fuzz
+          sudo chmod 600 /swap-fuzz
+          sudo mkswap /swap-fuzz
+          sudo swapon /swap-fuzz
+          free -h
+          df -h /
       - name: Build every fuzz target
         working-directory: fuzz
         # cargo-fuzz builds for its own compile-time target unless told
@@ -1096,7 +1143,14 @@ jobs:
         # one: its default target is x86_64-unknown-linux-musl, where the
         # sanitizer cannot link ("sanitizer is incompatible with statically
         # linked libc"). Name the runner's target.
-        run: cargo "+$NIGHTLY" fuzz build --target x86_64-unknown-linux-gnu
+        # A pull request only needs to know that every target still compiles and links, and its build is cold (the
+        # repository's 10 GB cache limit evicts main's fuzz cache), so it uses the dev profile: the optimised
+        # build passed the 60 minute limit. Other runs pass no flag: cargo-fuzz then builds optimised with debug assertions
+        # (`--release` would drop them), under the longer job timeout.
+        env:
+          PROFILE_FLAG: ${{ github.event_name == 'pull_request' && '--dev' || '' }}
+          CARGO_PROFILE_DEV_DEBUG: 'false'
+        run: cargo "+$NIGHTLY" fuzz build $PROFILE_FLAG --target x86_64-unknown-linux-gnu
 
   # The generated files that need a nightly toolchain must match the code: the Rust API pages (`docs-rust --check`) and
   # `public-api.txt` of the crates the change touches (`regen --check --only public-api`). A pull request and the merge
@@ -1189,12 +1243,48 @@ jobs:
       - uses: $/.github/actions/setup-mold
       - run: cargo doc --workspace --no-deps --locked
 
+  # The Vortex format crate with its `vortex` feature (owner 2026-12-17, option B). Every other job builds the
+  # workspace with the feature off and needs no C++ compiler or libclang; this one installs both (custom-labels,
+  # through vortex-io, compiles C++17 and runs bindgen on Linux), then lints, tests and documents the crate.
+  vortex:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUSTDOCFLAGS: -D warnings
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: vortex
+      - uses: $/.github/actions/setup-mold
+      - uses: $/.github/actions/setup-vortex-build
+      - uses: $/.github/actions/install-tool
+        with:
+          tool: cargo-nextest
+      - run: cargo clippy -p krishiv-format-vortex --features vortex --all-targets --locked -- -D warnings
+      - run: cargo nextest run -p krishiv-format-vortex --features vortex --locked
+      - run: cargo doc -p krishiv-format-vortex --features vortex --no-deps --locked
+      # `format("vortex")` and `USING vortex` in a session, against Spark's answers.
+      - run: cargo clippy -p krishiv-session --features vortex --lib --test vortex_goldens --locked -- -D warnings
+      - run: cargo nextest run -p krishiv-session --features vortex --test vortex_goldens --locked
+
   # P2-T147: `cargo publish --dry-run` for `krishiv` and the workspace crates it
   # depends on. Nothing is uploaded and the repository stays unpublishable: the
   # script runs on a scratch copy (see its header and RELEASING.md).
   release-dry-run:
     needs: changes
-    # Each push to main (main-push.yml) and nightly; not on a pull request or in the merge queue.
+    # Nightly and release branches; not on a pull request or in the merge queue.
     if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -1429,7 +1519,7 @@ jobs:
         run: cargo +nightly-2026-08-12 miri test -p krishiv-python --test stream_ffi --locked
       - name: Miri (Arrow 58 to 60 bridge, krishiv-arrow-bridge)
         if: steps.gate.outputs.run == 'true'
-        run: cargo +nightly-2026-08-12 miri test -p krishiv-arrow-bridge --locked
+        run: cargo +nightly-2026-08-12 miri test -p krishiv-arrow-bridge --features arrow-59 --locked
       - name: Miri (the C ABI of the SQL parser module, krishiv-sql-wasm)
         if: steps.gate.outputs.run == 'true'
         run: cargo +nightly-2026-08-12 miri test -p krishiv-sql-wasm --test exports --locked
@@ -1709,8 +1799,9 @@ jobs:
           # publish no free-threaded wheels yet, so on cp314t a missing one
           # skips its tests (with a notice) instead of failing the leg.
           # Versions come from python/ci-interop-constraints.txt (pinned).
-          # pandas and numpy: the pandas_udf tests (T059, review 2c I3) and toPandas.
-          for dep in "pyarrow" "polars" "duckdb" "pandas" "numpy"; do
+          # pandas and numpy: the pandas_udf tests (T059, review 2c I3) and toPandas. plotly: DataFrame.plot.
+          # rerun-sdk: python/tests/test_rerun.py (krishiv.rerun); it publishes no free-threaded wheel.
+          for dep in "pyarrow" "polars" "duckdb" "pandas" "numpy" "plotly" "rerun-sdk"; do
             if ! uv pip install --python "$RUNNER_TEMP/venv/bin/python" --only-binary :all: \
                 --constraint "$GITHUB_WORKSPACE/python/ci-interop-constraints.txt" "$dep"; then
               if [ "$COVERAGE" = "true" ]; then exit 1; fi

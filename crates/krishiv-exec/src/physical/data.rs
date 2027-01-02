@@ -117,12 +117,14 @@ value_types!(
     arrow_schema::DataType,
     krishiv_types::DataType,
     krishiv_types::stream::EdgeId,
+    krishiv_types::stream::WatermarkId,
     krishiv_common::error::ErrorSite,
     // The resolved logical IR is data with a canonical encoding
     // (`krishiv_plan::encode`); a registry function id is a name plus an
     // in-process lookup handle that is never part of a key.
     krishiv_plan::Expr,
     krishiv_plan::Scan,
+    krishiv_plan::ReadSource,
     krishiv_plan::BoundColumn,
     krishiv_plan::TableVersion,
     krishiv_plan::AttrId,

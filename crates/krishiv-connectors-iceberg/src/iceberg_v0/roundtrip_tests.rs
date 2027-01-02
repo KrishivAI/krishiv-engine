@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Spark and Krishiv on the same Iceberg tables (P3-T028b, PR-53b, round trip): Spark 4.1.0 +
 //! iceberg-spark-runtime 1.12.0 makes the tables, Krishiv appends and runs copy-on-write and merge-on-read `DELETE`
-//! and `UPDATE` on them, Spark reads that and runs merge-on-read DML on top, Krishiv reads Spark's result.
+//! and `UPDATE` (and `MERGE` on the copy-on-write table) on them, Spark reads that and runs merge-on-read DML on top, Krishiv reads Spark's result.
 //!
 //! Four steps, run in order by `tests/scripts/iceberg_roundtrip.sh` (Docker, so both Rust steps are `#[ignore]`d):
 //!
@@ -10,7 +10,7 @@
 //!    into `$KRISHIV_ICEBERG_RT_OUT/wh` and records its reads in `SPARK-CREATE.json`;
 //! 2. [`krishiv_meets_spark_tables`] reads each table (it must read what Spark read), appends, deletes a row of a
 //!    Spark file that carries Spark's deletes, and updates one row of Spark's and one of its own (copy-on-write),
-//!    then on `mor2`/`mor3` deletes (and on `mor2` updates) through merge-on-read; after each commit it records the
+//!    then on `mor2`/`mor3` deletes (and on `mor2` updates) through merge-on-read, on `evolved` runs a `MERGE`; after each commit it records the
 //!    snapshot, its own read and the live delete files in `KRISHIV-RT.json`, and leaves its last metadata as the Hadoop
 //!    catalog's next version;
 //! 3. `gen_iceberg_roundtrip.py readback` (Spark) reads Krishiv's result, time travels to each Krishiv snapshot,
@@ -27,7 +27,9 @@ use std::sync::Arc;
 use iceberg::spec::{
     DataContentType, DataFileFormat, Manifest, ManifestContentType, ManifestStatus, TableMetadata,
 };
-use krishiv_exec::planner::{RowLevelOperation, TableProvider as _, WriteMode, WriteRequest};
+use krishiv_exec::planner::{
+    RewriteOrder, RowLevelOperation, TableProvider as _, WriteMode, WriteRequest,
+};
 use krishiv_exec::testing::Batches;
 use krishiv_exec::{Sink, Source};
 use krishiv_types::batch::Batch;
@@ -36,7 +38,9 @@ use serde_json::{Value, json};
 use super::append_tests::MAX;
 use super::cow_tests::Dml;
 use super::maintenance::rewrite_manifests::{RewriteManifestsArgs, rewrite_manifests};
+use super::mor_sink_tests::{matched, merge_row};
 use super::provider_tests::{Env, env_in, provider_session};
+use super::rewrite_group_tests::{options, run_group};
 use super::rewrite_manifests_tests::clock;
 use super::scan::read_manifest_files;
 use super::sink_tests::{Catalog, input_schema, local_path, provider, range, request, rows, run};
@@ -162,7 +166,7 @@ fn step(env: &Env, catalog: &Catalog, name: &str, what: &str) -> Value {
 }
 
 /// Step 2: Krishiv reads Spark's tables, appends, runs copy-on-write `DELETE` and `UPDATE` on them, then
-/// merge-on-read `DELETE` (and on v2 `UPDATE`) on the merge-on-read ones.
+/// merge-on-read `DELETE` (and on v2 `UPDATE`) on the merge-on-read ones, and `MERGE` on the copy-on-write one.
 #[test]
 #[ignore = "step 2 of tests/scripts/iceberg_roundtrip.sh (needs SPARK-CREATE.json from Spark)"]
 fn krishiv_meets_spark_tables() {
@@ -203,10 +207,13 @@ fn krishiv_meets_spark_tables() {
 
         // UPDATE of one row of Spark's and one of Krishiv's. Id 8 sits in Spark's x = 2 file, the one with Spark's
         // delete of id 5, so the rewrite replaces a second Spark file that has deletes.
-        Dml::open(&env, &catalog, RowLevelOperation::Update)
-            .update("id IN (8, 101)", "'k'")
-            .unwrap();
-        steps.push(step(&env, &catalog, name, "update"));
+        // Not on `mor3`: its updates are merge-on-read, which a v3 table refuses (below).
+        if name != "mor3" {
+            Dml::open(&env, &catalog, RowLevelOperation::Update)
+                .update("id IN (8, 101)", "'k'")
+                .unwrap();
+            steps.push(step(&env, &catalog, name, "update"));
+        }
 
         // Merge-on-read on the tables Spark made merge-on-read (`write.*.mode`): a DELETE of a row in a Spark file
         // without deletes (id 3, x = 0) and of one in a Krishiv file (105), a position delete file per data file on
@@ -224,6 +231,20 @@ fn krishiv_meets_spark_tables() {
                     .unwrap();
                 steps.push(step(&env, &catalog, name, "mor-update"));
             }
+        }
+
+        // MERGE on the copy-on-write table: id 8 updated,
+        // id 101 deleted, id 120 inserted. The NULL id matches no source row and is kept.
+        if name == "evolved" {
+            Dml::open(&env, &catalog, RowLevelOperation::Merge)
+                .merge(
+                    "id IN (8, 101)",
+                    "SELECT id, x, CASE WHEN id = 8 THEN 'g' ELSE name END FROM t \
+                     WHERE coalesce(id <> 101, true)",
+                    vec![range(120, 121)],
+                )
+                .unwrap();
+            steps.push(step(&env, &catalog, name, "merge"));
         }
 
         // A second plain append on top of the rewrites.
@@ -291,8 +312,69 @@ fn append_variants(env: &Env, spark: &Value, record: &mut serde_json::Map<String
     }
 }
 
-/// The concurrent-writer tables (PR-53b, added 2026-11-20): v2, copy-on-write, partitioned by `x`.
-const RACE_TABLES: [&str; 2] = ["race_k", "race_s"];
+/// The concurrent-writer tables (PR-53b, added 2026-11-20): v2, partitioned by `x`. `race_k` and
+/// `race_s` are copy-on-write; `race_ms` and `race_mn` are merge-on-read, for `MERGE` under
+/// `serializable` and `snapshot` isolation.
+const RACE_TABLES: [&str; 4] = ["race_k", "race_s", "race_ms", "race_mn"];
+
+/// A rewrite of every data file, one landed commit per partition.
+const COMPACTION: &str = "compaction";
+
+/// The rows of a merge-on-read `MERGE` that updates `update` and inserts `insert` (with the other
+/// columns of that row of the table: its `x` and `name`).
+fn merge_rows(update: i64, insert: (i64, i64)) -> String {
+    let (from, id) = insert;
+    let updated = matched("id, x, 'm' AS name", "true");
+    let inserted = merge_row(
+        &format!("CAST({id} AS BIGINT) AS id, x, name"),
+        "CAST(NULL AS BINARY)",
+        "CAST(NULL AS BIGINT)",
+        "true",
+    );
+    format!("{updated} WHERE id = {update} UNION ALL {inserted} WHERE id = {from}")
+}
+
+/// `MERGE` against each other writer, both pinned at one snapshot, the other one landing first:
+/// an append of the key the `MERGE` inserts, a `DELETE` of another row of the file the `MERGE`
+/// updates, a compaction. Then a `MERGE` nothing races.
+fn merge_races(env: &Env, catalog: &Arc<Catalog>, name: &str) -> Vec<Value> {
+    let mut events = Vec::new();
+    let open = |op| Dml::open(env, catalog, op);
+
+    let merge = open(RowLevelOperation::Merge);
+    let (sink, input) = append_at(env, &catalog.location(), catalog, (203, 205));
+    let r = run(env, sink, input, None).0;
+    events.push(race_event(env, catalog, name, "append", r));
+    let r = merge.merge_on_read(&merge_rows(3, (0, 204)));
+    events.push(race_event(env, catalog, name, "merge", r));
+
+    let merge = open(RowLevelOperation::Merge);
+    let r = open(RowLevelOperation::Delete).mor_delete("id = 6");
+    events.push(race_event(env, catalog, name, "delete", r));
+    let r = merge.merge_on_read(&merge_rows(9, (0, 210)));
+    events.push(race_event(env, catalog, name, "merge", r));
+
+    let merge = open(RowLevelOperation::Merge);
+    let compaction = open(RowLevelOperation::Delete);
+    let groups = compaction
+        .table
+        .plan_rewrite(
+            &options(&[("rewrite-all", "true")]),
+            &RewriteOrder::default(),
+            None,
+        )
+        .unwrap();
+    for group in &groups {
+        run_group(&compaction, group);
+        events.push(race_event(env, catalog, name, COMPACTION, Ok(())));
+    }
+    let r = merge.merge_on_read(&merge_rows(9, (0, 213)));
+    events.push(race_event(env, catalog, name, "merge", r));
+
+    let r = open(RowLevelOperation::Merge).merge_on_read(&merge_rows(9, (0, 216)));
+    events.push(race_event(env, catalog, name, "merge", r));
+    events
+}
 
 /// An append of `ids` through a provider pinned at the metadata file `location`.
 fn append_at(
@@ -335,7 +417,7 @@ fn race_event(
 /// whose current metadata is Spark's: a `DELETE` of `x = 1` (lands), of `x = 0` (conflicts), an
 /// append (lands). The `DELETE`s come before the append: Krishiv's conflict filter is every row
 /// (the session passes no read filter yet), so a `DELETE` after a concurrent append conflicts
-/// under `serializable`, where Spark's filter would not.
+/// under `serializable`, where Spark's filter would not. `race_ms` and `race_mn`: [`merge_races`].
 fn race_tables(env: &Env, spark: &Value, record: &mut serde_json::Map<String, Value>) {
     for name in RACE_TABLES {
         let created = &spark[name]["spark"];
@@ -359,6 +441,8 @@ fn race_tables(env: &Env, spark: &Value, record: &mut serde_json::Map<String, Va
             events.push(race_event(env, &catalog, name, "delete", c.delete("x = 1")));
             let r = d.delete("x = 2 AND id < 100");
             events.push(race_event(env, &catalog, name, "delete", r));
+        } else if name != "race_s" {
+            events = merge_races(env, &catalog, name);
         } else {
             let base = spark[name]["base"]["metadata"].as_str().unwrap().to_owned();
             let a = Dml::open_at(env, &base, &catalog, RowLevelOperation::Delete);
@@ -406,10 +490,26 @@ fn check_races(env: &Env, created: &Value, krishiv: &Value, spark: &Value) {
                 }
             })
             .collect();
-        let expected: &[&str] = if name == "race_k" {
-            &["lands", "lands", "lands", "conflicts", "lands", "lands"]
-        } else {
-            &["lands", "conflicts", "lands"]
+        let expected: &[&str] = match name {
+            "race_k" => &["lands", "lands", "lands", "conflicts", "lands", "lands"],
+            "race_s" => &["lands", "conflicts", "lands"],
+            // The append, the `DELETE` and the compaction of three partitions land. The `MERGE`
+            // that raced the append lands under `snapshot` only; the last one races nothing.
+            _ => &[
+                "lands",
+                if name == "race_mn" {
+                    "lands"
+                } else {
+                    "conflicts"
+                },
+                "lands",
+                "conflicts",
+                "lands",
+                "lands",
+                "lands",
+                "conflicts",
+                "lands",
+            ],
         };
         assert_eq!(outcomes, expected, "{name}: outcomes {events:#?}");
         let mut rows = spark_rows(&created[name]["spark"]["rows"]);
@@ -423,10 +523,11 @@ fn check_races(env: &Env, created: &Value, krishiv: &Value, spark: &Value) {
                     "{name}: Spark at Krishiv's {} snapshot {id}",
                     e["what"]
                 );
-                assert_ne!(
-                    sorted(now.clone()),
-                    sorted(rows.clone()),
-                    "{name}: {id} changed rows"
+                assert_eq!(
+                    sorted(now.clone()) == sorted(rows.clone()),
+                    e["what"] == COMPACTION,
+                    "{name}: {} {id} changes rows unless it is a compaction",
+                    e["what"]
                 );
             } else {
                 assert_eq!(
@@ -600,9 +701,9 @@ fn krishiv_reads_spark_on_top() {
             };
             let was = spark_deletes(&created[name]["spark"]).len();
             let pos = |what: &str| steps.iter().position(|st| st["what"] == what).unwrap();
-            // Krishiv's copy-on-write DELETE and UPDATE each replaced a Spark file that had deletes: on v3 each
-            // file's DV goes with it (`removeDanglingDeletesFor`); on v2 the partitions' position delete files stay
-            // live, as Java keeps them.
+            // Krishiv's copy-on-write DELETE and UPDATE (no UPDATE on v3) each replaced a Spark file that had
+            // deletes: on v3 the file's DV goes with it (`removeDanglingDeletesFor`); on v2 the partitions'
+            // position delete files stay live, as Java keeps them.
             let gone = usize::from(name == "mor3");
             assert_eq!(
                 count("append"),
@@ -610,15 +711,16 @@ fn krishiv_reads_spark_on_top() {
                 "{name}: an append adds no delete file"
             );
             assert_eq!(count("delete"), was - gone, "{name}: copy-on-write DELETE");
-            assert_eq!(
-                count("update"),
-                was - 2 * gone,
-                "{name}: copy-on-write UPDATE"
-            );
+            let copied = if name == "mor3" {
+                "delete"
+            } else {
+                assert_eq!(count("update"), was, "{name}: copy-on-write UPDATE");
+                "update"
+            };
             // The merge-on-read DELETE adds one delete file (v2) or DV (v3) for each of the two data files it hits.
             assert_eq!(
                 count("mor-delete"),
-                count("update") + 2,
+                count(copied) + 2,
                 "{name}: merge-on-read DELETE"
             );
             assert!(

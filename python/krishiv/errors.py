@@ -90,6 +90,27 @@ _TEMPLATES = {
     "_LEGACY_ERROR_TEMP_1312": "'<operation>' does not support bucketBy right now.",
     "_LEGACY_ERROR_TEMP_1313": "'<operation>' does not support bucketBy and sortBy right now.",
     "SORT_BY_WITHOUT_BUCKETING": "sortBy must be used together with bucketBy.",
+    "CLASSIC_OPERATION_NOT_SUPPORTED_ON_DF": (
+        "Calling property or member '<member>' is not supported in PySpark Classic, please use Spark Connect instead."
+    ),
+    "INVALID_MULTIPLE_ARGUMENT_CONDITIONS": "[<arg_names>] cannot be <condition>.",
+    "ONLY_SUPPORTED_WITH_SPARK_CONNECT": (
+        "<feature> is only supported with Spark Connect; however, the current Spark session does not use Spark Connect."
+    ),
+    # Raised here, before the engine sees a plan: the wording of Spark's `error-conditions.json`.
+    "AMBIGUOUS_REFERENCE": "Reference <name> is ambiguous, could be: <referenceNames>.",
+    "DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE": (
+        "Cannot resolve <sqlExpr> due to data type mismatch: The <paramIndex> parameter requires the "
+        "<requiredType> type, however <inputSql> has the type <inputType>."
+    ),
+    "TRANSPOSE_EXCEED_ROW_LIMIT": (
+        "Number of rows exceeds the allowed limit of <maxValues> for TRANSPOSE. If this was intended, set "
+        "<config> to at least the current row count."
+    ),
+    "TRANSPOSE_INVALID_INDEX_COLUMN": "Invalid index column for TRANSPOSE because: <reason>",
+    "TRANSPOSE_NO_LEAST_COMMON_TYPE": (
+        "Transpose requires non-index columns to share a least common type, but <dt1> and <dt2> do not."
+    ),
     "CANNOT_INFER_TYPE_FOR_FIELD": "Unable to infer the type of the field `<field_name>`.",
     "CANNOT_INFER_SCHEMA_FOR_TYPE": "Can not infer schema for type: `<data_type>`.",
     "FIELD_DATA_TYPE_UNACCEPTABLE": "<data_type> can not accept object <obj> in type <obj_type>.",
@@ -134,6 +155,7 @@ _TEMPLATES = {
         "No active or default Spark session found. Please create a new Spark session before running the code."
     ),
     "ATTRIBUTE_NOT_SUPPORTED": "Attribute `<attr_name>` is not supported.",
+    "ONLY_ALLOWED_FOR_SINGLE_COLUMN": "Argument `<arg_name>` can only be provided for a single column.",
     "NOT_EXPECTED_TYPE": "Argument `<arg_name>` should be <expected_type>, got <arg_type>.",
     "CANNOT_CONVERT_COLUMN_INTO_BOOL": (
         "Cannot convert column into bool: please use '&' for 'and', '|' for 'or', "
@@ -162,6 +184,12 @@ _TEMPLATES = {
         "Numeric aggregation function can only be applied on numeric columns, got <invalid_columns>."
     ),
     "NOT_LIST_OF_COLUMN": "Argument `<arg_name>` should be a list[Column], got <arg_type>.",
+    "ONLY_ALLOW_SINGLE_TRIGGER": "Only a single trigger is allowed.",
+    "ATTRIBUTE_NOT_CALLABLE": "Attribute `<attr_name>` in provided object `<obj_name>` is not callable.",
+    "INVALID_STREAMING_SOURCE_NAME": (
+        "Invalid streaming source name '<source_name>'. "
+        "Source names must contain only ASCII letters, digits, and underscores."
+    ),
     "REUSE_OBSERVATION": "An Observation can be used with a DataFrame only once.",
     "NO_OBSERVE_BEFORE_GET": "Should observe by calling `DataFrame.observe` before `get`.",
     "VALUE_ALLOWED": "Value for `<arg_name>` does not allow <disallowed_value>.",
@@ -193,6 +221,17 @@ _TEMPLATES = {
     "UNSUPPORTED_PACKAGE_VERSION": (
         "<package_name> >= <minimum_version> must be installed; however, your version is <current_version>."
     ),
+    "PLOT_INVALID_TYPE_COLUMN": ("Column <col_name> must be one of <valid_types> for plotting, got <col_type>."),
+    "UNSUPPORTED_PIE_PLOT_PARAM": "Pie plot requires either a `y` column or `subplots=True`.",
+    "UNSUPPORTED_PLOT_BACKEND": (
+        "`<backend>` is not supported, it should be one of the values from <supported_backends>"
+    ),
+    "UNSUPPORTED_PLOT_BACKEND_PARAM": (
+        "`<backend>` does not support `<param>` set to <value>, it should be one of the values from <supported_values>"
+    ),
+    "UNSUPPORTED_PLOT_KIND": (
+        "`<plot_type>` is not supported, it should be one of the values from <supported_plot_types>"
+    ),
     "ARROW_LEGACY_IPC_FORMAT": (
         "Arrow legacy IPC format is not supported in PySpark, please unset ARROW_PRE_0_15_IPC_FORMAT."
     ),
@@ -200,6 +239,11 @@ _TEMPLATES = {
         "Duplicated field names in Arrow Struct are not allowed, got <field_names>"
     ),
     "MALFORMED_VARIANT": "Variant binary is malformed. Please check the data source is valid.",
+    # PySpark 4.2.0 raises this class without defining a message for it, so its own lookup fails there with
+    # `ValueError: Cannot find main error class`. The wording is that of `VARIANT_CONSTRUCTOR_SIZE_LIMIT`.
+    "VARIANT_SIZE_LIMIT_EXCEEDED": (
+        "Cannot construct a Variant larger than 16 MiB. The maximum allowed size of a Variant value is 16 MiB."
+    ),
     "UNKNOWN_VALUE_FOR": "Unknown value for `<var>`.",
     "TYPE_HINT_SHOULD_BE_SPECIFIED": "Type hints for <target> should be specified; however, got <sig>.",
     "UNSUPPORTED_SIGNATURE": "Unsupported signature: <signature>.",
@@ -232,14 +276,12 @@ _TEMPLATES = {
     ),
     # JVM classes the Python data source API raises itself (the engine's registry has them too).
     "PYTHON_DATA_SOURCE_ERROR": "Failed to <action> Python data source <type>: <msg>",
+    "DATA_SOURCE_ALREADY_EXISTS": (
+        "Data source '<provider>' already exists. Please choose a different name for the new data source."
+    ),
     "NO_ACTIVE_SESSION": "No active Spark session found. Please create a new Spark session before running the code.",
     "PYTHON_EXCEPTION": "<msg>: <traceback>",
     "COLUMN_IN_LIST": "`<func_name>` does not allow a Column in a list.",
-    "KRISHIV_PYTHON_DATA_SOURCE_LIMIT": (
-        "The Python data source <source> returned <bytes> bytes, over the <limit> byte limit of this embedded read "
-        "path, which holds a source's rows in memory when a scan runs. Read less of it per query (narrow "
-        "the source's options or split it into smaller sources)."
-    ),
     "UNSUPPORTED_DATA_SOURCE_SAVE_MODE": (
         'The data source "<source>" cannot be written in the <createMode> mode. '
         'Please use either the "Append" or "Overwrite" mode instead.'
@@ -479,6 +521,8 @@ def _context_from_native(raw: Any) -> QueryContext:
 _SQL_STATE_OF_CLASS: dict[str, str] = {
     "NOT_EXPECTED_TYPE": "42K09",
     "ATTRIBUTE_NOT_SUPPORTED": "0A000",
+    "CLASSIC_OPERATION_NOT_SUPPORTED_ON_DF": "0A000",
+    "ONLY_SUPPORTED_WITH_SPARK_CONNECT": "0A000",
 }
 
 
@@ -594,6 +638,10 @@ class QueryExecutionException(PySparkException):
     pass
 
 
+class StreamingQueryException(PySparkException):
+    """A streaming query that ended with an error, as ``pyspark.errors.StreamingQueryException``."""
+
+
 class UnknownException(PySparkException):
     pass
 
@@ -612,6 +660,15 @@ class PySparkAttributeError(PySparkException, AttributeError):
 
 class PySparkRuntimeError(PySparkException, RuntimeError):
     pass
+
+
+class _ClassicOnlyValueError(PySparkValueError, AttributeError):
+    """A ``PySparkValueError`` of a property: also an ``AttributeError``, so ``hasattr`` and
+    ``inspect.getmembers`` pass over the property."""
+
+
+class _ConnectOnlyAttributeError(PySparkRuntimeError, AttributeError):
+    """A ``PySparkRuntimeError`` of a property: also an ``AttributeError``, as above."""
 
 
 class PySparkAssertionError(PySparkException, AssertionError):
@@ -677,6 +734,14 @@ _BY_PREFIX: tuple[tuple[str, type[PySparkException]], ...] = (
     # Classes whose SQLSTATE does not say which exception Spark 4.3.0 raises.
     ("INVALID_INTERVAL_FORMAT", IllegalArgumentException),
     ("INVALID_TIMEZONE", DateTimeException),
+    # `QueryCompilationErrors.cannotParseIntervalError`: the delay of `withWatermark`, the durations of `window`.
+    ("CANNOT_PARSE_INTERVAL", AnalysisException),
+    # Streaming (Spark 4.3.0 runs): a failed query, a bad output mode, a month interval, an action on a stream.
+    ("STREAM_FAILED", StreamingQueryException),
+    ("KRISHIV_STREAM_QUERY_NAME_ACTIVE", IllegalArgumentException),
+    ("STREAMING_OUTPUT_MODE.INVALID", IllegalArgumentException),
+    ("_LEGACY_ERROR_TEMP_3262", IllegalArgumentException),
+    ("_LEGACY_ERROR_TEMP_3102", AnalysisException),
     ("STAR_GROUP_BY_POS", AnalysisException),
     ("UNSUPPORTED_TIME_TYPE", AnalysisException),
     ("WINDOW_FUNCTION_FRAME_NOT_ORDERED", AnalysisException),
@@ -688,6 +753,8 @@ _BY_PREFIX: tuple[tuple[str, type[PySparkException]], ...] = (
     # `QueryCompilationErrors`; the longer prefix comes first.
     ("UNSUPPORTED_FEATURE.TIME_TRAVEL_AT_SYNTAX", ParseException),
     ("UNSUPPORTED_FEATURE.TIME_TRAVEL", AnalysisException),
+    # From `QueryCompilationErrors` too, with `CHANGE_DATA_CAPTURE_ON_RELATION`.
+    ("UNSUPPORTED_FEATURE.CHANGE_DATA_CAPTURE", AnalysisException),
     # Spark raises it from `QueryCompilationErrors` for every `action`/`type` pair.
     ("PYTHON_DATA_SOURCE_ERROR", AnalysisException),
     # `CANNOT_MODIFY_CONFIG` and `CANNOT_MODIFY_STATIC_CONFIG` (46110) come from `QueryCompilationErrors`.
@@ -804,6 +871,25 @@ def _unsupported_text(feature: str) -> str:
 def unsupported_attribute(feature: str) -> UnsupportedFeatureAttributeError:
     """:func:`unsupported_feature` for an attribute or property (also an ``AttributeError``)."""
     return UnsupportedFeatureAttributeError(_unsupported_text(feature), **_unsupported_args(feature))
+
+
+def only_with_connect(feature: str) -> PySparkRuntimeError:
+    """Spark's error of a classic session for a member only its Spark Connect sessions have."""
+    return PySparkRuntimeError(errorClass="ONLY_SUPPORTED_WITH_SPARK_CONNECT", messageParameters={"feature": feature})
+
+
+def connect_only_attribute(feature: str) -> PySparkRuntimeError:
+    """:func:`only_with_connect` for a property: ``hasattr`` is ``False``."""
+    return _ConnectOnlyAttributeError(
+        errorClass="ONLY_SUPPORTED_WITH_SPARK_CONNECT", messageParameters={"feature": feature}
+    )
+
+
+def classic_only_attribute(member: str) -> PySparkValueError:
+    """Spark's error of a classic DataFrame for a property only Spark Connect frames have."""
+    return _ClassicOnlyValueError(
+        errorClass="CLASSIC_OPERATION_NOT_SUPPORTED_ON_DF", messageParameters={"member": member}
+    )
 
 
 def unsupported_module(feature: str) -> UnsupportedFeatureImportError:

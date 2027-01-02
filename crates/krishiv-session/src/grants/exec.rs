@@ -23,8 +23,8 @@ use krishiv_plan::analyzer::access_control::{
     AccessCommand, GRANTABLE, GrantObject, GrantPrivileges, Grantee,
 };
 use krishiv_plan::analyzer::{
-    Privilege, Securable, TableIdent, authorize, insufficient_permissions, namespace_parts,
-    table_ident,
+    BoxFuture, Privilege, Securable, SparkProfile, TableIdent, authorize, insufficient_permissions,
+    namespace_parts, table_ident,
 };
 use krishiv_sql::ast::Statement;
 
@@ -90,27 +90,42 @@ fn expand(privileges: &GrantPrivileges) -> Vec<(Privilege, Vec<String>)> {
 impl Session {
     /// Runs the parsed, authorized `statement`; with grants on, a created object gets its
     /// creator as owner and a dropped one loses its grants (P3-T062).
-    pub(crate) async fn run_statement(
-        &self,
+    ///
+    /// The future's type is erased here, once for every caller: without that, proving a
+    /// `tokio::spawn` of `sql` is `Send` walks from here through CTAS and the commit log, and
+    /// overflows the compiler's recursion limit. It is not an `async fn`, because `EXECUTE IMMEDIATE`
+    /// calls back into it, and an opaque return type would then be defined in terms of itself.
+    pub(crate) fn run_statement<'a>(
+        &'a self,
         statement: Statement,
         env: QueryEnv,
-        query: &str,
-        redacted: &RedactedSql,
-    ) -> Result<DataFrame, KrishivError> {
-        let Some(change) = self.owner_change(&statement, &env) else {
-            return Box::pin(self.run_statement_here(statement, env, query, redacted)).await;
-        };
-        let check = env.clone();
-        self.with_owner_change(change, &check, async move {
-            Box::pin(self.run_statement_here(statement, env, query, redacted)).await
+        query: &'a str,
+        redacted: &'a RedactedSql,
+    ) -> BoxFuture<'a, Result<DataFrame, KrishivError>> {
+        Box::pin(async move {
+            let ran = if let Some(change) = self.owner_change(&statement, &env) {
+                let check = env.clone();
+                let run = Box::pin(self.run_statement_here(statement, env, query, redacted));
+                self.with_owner_change(change, &check, run).await
+            } else {
+                self.run_statement_here(statement, env, query, redacted)
+                    .await
+            };
+            ran.map_err(|e| {
+                if self.state.profile < SparkProfile::V4_2 {
+                    e.without_search_path()
+                } else {
+                    e
+                }
+            })
         })
-        .await
     }
 
     /// Runs `run`, a statement that makes `change`, and keeps the ownership records in step
     /// (review B2, B3, m4): under the grants' DDL lock, the object's existence is read before and
     /// after, so only a statement that really created an object owns it (a no-op `IF NOT EXISTS`
-    /// takes nothing), a drop clears what was under the name, and a rename moves it. While a
+    /// takes nothing), a drop clears what was under the name, and a rename moves it. An object that a
+    /// failed statement created and left behind has its owner too. While a
     /// new object is being created, its own keys (and a managed location the statement makes for
     /// it) are allowed to this session (review open point 2).
     pub(crate) async fn with_owner_change<T>(
@@ -138,10 +153,24 @@ impl Session {
             _ => None,
         };
         let _creating = creating.map(|k| policy.creating(k));
-        let out = run.await?;
-        self.apply_owner_change(&policy, &change, before, env)
-            .await?;
-        Ok(out)
+        match run.await {
+            Ok(out) => {
+                self.apply_owner_change(&policy, &change, before, env)
+                    .await?;
+                Ok(out)
+            }
+            Err(e) => {
+                // A materialized view whose first refresh failed stays, and its creator has to be able to
+                // refresh or drop it.
+                if matches!(change, OwnerChange::Created(_))
+                    && let Err(lost) = self.apply_owner_change(&policy, &change, before, env).await
+                {
+                    tracing::warn!(target: "krishiv::grants", error = %lost,
+                        "the owner of an object that a failed statement created was not recorded");
+                }
+                Err(e)
+            }
+        }
     }
 
     /// Whether `securable` exists, as the catalog resolves its name; `None` when it cannot be
@@ -183,7 +212,12 @@ impl Session {
                     qualified: true,
                     temporary_only: false,
                 };
-                if catalog.load_table(t, None, form).await.ok()?.is_some() {
+                if catalog
+                    .load_table(t, krishiv_plan::TableRead::Current, form)
+                    .await
+                    .ok()?
+                    .is_some()
+                {
                     return Some(true);
                 }
                 // A metric view of a declared catalog is not one of its tables.
@@ -267,7 +301,10 @@ impl Session {
                             qualified: true,
                             temporary_only: false,
                         };
-                        c.load_table(&t, None, form).await.ok().flatten()
+                        c.load_table(&t, krishiv_plan::TableRead::Current, form)
+                            .await
+                            .ok()
+                            .flatten()
                     }
                     None => None,
                 };
@@ -341,6 +378,13 @@ impl Session {
             }
             GrantObject::Path(p) => Securable::Path(p.clone()),
             GrantObject::Connection(c) => Securable::Connection(c.clone()),
+            GrantObject::SecretScope(s) if !krishiv_common::secret::is_valid_scope(s) => {
+                return Err(krishiv_common::error::KrishivSecretNotFound {
+                    scope: s.clone(),
+                    key: "*".to_owned(),
+                }
+                .into());
+            }
             GrantObject::SecretScope(s) => Securable::Secret { scope: s.clone() },
             _ => return Err(empty()),
         })
@@ -817,7 +861,7 @@ impl Session {
         Some(OwnerChange::Renamed { from, to })
     }
 
-    /// Records `change` after its statement succeeded (under the DDL lock, see
+    /// Records `change` after its statement ran (under the DDL lock, see
     /// [`Self::with_owner_change`]): the creator owns an object that did not exist `before` and
     /// does now, and anything left under its name (an object dropped out of band) goes; a
     /// dropped object's owner and every grant on it or under it go, so a later object of the same

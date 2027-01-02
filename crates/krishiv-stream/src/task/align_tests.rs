@@ -218,3 +218,58 @@ async fn ended_edges_align_and_broken_edges_fail() {
     assert!(format!("{task:?}").contains("edges: 2"));
     assert_eq!(task.into_edges().len(), 2);
 }
+
+/// An edge that reports a fixed alignment of its own inputs, once.
+struct TimedEdge {
+    frames: VecDeque<StreamFrame>,
+    span: Option<AlignmentSpan>,
+    clock_set: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl FrameInput for TimedEdge {
+    fn next(&mut self) -> BoxFuture<'_, Result<Option<(usize, StreamFrame)>, KrishivError>> {
+        let frame = self.frames.pop_front().map(|f| (0, f));
+        Box::pin(async move { Ok(frame) })
+    }
+
+    fn set_clock(&mut self, _: &Arc<dyn Clock>) {
+        self.clock_set
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn take_alignment(&mut self) -> Option<AlignmentSpan> {
+        self.span.take()
+    }
+}
+
+/// Across edges the span starts at the earliest barrier any edge saw, also one an edge was still
+/// aligning among its own inputs, and ends when the task's barrier aligned: one span, not a sum.
+#[tokio::test]
+async fn the_alignment_of_a_task_starts_at_the_earliest_edge() {
+    let clock: Arc<dyn Clock> = Arc::new(krishiv_memory::SystemClock::default());
+    let now = clock.now();
+    let early = now.checked_sub(Duration::from_secs(60)).unwrap();
+    let late = now.checked_sub(Duration::from_secs(20)).unwrap();
+    let clock_set = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let edge = |start_at| -> Box<dyn FrameInput> {
+        Box::new(TimedEdge {
+            frames: [start(0), barrier(0)].into(),
+            span: Some(AlignmentSpan {
+                start: start_at,
+                end: now,
+            }),
+            clock_set: Arc::clone(&clock_set),
+        })
+    };
+    let mut task = TaskAligner::new(vec![edge(late), edge(early)]).unwrap();
+    task.set_clock(&clock);
+    assert!(clock_set.load(std::sync::atomic::Ordering::Relaxed));
+    for want in ["start0", "barrier0"] {
+        let (e, frame) = within(task.next()).await.unwrap().unwrap();
+        assert_eq!(name(e, &frame), want);
+    }
+    let span = task.take_alignment().unwrap();
+    assert_eq!(span.start, early);
+    assert!(span.end >= now, "the task's own end, not an edge's");
+    assert_eq!(task.take_alignment(), None);
+}

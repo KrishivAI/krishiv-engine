@@ -83,8 +83,25 @@ pub enum RestAuth {
         scope: Option<String>,
         /// The actor's client id and secret (`actorToken = client-credentials`); `None` sends no actor token.
         actor: Option<(String, SecretString)>,
+        /// The client id and secret the exchange request itself logs in with; `None` logs in as no client.
+        client: Option<(String, SecretString)>,
         /// The exchange limits.
         limits: super::delegated::DelegationLimits,
+    },
+    /// Every request is signed with AWS Signature Version 4, as AWS Glue's and S3 Tables' Iceberg REST endpoints
+    /// ask. No bearer token is sent.
+    #[cfg(feature = "iceberg-rest")]
+    SigV4 {
+        /// The signing region.
+        region: String,
+        /// The signing name, such as `glue` or `s3tables`.
+        service: String,
+        /// The access key id.
+        access_key_id: String,
+        /// The secret access key.
+        secret_access_key: SecretString,
+        /// The session token of temporary credentials.
+        session_token: Option<SecretString>,
     },
 }
 
@@ -149,6 +166,9 @@ impl Tokens {
     ) -> Result<Self, E> {
         Ok(match auth {
             RestAuth::None => Self::None,
+            // The transport signs the request itself.
+            #[cfg(feature = "iceberg-rest")]
+            RestAuth::SigV4 { .. } => Self::None,
             RestAuth::Token(t) => Self::Static(t.clone()),
             RestAuth::Reread(source) => Self::Reread(source.clone()),
             RestAuth::ClientCredentials {
@@ -175,6 +195,7 @@ impl Tokens {
                 token_endpoint,
                 scope,
                 actor,
+                client,
                 limits,
             } => {
                 let actor = match (actor, token_endpoint) {
@@ -200,6 +221,7 @@ impl Tokens {
                     token_endpoint.clone(),
                     scope.clone(),
                     actor,
+                    client.clone(),
                     max_depth,
                     *limits,
                 )))
@@ -258,6 +280,7 @@ impl Tokens {
                     form: Some(SecretString::new(form_body(&pairs))),
                     json: None,
                     headers: Vec::new(),
+                    named_headers: Vec::new(),
                 };
                 let mut response = http.call(request, deadline)?;
                 let result = if response.status == 200 {
@@ -323,6 +346,7 @@ impl Tokens {
     /// Whether a retry after `refused` was answered 401 could send another token: for a token file, only when the
     /// file now holds a different one (a token that is simply wrong costs one request, not two); a file that cannot
     /// be read is retried, so its failure is the answer. Every other refreshable source fetches anew.
+    #[cfg(feature = "iceberg-rest")]
     pub(crate) fn worth_retry(&self, refused: &SecretString) -> bool {
         match self {
             Self::Reread(source) => source

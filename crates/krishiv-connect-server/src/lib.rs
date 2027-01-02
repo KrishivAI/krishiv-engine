@@ -23,6 +23,7 @@ mod cache;
 pub mod codec;
 pub mod config;
 pub mod cors;
+pub mod data_source;
 mod decode_budget;
 pub mod errors;
 pub mod execute;
@@ -32,6 +33,8 @@ pub mod get_status;
 pub mod host;
 pub mod interrupt;
 pub mod local;
+#[cfg(all(target_os = "linux", feature = "streaming"))]
+mod loopback;
 pub mod manager;
 pub mod operation;
 pub mod sender;
@@ -39,7 +42,9 @@ pub mod server;
 pub mod service;
 pub mod statement;
 pub mod status;
+mod trace_errors;
 pub mod udf;
+pub use data_source::{LoadedSource, RegisteredSource, SourceSpec};
 #[cfg(feature = "function-catalog")]
 pub use function_store::SqliteFunctionStore;
 

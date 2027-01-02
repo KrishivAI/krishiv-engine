@@ -133,7 +133,7 @@ fn table(
     })
 }
 
-fn writer(env: &Env, m: &TableMetadata, max_open: usize) -> DataFileWriter {
+pub(super) fn writer(env: &Env, m: &TableMetadata, max_open: usize) -> DataFileWriter {
     let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
     writer_in(env, m, max_open, 7, &pool)
 }
@@ -162,7 +162,11 @@ fn writer_in(
 }
 
 /// Writes `batches` and finishes.
-fn write_all(env: &Env, mut w: DataFileWriter, batches: &[RecordBatch]) -> Vec<WrittenDataFile> {
+pub(super) fn write_all(
+    env: &Env,
+    mut w: DataFileWriter,
+    batches: &[RecordBatch],
+) -> Vec<WrittenDataFile> {
     env.rt.block_on(async {
         for b in batches {
             w.write(b).await.unwrap();
@@ -171,7 +175,7 @@ fn write_all(env: &Env, mut w: DataFileWriter, batches: &[RecordBatch]) -> Vec<W
     })
 }
 
-fn local(location: &str) -> std::path::PathBuf {
+pub(super) fn local(location: &str) -> std::path::PathBuf {
     super::sink_tests::local_path(location)
 }
 
@@ -187,7 +191,7 @@ fn read(location: &str) -> RecordBatch {
 }
 
 /// Every `.parquet` file under `dir`.
-fn parquet_files(dir: &std::path::Path) -> Vec<String> {
+pub(super) fn parquet_files(dir: &std::path::Path) -> Vec<String> {
     let mut out = Vec::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
         return out;
@@ -497,7 +501,7 @@ fn parquet_settings_from_the_table_properties() {
         ("write.parquet.compression-codec", "foo"),
         ("write.parquet.row-group-size-bytes", "big"),
         ("write.target-file-size-bytes", "1.5"),
-        ("write.format.default", "orc"),
+        ("write.format.default", "puffin"),
     ] {
         let m = table(&env, &format!("t_{value}"), &[], &[(key, value)]);
         let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
@@ -1066,8 +1070,8 @@ fn list_and_map_columns_of_a_sliced_batch() {
             ("xs".to_owned(), id("xs")),
             ("xs.list.element".to_owned(), element),
             ("m".to_owned(), id("m")),
-            ("m.entries.key".to_owned(), key),
-            ("m.entries.value".to_owned(), value),
+            ("m.key_value.key".to_owned(), key),
+            ("m.key_value.value".to_owned(), value),
         ]
     );
     let back = read(&files[0].location);
@@ -1370,14 +1374,32 @@ fn the_inference_buffer_bounds_what_the_shredded_type_is_taken_from() {
         let got = read(&files[0].location);
         let v = got.column_by_name("v").unwrap().as_struct();
         let typed = v.column_by_name("typed_value").unwrap();
-        (typed.data_type().clone(), typed.null_count())
+        let residual = arrow_cast::cast(v.column_by_name("value").unwrap(), &A::Binary).unwrap();
+        let residual: Vec<_> = residual
+            .as_binary::<i32>()
+            .iter()
+            .map(|b| b.map(<[u8]>::to_vec))
+            .collect();
+        let numbers = arrow_cast::cast(typed, &A::Int64).unwrap();
+        let numbers: Vec<_> = numbers.as_primitive::<Int64Type>().iter().collect();
+        (typed.data_type().clone(), numbers, residual)
     };
 
     // Both rows are inferred from: int64, and the int8 is widened into it.
-    assert_eq!(written(source(&int64, &int8), &[]), (A::Int64, 0));
+    assert_eq!(
+        written(source(&int64, &int8), &[]),
+        (A::Int64, vec![Some(wide), Some(1)], vec![None, None])
+    );
     // One row is: int8, and the int64 stays in `value`.
     let one = [("write.parquet.variant-inference-buffer-size", "1")];
-    assert_eq!(written(source(&int8, &int64), &one), (A::Int8, 1));
+    assert_eq!(
+        written(source(&int8, &int64), &one),
+        (
+            A::Int8,
+            vec![Some(1), None],
+            vec![None, Some(int64.clone())]
+        )
+    );
 }
 
 /// A type's names and primitive types, without field ids and nullability.

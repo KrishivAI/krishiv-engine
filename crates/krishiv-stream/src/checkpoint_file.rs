@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The file form of every checkpoint file (S0 §5.1): a one-line JSON header with the file's kind,
-//! format version, body length, the writer's id and two CRC32Cs, then the JSON body.
+//! format version, body length, the writer's id and two CRC32Cs, then the body: JSON ([`encode`],
+//! [`decode`]), or bytes in a format of the kind's own ([`encode_bytes`], [`decode_bytes`]; the
+//! inbox segments).
 //!
 //! ```text
 //! {"kind":"start","format_version":1,"length":1234,"writer":"<32 hex>",<more fields>,"crc32c":"e3069283","header_crc32c":"0a1b2c3d"}\n<body>
@@ -419,13 +421,38 @@ pub(crate) fn encode_with<F: Serialize, T: Serialize>(
         message: e.to_string(),
         written_by: None,
     })?;
+    frame(kind, format_version, writer, fields, &body)
+}
+
+/// Encodes the raw `body` as a checkpoint file of `kind` at `format_version`, written by `writer`:
+/// the same header and checksums as [`encode`].
+///
+/// # Errors
+/// When the header cannot be serialized (a bug: it always does).
+pub fn encode_bytes(
+    kind: &'static str,
+    format_version: u16,
+    writer: WriterId,
+    body: &[u8],
+) -> Result<Vec<u8>, CheckpointFileError> {
+    frame(kind, format_version, writer, &NoFields {}, body)
+}
+
+/// The header line, then `body`.
+fn frame<F: Serialize>(
+    kind: &'static str,
+    format_version: u16,
+    writer: WriterId,
+    fields: &F,
+    body: &[u8],
+) -> Result<Vec<u8>, CheckpointFileError> {
     let header = HeaderOut {
         kind,
         format_version,
         length: body.len() as u64,
         writer: writer.hex(),
         fields,
-        crc32c: format!("{:08x}", crc32c(&body)),
+        crc32c: format!("{:08x}", crc32c(body)),
     };
     let mut out =
         serde_json::to_vec(&header).map_err(|e| CheckpointFileError::Header(e.to_string()))?;
@@ -436,7 +463,7 @@ pub(crate) fn encode_with<F: Serialize, T: Serialize>(
     out.extend_from_slice(crc.as_bytes());
     out.extend_from_slice(HEADER_END);
     out.push(b'\n');
-    out.extend_from_slice(&body);
+    out.extend_from_slice(body);
     Ok(out)
 }
 
@@ -450,9 +477,27 @@ pub fn decode<T: DeserializeOwned>(
     versions: std::ops::RangeInclusive<u16>,
     bytes: &[u8],
 ) -> Result<(u16, T), CheckpointFileError> {
+    let (version, body) = decode_bytes(kind, versions, bytes)?;
+    Ok((version, parse(kind, body)?))
+}
+
+/// Checks the header and the checksum of a checkpoint file of `kind` whose version is in
+/// `versions`, in the order of [`decode`]; returns the version and the raw body.
+///
+/// # Errors
+/// [`CheckpointFileError`], never its `Body`: the caller decodes the body.
+pub fn decode_bytes<'a>(
+    kind: &'static str,
+    versions: std::ops::RangeInclusive<u16>,
+    bytes: &'a [u8],
+) -> Result<(u16, &'a [u8]), CheckpointFileError> {
     let file = RawFile::open(bytes)?;
     file.check(kind, &versions)?;
-    Ok((file.format_version(), parse(kind, file.body(kind)?)?))
+    Ok((file.format_version(), file.body(kind)?))
+}
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::WriterId;
 }
 
 #[cfg(test)]

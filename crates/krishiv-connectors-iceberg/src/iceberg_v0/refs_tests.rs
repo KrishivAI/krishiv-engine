@@ -19,6 +19,7 @@ use iceberg::spec::{
 use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_plan::procedure::{ProcedureContext, ProcedureType, ProcedureValue};
+use krishiv_plan::{Canonical, Pin, TableVersion};
 use serde_json::{Value, json};
 
 use super::commit::{CommitContext, CommitOutcome, CommitTable};
@@ -28,6 +29,8 @@ use super::maintenance::refs::{
 };
 use super::procedure_golden_tests::serve;
 use super::scan::snapshot_refs;
+use super::table::IcebergMetadata;
+use crate::plan::{TableSnapshot, VersionSpec};
 
 const UUID: &str = "9c12d441-03fe-4693-9a96-a0705ddf69c1";
 
@@ -41,16 +44,25 @@ pub(super) enum Before {
     Refused,
     /// Another writer's updates land, then a conflict with them.
     RefusedAfter(Vec<TableUpdate>),
+    /// Refused with a class: final.
+    Classed,
+    /// The request applies, but its duplicate is refused with a class.
+    LandedClassed,
     /// The request applies, but its duplicate answers a conflict.
     Duplicated,
     /// Another table takes the name.
     Replaced,
+    /// The request applies, its duplicate is refused with a class, and another table takes the
+    /// name before the next load.
+    LandedClassedThenReplaced,
 }
 
 pub(super) struct Memory {
     meta: Mutex<TableMetadata>,
     script: Mutex<VecDeque<Before>>,
     requests: Mutex<u32>,
+    /// Every load after the first request fails.
+    unreadable: bool,
     /// The manifest lists of the snapshots requests added.
     lists: Mutex<Vec<String>>,
     io: FileIO,
@@ -62,6 +74,7 @@ impl Memory {
             meta: Mutex::new(meta),
             script: Mutex::default(),
             requests: Mutex::default(),
+            unreadable: false,
             lists: Mutex::default(),
             io: FileIO::new_with_memory(),
         }
@@ -122,14 +135,47 @@ impl CommitTable for Memory {
             None => {}
             Some(Before::Other(other)) => *meta = updated(&meta, other),
             Some(Before::Unknown) => return CommitOutcome::Unknown("a reset".to_owned()),
-            Some(Before::Refused) => return CommitOutcome::Conflict { stale: true },
+            Some(Before::Refused) => {
+                return CommitOutcome::Conflict {
+                    stale: true,
+                    class: None,
+                };
+            }
             Some(Before::RefusedAfter(other)) => {
                 *meta = updated(&meta, other);
-                return CommitOutcome::Conflict { stale: false };
+                return CommitOutcome::Conflict {
+                    stale: false,
+                    class: None,
+                };
+            }
+            Some(Before::Classed) => {
+                return CommitOutcome::Refused {
+                    class: "KRISHIV_LEASE_LOST".to_owned(),
+                    status: 403,
+                };
+            }
+            Some(Before::LandedClassed) => {
+                *meta = updated(&meta, updates);
+                return CommitOutcome::Refused {
+                    class: "KRISHIV_LEASE_LOST".to_owned(),
+                    status: 403,
+                };
+            }
+            Some(Before::LandedClassedThenReplaced) => {
+                let mut json = serde_json::to_value(&*meta).unwrap();
+                json["table-uuid"] = json!("00000000-0000-4000-8000-000000000001");
+                *meta = serde_json::from_value(json).unwrap();
+                return CommitOutcome::Refused {
+                    class: "KRISHIV_LEASE_LOST".to_owned(),
+                    status: 403,
+                };
             }
             Some(Before::Duplicated) => {
                 *meta = updated(&meta, updates);
-                return CommitOutcome::Conflict { stale: false };
+                return CommitOutcome::Conflict {
+                    stale: false,
+                    class: None,
+                };
             }
             Some(Before::Replaced) => {
                 let mut json = serde_json::to_value(&*meta).unwrap();
@@ -138,13 +184,22 @@ impl CommitTable for Memory {
             }
         }
         if requirements.iter().any(|r| r.check(Some(&meta)).is_err()) {
-            return CommitOutcome::Conflict { stale: false };
+            return CommitOutcome::Conflict {
+                stale: false,
+                class: None,
+            };
         }
         *meta = updated(&meta, updates);
         CommitOutcome::Committed(Box::new(meta.clone()))
     }
 
     async fn load(&self, _all_snapshots: bool) -> Result<TableMetadata, KrishivError> {
+        if self.unreadable && self.requests() > 0 {
+            return Err(krishiv_common::error::InternalError {
+                message: "the catalog is unreachable".to_owned(),
+            }
+            .into());
+        }
         Ok(self.metadata())
     }
 }
@@ -785,7 +840,8 @@ fn a_raced_empty_branch_keeps_only_the_list_that_landed() {
     let t = empty().then(Before::Replaced);
     let e = run(&t, &change).unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::KrishivCatalogTableUnsupported);
-    assert_eq!(t.kept_lists(), [false]);
+    // The first table may still reference the list under another name.
+    assert_eq!(t.kept_lists(), [true]);
 }
 
 /// Conflicts until the budget runs out delete every attempt's list; one that clears leaves the
@@ -805,4 +861,263 @@ fn a_retried_empty_branch_writes_a_list_per_attempt() {
     assert_eq!(e.error_class(), ErrorClass::KrishivIcebergRefsCommitFailed);
     assert_eq!(t.kept_lists(), [false; 5]);
     assert_eq!(refs_rows(&t.metadata()), json!([]));
+}
+
+/// Snapshot 1 written with schema 0, snapshot 2 with schema 1, and schema 2 current without a commit; branch `b`
+/// and tag `x` at snapshot 1, tag `main_copy` at snapshot 2.
+fn evolved() -> IcebergMetadata {
+    let refs = json!({"main": branch(2), "b": branch(1), "x": tag(1), "main_copy": tag(2)});
+    let mut meta = serde_json::to_value(table(&[(1, None), (2, Some(1))], refs)).unwrap();
+    let schema = |id: i32| {
+        let mut fields = vec![json!({"id": 1, "name": "id", "required": false, "type": "long"})];
+        for n in 0..id {
+            fields.push(
+                json!({"id": n + 2, "name": format!("c{n}"), "required": false, "type": "long"}),
+            );
+        }
+        json!({"type": "struct", "schema-id": id, "fields": fields})
+    };
+    meta["schemas"] = json!([schema(0), schema(1), schema(2)]);
+    meta["current-schema-id"] = json!(2);
+    meta["last-column-id"] = json!(3);
+    for s in meta["snapshots"].as_array_mut().unwrap() {
+        s["schema-id"] = json!(s["snapshot-id"].as_i64().unwrap() - 1);
+    }
+    meta["snapshot-log"] = json!([
+        {"snapshot-id": 1, "timestamp-ms": 1000},
+        {"snapshot-id": 2, "timestamp-ms": 2000},
+    ]);
+    IcebergMetadata::from_json(meta).unwrap()
+}
+
+/// The pin names a schema only when it is not the snapshot's own, so equal states are equal pins.
+#[test]
+fn a_read_is_named_and_pinned_by_what_it_selects() {
+    let meta = evolved();
+    let at = |snapshot_id, schema_id| VersionSpec::IdWithSchema {
+        snapshot_id,
+        schema_id,
+    };
+    let on = |name: &str| Canonical::Branch(name.to_owned());
+    for (version, canonical, id, schema_id) in [
+        (VersionSpec::Current, Canonical::Current, 2, Some(2)),
+        (
+            VersionSpec::Branch("main".into()),
+            Canonical::Current,
+            2,
+            Some(2),
+        ),
+        (VersionSpec::Branch("b".into()), on("b"), 1, Some(2)),
+        (VersionSpec::Ref("b".into()), on("b"), 1, Some(2)),
+        (
+            VersionSpec::Ref("main".into()),
+            Canonical::Current,
+            2,
+            Some(2),
+        ),
+        (
+            VersionSpec::Ref("x".into()),
+            Canonical::Snapshot(1),
+            1,
+            None,
+        ),
+        (
+            VersionSpec::Ref("main_copy".into()),
+            Canonical::Snapshot(2),
+            2,
+            None,
+        ),
+        (VersionSpec::Id(1), Canonical::Snapshot(1), 1, None),
+        (VersionSpec::Id(2), Canonical::Snapshot(2), 2, None),
+        (at(1, 0), Canonical::Snapshot(1), 1, None),
+        (at(1, 2), Canonical::Snapshot(1), 1, Some(2)),
+        (
+            VersionSpec::TimestampMicros(1_500_000),
+            Canonical::Snapshot(1),
+            1,
+            None,
+        ),
+    ] {
+        let read = meta.resolve_read(&version).unwrap();
+        assert_eq!(read.canonical, canonical, "{version:?}");
+        let pin = Pin {
+            version: TableVersion(id),
+            schema_id,
+        };
+        assert_eq!(read.pin, Some(pin), "{version:?}");
+        assert_eq!(read.snapshot.snapshot_id, Some(id), "{version:?}");
+    }
+}
+
+/// Reading a pin again gives the state it was taken from.
+#[test]
+fn a_pin_reads_the_same_state_again() {
+    let meta = evolved();
+    for version in [
+        VersionSpec::Current,
+        VersionSpec::Branch("b".into()),
+        VersionSpec::Id(1),
+    ] {
+        let first = meta.resolve_read(&version).unwrap();
+        let pin = first.pin.unwrap();
+        let again = match pin.schema_id {
+            Some(schema_id) => VersionSpec::IdWithSchema {
+                snapshot_id: pin.version.0,
+                schema_id,
+            },
+            None => VersionSpec::Id(pin.version.0),
+        };
+        let second = meta.resolve_read(&again).unwrap();
+        assert_eq!(second.pin, Some(pin), "{version:?}");
+        assert_eq!(
+            second.snapshot.schema_id, first.snapshot.schema_id,
+            "{version:?}"
+        );
+    }
+}
+
+/// A planning request names columns as the snapshot's own schema does, for a read and for the pin a query
+/// keeps of it, whatever schema the read has.
+#[test]
+fn a_planning_request_uses_the_names_of_the_snapshots_schema() {
+    let evolved = evolved();
+    // `c0` is called `was_c0` in the schema of snapshot 2, and `c1` is not in it.
+    let mut renamed = serde_json::to_value(evolved.document()).unwrap();
+    let schemas = renamed["schemas"].as_array_mut().unwrap();
+    let written = schemas.iter_mut().find(|s| s["schema-id"] == json!(1));
+    let c0 = &mut written.unwrap()["fields"][1]["name"];
+    assert_eq!(*c0, json!("c0"));
+    *c0 = json!("was_c0");
+    let renamed = IcebergMetadata::from_json(renamed).unwrap();
+    let sent = |meta: &IcebergMetadata, version: &VersionSpec, column: &str| {
+        let read = meta.resolve_read(version).unwrap();
+        let of = |snapshot: &TableSnapshot| {
+            let column = krishiv_io::ColumnPath::new(column);
+            let filter = krishiv_io::PushdownExpr::IsNotNull(column.clone());
+            let request = meta
+                .plan_request(snapshot)
+                .with_filters(snapshot, &[filter])
+                .with_columns(&[column]);
+            format!("{request:?} {:?}", request.filter_text())
+        };
+        let text = of(&read.snapshot);
+        let pinned = meta.snapshot(&read.version()).unwrap();
+        assert_eq!(of(&pinned), text, "{version:?} pinned");
+        text
+    };
+    let current = VersionSpec::Current;
+    let text = sent(&evolved, &current, "c0");
+    assert!(text.contains("use_snapshot_schema: true"), "{text}");
+    assert!(text.contains(r#"select: Some(["c0"])"#), "{text}");
+    assert!(text.contains("not-null"), "{text}");
+    let text = sent(&renamed, &current, "c0");
+    assert!(text.contains(r#"select: Some(["was_c0"])"#), "{text}");
+    assert!(text.contains(r#"\"term\":\"was_c0\""#), "{text}");
+    // A column the snapshot does not have names nothing.
+    for (meta, version, column) in [
+        (&evolved, current, "c1"),
+        (&evolved, VersionSpec::Branch("b".to_owned()), "c0"),
+    ] {
+        let text = sent(meta, &version, column);
+        assert!(text.contains("filtered: false, select: None"), "{text}");
+    }
+}
+
+/// Without a recorded schema the catalog's names are not known, so nothing is named.
+#[test]
+fn a_snapshot_without_a_schema_is_asked_for_whole() {
+    let mut meta = serde_json::to_value(evolved().document()).unwrap();
+    for s in meta["snapshots"].as_array_mut().unwrap() {
+        s.as_object_mut().unwrap().remove("schema-id");
+    }
+    let empty = serde_json::to_value(table(&[], json!({}))).unwrap();
+    for meta in [meta, empty] {
+        let meta = IcebergMetadata::from_json(meta).unwrap();
+        let read = meta.snapshot(&VersionSpec::Current).unwrap();
+        let request = meta
+            .plan_request(&read)
+            .with_columns(&[krishiv_io::ColumnPath::new("id")]);
+        assert!(
+            format!("{request:?}").contains("use_snapshot_schema: false"),
+            "{request:?}"
+        );
+        assert!(
+            format!("{request:?}").contains("select: None"),
+            "{request:?}"
+        );
+    }
+}
+
+/// A table without a snapshot has nothing to pin, and `main` of it is the table; a missing branch is an error.
+#[test]
+fn an_empty_table_is_read_unpinned() {
+    let empty = serde_json::to_value(table(&[], json!({}))).unwrap();
+    let empty = IcebergMetadata::from_json(empty).unwrap();
+    for version in [VersionSpec::Current, VersionSpec::Branch("main".into())] {
+        let read = empty.resolve_read(&version).unwrap();
+        assert_eq!(read.canonical, Canonical::Current, "{version:?}");
+        assert_eq!(read.pin, None, "{version:?}");
+    }
+    for meta in [empty, evolved()] {
+        let e = meta.resolve_read(&VersionSpec::Branch("none".into()));
+        let e = e.err().unwrap();
+        assert!(
+            e.to_string()
+                .contains("Cannot use branch (does not exist): none"),
+            "{e}"
+        );
+    }
+}
+
+/// A classed refusal may answer a duplicate of a request that applied: the table is read before
+/// the snapshot's files go, and they stay when it cannot be read.
+#[test]
+fn a_classed_refusal_keeps_the_files_of_a_branch_that_may_have_landed() {
+    let change = create(RefKind::Branch, "b");
+    let t = Memory::new(table(&[], json!({}))).then(Before::LandedClassed);
+    let moved = run(&t, &change).unwrap();
+    assert_eq!(t.requests(), 1);
+    assert_eq!(t.kept_lists(), [true]);
+    let id = moved.after.unwrap().to_string();
+    assert_eq!(refs_rows(&t.metadata())[0][2], json!(id));
+
+    for before in [Before::LandedClassed, Before::Classed] {
+        let mut t = Memory::new(table(&[], json!({}))).then(before);
+        t.unreadable = true;
+        let e = run(&t, &change).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivIcebergRefsCommitStateUnknown
+        );
+        let text = e.to_string();
+        assert!(
+            text.contains("KRISHIV_LEASE_LOST") && text.contains("unreachable"),
+            "{e}"
+        );
+        assert_eq!(t.requests(), 1);
+        assert_eq!(t.kept_lists(), [true]);
+    }
+}
+
+/// A table that took the name since the request says nothing about the one the request reached.
+#[test]
+fn a_classed_refusal_keeps_the_files_when_another_table_took_the_name() {
+    let t = Memory::new(table(&[], json!({}))).then(Before::LandedClassedThenReplaced);
+    let e = run(&t, &create(RefKind::Branch, "b")).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivIcebergRefsCommitStateUnknown
+    );
+    assert_eq!(t.kept_lists(), [true]);
+}
+
+/// A refusal with a class sends one request, names the class and removes the snapshot's files.
+#[test]
+fn a_classed_refusal_ends_the_ref_change() {
+    let t = Memory::new(table(&[], json!({}))).then(Before::Classed);
+    let e = run(&t, &create(RefKind::Branch, "b")).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivIcebergCommitRefused);
+    assert!(e.to_string().contains("KRISHIV_LEASE_LOST"), "{e}");
+    assert_eq!(t.requests(), 1);
+    assert_eq!(t.kept_lists(), [false]);
 }

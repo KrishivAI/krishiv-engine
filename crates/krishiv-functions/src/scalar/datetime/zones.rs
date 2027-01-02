@@ -86,7 +86,7 @@ pub(super) fn utc_shift(
                 shift(&Zones::One(one))?.with_timezone("UTC")
             }
             ConversionZone::Known(ZoneArg::Column) => {
-                let names = column_zones(&x.strings(1)?)?;
+                let names = column_zones(&x.strings(1)?, |i| utc.is_valid(i))?;
                 shift(&Zones::PerRow(&names))?.with_timezone("UTC")
             }
         };
@@ -134,11 +134,27 @@ pub(super) fn convert(
             })?;
             return Ok(Arc::new(null_wall_clocks(x.rows())) as ArrayRef);
         }
+        // A row with a NULL argument is NULL: its zone names are not resolved.
+        let zone_at = |zone: &ConversionZone, i| match zone {
+            ConversionZone::Known(ZoneArg::Column) => Some(x.strings(i)).transpose(),
+            _ => Ok(None),
+        };
+        let target_column = zone_at(&target, target_index)?;
+        let source_column = source
+            .as_ref()
+            .map(|s| zone_at(s, 0))
+            .transpose()?
+            .flatten();
+        let read = |i| {
+            clocks.is_valid(i)
+                && target_column.as_ref().is_none_or(|c| c.is_valid(i))
+                && source_column.as_ref().is_none_or(|c| c.is_valid(i))
+        };
         let target_names;
         let targets = match &target {
             ConversionZone::Known(ZoneArg::Literal(Some(one))) => Zones::One(one),
             _ => {
-                target_names = column_zones(&x.strings(target_index)?)?;
+                target_names = column_zones(&x.strings(target_index)?, read)?;
                 Zones::PerRow(&target_names)
             }
         };
@@ -147,7 +163,7 @@ pub(super) fn convert(
             None => Zones::One(o.time_zone.as_ref()),
             Some(ConversionZone::Known(ZoneArg::Literal(Some(one)))) => Zones::One(one),
             Some(_) => {
-                source_names = column_zones(&x.strings(0)?)?;
+                source_names = column_zones(&x.strings(0)?, read)?;
                 Zones::PerRow(&source_names)
             }
         };

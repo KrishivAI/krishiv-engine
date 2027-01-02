@@ -229,6 +229,39 @@ fn max_read_reservation_is_what_reading_back_needs() {
     }
 }
 
+/// A refusal on a frame whose header was read ahead with the previous frame
+/// is not the end: the reader seeks back, and once memory is free it reads
+/// that frame and the rest, and the footer check passes.
+#[test]
+fn a_reader_resumes_after_a_refusal_on_a_read_ahead_frame() {
+    for codec in [SpillCodec::None, SpillCodec::Lz4] {
+        let (_dir, _manager, scope, writer_pool) = env(codec);
+        let small = vec![int_batch(0, 10, Weights::Const(1))];
+        let first = write_file(&scope, &writer_pool, &small).max_read_reservation();
+        let batches = vec![
+            small[0].clone(),
+            int_batch(0, 5_000, Weights::Column(Int64Array::from(vec![2; 5_000]))),
+            int_batch(0, 300, Weights::Const(1)),
+        ];
+        let file = write_file(&scope, &writer_pool, &batches);
+        let need = file.max_read_reservation();
+        assert!(need > first, "{codec:?}: {need} <= {first}");
+        // The pool fits all of reading back; a hog leaves room for the first frame only.
+        let pool = Pool::new(Some(need));
+        let mut hog = pool.reservation();
+        hog.try_grow(need - first).unwrap();
+        let mut reader = file.reader(pool.reservation()).unwrap();
+        assert_eq!(reader.next().unwrap().unwrap(), batches[0], "{codec:?}");
+        assert!(
+            matches!(reader.next(), Some(Err(SpillError::Memory(_)))),
+            "{codec:?}: the second frame is refused"
+        );
+        hog.shrink(hog.size());
+        let rest: Vec<Batch> = reader.collect::<Result<_, _>>().unwrap();
+        assert_eq!(rest, batches[1..], "{codec:?}");
+    }
+}
+
 /// `write_bytes` covers what a write reserves: a pool of exactly that size
 /// takes the write (a view column's copy, a wide nullable frame's
 /// compressed body and a weighted batch), for every codec.
@@ -1891,4 +1924,68 @@ fn a_compressed_write_reserves_its_padded_body() {
         w.write(&batch).unwrap();
         assert_eq!(read_all(&w.finish().unwrap(), &pool).unwrap().len(), 1);
     }
+}
+
+#[test]
+fn a_disk_charge_shares_the_cap_with_spill_files() {
+    let dir = TestDir::new();
+    let mut config = dir.config(SpillCodec::None);
+    config.max_bytes = 4096;
+    let manager = SpillManager::open(&config).unwrap();
+    let scope = manager.scope().unwrap();
+    let pool = Pool::new(None);
+    let mut shuffle = scope.charge(DiskUse::Shuffle, 1000).unwrap();
+    let python = scope.charge(DiskUse::PythonWorker, 500).unwrap();
+    shuffle.grow(1500).unwrap();
+    assert_eq!((shuffle.bytes(), python.bytes()), (2500, 500));
+    assert_eq!(manager.used_bytes(), 3000);
+
+    // Refused: nothing more is charged, and the error names each use.
+    let e = shuffle.grow(1097).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            SpillError::CapExceeded {
+                requested: 1097,
+                used: 3000,
+                shuffle: 2500,
+                python_workers: 500,
+                cap: 4096,
+            }
+        ),
+        "{e:?}"
+    );
+    assert!(
+        e.to_string().contains(
+            "3000 bytes are in use: 0 by spill files, 2500 by shuffle files, 500 by Python workers"
+        ),
+        "{e}"
+    );
+    assert_eq!((shuffle.bytes(), manager.used_bytes()), (2500, 3000));
+    assert!(scope.charge(DiskUse::PythonWorker, u64::MAX).is_err());
+
+    // A spill file is refused for the space the charges hold.
+    let mut w = scope.writer(schema_i64(), pool.reservation()).unwrap();
+    let batch = int_batch(0, 200, Weights::Const(1)); // over 1,600 bytes
+    let e = w.write(&batch).unwrap_err();
+    assert!(matches!(e, SpillError::CapExceeded { .. }), "{e:?}");
+    drop(w);
+    assert_eq!(manager.used_bytes(), 3000);
+
+    drop(shuffle);
+    assert_eq!(manager.used_bytes(), 500);
+    write_file(&scope, &pool, &[batch]);
+    drop(python);
+    assert_eq!(manager.used_bytes(), 0);
+
+    // A cancelled query is given no more disk.
+    let mut held = scope.charge(DiskUse::Shuffle, 10).unwrap();
+    scope.cancel().unwrap();
+    assert!(matches!(held.grow(1), Err(SpillError::Cancelled)));
+    assert!(matches!(
+        scope.charge(DiskUse::Shuffle, 1),
+        Err(SpillError::Cancelled)
+    ));
+    drop(held);
+    assert_eq!(manager.used_bytes(), 0);
 }

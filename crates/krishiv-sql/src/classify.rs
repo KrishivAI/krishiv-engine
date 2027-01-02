@@ -22,9 +22,9 @@ use crate::ParserOptions;
 
 use crate::ast::{
     AlterNamespaceAction, AlterTableAction, AlterViewAction, CacheKind, Compound, DdlName,
-    DescribeKind, DroppedKind, ExecuteImmediate, ExplainMode, ExprKind, HandlerBody, Literal,
-    MergeSource, ObjectName, Query, RefreshKind, ScriptStatement, SetVariableKind, ShowKind,
-    Statement,
+    DeltaCommand, DeltaTarget, DescribeKind, DroppedKind, ExecuteImmediate, ExplainMode, ExprKind,
+    FlowBody, HandlerBody, Literal, MergeSource, ObjectName, Query, RefreshKind, ScriptStatement,
+    SetVariableKind, ShowKind, Statement, VacuumInventory,
 };
 
 /// What kind of effect a statement has.
@@ -158,6 +158,13 @@ fn class_of(
         | Statement::Describe(_)
         | Statement::ListResource(_)
         | Statement::ShowDropped(_) => StatementClass::Read,
+        // `VACUUM` deletes files; `DESCRIBE HISTORY` / `DETAIL` read the log.
+        Statement::DeltaCommand(c) => match c {
+            DeltaCommand::Vacuum(_) => StatementClass::Write,
+            DeltaCommand::DescribeHistory { .. } | DeltaCommand::DescribeDetail { .. } => {
+                StatementClass::Read
+            }
+        },
         // `EXPLAIN ANALYZE` runs its statement: it takes that statement's
         // class; any other mode only shows a plan.
         Statement::Explain(e) => match e.mode {
@@ -244,6 +251,7 @@ fn class_of(
         | Statement::AlterTable(_)
         | Statement::AlterView(_)
         | Statement::AlterNamespace(_)
+        | Statement::AlterPipeline(_)
         | Statement::Repair(_)
         | Statement::Undrop(_)
         | Statement::CreateMetricView(_) => StatementClass::Ddl,
@@ -350,8 +358,14 @@ pub fn statement_queries(statement: &Statement) -> Option<Vec<&Query>> {
         Statement::Explain(e) => return statement_queries(&e.statement),
         Statement::CreateView(v) => vec![&*v.query],
         Statement::CreateTable(t) => t.as_query.iter().map(|q| &**q).collect(),
+        // An Auto CDC flow has a source relation and expressions, no query: `statement_reads`
+        // builds one.
+        Statement::CreatePipelineDataset(c) if c.auto_cdc.is_some() => return None,
         Statement::CreatePipelineDataset(c) => c.table.as_query.iter().map(|q| &**q).collect(),
-        Statement::CreateFlow(f) => f.insert.clauses.iter().map(|c| &*c.query).collect(),
+        Statement::CreateFlow(f) => match &f.body {
+            FlowBody::Insert(i) => i.clauses.iter().map(|c| &*c.query).collect(),
+            FlowBody::AutoCdc(_) => return None,
+        },
         Statement::InsertDirectory(d) => vec![&*d.query],
         Statement::CreatePermanentView(v) => v.query.iter().map(|q| &**q).collect(),
         Statement::SetVariable(v) => match &v.kind {
@@ -396,7 +410,6 @@ pub fn statement_queries(statement: &Statement) -> Option<Vec<&Query>> {
             DescribeKind::Query { query, .. } => vec![&**query],
             DescribeKind::Table { .. }
             | DescribeKind::Function { .. }
-            | DescribeKind::History { .. }
             | DescribeKind::Namespace { .. } => Vec::new(),
         },
         Statement::AlterView(a) => match &a.action {
@@ -431,6 +444,12 @@ pub fn statement_queries(statement: &Statement) -> Option<Vec<&Query>> {
         Statement::Update(_) | Statement::ExecuteImmediate(_) | Statement::Script(_) => {
             return None;
         }
+        // An inventory query is text delta-spark parses when the command runs: fail closed.
+        Statement::DeltaCommand(DeltaCommand::Vacuum(v))
+            if matches!(v.inventory, Some(VacuumInventory::Query { .. })) =>
+        {
+            return None;
+        }
         Statement::Set(_)
         | Statement::Reset(_)
         | Statement::DropView(_)
@@ -458,7 +477,9 @@ pub fn statement_queries(statement: &Statement) -> Option<Vec<&Query>> {
         | Statement::ListResource(_)
         | Statement::Undrop(_)
         | Statement::ShowDropped(_)
-        | Statement::AccessControl(_) => Vec::new(),
+        | Statement::DeltaCommand(_)
+        | Statement::AccessControl(_)
+        | Statement::AlterPipeline(_) => Vec::new(),
         // A metric view's source and expressions are YAML text, read only when the session creates
         // the view: its reads are not known here, so fail closed (`partial`), as `MERGE` does.
         Statement::CreateMetricView(_) => return None,
@@ -573,7 +594,9 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
         | Statement::DropView(_)
         | Statement::ListResource(_)
         // Checked by the grants themselves when they run (P3-T062).
-        | Statement::AccessControl(_) => Vec::new(),
+        | Statement::AccessControl(_)
+        // The session asks for the pipeline's owner or an admin when it runs.
+        | Statement::AlterPipeline(_) => Vec::new(),
         // A temporary function is the session's own; a stored one is catalog
         // state: creating it needs `CREATE` on its namespace (replacing it
         // also `DROP` on it), dropping it `DROP` on it.
@@ -634,7 +657,7 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
             if c.table.or_replace {
                 out.push(t(O::Table(&c.table.name), Drop));
             }
-            if c.table.as_query.is_some() {
+            if c.table.as_query.is_some() || c.auto_cdc.is_some() {
                 out.push(t(O::Table(&c.table.name), Modify));
             }
             out.extend(location(&c.table.location));
@@ -642,12 +665,12 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
         }
         Statement::CreateFlow(f) => {
             let mut out = vec![t(O::ParentOf(&f.name), Create)];
-            out.extend(
-                f.insert
-                    .clauses
-                    .iter()
-                    .map(|c| t(O::Table(&c.name), Modify)),
-            );
+            match &f.body {
+                FlowBody::Insert(i) => {
+                    out.extend(i.clauses.iter().map(|c| t(O::Table(&c.name), Modify)));
+                }
+                FlowBody::AutoCdc(cdc) => out.push(t(O::Table(&cdc.target), Modify)),
+            }
             out
         }
         Statement::LoadData(l) => {
@@ -701,6 +724,26 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
         // Spark's v1 command ignores `OR REPLACE` (`metricViewCommands.scala:80-85`): nothing is
         // dropped.
         Statement::CreateMetricView(v) => vec![t(O::ParentOf(&v.name), Create)],
+        // `VACUUM` deletes files of the table (and reads an inventory table); the history and the
+        // detail are data about the table, not its columns.
+        Statement::DeltaCommand(c) => {
+            let target = match c.target() {
+                DeltaTarget::Table(name) => O::Table(name),
+                DeltaTarget::Path { path, .. } => O::Path(path),
+            };
+            match c {
+                DeltaCommand::Vacuum(v) => {
+                    let mut out = vec![t(target, Modify)];
+                    if let Some(VacuumInventory::Table(name)) = &v.inventory {
+                        out.push(t(O::Table(name), Select));
+                    }
+                    out
+                }
+                DeltaCommand::DescribeHistory { .. } | DeltaCommand::DescribeDetail { .. } => {
+                    vec![t(target, Select)]
+                }
+            }
+        }
         Statement::CreatePermanentView(v) => {
             let (object, parent) = match (v.temporary, v.global) {
                 (true, false) => return Vec::new(),
@@ -742,6 +785,11 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
                 | AlterTableAction::RecoverPartitions
                 | AlterTableAction::CreateRef(_)
                 | AlterTableAction::DropRef { .. }
+                | AlterTableAction::ReplaceColumns(_)
+                | AlterTableAction::AlterColumns(_)
+                | AlterTableAction::PartitionField(_)
+                | AlterTableAction::WriteOrder(_)
+                | AlterTableAction::IdentifierFields(_)
                 | AlterTableAction::AddConstraint(_)
                 | AlterTableAction::DropConstraint { .. } => {}
             }
@@ -840,8 +888,6 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
                 vec![t(O::Table(table), if data { Select } else { Browse })]
             }
             DescribeKind::Namespace { name, .. } => vec![t(O::Namespace(name), Browse)],
-            // The history lists who changed the table and how: data about it, not its columns.
-            DescribeKind::History { table, .. } => vec![t(O::Table(table), Select)],
             // Built-in functions are public; a query's reads are analyzed.
             DescribeKind::Function { .. } | DescribeKind::Query { .. } => Vec::new(),
         },

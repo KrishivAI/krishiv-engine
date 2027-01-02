@@ -35,7 +35,7 @@ use tokio::sync::OwnedSemaphorePermit;
 use tonic::metadata::MetadataMap;
 use tonic::{Response, Status};
 
-use crate::call::{CallSession, shutting_down, traced};
+use crate::call::{CallSession, operation_tags, shutting_down, traced};
 use crate::cookies::{SessionCookie, session_cookie};
 use crate::encode::{RESPONSE_CONSUMER, encode_results};
 use crate::handles::HandleId;
@@ -94,8 +94,13 @@ impl OpGuard {
         self.op.finish();
     }
 
+    /// The operation, for work that outlives a borrow of the guard.
+    pub(crate) fn operation(&self) -> Arc<Operation> {
+        Arc::clone(&self.op)
+    }
+
     /// The run or fetch failed.
-    fn fail(&self) {
+    pub(crate) fn fail(&self) {
         self.op.fail();
     }
 }
@@ -428,6 +433,8 @@ impl FlightSqlServer {
     ) -> Result<(SchemaRef, SlotGuard), Status> {
         let inner = &self.inner;
         let cap = call.owner.cap_key();
+        // A query takes its tags from its DoGet; refused here too, so that a bad header fails at once.
+        let tags = operation_tags(metadata)?;
         let query_start = now_micros();
         let pending = Payload {
             owner: call.owner.clone(),
@@ -472,9 +479,12 @@ impl FlightSqlServer {
         // Classified first: a query is analyzed and nothing runs; anything else is not run by
         // the classification and runs once below, under the operation.
         let gate = entry.shared().await;
-        let session = entry.session();
+        let session = &call.session;
+        let options = QueryOptions::new()
+            .query_start(query_start)
+            .tags(tags.iter());
         let classified = session
-            .sql_query_with(&sql, QueryOptions::new().query_start(query_start))
+            .sql_query_with(&sql, options)
             .await
             .map_err(|e| op_failed(&op, &e))?;
         let outcome = match classified {
@@ -490,7 +500,7 @@ impl FlightSqlServer {
                         .operation_id(op.id())
                         .query_start(query_start),
                     metadata,
-                );
+                )?;
                 session
                     .sql_command_with(&sql, options)
                     .await
@@ -674,7 +684,7 @@ impl FlightSqlServer {
             .reserve(limits.batch_bytes.saturating_add(limits.data_bytes))
             .await
             .ok_or_else(shutting_down)?;
-        let session = entry.session();
+        let session = &call.session;
         let consumer =
             ConsumerHandle::register(session.runtime().memory(), RESPONSE_CONSUMER, None);
         let (schema, batches): (
@@ -691,7 +701,7 @@ impl FlightSqlServer {
                         // fetch is work the server accepted, which a drain lets finish (T066 §5.1).
                         .admitted_before_drain(),
                     metadata,
-                );
+                )?;
                 let df = session
                     .sql_query_with(&payload.sql, options)
                     .await

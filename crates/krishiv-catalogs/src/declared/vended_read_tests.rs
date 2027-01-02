@@ -3,7 +3,7 @@
 //! with a writer key, served by a fake REST catalog that vends another key, read by a session that has no S3
 //! credential of its own. The stand-in records the access key id every request was signed with.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -14,7 +14,7 @@ use krishiv_common::error::KrishivError;
 use krishiv_connectors_iceberg::testing::WrittenTable;
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{CallerCatalog, CatalogDeps, CatalogFactory, CatalogSetup};
-use krishiv_session::{EngineRuntime, Session};
+use krishiv_session::{EngineRuntime, Principal, PrincipalKind, Session, StatementCheck};
 
 use super::IcebergRestFactory;
 use super::tests::path;
@@ -115,7 +115,7 @@ impl CatalogFactory for ClockedFactory {
 
 /// An embedded session with the vended catalog `lake` on `server`, `fs.s3a.endpoint` pointing at `s3` and no S3
 /// key of its own.
-fn session(server: &Server, s3: &S3Server) -> Session {
+pub(super) fn session(server: &Server, s3: &S3Server) -> Session {
     clocked_session(server, s3).0
 }
 
@@ -133,17 +133,23 @@ fn session_on(server: &Server, s3: &S3Server, clock: Arc<VendedClock>) -> Sessio
 /// [`session`], its catalog's vended answers in `cache` (shared by sessions of different runtimes to show that a
 /// catalog instance never serves another's answer).
 fn session_with(server: &Server, s3: &S3Server, cache: Arc<VendedCache>) -> Session {
+    session_at(server, Some(&s3.endpoint), cache)
+}
+
+/// [`session_with`] with `endpoint` as `fs.s3a.endpoint`, or none set.
+fn session_at(server: &Server, endpoint: Option<&str>, cache: Arc<VendedCache>) -> Session {
     let setup = CatalogSetup::new(DeclMode::Embedded)
         .factory(Arc::new(ClockedFactory(cache)))
         .setting("krishiv.catalog.lake.type", "iceberg-rest")
         .setting("krishiv.catalog.lake.uri", server.base.as_str())
         .setting("krishiv.catalog.lake.storage", "vended");
-    let runtime = EngineRuntime::builder()
+    let mut runtime = EngineRuntime::builder()
         .catalogs(setup)
-        .config("fs.s3a.endpoint", s3.endpoint.as_str())
-        .config("fs.s3a.region", "us-east-1")
-        .build()
-        .unwrap();
+        .config("fs.s3a.region", "us-east-1");
+    if let Some(endpoint) = endpoint {
+        runtime = runtime.config("fs.s3a.endpoint", endpoint);
+    }
+    let runtime = runtime.build().unwrap();
     Session::builder().runtime(runtime).build().unwrap()
 }
 
@@ -224,6 +230,57 @@ fn vended_credentials_only() {
     s3.clear_seen();
     assert_eq!(ids(&s), vec![1, 2, 3]);
     assert_eq!(s3.key_ids(), signed_with(&["AKIAVENDEDKEY"]));
+}
+
+/// ADR 0077 (check-statement design §7 test 4): a statement check asks the catalog for no storage credentials, sends
+/// the store nothing and keeps no vended answer; the table entry it leaves serves no read, and a read's serves no
+/// check.
+#[test]
+fn a_statement_check_leaves_nothing_a_read_uses() {
+    let s3 = serve_s3();
+    let table = s3_table(&s3);
+    let key = vended("s3://bucket/wh", "AKIAVENDEDKEY", Duration::from_secs(3600));
+    let server = catalog(load_body(&table, "{}", &[key]), None);
+    let cache = Arc::new(VendedCache::with_clock(Arc::new(VendedClock::default())));
+    let s = session_with(&server, &s3, Arc::clone(&cache));
+    s3.deny(WRITER);
+    s3.clear_seen();
+    let check = || {
+        let request = StatementCheck {
+            sql: "SELECT id FROM lake.db.t".to_owned(),
+            catalog: "spark_catalog".to_owned(),
+            namespace: "default".to_owned(),
+            profile: None,
+            settings: BTreeMap::new(),
+        };
+        let caller = Principal::new("statements", PrincipalKind::Service);
+        let answer = block_on(s.check_statement(caller, request, ())).unwrap();
+        assert!(answer.complete(), "{answer:?}");
+    };
+    // What each `loadTable` asked for.
+    let asked = || -> Vec<Option<String>> {
+        server
+            .seen()
+            .iter()
+            .filter(|r| path(r) == "/v1/namespaces/db/tables/t")
+            .map(|r| r.header("x-iceberg-access-delegation").map(str::to_owned))
+            .collect()
+    };
+    check();
+    assert_eq!(asked(), [None]);
+    assert!(s3.seen().is_empty(), "{:?}", s3.seen());
+    assert_eq!(cache.len(), 0);
+
+    assert_eq!(ids(&s), vec![1, 2, 3]);
+    let both = [None, Some("vended-credentials".to_owned())];
+    assert_eq!(asked(), both);
+    assert_eq!(s3.key_ids(), signed_with(&["AKIAVENDEDKEY"]));
+
+    // Each kind of caller now has an entry of its own.
+    s3.clear_seen();
+    check();
+    assert_eq!(asked(), both);
+    assert!(s3.seen().is_empty(), "{:?}", s3.seen());
 }
 
 /// Design §8 `vended_credential_refreshed_via_credentials_endpoint` and `catalog_refresh_and_signer_urls_never_followed`:
@@ -704,14 +761,88 @@ fn vended_secrets_never_shown() {
     }
 }
 
-/// Design §4.5, §8 `remote_signing_refused_cleanly`, the `storage = vended` leg (the declaration leg is
-/// `catalog_decl::tests::remote_signing_refused_in_this_build`, the allowed-prefixes leg
-/// `read_tests::table_config_signer_and_refresh_urls_never_followed`): a vended table whose answer sets
-/// `s3.remote-signing-enabled` is refused when read, with Krishiv's own error, before any storage request; `signer.*`
-/// keys beside vended credentials ask for nothing (§4.5), so that read signs with the vended key and the signer is
-/// never called.
+/// The `Authorization` value of `key_id` for a signing request, of its day and over all its headers.
+pub(super) fn authorization(asked: &serde_json::Value, key_id: &str) -> String {
+    let headers = asked["headers"].as_object().unwrap();
+    let day = &headers["x-amz-date"][0].as_str().unwrap()[..8];
+    let mut names: BTreeSet<&str> = headers.keys().map(String::as_str).collect();
+    names.insert("host");
+    let names: Vec<&str> = names.into_iter().collect();
+    format!(
+        "AWS4-HMAC-SHA256 Credential={key_id}/{day}/us-east-1/s3/aws4_request, \
+         SignedHeaders={}, Signature={:064}",
+        names.join(";"),
+        0
+    )
+}
+
+/// A catalog that answers `s3.remote-signing-enabled` with `signer` as its S3 signer: every storage request is
+/// signed by it, with the catalog's answer to `POST v1/aws/s3/sign`.
+fn signing_catalog(load: String, sign: u16) -> Server {
+    serve(move |r| match path(r) {
+        "/v1/config" => Reply::Json(200, r#"{"defaults": {}, "overrides": {}}"#.into()),
+        "/v1/namespaces/db/tables/t" => Reply::Json(200, load.clone()),
+        "/v1/aws/s3/sign" => {
+            let asked: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+            let auth = authorization(&asked, "AKIASIGNED");
+            let answer = serde_json::json!({
+                "uri": asked["uri"],
+                "headers": {"Authorization": [auth]},
+            });
+            Reply::Json(sign, answer.to_string())
+        }
+        _ => Reply::Json(404, "{}".into()),
+    })
+}
+
+/// A table whose answer asks for remote signing is read with the signer's headers on every storage request, and a
+/// signer that refuses fails the read before any storage request.
 #[test]
-fn remote_signing_refused_cleanly() {
+fn remote_signed_reads_go_through_the_catalogs_signer() {
+    let s3 = serve_s3();
+    let table = s3_table(&s3);
+    s3.deny(WRITER);
+    let load = load_body(&table, r#"{"s3.remote-signing-enabled": "true"}"#, &[]);
+
+    let server = signing_catalog(load.clone(), 200);
+    let s = session(&server, &s3);
+    s3.clear_seen();
+    assert_eq!(ids(&s), vec![1, 2, 3]);
+    assert_eq!(s3.key_ids(), signed_with(&["AKIASIGNED"]));
+
+    let server = signing_catalog(load, 403);
+    let s = session(&server, &s3);
+    s3.clear_seen();
+    let e =
+        block_on(async { s.sql("SELECT id FROM lake.db.t").await?.collect().await }).unwrap_err();
+    assert!(s3.seen().is_empty(), "{e}: {:?}", s3.seen());
+}
+
+/// A table's own `token` authenticates its signing requests, as it does its other table requests.
+#[test]
+fn a_tables_token_authenticates_the_signing_requests() {
+    let s3 = serve_s3();
+    let table = s3_table(&s3);
+    s3.deny(WRITER);
+    let config = r#"{"s3.remote-signing-enabled": "true", "token": "table-token"}"#;
+    let server = signing_catalog(load_body(&table, config, &[]), 200);
+    let s = session(&server, &s3);
+    assert_eq!(ids(&s), vec![1, 2, 3]);
+    let signed: Vec<_> = server
+        .seen()
+        .into_iter()
+        .filter(|r| path(r) == "/v1/aws/s3/sign")
+        .collect();
+    assert!(!signed.is_empty());
+    for r in &signed {
+        assert_eq!(r.header("authorization"), Some("Bearer table-token"));
+    }
+}
+
+/// Design §4.5: `signer.*` keys beside vended credentials ask for nothing, so that read signs with the vended key
+/// and the signer is never called.
+#[test]
+fn signer_keys_alone_ask_for_nothing() {
     let s3 = serve_s3();
     let table = s3_table(&s3);
     s3.deny(WRITER);
@@ -730,19 +861,6 @@ fn remote_signing_refused_cleanly() {
             None,
         )
     };
-    let flagged = lake(r#"{"s3.remote-signing-enabled": "true"}"#);
-    let s = session(&flagged, &s3);
-    s3.clear_seen();
-    let e =
-        block_on(async { s.sql("SELECT id FROM lake.db.t").await?.collect().await }).unwrap_err();
-    assert_eq!(
-        e.error_class(),
-        krishiv_common::error::ErrorClass::KrishivUnsupportedFeature,
-        "{e}"
-    );
-    assert!(e.to_string().contains("remote signing"), "{e}");
-    assert!(s3.seen().is_empty(), "{:?}", s3.seen());
-
     let with_signer = lake(&format!(
         r#"{{"signer.uri": "{0}/signer", "signer.endpoint": "v1/sign"}}"#,
         signer.base
@@ -780,4 +898,39 @@ fn short_lived_vended_credentials_are_not_fetched_per_request() {
         asked <= 3,
         "{asked} credential calls for {requests} S3 requests"
     );
+}
+
+/// A catalog that names a store of its own in the table's `config` or in the credential's: with no endpoint in the
+/// server's settings the read is refused before any storage request; with one, that endpoint is read.
+#[test]
+fn a_rest_catalogs_key_for_another_store_needs_an_endpoint_in_the_settings() {
+    if crate::s3_test_server::reran_without_s3_endpoint(
+        "declared::vended_read_tests::a_rest_catalogs_key_for_another_store_needs_an_endpoint_in_the_settings",
+    ) {
+        return;
+    }
+    let s3 = serve_s3();
+    let table = s3_table(&s3);
+    let named = r#""s3.endpoint": "http://minio.invalid:9000""#;
+    let key = || vended("s3://bucket/wh", "AKIAVENDEDKEY", Duration::from_secs(3600));
+    let in_credential = key().replacen(r#""config": {"#, &format!(r#""config": {{{named}, "#), 1);
+    assert!(in_credential.contains(named));
+    for (config, credential) in [
+        (format!("{{{named}}}"), key()),
+        ("{}".into(), in_credential),
+    ] {
+        let server = catalog(load_body(&table, &config, &[credential]), None);
+        s3.clear_seen();
+        let s = session_at(&server, None, Arc::default());
+        let e = block_on(async { s.sql("SELECT id FROM lake.db.t").await?.collect().await })
+            .unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            krishiv_common::error::ErrorClass::KrishivCatalogLocationRefused,
+            "{e}"
+        );
+        assert!(e.to_string().contains("fs.s3a.endpoint"), "{e}");
+        assert!(s3.seen().is_empty(), "{:?}", s3.seen());
+        assert_eq!(ids(&session(&server, &s3)), vec![1, 2, 3]);
+    }
 }

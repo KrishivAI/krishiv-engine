@@ -10,10 +10,15 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
-use krishiv_types::stream::{EpochId, SourceId, SourceOffset, SourceSplit, TaskId};
+use krishiv_types::stream::{EpochId, SourceId, SourceOffset, SourceSplit, TaskId, WatermarkId};
 
+use super::facts::EpochFacts;
 use crate::ack::BarrierAck;
+use crate::data_loss::{SourceGap, SourceLoss};
+use crate::late_rows::LateRowsAlert;
 use crate::manifest::Manifest;
+use crate::propagate::StatefulOpId;
+use crate::sink::PreparedTxn;
 use crate::source::{ReadLimit, ReadUnit};
 use crate::task::SourceControl;
 
@@ -156,6 +161,27 @@ pub trait CoordinatorIo: Send + Sync {
         to: Option<&'a SourceOffset>,
     ) -> BoxFuture<'a, Result<Vec<ReadUnit>, KrishivError>>;
 
+    /// The read units of one bounded epoch, planned over all its splits at once: `ranges` gives
+    /// each split's `[from, to)`. Deterministic, as [`Self::read_units`]. Default: each split's
+    /// own units.
+    ///
+    /// # Errors
+    /// The source's error.
+    fn read_epoch_units<'a>(
+        &'a self,
+        ranges: &'a BTreeMap<SourceSplit, (SourceOffset, SourceOffset)>,
+    ) -> BoxFuture<'a, Result<Vec<(SourceSplit, ReadUnit)>, KrishivError>> {
+        Box::pin(async move {
+            let mut units = Vec::new();
+            for (split, (from, to)) in ranges {
+                for unit in self.read_units(split, from, Some(to)).await? {
+                    units.push((split.clone(), unit));
+                }
+            }
+            Ok(units)
+        })
+    }
+
     /// The source's `combine_positions` for `split`: its units' barrier positions as one offset,
     /// the continuous cut file's entry (R10).
     ///
@@ -193,6 +219,57 @@ pub trait CoordinatorIo: Send + Sync {
     /// Builds what makes an epoch `Durable` and `Committed`.
     fn writer(&self) -> &dyn CheckpointWriter;
 
+    /// The newest positions `source` knew when it answered `cut`
+    /// ([`StreamSource::head`](crate::source::StreamSource::head)); `None` when it cannot tell,
+    /// and then the query has no data time from this source.
+    fn head(&self, _source: SourceId, _cut: &Offsets) -> Option<Offsets> {
+        None
+    }
+
+    /// Whether `split` read through `at` has everything before `head`
+    /// ([`StreamSource::reached`](crate::source::StreamSource::reached)).
+    fn reached(&self, _split: &SourceSplit, at: &SourceOffset, head: &SourceOffset) -> bool {
+        at == head
+    }
+
+    /// `epoch`'s facts, given just before [`CheckpointWriter::manifest`] builds its manifest.
+    fn epoch_facts(&self, _epoch: EpochId, _facts: &EpochFacts) {}
+
+    /// An epoch dropped late rows: that epoch's counts, and the totals per operator so far.
+    fn late_rows(&self, _alert: &LateRowsAlert, _totals: &BTreeMap<StatefulOpId, u64>) {}
+
+    /// An epoch read rows dated too far ahead: how many per watermark, and the totals so far.
+    fn future_rows(
+        &self,
+        _epoch: EpochId,
+        _rows: &BTreeMap<WatermarkId, u64>,
+        _totals: &BTreeMap<WatermarkId, u64>,
+    ) {
+    }
+
+    /// An epoch left out bad records (`onBadRecord`): how many, and the total so far.
+    fn bad_records(&self, _epoch: EpochId, _records: u64, _total: u64) {}
+
+    /// The gaps `source` found since the last call; asked after each cut of it
+    /// ([`StreamSource::take_gaps`](crate::source::StreamSource::take_gaps)).
+    fn take_gaps(&self, _source: SourceId) -> Vec<SourceGap> {
+        Vec::new()
+    }
+
+    /// An epoch passed over lost records: the gaps not reported before, and what each split lost
+    /// so far.
+    fn source_gaps(
+        &self,
+        _epoch: EpochId,
+        _gaps: &[SourceGap],
+        _totals: &BTreeMap<SourceSplit, SourceLoss>,
+    ) {
+    }
+
+    /// The query's data time moved: every source change visible at this time is in its output,
+    /// late rows and rows of open windows excepted.
+    fn data_time(&self, _data_time_us: Option<i64>) {}
+
     /// Resolves once `duration` has passed on the run's clock; the loop's timeouts (R16 (a))
     /// race it. Cancel safe.
     fn sleep(&self, duration: Duration) -> BoxFuture<'_, ()>;
@@ -201,11 +278,16 @@ pub trait CoordinatorIo: Send + Sync {
 /// The `foreachBatch` call between "all acks of e" and `Aligned` (R14): one call at a time, in
 /// epoch order. T024 supplies it; tests use a fake.
 pub trait BatchSinkHook: Send + Sync {
-    /// Runs the user function for epoch `epoch`.
+    /// Runs the user function for epoch `epoch`. `txns` is what its tasks prepared, of every sink:
+    /// no later commit gets them.
     ///
     /// # Errors
     /// The user function's error.
-    fn call(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>>;
+    fn call(
+        &self,
+        epoch: EpochId,
+        txns: Vec<PreparedTxn>,
+    ) -> BoxFuture<'_, Result<(), KrishivError>>;
 
     /// Cancels the actions of the call for `epoch` after a task failure was recorded before
     /// the call returned (S0 §2.7); its outcome is dropped.
@@ -236,6 +318,6 @@ pub trait CheckpointWriter: Send + Sync {
     /// written after it.
     ///
     /// # Errors
-    /// A sink's commit error: the query fails (§5.3).
+    /// A sink's commit error. The loop may call again with the same epoch (§5.3).
     fn commit(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>>;
 }

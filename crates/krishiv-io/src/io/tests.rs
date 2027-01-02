@@ -17,8 +17,11 @@ use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt};
 
+use super::directories::without_markers;
 use super::*;
 use crate::format::ReadAt;
+
+mod listing;
 
 struct Setup {
     sched: Arc<IoScheduler>,
@@ -1320,7 +1323,7 @@ fn list_from_is_recursive_sorted_and_strictly_after_the_offset() {
         );
         let io = sched.context();
         let dir = Path::from_absolute_path(&root).unwrap();
-        let names = |listed: Vec<ObjectMeta>| -> Vec<String> {
+        let names = |listed: Held<Vec<ObjectMeta>>| -> Vec<String> {
             listed
                 .iter()
                 .map(|m| {
@@ -1480,6 +1483,37 @@ fn a_refused_request_tells_the_client_only_that_access_was_denied() {
 }
 
 #[test]
+fn a_refused_write_keeps_sparks_class_and_says_that_access_was_denied() {
+    use krishiv_common::error::ErrorClass;
+    let refused = object_store::Error::PermissionDenied {
+        path: "secret-dir/k".to_owned(),
+        source: "AccessDenied for key secret-dir/k".into(),
+    };
+    let e = crate::error::store_write_failed("s3://bucket/t", &refused);
+    assert_eq!(e.error_class(), ErrorClass::TaskWriteFailed);
+    // Spark Connect sends each cause in its form for a client.
+    let client = e.cause().unwrap().for_client();
+    let cause = client.error();
+    assert_eq!(
+        cause.error_class(),
+        ErrorClass::KrishivObjectStoreAccessDenied
+    );
+    assert!(cause.to_string().contains("denied access"), "{cause}");
+    assert!(!cause.to_string().contains("secret-dir"), "{cause}");
+
+    // Any other failure stays the operator's.
+    let e = crate::error::store_write_failed(
+        "s3://bucket/t",
+        &generic(Wrapped(
+            "disk full",
+            Box::new(std::io::Error::other("disk full")),
+        )),
+    );
+    assert_eq!(e.error_class(), ErrorClass::TaskWriteFailed);
+    assert_eq!(e.cause().unwrap().error_class(), ErrorClass::InternalError);
+}
+
+#[test]
 fn a_store_failure_keeps_no_presigned_query_of_its_text() {
     // object_store's own text can hold the request URL; an Azure SAS signature is a query parameter.
     let reason =
@@ -1535,4 +1569,50 @@ fn a_local_file_is_printed_as_spark_prints_it() {
     // Already in the scan form, and an object store's path: both stay.
     assert_eq!(crate::scan_path(scan), scan);
     assert_eq!(crate::scan_path("s3://b/a b"), "s3://b/a b");
+}
+
+#[test]
+fn a_create_only_write_never_replaces_an_object() {
+    rt().block_on(async {
+        let s = setup(IoConfig::default());
+        let path = Path::from("t/data");
+        let read = async || s.inner.get(&path).await.unwrap().bytes().await.unwrap();
+        let first = Bytes::from_static(b"first");
+        s.io.create_object(&s.id, &path, first.clone())
+            .await
+            .unwrap();
+        // After an unanswered attempt an object with these bytes is this write.
+        s.fault.fail_next_puts(1);
+        s.io.create_object(&s.id, &path, first.clone())
+            .await
+            .unwrap();
+        // With every attempt answered it is someone else's, whatever it holds.
+        for bytes in [first.clone(), Bytes::from_static(b"other")] {
+            let e = s.io.create_object(&s.id, &path, bytes).await.unwrap_err();
+            assert_eq!(e.error_class(), ErrorClass::TaskWriteFailed);
+        }
+        assert_eq!(read().await, first);
+    });
+}
+
+/// What a context keeps lives until its last clone is gone, a fork for one execution included; the context it
+/// was made from keeps nothing.
+#[test]
+fn a_context_keeps_a_value_until_its_last_clone_is_gone() {
+    let s = setup(IoConfig::default());
+    let (first, second) = (Arc::new(()), Arc::new(()));
+    let keeping =
+        s.io.keeping(Arc::clone(&first))
+            .keeping(Arc::clone(&second));
+    let fork = keeping.charging(None);
+    drop(keeping);
+    assert_eq!(
+        (Arc::strong_count(&first), Arc::strong_count(&second)),
+        (2, 2)
+    );
+    drop(fork);
+    assert_eq!(
+        (Arc::strong_count(&first), Arc::strong_count(&second)),
+        (1, 1)
+    );
 }

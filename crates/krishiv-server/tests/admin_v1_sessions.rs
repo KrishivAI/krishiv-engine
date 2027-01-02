@@ -398,6 +398,45 @@ async fn a_cancel_leaves_the_same_operation_id_of_another_session_running() {
     tb.abort();
 }
 
+/// D-3: the answer names its scope and the server process, and `ended` covers only that scope.
+#[tokio::test]
+async fn cancel_by_tag_says_its_scope_and_whether_the_statements_ended() {
+    let f = fixture();
+    let (a, b) = (f.session("alice"), f.session("bob"));
+    let ta = f.start(&a, 1, &["etl"]);
+    let _tb = f.start(&b, 2, &["etl"]);
+    f.gate.queued(2).await;
+    let cancel = |who: &'static str, body: &'static str| {
+        f.call(who, "POST", "/queries:cancelByTag", Some(body))
+    };
+
+    let (status, _) = cancel("alice:viewer", r#"{"selector":"etl","waitMs":60001}"#).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(!ta.is_finished(), "a refused request cancels nothing");
+
+    let (status, own) = cancel("alice:viewer", r#"{"selector":"etl","waitMs":60000}"#).await;
+    assert_eq!(status, StatusCode::OK, "{own}");
+    assert_eq!(own["scope"], "own");
+    assert_eq!(own["queryIds"], serde_json::json!([qid(1)]), "{own}");
+    assert_eq!(own["ended"], true, "bob's query still waits: {own}");
+    assert!(
+        own["runningIds"].as_array().is_none_or(Vec::is_empty),
+        "{own}"
+    );
+    assert_eq!(own["queryIds"], serde_json::json!([qid(1)]), "{own}");
+    let ended = ta.await.unwrap().unwrap_err();
+    assert_eq!(ended.error_class().name(), "OPERATION_CANCELED", "{ended}");
+
+    let (status, all) = cancel("carol:operator", r#"{"selector":"etl","waitMs":60000}"#).await;
+    assert_eq!(status, StatusCode::OK, "{all}");
+    assert_eq!(all["scope"], "all");
+    assert_eq!(all["queryIds"], serde_json::json!([qid(2)]), "{all}");
+    assert_eq!(all["ended"], true, "{all}");
+    let instance = own["serverInstance"].as_str().unwrap_or_default();
+    assert!(!instance.is_empty(), "{own}");
+    assert_eq!(all["serverInstance"], instance);
+}
+
 #[tokio::test]
 async fn cancel_by_tag_answers_the_same_whether_or_not_others_queries_match() {
     let f = fixture();
@@ -411,7 +450,8 @@ async fn cancel_by_tag_answers_the_same_whether_or_not_others_queries_match() {
             "alice:viewer",
             "POST",
             "/queries:cancelByTag",
-            Some(r#"{"selector":"etl"}"#),
+            // Waits for its end, so the calls below do not see it still stopping.
+            Some(r#"{"selector":"etl","waitMs":60000}"#),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -775,6 +815,53 @@ async fn grpc_applies_the_same_ownership_rules_as_rest() {
     cancel(2, "olga:operator").await.unwrap();
     assert!(tb.await.unwrap().is_err());
     server.abort();
+}
+
+#[tokio::test]
+async fn a_diagnostic_bundle_holds_no_literal_and_is_its_owners_or_a_monitors() {
+    let f = fixture();
+    let alice = Session::builder()
+        .runtime(Arc::clone(&f.rt))
+        .principal(Principal::new("alice", PrincipalKind::User))
+        .build()
+        .unwrap();
+    let options = QueryOptions::new().operation_id(qid(1));
+    alice
+        .sql_with("select 'sup3r-s3cret' as c", options)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let path = format!("/queries/{}/diagnostics", qid(1));
+    let bundle =
+        |body: &Value| -> Value { serde_json::from_str(body["bundle"].as_str().unwrap()).unwrap() };
+
+    let (status, body) = f.call("alice:viewer", "GET", &path, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.to_string().contains("sup3r"), "{body}");
+    let own = bundle(&body);
+    assert_eq!(own["format"], "krishiv.query-diagnostics");
+    assert_eq!(own["query"]["query_id"], qid(1));
+    assert_eq!(own["server_configuration"], Value::Null);
+    assert_eq!(own["profile_absent"], "krishiv.history.path is not set");
+
+    let (status, body) = f.call("bob:viewer", "GET", &path, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(
+        body["error"]["errorClass"], "INVALID_HANDLE.OPERATION_NOT_FOUND",
+        "{body}"
+    );
+    assert!(body.get("bundle").is_none(), "{body}");
+    let unused = format!("/queries/{}/diagnostics", qid(99));
+    let (status, missing) = f.call("bob:viewer", "GET", &unused, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+    assert_eq!(missing["error"]["errorClass"], body["error"]["errorClass"]);
+
+    let (status, body) = f.call("carol:operator", "GET", &path, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.to_string().contains("sup3r"), "{body}");
+    assert!(bundle(&body)["server_configuration"].is_array());
 }
 
 /// Keeps the audit events of the runtime's bus.

@@ -5,6 +5,7 @@
     reason = "test-only fixture read; never runs on a compute worker"
 )]
 
+use crate::planner::{MemoryBasis, MemoryEstimate};
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
@@ -700,6 +701,7 @@ fn schema_matches_the_writer() {
     // The optional members are written only when not 0.
     all.memory.scan_unreserved_peak = 1;
     all.memory.scan_revoked = 1;
+    all.memory.python_worker_peak = 1;
     let mut profile = QueryProfile::new(&plan(with_facts()), all, true);
     profile.hints = vec![Hint {
         code: HintCode::Spill,
@@ -716,6 +718,8 @@ fn schema_matches_the_writer() {
     profile.identity = Some(ProfileIdentity {
         principal: "user:a".into(),
         tags: [("team".to_owned(), "x".to_owned())].into(),
+        resource_group: Some("root.etl".to_owned()),
+        queued_ns: Some(1_500),
     });
     profile.scans = vec![ProfileScan {
         table: "c.s.t".to_owned(),
@@ -726,7 +730,10 @@ fn schema_matches_the_writer() {
         }],
     }];
     profile.planning_ns = Some(1_500);
+    profile.memory_estimate = Some(MemoryEstimate::new((2, 1), MemoryBasis::Default, true));
     let doc = profile.to_json_value();
+    assert_eq!(doc["usage"]["resource_group"], "root.etl");
+    assert_eq!(doc["usage"]["queued_ns"], 1_500);
     let keys = |v: &Value| -> Vec<String> {
         let mut k: Vec<String> = v
             .as_object()
@@ -883,6 +890,7 @@ fn identity_round_trips_and_a_shared_profile_drops_it_with_the_trace() {
     p.identity = Some(ProfileIdentity {
         principal: "sentinel-principal-ada".into(),
         tags: [("team".to_owned(), "sentinel-tag-data".to_owned())].into(),
+        ..ProfileIdentity::default()
     });
     let v = p.to_json_value();
     assert_eq!(v["usage"]["principal"], "sentinel-principal-ada");
@@ -1162,7 +1170,9 @@ fn a_scanned_table_keeps_the_boundaries_of_its_name() {
 }
 
 fn with_facts() -> ExplainNode {
-    use crate::planner::{FilterGap, FilterGapReason, InputFacts, NodeFacts};
+    use crate::planner::{
+        FilterGap, FilterGapReason, InputFacts, MemoryBasis, MemoryEstimate, NodeFacts,
+    };
     let mut e = matching();
     e.facts = Some(Arc::new(NodeFacts {
         estimated_rows: Some(12.5),
@@ -1177,6 +1187,11 @@ fn with_facts() -> ExplainNode {
             reason: FilterGapReason::NoScanColumn,
         }],
         tables_without_stats: vec!["t".to_owned()],
+        memory: Some(MemoryEstimate::new(
+            (412 << 20, 26 << 20),
+            MemoryBasis::Default,
+            true,
+        )),
     }));
     e
 }
@@ -1287,13 +1302,17 @@ fn scan_unreserved_bytes_round_trip_and_print() {
     let mem = &plain["query"]["memory"];
     assert!(mem.get("scan_unreserved_peak_bytes").is_none());
     assert!(mem.get("scan_revoked_bytes").is_none());
+    assert!(mem.get("python_worker_peak_bytes").is_none());
     m.memory.scan_unreserved_peak = 3 << 10;
     m.memory.scan_revoked = 2 << 10;
+    m.memory.python_worker_peak = 1 << 10;
     let p = QueryProfile::new(&plan(matching()), m, false);
     let v = p.to_json_value();
     assert_eq!(v["query"]["memory"]["scan_unreserved_peak_bytes"], 3 << 10);
     assert_eq!(v["query"]["memory"]["scan_revoked_bytes"], 2 << 10);
+    assert_eq!(v["query"]["memory"]["python_worker_peak_bytes"], 1 << 10);
     let back = QueryProfile::from_json(&v.to_string()).expect("reads back");
+    assert_eq!(back.metrics.memory.python_worker_peak, 1 << 10);
     assert_eq!(
         (
             back.metrics.memory.scan_unreserved_peak,
@@ -1303,7 +1322,9 @@ fn scan_unreserved_bytes_round_trip_and_print() {
     );
     let text = p.to_text(TextOptions::default());
     assert!(
-        text.contains("scan decode unreserved peak 3.0 KiB, revoked 2.0 KiB"),
+        text.contains(
+            "scan decode unreserved peak 3.0 KiB, revoked 2.0 KiB, Python workers peak 1.0 KiB"
+        ),
         "{text}"
     );
     // Without a limit or a reservation the scans' counters still print.

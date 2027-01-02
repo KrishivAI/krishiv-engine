@@ -25,12 +25,14 @@ use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::WatermarkView;
 
+pub(crate) mod memory;
+
 /// The event-time column a stateful operator filters late rows on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventTimeColumn {
     /// A timestamp column (microseconds, with or without a time zone), by index.
     Timestamp(usize),
-    /// A window struct column (`struct<start, end>`), by index: its `end` field is compared.
+    /// A window struct column (`struct<start, end>`), by index: its field named `end` is compared, wherever it is.
     WindowEnd(usize),
 }
 
@@ -76,6 +78,15 @@ pub struct LateSplit {
     pub late: Option<Batch>,
 }
 
+impl LateSplit {
+    fn none_late(batch: &Batch) -> Self {
+        Self {
+            kept: batch.clone(),
+            late: None,
+        }
+    }
+}
+
 /// As [`late_filter`], and also returns the late rows, for the side output
 /// (`krishiv.stream.lateRows=side_output`, [`crate::late_rows`]).
 ///
@@ -87,11 +98,33 @@ pub fn late_split(
     column: EventTimeColumn,
 ) -> Result<LateSplit, KrishivError> {
     let Some(keep) = late_mask(batch, view, column)? else {
-        return Ok(LateSplit {
-            kept: batch.clone(),
-            late: None,
-        });
+        return Ok(LateSplit::none_late(batch));
     };
+    split_by(batch, keep)
+}
+
+/// As [`late_split`], and asks `room` before it copies a row; `None` when that refuses. When no row is late, or
+/// every one, nothing is copied or asked: the part with the rows shares them with `batch`.
+///
+/// # Errors
+/// As [`late_filter`].
+pub(crate) fn late_split_within(
+    batch: &Batch,
+    view: WatermarkView,
+    column: EventTimeColumn,
+    room: impl FnOnce() -> bool,
+) -> Result<Option<LateSplit>, KrishivError> {
+    let Some(keep) = late_mask(batch, view, column)? else {
+        return Ok(Some(LateSplit::none_late(batch)));
+    };
+    if keep.count_set_bits() > 0 && !room() {
+        return Ok(None);
+    }
+    split_by(batch, keep).map(Some)
+}
+
+/// The rows of `batch` in `keep`, and the others as the late ones.
+fn split_by(batch: &Batch, keep: BooleanBuffer) -> Result<LateSplit, KrishivError> {
     let late = batch.filter(&BooleanArray::new(!&keep, None))?;
     let kept = batch.filter(&BooleanArray::new(keep, None))?;
     Ok(LateSplit {
@@ -114,7 +147,8 @@ fn late_mask(
     Ok((keep.count_set_bits() < keep.len()).then_some(keep))
 }
 
-fn event_times(
+/// The event times of `batch`'s rows, null where the row has none.
+pub(crate) fn event_times(
     batch: &Batch,
     column: EventTimeColumn,
 ) -> Result<PrimitiveArray<TimestampMicrosecondType>, KrishivError> {
@@ -132,8 +166,7 @@ fn event_times(
             .as_struct_opt()
             .ok_or_else(|| bad(&format!("{} is not a window struct", array.data_type())))?;
         let end = window
-            .columns()
-            .get(1)
+            .column_by_name("end")
             .ok_or_else(|| bad("a window struct without an end field"))?;
         // A null window has no end: keep its nulls on the end values.
         let nulls = arrow_buffer::NullBuffer::union(window.nulls(), end.nulls());
@@ -161,6 +194,11 @@ fn bad(what: &str) -> KrishivError {
         message: format!("late-row filter on an invalid event-time column: {what}"),
     }
     .into()
+}
+
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::{EventTimeColumn, LateFiltered, LateSplit, late_filter, late_split};
 }
 
 #[cfg(test)]

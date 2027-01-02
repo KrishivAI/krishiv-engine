@@ -57,8 +57,11 @@ pub fn decode(bytes: &[u8], ty: &IcebergType) -> Option<ScalarValue> {
         T::String => ScalarValue::Utf8(std::str::from_utf8(bytes).ok()?.to_owned()),
         T::Uuid => ScalarValue::Utf8(uuid_string(bytes.try_into().ok()?)),
         T::Fixed(_) | T::Binary => ScalarValue::Binary(bytes.to_vec()),
-        // Spark refuses these types; nothing compares against them.
-        T::Time | T::TimestampNs | T::TimestamptzNs => return None,
+        // Spark refuses the first three; nothing compares against any of them. A geometry's
+        // bounds are the corners of its box, not values.
+        T::Time | T::TimestampNs | T::TimestamptzNs | T::Unknown | T::Geometry | T::Geography => {
+            return None;
+        }
     })
 }
 
@@ -74,7 +77,8 @@ fn i128_from_be(bytes: &[u8]) -> Option<i128> {
     Some(i128::from_be_bytes(buf))
 }
 
-fn uuid_string(b: [u8; 16]) -> String {
+/// The canonical text of a `uuid`'s bytes.
+pub(crate) fn uuid_string(b: [u8; 16]) -> String {
     let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
     format!(
         "{}-{}-{}-{}-{}",
@@ -159,6 +163,9 @@ pub fn encode(v: &ScalarValue, ty: &IcebergType) -> Option<Vec<u8>> {
         (T::Decimal { .. }, S::Decimal128 { unscaled, .. }) => min_be_bytes(*unscaled),
         (T::String, S::Utf8(s)) => s.as_bytes().to_vec(),
         (T::Fixed(_) | T::Binary, S::Binary(b)) => b.clone(),
+        // Text is a partition value, bytes a data file's statistics.
+        (T::Uuid, S::Utf8(s)) => super::transform::uuid_bytes(s)?.to_vec(),
+        (T::Uuid, S::Binary(b)) if b.len() == 16 => b.clone(),
         _ => return None,
     })
 }

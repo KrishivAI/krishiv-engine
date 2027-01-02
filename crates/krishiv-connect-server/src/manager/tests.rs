@@ -14,6 +14,9 @@ use crate::artifacts::{ArtifactLimits, ArtifactStore};
 const ID: &str = "8f0e4c55-5ad0-4d1e-9a3c-3a1b0b2c7d10";
 const ID2: &str = "1d6a3c1e-77b2-4c55-8d0f-0a6c2e9b4f21";
 const ID3: &str = "2b1c6e0a-0f3d-4f7e-9a51-7c6d5e4f3a21";
+const ID4: &str = "4c2d7f1b-1a4e-4b8f-8b62-8d7e6f5a4b32";
+const ID5: &str = "5d3e8a2c-2b5f-4c9a-9c73-9e8f7a6b5c43";
+const ID6: &str = "6e4f9b3d-3c6a-4dab-8d84-af9a8b7c6d54";
 
 fn user(name: &str) -> Authenticated {
     Authenticated::new(
@@ -729,6 +732,50 @@ async fn transport_of(entry: &super::SessionEntry) -> String {
     values.into_iter().next().unwrap_or_default()
 }
 
+/// A factory that takes no notice of `data_only`: the manager still makes the session, and its
+/// clone, data-only, over every transport.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#[tokio::test] blocks on its own runtime"
+)]
+async fn a_data_only_caller_gets_a_data_only_session_whatever_the_factory_does() {
+    use krishiv_session::Transport;
+    let base = Session::new().expect("session");
+    let m = SessionManager::new(
+        Box::new(move |_: &Authenticated, _, _| Ok(base.new_session())),
+        SessionLimits::default(),
+    );
+    let store = Arc::new(ArtifactStore::new(ArtifactLimits::default()));
+    let mut front = alice();
+    front.principal.delegated_by = Some("gateway".to_owned());
+    front.data_only = true;
+    for (id, clone, transport) in [
+        (ID, ID3, Transport::Connect),
+        (ID2, ID4, Transport::FlightSql),
+    ] {
+        let made = m
+            .get_or_create_with(&front, id, None, "u", transport)
+            .expect("create");
+        assert!(made.session().is_data_only(), "{transport:?}");
+        let cloned = m
+            .clone_session(&store, &front, &made, clone)
+            .await
+            .expect("clone");
+        assert!(cloned.session().is_data_only(), "clone, {transport:?}");
+    }
+    // A clone does not rest on its source being data-only.
+    let bob_made = m.get_or_create(&bob(), ID5, None, "u").expect("create");
+    assert!(!bob_made.session().is_data_only(), "not asked for");
+    let mut limited = bob();
+    limited.data_only = true;
+    let cloned = m
+        .clone_session(&store, &limited, &bob_made, ID6)
+        .await
+        .expect("clone");
+    assert!(cloned.session().is_data_only());
+}
+
 /// P3-T101 §2 H3: the transport reaches the factory and `system.sessions`; `get_or_create`
 /// stays `connect`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1000,6 +1047,8 @@ mod open_gate {
                 AccessCheckAnswer::Allowed {
                     principal: None,
                     actor: None,
+                    delegated_by: None,
+                    acting_app: None,
                     grant: None,
                 }
             };
@@ -1164,6 +1213,8 @@ mod open_gate {
                         role: "user".to_owned(),
                     }),
                     actor: request.actor.clone(),
+                    delegated_by: None,
+                    acting_app: None,
                     grant: None,
                 })
             })
@@ -1311,5 +1362,78 @@ mod open_gate {
         assert_eq!(e.error_class(), ErrorClass::KrishivComputeRunRequired);
         assert_eq!(check.calls.load(Ordering::SeqCst), 3);
         assert_eq!(m.counts().live, 2);
+    }
+}
+
+/// A manager whose sessions act for their caller, app included, as a server's with authentication.
+fn manager_as(limits: SessionLimits) -> SessionManager {
+    let base = Session::new().expect("session");
+    SessionManager::new(
+        Box::new(move |caller: &Authenticated, _, _| {
+            Ok(base.new_session_as(
+                caller.principal.clone(),
+                Arc::new(krishiv_session::AllowAll),
+            ))
+        }),
+        limits,
+    )
+}
+
+/// `alice`'s session opened by `app`.
+fn alice_in(app: &str) -> Authenticated {
+    let mut a = alice();
+    a.principal = a.principal.with_acting_app(app);
+    a
+}
+
+fn session_id(n: usize) -> String {
+    format!("00000000-0000-4000-8000-{n:012}")
+}
+
+#[test]
+fn an_app_has_a_share_of_its_persons_sessions() {
+    let m = manager_as(SessionLimits {
+        max_sessions_per_principal: 8,
+        ..SessionLimits::default()
+    });
+    let mut next = 0;
+    let mut open = |who: &Authenticated| {
+        next += 1;
+        m.get_or_create(who, &session_id(next), None, "u").map(drop)
+    };
+    // One app: a quarter of 8.
+    for _ in 0..2 {
+        open(&alice_in("a")).expect("within the app's share");
+    }
+    let e = open(&alice_in("a")).unwrap_err();
+    assert_eq!(class(&e), "KRISHIV_SESSION_LIMIT");
+    // All apps: three quarters.
+    for app in ["b", "c"] {
+        for _ in 0..2 {
+            open(&alice_in(app)).expect("within the apps' share");
+        }
+    }
+    assert_eq!(
+        class(&open(&alice_in("d")).unwrap_err()),
+        "KRISHIV_SESSION_LIMIT"
+    );
+    // The rest is the person's.
+    for _ in 0..2 {
+        open(&alice()).expect("the person's own");
+    }
+    assert_eq!(class(&open(&alice()).unwrap_err()), "KRISHIV_SESSION_LIMIT");
+    // An app's released session is its own to open again (the first two are app:a's).
+    m.release(&alice_in("a"), &session_id(1), false);
+    open(&alice_in("a")).expect("the slot came back");
+}
+
+#[test]
+fn an_app_never_reaches_its_persons_session() {
+    let m = manager_as(SessionLimits::default());
+    m.get_or_create(&alice(), ID, None, "u").expect("alice's");
+    m.get_or_create(&alice_in("a"), ID2, None, "u")
+        .expect("the app's");
+    for (who, id) in [(alice_in("a"), ID), (alice(), ID2), (alice_in("b"), ID2)] {
+        assert!(m.get_or_create(&who, id, None, "u").is_err());
     }
 }

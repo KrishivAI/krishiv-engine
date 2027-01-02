@@ -114,10 +114,10 @@ impl FlightSqlServer {
         .map_err(|e| flight_status(&e))?;
         let query_start = now_micros();
         let gate = entry.shared().await;
-        let session = entry.session();
+        let session = &call.session;
         let options = || traced(QueryOptions::new().query_start(query_start), metadata);
         let class = match session
-            .sql_query_with(sql, options())
+            .sql_query_with(sql, options()?)
             .await
             .map_err(|e| op_failed(&op, &e))?
         {
@@ -132,7 +132,7 @@ impl FlightSqlServer {
             call.mark_changed();
         }
         let outcome = session
-            .sql_command_with(sql, options().operation_id(op.id()))
+            .sql_command_with(sql, options()?.operation_id(op.id()))
             .await
             .map_err(|e| op_failed(&op, &e))?;
         let count = match outcome {

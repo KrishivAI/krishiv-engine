@@ -19,7 +19,7 @@
 //! - `stateSchemaCheck = false`: every changed case starts (no comparison; Krishiv's `open` check is
 //!   a separate test, design D2).
 
-use krishiv_types::{DataType, StructField};
+use krishiv_types::{Collation, DataType, StructField};
 
 use krishiv_common::error::ErrorClass;
 
@@ -289,6 +289,7 @@ fn manifest_operators_pair_by_ordinal_and_check_the_lineage_version() {
                 ordinal: 1,
                 lineage_version: LINEAGE_VERSION,
                 descriptor: dedupe(7),
+                places: BTreeMap::new(),
                 ttl: None,
             },
         ),
@@ -298,6 +299,7 @@ fn manifest_operators_pair_by_ordinal_and_check_the_lineage_version() {
                 ordinal: 0,
                 lineage_version: LINEAGE_VERSION,
                 descriptor: agg(8),
+                places: BTreeMap::new(),
                 ttl: None,
             },
         ),
@@ -418,6 +420,80 @@ fn states_pair_by_name_within_an_operator() {
     }
 }
 
+/// The name of an aggregate's state says how its key is laid out: with another layout the plan would start from
+/// nothing, so it is refused under every setting.
+#[test]
+fn an_aggregate_whose_key_is_laid_out_in_another_way_is_refused() {
+    let named = |kind, name: &str| {
+        let op = OperatorDescriptor::new(kind, key(true, DataType::Timestamp), vec![count()]);
+        [op.with_state_name(name.to_owned())]
+    };
+    let save = OperatorKind::StateStoreSave;
+    for matching in [Matching::Ordinal, Matching::Lineage] {
+        for schema_check in [true, false] {
+            let check = |kind, stored, plan| {
+                let (stored, plan) = (named(kind, stored), named(kind, plan));
+                check_operators(&stored, &plan, matching, schema_check)
+            };
+            for (stored, plan) in [
+                ("agg.k1", "wagg0.k1"),
+                ("wagg0.k1", "agg.k1"),
+                ("wagg0.k1", "wagg1.k1"),
+                ("wagg0.k1", "wagg0e0.k1"),
+            ] {
+                let error = check(save, stored, plan).unwrap_err();
+                assert_eq!(error.error_class(), NOT_MATCH, "{stored} to {plan}");
+            }
+            assert!(check(save, "wagg0.k1", "wagg0.k1").is_ok());
+            let other = OperatorKind::TransformWithState;
+            assert!(check(other, "a", "b").is_ok(), "its states come and go");
+        }
+    }
+}
+
+/// A state whose key format changed is not one dropped and one added: the query would go on empty.
+#[test]
+fn a_changed_key_format_is_refused_also_without_the_schema_check() {
+    let with = |names: &[&str]| {
+        let mut op = OperatorDescriptor::new(OperatorKind::Dedupe, vec![], vec![]);
+        let schemas = StateSchemas {
+            key: key(true, DataType::String),
+            value: vec![count()],
+            value_encoding_version: 1,
+        };
+        op.states = names
+            .iter()
+            .map(|n| ((*n).to_owned(), schemas.clone()))
+            .collect();
+        vec![op]
+    };
+    let changes = [
+        ("dedup_keys.k1", "dedup_keys.k1.c1"),
+        ("dedup_keys.k1.c1", "dedup_keys.k1"),
+        ("dedup_keys.k1.c1", "dedup_keys.k1.c2"),
+        ("dedup_keys.k1", "dedup_keys.k2"),
+    ];
+    for matching in [Matching::Ordinal, Matching::Lineage] {
+        for schema_check in [true, false] {
+            for (old, new) in changes {
+                let e = check_operators(&with(&[old]), &with(&[new]), matching, schema_check)
+                    .unwrap_err();
+                assert_eq!(
+                    e.error_class(),
+                    ErrorClass::StateStoreKeySchemaNotCompatible
+                );
+            }
+            // Another state, and one that stays beside a new one.
+            for (old, new) in [
+                (&["a.k1"][..], &["b.k1.c1"][..]),
+                (&["a.k1"], &["a.k1", "a.k1.c1"]),
+            ] {
+                assert!(check_operators(&with(old), &with(new), matching, schema_check).is_ok());
+            }
+        }
+    }
+}
+
 const NOT_MATCH: ErrorClass = ErrorClass::StreamingStatefulOperatorNotMatchInStateMetadata;
 
 /// An aggregate over a string key with one long value: `min(v)`, `max(v)`, ... differ in `detail`
@@ -447,6 +523,7 @@ fn stored_as(
                     ordinal,
                     lineage_version: version,
                     descriptor: op.clone(),
+                    places: BTreeMap::new(),
                     ttl: None,
                 },
             )
@@ -719,4 +796,30 @@ fn on_definition_change_follows_the_conf() {
     assert_eq!(read(None), OnDefinitionChange::Spark);
     assert_eq!(read(Some("spark")), OnDefinitionChange::Spark);
     assert_eq!(read(Some("error")), OnDefinitionChange::Error);
+}
+/// A normalized key's state name also says whether the key is collated, so a key column whose
+/// collation changed has a state of another name. It is still the same state: refused as a key
+/// schema change under both matchings, not taken for a new one.
+#[test]
+fn a_key_whose_collation_changed_is_a_key_schema_change() {
+    let keyed = |name: &str, ty| {
+        let op =
+            OperatorDescriptor::new(OperatorKind::StateStoreSave, key(true, ty), vec![count()]);
+        vec![op.with_state_name(name.to_owned())]
+    };
+    let plain = keyed("agg.k1", DataType::String);
+    let collated = keyed("agg.k1.c1", DataType::CollatedString(Collation::UTF8_LCASE));
+    for matching in [Matching::Ordinal, Matching::Lineage] {
+        for same in [&plain, &collated] {
+            assert!(check_operators(same, same, matching, true).is_ok());
+        }
+        for (stored, plan) in [(&plain, &collated), (&collated, &plain)] {
+            assert_eq!(
+                check_operators(stored, plan, matching, true)
+                    .unwrap_err()
+                    .error_class(),
+                ErrorClass::StateStoreKeySchemaNotCompatible
+            );
+        }
+    }
 }

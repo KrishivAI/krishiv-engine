@@ -60,12 +60,15 @@ use std::time::{Duration, Instant};
 
 use futures::future::{BoxFuture, Either, select};
 use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_exec::exchange::stream::{StreamExchangeReader, StreamExchangeWriter, StreamFrame};
+use krishiv_exec::exchange::stream::{
+    AlignmentSpan, StreamExchangeReader, StreamExchangeWriter, StreamFrame,
+};
 use krishiv_exec::{OperatorId, OperatorMetrics, QueryContext};
 use krishiv_memory::{Clock, Reservation};
 use krishiv_types::stream::{SourceOffset, SourceSplit};
 
 use crate::ack::BarrierAck;
+use crate::data_loss::SourceGap;
 use crate::source::ReadUnit;
 
 /// Per read unit, a source's position at a barrier.
@@ -89,6 +92,16 @@ pub trait FrameInput: Send {
     fn barrier_cut(&mut self) -> SourceCut {
         SourceCut::default()
     }
+
+    /// The task's clock, given once before the first `next`: an input that aligns several others
+    /// times its alignments by it.
+    fn set_clock(&mut self, _clock: &Arc<dyn Clock>) {}
+
+    /// Called right after `next` returned a `Barrier`: how long that barrier took to align, from
+    /// the first one the input read to the last. Taken. `None` for an input that aligns nothing.
+    fn take_alignment(&mut self) -> Option<AlignmentSpan> {
+        None
+    }
 }
 
 /// A source task's cut at a barrier or at `End` ([`FrameInput::barrier_cut`]).
@@ -99,6 +112,8 @@ pub struct SourceCut {
     /// Splits whose end the reader reported since the last cut (S2 R3), into the ack's
     /// `ended_splits`.
     pub ended_splits: Vec<SourceSplit>,
+    /// Gaps the readers found since the last cut.
+    pub gaps: Vec<SourceGap>,
 }
 
 /// Where a task's frames go: the next stage's stream exchange, or (S6) a sink.
@@ -119,6 +134,8 @@ pub struct StepInput<'a> {
     pub source_positions: &'a [(SourceSplit, ReadUnit, SourceOffset)],
     /// At a barrier or `End`: the splits of the cut that reached their end. Empty otherwise.
     pub ended_splits: &'a [SourceSplit],
+    /// At a barrier or `End`: the gaps of the cut. Empty otherwise.
+    pub source_gaps: &'a [SourceGap],
 }
 
 /// What a task does with each frame: the seam S2's barrier step and the stateful operators
@@ -199,6 +216,14 @@ impl FrameInput for StreamExchangeReader {
         // One edge, already aligned; a task with several reads them through `TaskAligner` (R4).
         Box::pin(async move { Ok(self.recv().await?.map(|frame| (0, frame))) })
     }
+
+    fn set_clock(&mut self, clock: &Arc<dyn Clock>) {
+        StreamExchangeReader::set_clock(self, Arc::clone(clock));
+    }
+
+    fn take_alignment(&mut self) -> Option<AlignmentSpan> {
+        StreamExchangeReader::take_alignment(self)
+    }
 }
 
 impl FrameOutput for StreamExchangeWriter {
@@ -214,6 +239,7 @@ pub struct TaskMeter {
     barrier_ns: AtomicU64,
     backpressured_ns: AtomicU64,
     idle_ns: AtomicU64,
+    align_ns: AtomicU64,
     rows_in: AtomicU64,
     bytes_in: AtomicU64,
     rows_out: AtomicU64,
@@ -233,6 +259,10 @@ pub struct TaskTimes {
     pub backpressured_ns: u64,
     /// Nanoseconds waiting for input.
     pub idle_ns: u64,
+    /// The time its barriers took to align, from the first one read to the last. A part of the
+    /// elapsed time, not a fourth share of it: rows of the inputs still open keep the task busy
+    /// (or idle, or backpressured) meanwhile, and count there too. 0 for a task with one input.
+    pub align_ns: u64,
     /// Rows read.
     pub rows_in: u64,
     /// Bytes read.
@@ -254,6 +284,7 @@ impl TaskMeter {
             barrier_ns: get(&self.barrier_ns),
             backpressured_ns: get(&self.backpressured_ns),
             idle_ns: get(&self.idle_ns),
+            align_ns: get(&self.align_ns),
             rows_in: get(&self.rows_in),
             bytes_in: get(&self.bytes_in),
             rows_out: get(&self.rows_out),
@@ -311,7 +342,8 @@ impl<I, S, O> std::fmt::Debug for StreamTask<I, S, O> {
 impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
     /// A task over `input`, `step` and `output`, timed by `clock` (the executor's, so a
     /// simulation's times replay).
-    pub fn new(input: I, step: S, output: O, clock: Arc<dyn Clock>) -> Self {
+    pub fn new(mut input: I, step: S, output: O, clock: Arc<dyn Clock>) -> Self {
+        input.set_clock(&clock);
         Self {
             input,
             step,
@@ -419,12 +451,16 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
             } else {
                 SourceCut::default()
             };
+            if barrier && let Some(span) = self.input.take_alignment() {
+                add(&self.meter.align_ns, nanos(span.start, span.end));
+            }
             // Cleared only once the frame's last output and ack went: a future dropped in
             // between leaves it set.
             self.poisoned = true;
             let at = StepInput {
                 source_positions: &cut.positions,
                 ended_splits: &cut.ended_splits,
+                source_gaps: &cut.gaps,
             };
             let accepted = cancellable(query, self.step.accept(input, frame, &at)).await;
             self.busy(t1, self.clock.now(), barrier);

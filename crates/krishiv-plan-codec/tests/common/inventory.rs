@@ -20,8 +20,13 @@ use krishiv_exec::physical::{
     SubqueryValueKind, TableWriteRequest, WritePlan,
 };
 use krishiv_exec::physical::{
-    DeltaJoinInput, OperatorId, StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan,
-    StreamDistinctPlan,
+    DeltaJoinInput, LookupCachePlan, LookupJoinType, LookupOutputMode, OperatorId,
+    StreamAggregatePlan, StreamDedupKey, StreamDedupKind, StreamDedupPlan, StreamDedupTime,
+    StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound,
+    StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
+    StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
+    StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
+    StreamWatermarkPlan, StreamWindowOutput, StreamWindowPlan,
 };
 use krishiv_exec::planner::{
     ExplainNode, Isolation, ReadContext, ReadFiles, RowLevelOperation, RowLevelWrite, TableBase,
@@ -150,6 +155,14 @@ pub(crate) fn write_plan() -> krishiv_exec::physical::WritePlan {
     }
 }
 
+/// A table version read under a schema that is not its own.
+pub(crate) fn pinned_schema() -> krishiv_plan::Pin {
+    krishiv_plan::Pin {
+        version: TableVersion(42),
+        schema_id: Some(3),
+    }
+}
+
 /// A scan of a table, with a pushed filter and both runtime-filter specs.
 pub(crate) fn table_scan() -> ScanNode {
     let options = BTreeMap::from([
@@ -170,7 +183,7 @@ pub(crate) fn table_scan() -> ScanNode {
                 options,
             },
             output: scan_columns(),
-            version: Some(TableVersion(42)),
+            version: Some(TableVersion(42).into()),
         },
         projection: vec![ColumnPath::new("a"), ColumnPath::nested(["s", "inner"])],
         filter: Some(ScanFilter {
@@ -988,6 +1001,266 @@ pub(crate) fn window_range_values() -> WindowPlan {
     }
 }
 
+/// An inner stream join within a time range, one key null-safe, with a one-sided predicate and a residual.
+pub(crate) fn stream_join() -> StreamSymmetricJoinPlan {
+    let end = |offset_us, strict| Some(StreamJoinEnd { offset_us, strict });
+    let column = |column| StreamJoinColumn {
+        column,
+        field: None,
+    };
+    let side = |column, late, predicate| StreamJoinSide {
+        input: boxed(scan()),
+        time: Some(StreamJoinTime {
+            column,
+            window: false,
+            late,
+            keep_null: !late,
+        }),
+        predicate,
+    };
+    StreamSymmetricJoinPlan {
+        operator_id: OperatorId(5),
+        join_type: StreamJoinType::Inner,
+        left: side(2, true, Some(residual())),
+        right: side(1, false, None),
+        keys: vec![
+            StreamJoinKey {
+                left: column(0),
+                right: column(1),
+                data_type: DataType::Long,
+                null_safe: false,
+            },
+            StreamJoinKey {
+                left: column(1),
+                right: column(0),
+                data_type: DataType::Integer,
+                null_safe: true,
+            },
+        ],
+        bound: StreamJoinBound::Time {
+            left: StreamJoinRange {
+                lower: end(-3_600_000_000, false),
+                upper: end(0, true),
+            },
+            right: StreamJoinRange {
+                lower: end(0, true),
+                upper: end(3_600_000_000, false),
+            },
+        },
+        residual: Some(residual()),
+    }
+}
+
+/// A left outer stream join by window: the start and the end are its keys, the end its bound.
+pub(crate) fn stream_join_window() -> StreamSymmetricJoinPlan {
+    let part = |field| {
+        let column = StreamJoinColumn {
+            column: 0,
+            field: Some(field),
+        };
+        StreamJoinKey {
+            left: column,
+            right: column,
+            data_type: DataType::Timestamp,
+            null_safe: false,
+        }
+    };
+    let side = |late| StreamJoinSide {
+        input: boxed(scan()),
+        time: Some(StreamJoinTime {
+            column: 0,
+            window: true,
+            late,
+            keep_null: false,
+        }),
+        predicate: None,
+    };
+    StreamSymmetricJoinPlan {
+        operator_id: OperatorId(6),
+        join_type: StreamJoinType::LeftOuter,
+        left: side(true),
+        right: side(true),
+        keys: vec![part(0), part(1)],
+        bound: StreamJoinBound::Key(1),
+        residual: None,
+    }
+}
+
+/// A stream join on a key alone: no side has a time and the state is unbounded.
+pub(crate) fn stream_join_unbounded(join_type: StreamJoinType) -> StreamSymmetricJoinPlan {
+    let mut join = stream_join();
+    join.join_type = join_type;
+    join.keys.truncate(1);
+    for side in [&mut join.left, &mut join.right] {
+        side.time = None;
+        side.predicate = None;
+    }
+    let none = StreamJoinRange {
+        lower: None,
+        upper: None,
+    };
+    join.bound = StreamJoinBound::Time {
+        left: none,
+        right: none,
+    };
+    join.residual = None;
+    join
+}
+
+/// A stream deduplication by a long column and a window, whose end is the event time.
+pub(crate) fn stream_dedup() -> StreamDedupPlan {
+    let key = |column, field, data_type| StreamDedupKey {
+        column,
+        field,
+        data_type,
+    };
+    StreamDedupPlan {
+        operator_id: OperatorId(7),
+        input: boxed(scan()),
+        keys: vec![
+            key(0, None, DataType::Long),
+            key(1, Some(0), DataType::Timestamp),
+            key(1, Some(1), DataType::Timestamp),
+        ],
+        time: Some(StreamDedupTime {
+            column: 1,
+            window: true,
+        }),
+        kind: StreamDedupKind::Keys,
+    }
+}
+
+/// A stream deduplication within a watermark of ten seconds.
+pub(crate) fn stream_dedup_within() -> StreamDedupPlan {
+    let mut dedup = stream_dedup();
+    dedup.keys.truncate(1);
+    dedup.time = Some(StreamDedupTime {
+        column: 2,
+        window: false,
+    });
+    dedup.kind = StreamDedupKind::WithinWatermark {
+        delay_us: 10_000_000,
+    };
+    dedup
+}
+
+/// A stream deduplication without a watermark: its state is unbounded.
+pub(crate) fn stream_dedup_unbounded() -> StreamDedupPlan {
+    let mut dedup = stream_dedup();
+    dedup.keys.truncate(1);
+    dedup.time = None;
+    dedup
+}
+
+/// A stream limit.
+pub(crate) fn stream_limit() -> StreamLimitPlan {
+    StreamLimitPlan {
+        operator_id: OperatorId(8),
+        input: boxed(scan()),
+        limit: 5,
+    }
+}
+
+/// A stream's watermark, the second of its query.
+pub(crate) fn stream_watermark() -> StreamWatermarkPlan {
+    StreamWatermarkPlan {
+        id: krishiv_types::stream::WatermarkId(1),
+        input: boxed(scan()),
+        column: 2,
+        delay_us: 10_000_000,
+    }
+}
+
+/// A stream top-N by `rank` over changes, per long column and window, whose end closes the partition.
+pub(crate) fn stream_topn() -> StreamTopNPlan {
+    let dedup = stream_dedup();
+    StreamTopNPlan {
+        operator_id: OperatorId(9),
+        input: dedup.input,
+        partition_by: dedup.keys,
+        order_by: vec![SortKey::desc(2), SortKey::asc(0)],
+        function: RankLike::Rank,
+        limit: 10,
+        retracts: true,
+        time: dedup.time,
+        output: StreamTopNOutput::Changelog,
+    }
+}
+
+/// A stream top-N in append mode, by `dense_rank`.
+pub(crate) fn stream_topn_append() -> StreamTopNPlan {
+    let mut topn = stream_topn();
+    topn.function = RankLike::DenseRank;
+    topn.retracts = false;
+    topn.output = StreamTopNOutput::Append;
+    topn
+}
+
+/// A stream top-N of the whole input: `ORDER BY … LIMIT 3` in complete mode.
+pub(crate) fn stream_topn_global() -> StreamTopNPlan {
+    let mut topn = stream_topn_append();
+    topn.function = RankLike::RowNumber;
+    topn.partition_by.clear();
+    topn.time = None;
+    topn.limit = 3;
+    topn.output = StreamTopNOutput::Complete;
+    topn
+}
+
+fn stream_window_functions() -> Vec<WindowFunctionPlan> {
+    let running = WindowFrame::running(FrameUnits::Rows);
+    vec![
+        window_function(WindowFunction::RowNumber, running, "rn"),
+        window_function(
+            WindowFunction::Aggregate(aggregate_exprs()[2].clone()),
+            running,
+            "total",
+        ),
+    ]
+}
+
+/// A running aggregate and a `row_number` over changes, per long column and window, whose end closes the partition.
+pub(crate) fn stream_window() -> StreamWindowPlan {
+    let topn = stream_topn();
+    StreamWindowPlan {
+        operator_id: OperatorId(10),
+        input: topn.input,
+        partition_by: topn.partition_by,
+        order_by: topn.order_by,
+        functions: stream_window_functions(),
+        retracts: true,
+        time: topn.time,
+        output: StreamWindowOutput::Changelog,
+    }
+}
+
+/// A stream window in append mode, without an order.
+pub(crate) fn stream_window_append() -> StreamWindowPlan {
+    let mut window = stream_window();
+    window.order_by.clear();
+    window.retracts = false;
+    window.output = StreamWindowOutput::Append;
+    window
+}
+
+/// A match-count join of two change feeds on a two-column key, one key null-safe, with a residual.
+pub(crate) fn match_join(join_type: JoinType) -> StreamMatchJoinPlan {
+    let StreamDeltaJoinPlan {
+        operator_id,
+        mut inputs,
+        null_safe,
+        residual,
+    } = delta_join();
+    inputs.truncate(2);
+    StreamMatchJoinPlan {
+        operator_id,
+        inputs,
+        join_type,
+        null_safe,
+        residual,
+    }
+}
+
 /// A three-input delta join (two change feeds and a table) on a two-column key, one key null-safe, with a residual.
 pub(crate) fn delta_join() -> StreamDeltaJoinPlan {
     let feed = |from| {
@@ -1035,6 +1308,7 @@ pub(crate) fn stream_aggregate(operator_id: OperatorId) -> StreamAggregatePlan {
             sorted_key: None,
             unsorted_map_keys_from: None,
         },
+        time: None,
     }
 }
 
@@ -1455,6 +1729,23 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             },
         ),
         (
+            "table_write_ingest_mark",
+            PhysNode::TableWrite {
+                input: boxed(scan()),
+                table: table_scan().scan,
+                request: TableWriteRequest::Write({
+                    let mut w =
+                        WriteRequest::new(WriteMode::Append, "`c`.`db`.`t`", written_schema());
+                    w.options = BTreeMap::from([(
+                        krishiv_exec::planner::INGEST_MARK_OPTION.to_owned(),
+                        "sensor-7:41:99".to_owned(),
+                    )]);
+                    w.write_id = Some("0b7f3a6e-5c1d-4e2a-9f8b-1a2b3c4d5e6f".to_owned());
+                    w
+                }),
+            },
+        ),
+        (
             "table_write_by_filter",
             PhysNode::TableWrite {
                 input: boxed(scan()),
@@ -1601,10 +1892,90 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                 to: None,
             })),
         ),
+        (
+            "stream_source_format",
+            PhysNode::StreamSource(StreamSourcePlan {
+                source: ReadSource::files(
+                    "rate-micro-batch".to_owned(),
+                    Vec::new(),
+                    BTreeMap::from([(
+                        "rowsPerBatch".to_owned(),
+                        OptionValue::Plain("10".to_owned()),
+                    )]),
+                ),
+                output: scan_columns(),
+            }),
+        ),
+        (
+            "stream_source_table",
+            PhysNode::StreamSource(StreamSourcePlan {
+                source: table_scan().scan.source,
+                output: scan_columns(),
+            }),
+        ),
         ("ivm_delta_join", PhysNode::StreamDeltaJoin(delta_join())),
+        (
+            "ivm_match_join",
+            PhysNode::StreamMatchJoin(match_join(JoinType::FullOuter)),
+        ),
+        ("stream_dedup_window", PhysNode::StreamDedup(stream_dedup())),
+        (
+            "stream_dedup_within",
+            PhysNode::StreamDedup(stream_dedup_within()),
+        ),
+        (
+            "stream_dedup_unbounded",
+            PhysNode::StreamDedup(stream_dedup_unbounded()),
+        ),
+        ("stream_limit", PhysNode::StreamLimit(stream_limit())),
+        (
+            "stream_watermark",
+            PhysNode::StreamWatermark(stream_watermark()),
+        ),
+        ("stream_topn_changes", PhysNode::StreamTopN(stream_topn())),
+        (
+            "stream_topn_append",
+            PhysNode::StreamTopN(stream_topn_append()),
+        ),
+        (
+            "stream_topn_global",
+            PhysNode::StreamTopN(stream_topn_global()),
+        ),
+        (
+            "stream_window_changes",
+            PhysNode::StreamWindow(stream_window()),
+        ),
+        (
+            "stream_window_append",
+            PhysNode::StreamWindow(stream_window_append()),
+        ),
+        (
+            "stream_join_time",
+            PhysNode::StreamSymmetricJoin(Box::new(stream_join())),
+        ),
+        (
+            "stream_join_window",
+            PhysNode::StreamSymmetricJoin(Box::new(stream_join_window())),
+        ),
+        (
+            "stream_join_unbounded",
+            PhysNode::StreamSymmetricJoin(Box::new(stream_join_unbounded(
+                StreamJoinType::LeftSemi,
+            ))),
+        ),
         (
             "ivm_inc_aggregate",
             PhysNode::StreamIncAggregate(stream_aggregate(OperatorId(2))),
+        ),
+        (
+            "stream_aggregate_time",
+            PhysNode::StreamIncAggregate(StreamAggregatePlan {
+                time: Some(StreamDedupTime {
+                    column: 2,
+                    window: true,
+                }),
+                ..stream_aggregate(OperatorId(2))
+            }),
         ),
         (
             "ivm_recompute_groups",
@@ -2280,6 +2651,52 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             }),
         ),
         (
+            // A branch: its snapshot under the table's current schema
+            // (ADR 0037 §4).
+            "pinned_schema",
+            PhysNode::Scan({
+                let mut s = table_scan();
+                s.scan.version = Some(pinned_schema());
+                s
+            }),
+        ),
+        (
+            "pinned_schema_write",
+            PhysNode::TableWrite {
+                input: boxed(scan()),
+                table: {
+                    let mut t = table_scan().scan;
+                    t.version = Some(pinned_schema());
+                    t
+                },
+                request: TableWriteRequest::Write(WriteRequest::new(
+                    WriteMode::Append,
+                    "`t`",
+                    written_schema(),
+                )),
+            },
+        ),
+        (
+            "table_write_branch",
+            PhysNode::TableWrite {
+                input: boxed(scan()),
+                table: {
+                    let mut t = table_scan().scan;
+                    t.source = t
+                        .source
+                        .with_time_travel(krishiv_plan::TimeTravel::Resolved(
+                            krishiv_plan::Canonical::Branch("dev".to_owned()),
+                        ));
+                    t
+                },
+                request: TableWriteRequest::Write(WriteRequest::new(
+                    WriteMode::Append,
+                    "`t`",
+                    written_schema(),
+                )),
+            },
+        ),
+        (
             // Variant extractions pushed into the scan (design 0.4-VS1 §3):
             // a value field and its 4.3 cast-error companion.
             "variant_scan_request",
@@ -2589,7 +3006,74 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                 build_schema: schema(),
             }),
         ),
+        (
+            "lookup_join_ordered_cached",
+            PhysNode::StreamLookupJoin(Box::new(StreamLookupJoinPlan {
+                input: boxed(scan()),
+                relation: "customers".to_owned(),
+                join_type: LookupJoinType::Inner,
+                output_mode: LookupOutputMode::Ordered,
+                left_keys: vec![0],
+                capacity: 100,
+                timeout_ms: 2_000,
+                max_attempts: 3,
+                retry_delay_ms: 50,
+                retry_on_miss: true,
+                cache: Some(LookupCachePlan {
+                    ttl_ms: Some(60_000),
+                    max_bytes: 1 << 20,
+                    missing_keys: true,
+                }),
+                source_schema: lookup_schema(),
+            })),
+        ),
+        (
+            "lookup_join_left_unordered",
+            PhysNode::StreamLookupJoin(Box::new(StreamLookupJoinPlan {
+                input: boxed(scan()),
+                relation: "rates".to_owned(),
+                join_type: LookupJoinType::LeftOuter,
+                output_mode: LookupOutputMode::Unordered,
+                left_keys: vec![1, 0],
+                capacity: 1,
+                timeout_ms: 0,
+                max_attempts: 1,
+                retry_delay_ms: 0,
+                retry_on_miss: false,
+                cache: Some(LookupCachePlan {
+                    ttl_ms: None,
+                    max_bytes: 0,
+                    missing_keys: false,
+                }),
+                source_schema: lookup_schema(),
+            })),
+        ),
+        (
+            "lookup_join_uncached",
+            PhysNode::StreamLookupJoin(Box::new(StreamLookupJoinPlan {
+                input: boxed(scan()),
+                relation: "rates".to_owned(),
+                join_type: LookupJoinType::Inner,
+                output_mode: LookupOutputMode::Unordered,
+                left_keys: vec![2],
+                capacity: 8,
+                timeout_ms: 500,
+                max_attempts: 2,
+                retry_delay_ms: 10,
+                retry_on_miss: false,
+                cache: None,
+                source_schema: lookup_schema(),
+            })),
+        ),
     ]
+}
+
+/// A lookup source's columns, as a lookup join appends them.
+pub(crate) fn lookup_schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![
+        Field::new("id", ArrowType::Int32, false),
+        Field::new("name", ArrowType::Utf8, true),
+    ]))
 }
 
 /// A plan of `root`, with a two-level explain tree and a warning.
@@ -2799,6 +3283,19 @@ pub(crate) fn python_eval() -> PhysNode {
     python_call(vec![col(1, "a", DataType::Integer)], Vec::new())
 }
 
+/// A WebAssembly UDF call (`wasm_udf`), in the same node as a Python one: by
+/// name, registration version and content digest.
+pub(crate) fn wasm_eval() -> PhysNode {
+    udf_eval(
+        FunctionId::WasmUdf {
+            name: "wasm_udf".to_owned(),
+            version: 2,
+            digest: std::array::from_fn(|i| u8::try_from(i).unwrap_or(0)),
+        },
+        vec![col(1, "a", DataType::Integer)],
+    )
+}
+
 /// The same with a second argument, passed by name (`py_udf(a, y => a)`).
 pub(crate) fn python_eval_named() -> PhysNode {
     python_call(
@@ -2811,16 +3308,23 @@ pub(crate) fn python_eval_named() -> PhysNode {
 }
 
 fn python_call(args: Vec<Arc<Expr>>, arg_names: Vec<Option<String>>) -> PhysNode {
+    udf_eval(
+        FunctionId::PythonUdf {
+            name: "py_udf".to_owned(),
+            version: 3,
+            eval_type: krishiv_plan::PythonEvalType::ScalarPandas,
+            thread_safe: false,
+            arg_names,
+        },
+        args,
+    )
+}
+
+fn udf_eval(id: FunctionId, args: Vec<Arc<Expr>>) -> PhysNode {
     let call = Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
         ResolvedFunction {
             within_group: Vec::new(),
-            id: FunctionId::PythonUdf {
-                name: "py_udf".to_owned(),
-                version: 3,
-                eval_type: krishiv_plan::PythonEvalType::ScalarPandas,
-                thread_safe: false,
-                arg_names,
-            },
+            id,
             kind: FunctionKind::Scalar,
             args,
             distinct: false,
@@ -3297,6 +3801,7 @@ pub(crate) fn cases() -> Vec<(String, PhysicalPlan)> {
     out.push(("expressions".to_owned(), plan_of(expressions())));
     out.push(("rust_udf".to_owned(), plan_of(udf_call())));
     out.push(("python_udf".to_owned(), plan_of(python_eval())));
+    out.push(("wasm_udf".to_owned(), plan_of(wasm_eval())));
     out.push((
         "python_udf_named_args".to_owned(),
         plan_of(python_eval_named()),

@@ -30,8 +30,9 @@ pub mod cache;
 pub mod predicate;
 pub mod scan;
 mod summary;
+pub mod travel;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use arrow_schema::{DataType as ArrowType, Field, FieldRef, Schema, SchemaRef};
@@ -43,6 +44,8 @@ use delta_kernel::{KernelError, Snapshot, SnapshotRef};
 use krishiv_common::config::{Config, ConfigValue, METADATA_ANSWERS};
 use krishiv_common::error::{DeltaTableNotFound, InternalError, KrishivError, PathNotFound};
 use krishiv_exec::ScanPushdown;
+use krishiv_exec::change_source::ChangeSource;
+use krishiv_exec::physical::ScanNode;
 use krishiv_exec::planner::{
     AnswerMode, MetadataAggregate, MetadataAnswer, MetadataQuestion, PartitionFold, TableIdentity,
     TableProvider,
@@ -85,6 +88,18 @@ pub fn hadoop_path(url: &url::Url) -> String {
         return format!("file:{}", if trimmed.is_empty() { "/" } else { trimmed });
     }
     url.as_str().trim_end_matches('/').to_owned()
+}
+
+/// The prefix an inventory names the files of the table at `url` with: the decoded form of
+/// [`hadoop_path`] for every scheme, as delta-spark's `Path.toString` is. A local root is decoded
+/// there already and is not decoded twice.
+pub(crate) fn inventory_base(url: &url::Url) -> String {
+    let base = hadoop_path(url);
+    if url.scheme() == "file" && url.host_str().is_none_or(str::is_empty) {
+        base
+    } else {
+        percent_decoded(&base)
+    }
 }
 
 /// `text` with its `%XX` escapes decoded; a `%` not followed by two hex digits stays as written.
@@ -458,10 +473,53 @@ impl DeltaTable {
         })
     }
 
+    /// This table at `version`, with the settings it was opened with.
+    ///
+    /// # Errors
+    /// As [`Self::open_with`].
+    pub(crate) async fn at_version(&self, version: u64) -> Result<Self, KrishivError> {
+        if version == self.version() {
+            return Ok(self.clone());
+        }
+        let options = OpenOptions {
+            version: Some(version),
+            name: Some(self.inner.name.clone()),
+            cache: None,
+        };
+        let engine = self.inner.engine.clone();
+        let mut table = Self::open_with(engine, options, &Config::new()).await?;
+        let inner = Arc::get_mut(&mut table.inner)
+            .ok_or_else(|| internal("a table just opened is already shared".to_owned()))?;
+        inner.scan_options = self.inner.scan_options;
+        inner.limits = self.inner.limits;
+        inner.persistent_dvs = self.inner.persistent_dvs;
+        Ok(table)
+    }
+
     /// The snapshot's version.
     #[must_use]
     pub fn version(&self) -> u64 {
         self.inner.snapshot.version()
+    }
+
+    /// When the snapshot's commit was made, in microseconds since the Unix epoch: its in-commit
+    /// timestamp when the table keeps those, else the modification time of its commit file.
+    ///
+    /// # Errors
+    /// When the commit cannot be read, for one because log cleanup removed its file.
+    pub async fn commit_time_us(&self) -> Result<i64, KrishivError> {
+        let snapshot = Arc::clone(&self.inner.snapshot);
+        let root = self.inner.engine.table_root().as_str().to_owned();
+        let millis = self
+            .inner
+            .engine
+            .delta_blocking(move |e| {
+                snapshot
+                    .get_timestamp(e)
+                    .map_err(|err| from_kernel(&err, &root))
+            })
+            .await??;
+        Ok(millis.saturating_mul(1000))
     }
 
     /// The table's columns in the engine's Arrow forms.
@@ -492,6 +550,21 @@ impl DeltaTable {
             .await?
     }
 
+    /// The offset this version holds for the push-ingest stream `stream`
+    /// ([`crate::commit::ingest_app_id`]); `None` when it holds none.
+    ///
+    /// # Errors
+    /// As [`has_idempotency_key`](Self::has_idempotency_key).
+    pub async fn ingest_mark(&self, stream: &str) -> Result<Option<i64>, KrishivError> {
+        crate::commit::held_ingest_mark(
+            &self.inner.engine,
+            &self.inner.snapshot,
+            stream,
+            self.name(),
+        )
+        .await
+    }
+
     /// The kernel snapshot.
     #[must_use]
     pub fn snapshot(&self) -> &SnapshotRef {
@@ -506,6 +579,26 @@ impl DeltaTable {
             .iter()
             .map(|p| p.field.name().clone())
             .collect()
+    }
+
+    /// The table's properties (`metaData.configuration`).
+    #[must_use]
+    pub fn properties(&self) -> BTreeMap<String, String> {
+        self.inner
+            .snapshot
+            .table_configuration()
+            .metadata()
+            .configuration()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
+    /// The table's comment (`metaData.description`).
+    #[must_use]
+    pub fn description(&self) -> Option<String> {
+        let metadata = self.inner.snapshot.table_configuration().metadata();
+        metadata.description().map(str::to_owned)
     }
 
     /// The live files, in the kernel's order.
@@ -638,6 +731,20 @@ impl TableProvider for DeltaTable {
         Ok(Arc::new(self.delta_scan()))
     }
 
+    /// The rows its commits added and removed ([`crate::mv::DeltaChanges`]); `None` when the read may
+    /// skip missing or corrupt files, whose rows a view could never take back.
+    fn change_source(
+        &self,
+        scan: &ScanNode,
+    ) -> krishiv_exec::Result<Option<Arc<dyn ChangeSource>>> {
+        let options = &self.inner.scan_options;
+        if options.ignore_corrupt_files || options.ignore_missing_files {
+            return Ok(None);
+        }
+        let changes = crate::mv::DeltaChanges::new(self.clone(), scan.projection.clone())?;
+        Ok(Some(Arc::new(changes)))
+    }
+
     fn identity(&self) -> Option<TableIdentity> {
         let snapshot = &self.inner.snapshot;
         Some(identity_of(
@@ -766,6 +873,11 @@ impl TableProvider for DeltaTable {
     /// Append, truncate, overwrite by filter and dynamic overwrite (design section 4.1).
     fn capabilities(&self) -> krishiv_exec::planner::TableCapabilities {
         crate::write::sink::capabilities()
+    }
+
+    /// The `txn` offset of the stream at this version.
+    fn ingest_mark<'a>(&'a self, stream: &'a str) -> krishiv_exec::planner::HeldMark<'a> {
+        Box::pin(DeltaTable::ingest_mark(self, stream))
     }
 
     /// The Delta write sink ([`crate::write`]); its commit loop is bounded by

@@ -13,6 +13,7 @@ use krishiv_common::error::KrishivError;
 use krishiv_plan::analyzer::lineage::{FilterKind, Leaf, Lineage, Source, Transform, lineage};
 use krishiv_plan::analyzer::{AnalyzedPlan, TableColumn};
 use krishiv_plan::{BoundColumn, Expr};
+use krishiv_types::DataType;
 
 use super::merge::{MergeStatement, Resolved};
 use super::row_level::Assignment;
@@ -187,6 +188,53 @@ fn shown(written: WriteLineage) -> Option<Arc<WriteLineage>> {
     Some(Arc::new(written))
 }
 
+/// The top-level columns where an `UPDATE` of nested fields leaves some field as it is: the value it
+/// writes depends on the column's own value too, which the check query does not read.
+pub(super) fn retaining(columns: &[StoreColumn], assignments: &[Assignment]) -> Vec<String> {
+    columns
+        .iter()
+        .filter(|c| {
+            let paths: Vec<&[String]> = assignments
+                .iter()
+                .filter(|a| a.nested())
+                .filter_map(|a| a.parts.split_first())
+                .filter(|(first, _)| first.eq_ignore_ascii_case(&c.name))
+                .map(|(_, rest)| rest)
+                .collect();
+            !paths.is_empty() && keeps_a_field(&c.data_type, &paths)
+        })
+        .map(|c| c.name.clone())
+        .collect()
+}
+
+/// Whether some field of `data_type` is under none of the assigned `paths`.
+fn keeps_a_field(data_type: &DataType, paths: &[&[String]]) -> bool {
+    let DataType::Struct(fields) = data_type else {
+        return false;
+    };
+    fields.fields().iter().any(|field| {
+        let inner: Vec<&[String]> = paths
+            .iter()
+            .filter_map(|p| p.split_first())
+            .filter(|(first, _)| first.eq_ignore_ascii_case(field.name()))
+            .map(|(_, rest)| rest)
+            .collect();
+        inner.is_empty()
+            || (inner.iter().all(|p| !p.is_empty()) && keeps_a_field(field.data_type(), &inner))
+    })
+}
+
+/// Adds what `kept`, a query of the target's `column` alone, reads to that column's sources.
+pub(super) fn retain(written: &mut Arc<WriteLineage>, column: &str, kept: &AnalyzedPlan) {
+    let Some(read) = pass(kept).and_then(|l| l.columns.into_iter().next()) else {
+        return;
+    };
+    let columns = &mut Arc::make_mut(written).columns;
+    if let Some(target) = columns.iter_mut().find(|c| c.name == column) {
+        target.sources.extend(read.sources);
+    }
+}
+
 /// What an `UPDATE` puts in each column, in the order of `columns` (the statement's order when the store does
 /// not know the table). `output` is the check query's: one column per assignment that is not a bare
 /// `DEFAULT` (`assignments` pairs each one with whether it is).
@@ -198,24 +246,31 @@ pub(super) fn updated<'a>(
     let mut next = 0;
     let mut out: Vec<(usize, String, Assigned)> = assignments
         .map(|(a, bare_default)| {
+            // A field assignment (`s.a`) rewrites the whole column `s`.
+            let target = match a.parts.first() {
+                Some(first) if a.nested() => first,
+                _ => &a.column,
+            };
             let at = columns
                 .iter()
-                .position(|c| c.name.eq_ignore_ascii_case(&a.column));
+                .position(|c| c.name.eq_ignore_ascii_case(target));
             let column = at.and_then(|i| columns.get(i));
             let assigned = if !bare_default {
                 let ordinal = next;
                 next += 1;
-                let cast = match (output.get(ordinal), column) {
-                    (Some(value), Some(column)) => value.data_type != column.data_type,
-                    _ => false,
-                };
+                // The rebuilt struct is never its source unchanged.
+                let cast = a.nested()
+                    || match (output.get(ordinal), column) {
+                        (Some(value), Some(column)) => value.data_type != column.data_type,
+                        _ => false,
+                    };
                 Assigned::Output { ordinal, cast }
             } else if a.declared_default {
                 Assigned::Default
             } else {
                 Assigned::Unset
             };
-            let name = column.map_or_else(|| a.column.clone(), |c| c.name.clone());
+            let name = column.map_or_else(|| target.clone(), |c| c.name.clone());
             (at.unwrap_or(usize::MAX), name, assigned)
         })
         .collect();
@@ -316,6 +371,38 @@ impl crate::Session {
         }
     }
 
+    /// `lineage`, where a column an `UPDATE SET *` rebuilds around struct fields its value lacks
+    /// reads the target's column too. `columns` are the target's before any schema evolution.
+    #[cfg(feature = "delta")]
+    pub(super) async fn retain_in_merge(
+        &self,
+        mut lineage: Option<Arc<WriteLineage>>,
+        m: &MergeStatement,
+        clauses: &[Resolved],
+        columns: &[TableColumn],
+    ) -> Option<Arc<WriteLineage>> {
+        let written = lineage.as_mut()?;
+        for (i, column) in columns.iter().enumerate() {
+            let keeps = clauses.iter().any(|c| {
+                c.star_update
+                    && c.types.get(i).and_then(Option::as_ref).is_some_and(|from| {
+                        super::delta_evolution::has_more_fields(&column.data_type, from)
+                    })
+            });
+            if !keeps {
+                continue;
+            }
+            let name = column.name.replace('`', "``");
+            let sql = format!("SELECT `{name}` FROM {}", m.target);
+            let plain = self.with_locals(Vec::new());
+            // Lineage never fails a write.
+            if let Ok(kept) = plain.analyze_variable_query(&sql).await {
+                retain(written, &column.name, &kept.analyzed);
+            }
+        }
+        lineage
+    }
+
     /// The analysis of `m`'s [`probe_items`] over its target joined with `source`.
     async fn merge_analysis(
         &self,
@@ -329,7 +416,7 @@ impl crate::Session {
             .with_locals(Vec::new())
             .nested_frame(&format!("SELECT * FROM {}", m.target))
             .await?;
-        let on = crate::functions::expr_with(&m.on, &env.parser)?;
+        let on = m.on.column(&env.parser)?;
         let mut items: Vec<Column> = probe_items(clauses)
             .enumerate()
             .map(|(i, e)| Column::new(e.clone()).alias(&format!("c{i}")))

@@ -23,10 +23,11 @@ use arrow_schema::{DataType as ArrowType, Field, Schema, TimeUnit};
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::planner::MemoryTable;
 use krishiv_memory::MemoryPool;
-use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, NameForm, TableColumn, TableIdent, TableKind, TableMeta,
+    pin_without_time_travel,
 };
+use krishiv_plan::{Canonical, TableRead};
 
 use crate::history::QueryHistory;
 use crate::session::Session;
@@ -36,6 +37,9 @@ use krishiv_types::batch::Batch;
 /// The catalog's name.
 pub(crate) const SYSTEM: &str = "system";
 
+/// The one schema under `system` that another catalog answers (`krishiv.system.catalog`, E10).
+pub(crate) const JOBS: &str = "jobs";
+
 /// The schema version of every table in this unit (`krishiv.schema.version`).
 const SCHEMA_VERSION: &str = "1";
 
@@ -43,14 +47,20 @@ const SCHEMA_VERSION: &str = "1";
 const LOCAL_WORKER: &str = "local";
 
 /// Every table of the catalog.
-const TABLES: [&str; 13] = [
+const TABLES: [&str; 19] = [
     "capabilities",
     "caches",
     "catalogs",
+    "ingest_streams",
+    "materialized_view_checks",
+    "materialized_views",
     "memory",
     "metrics",
+    "mv_refreshes",
     "operators",
     "partition_advice",
+    "pipeline_runs",
+    "pipelines",
     "queries",
     "query_history",
     "resource_groups",
@@ -125,6 +135,8 @@ pub(crate) enum Kind {
     Buckets,
     /// `ARRAY<STRUCT<code: STRING, node_id: INT, operator_id: INT, message: STRING>>`.
     Hints,
+    TextList,
+    MemberRuns,
     /// `ARRAY<STRUCT<kind: STRING, name: STRING, privilege: STRING, columns: ARRAY<STRING>>>`.
     Objects,
 }
@@ -213,6 +225,8 @@ fn layout(table: &str) -> Option<Vec<(&'static str, Kind, bool)>> {
             ("principal", Text, false),
             ("tags", Labels, false),
             ("trace_id", Text, true),
+            ("client_trace_id", Text, true),
+            ("client_span_id", Text, true),
             ("statement_class", Text, true),
             ("state", Text, false),
             ("query_text", Text, true),
@@ -247,12 +261,19 @@ fn layout(table: &str) -> Option<Vec<(&'static str, Kind, bool)>> {
             ("hints", Hints, true),
             ("planning_ns", Long, true),
             ("actor", Text, true),
+            ("acting_app", Text, true),
         ],
         "partition_advice" => crate::partition_advice::layout(),
         "resource_groups" => crate::system_groups::layout(),
         "catalogs" => crate::system_catalogs::layout(),
         "sessions" => crate::sessions::layout(),
         "streams" => crate::streams::layout(),
+        "ingest_streams" => crate::ingest_streams::layout(),
+        "materialized_view_checks" => crate::mv::checks::layout(),
+        "pipelines" => crate::system_pipelines::layout(),
+        "pipeline_runs" => crate::system_pipelines::run_layout(),
+        "materialized_views" => crate::system_mvs::layout(),
+        "mv_refreshes" => crate::system_mvs::refresh_layout(),
         _ => return None,
     })
 }
@@ -278,6 +299,8 @@ pub(crate) fn columns(table: &str) -> Option<Vec<TableColumn>> {
                     ),
                     Kind::Buckets => columns::buckets_type(),
                     Kind::Hints => columns::hints_type(),
+                    Kind::TextList => columns::text_list_type(),
+                    Kind::MemberRuns => columns::member_runs_type(),
                     Kind::Objects => columns::objects_type(),
                 },
                 nullable,
@@ -485,8 +508,26 @@ fn values(table: &str, sources: &Sources) -> Vec<ArrayRef> {
     if table.eq_ignore_ascii_case("sessions") {
         return crate::sessions::columns(sources);
     }
+    if table.eq_ignore_ascii_case("materialized_view_checks") {
+        return crate::mv::checks::columns(sources);
+    }
     if table.eq_ignore_ascii_case("streams") {
         return crate::streams::columns(sources);
+    }
+    if table.eq_ignore_ascii_case("ingest_streams") {
+        return crate::ingest_streams::columns(sources);
+    }
+    if table.eq_ignore_ascii_case("pipelines") {
+        return crate::system_pipelines::columns(sources);
+    }
+    if table.eq_ignore_ascii_case("pipeline_runs") {
+        return crate::system_pipelines::run_columns(sources);
+    }
+    if table.eq_ignore_ascii_case("materialized_views") {
+        return crate::system_mvs::columns(sources);
+    }
+    if table.eq_ignore_ascii_case("mv_refreshes") {
+        return crate::system_mvs::refresh_columns(sources);
     }
     if table.eq_ignore_ascii_case("partition_advice") {
         return crate::partition_advice::columns(sources);
@@ -512,6 +553,8 @@ fn values(table: &str, sources: &Sources) -> Vec<ArrayRef> {
             text(rows.iter().map(|r| Some(r.principal.as_str()))),
             labels_column(&rows.iter().map(|r| r.tags.as_slice()).collect::<Vec<_>>()),
             text(rows.iter().map(|r| r.trace_id.as_deref())),
+            text(rows.iter().map(|r| r.client_trace_id.as_deref())),
+            text(rows.iter().map(|r| r.client_span_id.as_deref())),
             text(rows.iter().map(|r| r.statement_class)),
             text(rows.iter().map(|r| Some(r.state))),
             text(rows.iter().map(|r| r.text.as_deref())),
@@ -568,6 +611,7 @@ fn values(table: &str, sources: &Sources) -> Vec<ArrayRef> {
             columns::hints_column(&rows.iter().map(|r| r.hints.as_deref()).collect::<Vec<_>>()),
             long(rows.iter().map(|r| r.planning_ns)),
             text(rows.iter().map(|r| r.actor.as_deref())),
+            text(rows.iter().map(|r| r.acting_app.as_deref())),
         ];
     }
     let rows = capability_rows();
@@ -643,6 +687,9 @@ pub(crate) struct Sources {
     pub(crate) catalogs: crate::catalog_registry::DeclaredView,
     /// What lists the session catalog for `information_schema` (`None` in unit tests).
     pub(crate) information: Option<crate::information_schema::Source>,
+    /// The materialized views (`system.materialized_views`, `system.mv_refreshes`,
+    /// `system.materialized_view_checks`; `None` in unit tests and in a build without Delta).
+    pub(crate) mvs: Option<Arc<dyn crate::mv::store::MvStore>>,
 }
 
 pub(crate) use crate::monitor::Monitor;
@@ -663,10 +710,15 @@ pub(crate) struct QueryRow {
     pub(crate) delegated_by: Option<String>,
     /// The agent or token that acted for the principal, as the platform named it, if any (MCP-E3).
     pub(crate) actor: Option<String>,
+    /// The app whose session it is, if any (DP-E1).
+    pub(crate) acting_app: Option<String>,
     /// [`crate::sessions::owner_key`] of the principal: what the own-rows filter compares.
     pub(crate) owner: String,
     pub(crate) tags: Vec<(String, String)>,
     pub(crate) trace_id: Option<String>,
+    /// The trace and span ids of the caller's `traceparent`.
+    pub(crate) client_trace_id: Option<String>,
+    pub(crate) client_span_id: Option<String>,
     /// `READ`, `WRITE`, `DDL`, `SESSION` or `ADMIN` (T137); `None` when the
     /// statement was refused before it was classified or came from no SQL.
     pub(crate) statement_class: Option<&'static str>,
@@ -696,6 +748,8 @@ pub(crate) struct QueryRow {
     /// query's analysis and planning, not the command's own parse; two actions running at once on
     /// one DataFrame share its clock, so one row may take the other's physical planning.
     pub(crate) planning_ns: Option<i64>,
+    /// The shape fingerprint of the plan it ran (the finished event's `plan_shape`); no column.
+    pub(crate) plan_shape: Option<u128>,
     pub(crate) peak_memory_bytes: Option<i64>,
     pub(crate) error_class: Option<String>,
     /// The failure's message, cut and masked like the text.
@@ -897,6 +951,8 @@ pub(crate) struct QueryLog {
     delegated_by: Option<String>,
     /// The agent or token that acted for the principal, if any (fixed for life).
     actor: Option<String>,
+    /// The app whose session it is, if any (DP-E1).
+    acting_app: Option<String>,
     /// [`crate::sessions::owner_key`] of the principal.
     owner: String,
     /// The W3C trace the session's next queries belong to, and the caller's
@@ -926,6 +982,7 @@ impl QueryLog {
             principal: principal.name.clone(),
             delegated_by: principal.delegated_by.clone(),
             actor: principal.actor.clone(),
+            acting_app: principal.acting_app.clone(),
             owner: crate::sessions::owner_key(principal),
             history,
             ..Self::default()
@@ -1006,6 +1063,7 @@ impl QueryLog {
         ms: i64,
         text: Option<&str>,
         class: Option<&'static str>,
+        client: Option<RemoteParent>,
     ) -> QueryRow {
         let (text, truncated) = match text {
             None => (None, false),
@@ -1020,9 +1078,12 @@ impl QueryLog {
             principal: self.principal.clone(),
             delegated_by: self.delegated_by.clone(),
             actor: self.actor.clone(),
+            acting_app: self.acting_app.clone(),
             owner: self.owner.clone(),
             tags: self.tags(),
-            trace_id: self.trace_id(),
+            trace_id: client.as_ref().map(|t| t.trace_id.clone()),
+            client_trace_id: client.as_ref().map(|t| t.trace_id.clone()),
+            client_span_id: client.map(|t| t.span_id),
             statement_class: class,
             state: "running",
             text,
@@ -1033,6 +1094,7 @@ impl QueryLog {
             ended_ms: None,
             wall_ns: None,
             planning_ns: None,
+            plan_shape: None,
             peak_memory_bytes: None,
             error_class: None,
             error_message: None,
@@ -1069,7 +1131,7 @@ impl QueryLog {
     /// A running row named `id` (tests of the history).
     #[cfg(test)]
     pub(crate) fn snapshot_row_for_tests(&self, id: &str) -> QueryRow {
-        self.row(TextPolicy::default(), id.to_owned(), 0, None, None)
+        self.row(TextPolicy::default(), id.to_owned(), 0, None, None, None)
     }
 
     /// The rows this session's queries `id` wrote ([`QueryHistory::rows_written`]).
@@ -1086,7 +1148,7 @@ impl QueryLog {
     /// Records a query that started now under a minted id and returns it.
     #[cfg(test)]
     pub(crate) fn begin(&self, text: Option<&str>, class: Option<&'static str>) -> String {
-        self.record(TextPolicy::default(), text, class, None)
+        self.record(TextPolicy::default(), text, class, None, None)
     }
 
     /// Records a query that started now, named `operation` when the caller
@@ -1096,19 +1158,25 @@ impl QueryLog {
     /// # Errors
     /// `INVALID_HANDLE.OPERATION_ALREADY_EXISTS` while another execution of
     /// this session runs under the same operation id.
+    /// An id for a query that gets no row ([`crate::QueryOptions::unlisted_system_read`]).
+    pub(crate) fn unlisted_id(&self) -> String {
+        self.history.mint(now_ms())
+    }
+
     pub(crate) fn begin_as(
         &self,
         policy: TextPolicy,
         text: Option<&str>,
         class: Option<&'static str>,
         operation: Option<&crate::QueryId>,
+        trace: Option<RemoteParent>,
     ) -> Result<String, KrishivError> {
         let Some(operation) = operation else {
-            return Ok(self.record(policy, text, class, None));
+            return Ok(self.record(policy, text, class, None, trace));
         };
         let id = operation.as_str().to_owned();
         self.history
-            .push_given(self.row(policy, id.clone(), now_ms(), text, class))?;
+            .push_given(self.row(policy, id.clone(), now_ms(), text, class, trace))?;
         Ok(id)
     }
 
@@ -1120,11 +1188,12 @@ impl QueryLog {
         text: Option<&str>,
         class: Option<&'static str>,
         operation: Option<&crate::QueryId>,
+        trace: Option<RemoteParent>,
     ) -> String {
         let ms = now_ms();
         let id = operation.map_or_else(|| self.history.mint(ms), |o| o.as_str().to_owned());
         self.history
-            .push(self.row(policy, id.clone(), ms, text, class));
+            .push(self.row(policy, id.clone(), ms, text, class, trace));
         id
     }
 
@@ -1206,10 +1275,12 @@ impl QueryLog {
         });
     }
 
-    /// Stamps live row `id` with the time its query spent planning (`system.queries.planning_ns`).
-    pub(crate) fn set_planning_ns(&self, id: &str, ns: i64) {
+    /// Stamps live row `id` with the time its query spent planning (`system.queries.planning_ns`)
+    /// and the shape of the plan it runs.
+    pub(crate) fn set_planning(&self, id: &str, ns: i64, shape: Option<u128>) {
         self.history.update(&self.session_id, id, |row| {
             row.planning_ns = Some(ns);
+            row.plan_shape = shape;
         });
     }
 
@@ -1238,18 +1309,23 @@ impl QueryLog {
     /// Records a query answered from the result cache: a finished row of its own (with the
     /// session's current tags and trace id) that took no execution. `used` is what its analysis
     /// read, as for a query that runs.
+    #[expect(clippy::too_many_arguments, reason = "the parts of one finished row")]
     pub(crate) fn record_replayed(
         &self,
         policy: TextPolicy,
         text: Option<&str>,
         class: Option<&'static str>,
         operation: Option<&crate::QueryId>,
+        shape: Option<u128>,
+        trace: Option<RemoteParent>,
         used: crate::events::RowUses,
     ) -> String {
-        let id = self.record(policy, text, class, operation);
+        let id = self.record(policy, text, class, operation, trace);
         self.set_used(&id, used);
-        self.history
-            .update(&self.session_id, &id, |row| row.result_cache_hit = true);
+        self.history.update(&self.session_id, &id, |row| {
+            row.result_cache_hit = true;
+            row.plan_shape = shape;
+        });
         self.finish(
             &id,
             &Finished {
@@ -1276,8 +1352,9 @@ impl QueryLog {
         class: Option<&'static str>,
         error: &KrishivError,
         operation: Option<&crate::QueryId>,
+        trace: Option<RemoteParent>,
     ) -> String {
-        let id = self.record(policy, text, class, operation);
+        let id = self.record(policy, text, class, operation, trace);
         let class = error.error_class().name();
         let state = outcome_state(class);
         self.finish(
@@ -1348,14 +1425,20 @@ impl QueryLog {
     }
 
     /// Records the message of `error` on the row `id`: the client form (operator-only parameters
-    /// redacted, no cause), cut and masked by the text policy (a cancellation has none).
+    /// redacted, no cause), cut and masked by the text policy (a cancellation has none). Of an error only
+    /// its client may read, [`KrishivError::text_for_others`].
     pub(crate) fn note_error(&self, id: &str, error: &KrishivError) {
         if outcome_state(error.error_class().name()) == "cancelled" {
             return;
         }
         let client = error.for_client();
-        let message = client.error().to_string();
-        let parameters = client.error().message_parameters();
+        let (message, parameters) = match error.text_for_others() {
+            Some(text) => (text, &[][..]),
+            None => (
+                client.error().to_string(),
+                client.error().message_parameters(),
+            ),
+        };
         self.history.update(&self.session_id, id, |row| {
             row.error_message = Some(row.policy.apply_message_with(&message, parameters));
         });
@@ -1448,6 +1531,8 @@ pub(crate) fn provider(
                     .to_arrow(),
                     Kind::Buckets => columns::buckets_type().to_arrow(),
                     Kind::Hints => columns::hints_type().to_arrow(),
+                    Kind::TextList => columns::text_list_type().to_arrow(),
+                    Kind::MemberRuns => columns::member_runs_type().to_arrow(),
                     Kind::Objects => columns::objects_type().to_arrow(),
                 };
                 Field::new(*name, ty, *nullable)
@@ -1466,7 +1551,6 @@ pub(crate) fn provider(
 }
 
 /// The `system` catalog: metadata only; the rows come from [`provider`].
-#[derive(Debug)]
 pub(crate) struct SystemCatalog {
     /// The query's `MONITOR` decision, made when a per-principal table loads.
     monitor: Arc<Monitor>,
@@ -1475,6 +1559,16 @@ pub(crate) struct SystemCatalog {
     /// The session catalog of the query, asked first for a bare name: a temporary table or view of the
     /// session wins over a system table of the same name, as it does over any table.
     temps: Option<Arc<crate::catalog::QueryCatalog>>,
+    /// The catalog that answers the three-part `system.jobs` names, when the principal sees one.
+    records: Option<Arc<dyn Catalog>>,
+}
+
+impl std::fmt::Debug for SystemCatalog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SystemCatalog")
+            .field("records", &self.records.as_ref().map(|c| c.name()))
+            .finish_non_exhaustive()
+    }
 }
 
 impl SystemCatalog {
@@ -1490,6 +1584,7 @@ impl SystemCatalog {
             monitor: Arc::clone(&sources.monitor),
             advice: Arc::clone(&sources.advice),
             temps: None,
+            records: sources.catalogs.records(),
         }
     }
 }
@@ -1500,15 +1595,16 @@ impl Catalog for SystemCatalog {
     }
 
     fn epoch(&self) -> u64 {
-        0
+        self.records.as_ref().map_or(0, |records| records.epoch())
     }
 
     fn load_table<'a>(
         &'a self,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
+        let read = read.without_reference_options();
         Box::pin(async move {
             if id.namespace.is_empty()
                 && !form.qualified
@@ -1518,7 +1614,7 @@ impl Catalog for SystemCatalog {
                     temporary_only: true,
                     ..form
                 };
-                if let Some(found) = temps.load_table(id, version, only_temporary).await? {
+                if let Some(found) = temps.load_table(id, read.clone(), only_temporary).await? {
                     return Ok(Some(found));
                 }
                 // The path names no schema with tables: a bare name is a temporary relation or nothing.
@@ -1526,9 +1622,37 @@ impl Catalog for SystemCatalog {
                     return Ok(None);
                 }
             }
-            // Two-part names only: `system.<table>`, with no namespace.
+            // Three parts, `system.jobs.<table>`: the records, which the named catalog holds. The
+            // table found is that catalog's, so its grants decide who reads it.
+            if let [schema] = id.namespace.as_slice() {
+                let Some(records) = self
+                    .records
+                    .as_ref()
+                    .filter(|_| schema.eq_ignore_ascii_case(JOBS) && !form.temporary_only)
+                else {
+                    return Ok(None);
+                };
+                let held = TableIdent {
+                    catalog: records.name().to_owned(),
+                    namespace: vec![JOBS.to_owned()],
+                    name: id.name.clone(),
+                };
+                return records.load_table(&held, read, form).await;
+            }
+            // Two-part names: `system.<table>`, with no namespace.
             if !id.namespace.is_empty() {
                 return Ok(None);
+            }
+            if [
+                "pipelines",
+                "pipeline_runs",
+                "materialized_views",
+                "mv_refreshes",
+            ]
+            .iter()
+            .any(|t| id.name.eq_ignore_ascii_case(t))
+            {
+                self.monitor.decide_manage().await;
             }
             if [
                 "queries",
@@ -1537,6 +1661,8 @@ impl Catalog for SystemCatalog {
                 "operators",
                 "sessions",
                 "streams",
+                "ingest_streams",
+                "materialized_view_checks",
                 "resource_groups",
                 "partition_advice",
             ]
@@ -1549,14 +1675,19 @@ impl Catalog for SystemCatalog {
                     self.advice.load().await;
                 }
             }
-            Ok(columns(&id.name).map(|columns| TableMeta {
+            let Some(columns) = columns(&id.name) else {
+                return Ok(None);
+            };
+            pin_without_time_travel(id, &read)?;
+            Ok(Some(TableMeta {
                 ident: TableIdent {
                     catalog: SYSTEM.to_owned(),
                     namespace: Vec::new(),
                     name: krishiv_types::fold_name(&id.name),
                 },
                 columns,
-                version: None,
+                pin: None,
+                canonical: Canonical::Current,
                 kind: TableKind::Table,
                 file_metadata: Default::default(),
                 column_comments: Default::default(),
@@ -1592,6 +1723,7 @@ impl QueryRow {
             + self.principal.len()
             + self.delegated_by.as_ref().map_or(0, String::len)
             + self.actor.as_ref().map_or(0, String::len)
+            + self.acting_app.as_ref().map_or(0, String::len)
             + self.owner.len()
             + self
                 .tags
@@ -1599,6 +1731,8 @@ impl QueryRow {
                 .map(|(k, v)| size_of::<(String, String)>() + k.len() + v.len())
                 .sum::<usize>()
             + opt(&self.trace_id)
+            + opt(&self.client_trace_id)
+            + opt(&self.client_span_id)
             + opt(&self.text)
             + opt(&self.error_class)
             + opt(&self.error_message)
@@ -1810,7 +1944,7 @@ impl Session {
 mod columns;
 #[cfg(test)]
 mod tests;
-pub(crate) use columns::HintRow;
+pub(crate) use columns::{HintRow, member_runs_column, text_list_column};
 
 mod caches;
 mod capabilities;

@@ -17,8 +17,11 @@ fn event(owner: &str, q: &str, at_ms: i64, kind: QueryEventKind) -> Arc<EngineEv
             principal: owner.into(),
             delegated_by: None,
             actor: None,
+            acting_app: None,
             compute_id: "c".into(),
             trace_id: None,
+            client_trace_id: None,
+            client_span_id: None,
             tags: vec![("team".into(), "a".into())],
             stage_id: None,
             task_id: None,
@@ -53,6 +56,7 @@ fn usage(from_ms: i64, to_ms: i64) -> UsageRecord {
         principal: "p".into(),
         delegated_by: None,
         actor: None,
+        acting_app: None,
         session_id: "s".into(),
         compute_id: "c".into(),
         workload_class: None,
@@ -88,6 +92,7 @@ fn ended(owner: &str, q: &str, state: &str, from_ms: i64, to_ms: i64) -> Arc<Eng
         reads: Vec::new(),
         writes: Vec::new(),
         result_cache_hit: false,
+        plan_shape: None,
         refused: false,
     }));
     event(owner, q, to_ms, kind)

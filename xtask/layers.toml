@@ -3,7 +3,18 @@
 # SDK crates sit at layer 1, so they may depend only on L0-L1 crates.
 
 # Workspace members that are not part of the product layering.
-ignore = ["xtask"]
+ignore = ["krishiv-workspace-hack", "xtask"]
+
+# The HDFS client speaks Hadoop's protobuf RPC, so it brings prost (ADR 0080).
+# The [forbidden] rules do not look inside these external packages.
+opaque = ["hadoop-native", "hdfs-native"]
+
+# The cargo-hakari crate (`.config/hakari.toml`): a dev-dependency of every member, so a `-p` test build picks the same
+# third-party features as the workspace build. krishiv-python has no Rust tests; xtask is a tool of its own; the
+# example of krishiv-ext-guest is built for wasm32, where the native packages of the list do not compile.
+[workspace-hack]
+package = "krishiv-workspace-hack"
+exempt = ["krishiv-ext-guest", "krishiv-python", "xtask"]
 
 [layers]
 krishiv-common = 0
@@ -17,9 +28,13 @@ krishiv-store = 1
 krishiv-access-proto = 1
 krishiv-jose = 1
 krishiv-udf-sandbox = 1
+krishiv-ext-guest = 1
 krishiv-kernels = 2
 krishiv-functions = 2
 krishiv-io = 2
+krishiv-format-arrays = 2
+krishiv-aws = 2
+krishiv-format-vortex = 2
 krishiv-sql = 3
 krishiv-plan = 3
 krishiv-optimizer = 3
@@ -28,20 +43,34 @@ krishiv-plan-codec = 4
 krishiv-state = 4
 krishiv-stream = 4
 krishiv-sql-wasm = 4
+krishiv-metadata = 5
 krishiv-shuffle = 5
 krishiv-scheduler = 5
 krishiv-session = 5
 krishiv-udf-pool = 5
+krishiv-connectors-fluss = 5
+krishiv-ext-js = 5
+krishiv-ext-wasm = 5
 krishiv-connectors-kafka = 5
+krishiv-connectors-kinesis = 5
+krishiv-connectors-cloudfiles = 5
+krishiv-connectors-pulsar = 5
+krishiv-connectors-nats = 5
+krishiv-connectors-redis = 5
+krishiv-connectors-pubsub = 5
+krishiv-connectors-rabbitmq = 5
+krishiv-connectors-mqtt = 5
 krishiv-connectors-iceberg = 5
 krishiv-catalogs = 5
 krishiv-connectors-delta = 5
 krishiv-connectors-jdbc = 5
 krishiv-connectors-cdc = 5
+krishiv-connectors-webhook = 5
 krishiv-connect = 6
 krishiv-connect-server = 6
 krishiv-flight-sql = 6
 krishiv-mcp = 6
+krishiv-assistant = 6
 krishiv-server = 6
 krishiv-python = 6
 krishiv-node = 6

@@ -47,6 +47,25 @@ fn class(e: &KrishivError) -> ErrorClass {
     e.error_class()
 }
 
+/// A catalog may answer 404 for a warehouse this user has no right to, so the message names both causes.
+#[test]
+fn a_warehouse_the_catalog_does_not_show_is_named_as_such() {
+    let server = serve(|_| {
+        Reply::Json(
+            404,
+            r#"{"error": {"message": "hidden text", "type": "NoSuchWarehouseException", "code": 404}}"#
+                .into(),
+        )
+    });
+    let e = client_with(config_for(&server))
+        .list_namespaces(&[])
+        .unwrap_err();
+    assert_eq!(class(&e), ErrorClass::KrishivCatalogFailure);
+    let text = e.to_string();
+    assert!(text.contains("no right to it"), "{text}");
+    assert!(!text.contains("hidden text"), "{text}");
+}
+
 #[test]
 fn config_then_listings_and_load_use_the_prefix_separator_and_token() {
     let server = serve(|r| match path(r) {
@@ -262,6 +281,34 @@ fn a_uri_override_from_the_server_is_ignored() {
         elsewhere.seen().is_empty(),
         "the token went to the overriding host"
     );
+}
+
+#[test]
+fn the_declared_prefix_is_between_the_servers_defaults_and_overrides() {
+    for (served, used) in [
+        (r#"{"defaults": {}, "overrides": {}}"#, "mine"),
+        (
+            r#"{"defaults": {"prefix": "theirs"}, "overrides": {}}"#,
+            "mine",
+        ),
+        (
+            r#"{"defaults": {}, "overrides": {"prefix": "theirs"}}"#,
+            "theirs",
+        ),
+    ] {
+        let server = serve(move |r| match path(r) {
+            "/v1/config" => Reply::Json(200, served.into()),
+            _ => Reply::Json(200, r#"{"namespaces": []}"#.into()),
+        });
+        let mut config = config_for(&server);
+        config.prefix = Some("mine".to_owned());
+        client_with(config).list_namespaces(&[]).unwrap();
+        assert_eq!(
+            path(&server.seen()[1]),
+            format!("/v1/{used}/namespaces"),
+            "{served}"
+        );
+    }
 }
 
 #[test]

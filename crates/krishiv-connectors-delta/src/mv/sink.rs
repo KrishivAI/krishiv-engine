@@ -131,6 +131,15 @@ impl DeltaMvTable {
             .await?
     }
 
+    /// The table's id (`metaData.id`), as a sink commit names it.
+    ///
+    /// # Errors
+    /// The table's read errors.
+    pub async fn table_id(&self) -> Result<String, KrishivError> {
+        let snapshot = self.latest().await?;
+        Ok(snapshot.table_configuration().metadata().id().to_owned())
+    }
+
     /// The head snapshot, as a new read of the log.
     async fn latest(&self) -> Result<SnapshotRef, KrishivError> {
         let root = self.label();
@@ -158,7 +167,7 @@ impl DeltaMvTable {
             .to_vec();
         engine
             .delta_blocking(move |e| {
-                snapshot_plan(e, &s, &n, partitions, FileLimits::default(), None)
+                snapshot_plan(e, &s, &n, partitions, FileLimits::default(), None, None)
             })
             .await?
     }
@@ -251,6 +260,7 @@ impl DeltaMvTable {
             table: self.label(),
             write_id: file_uuid(),
             idempotency_key: None,
+            ingest_marks: krishiv_exec::planner::IngestMarks::default(),
             operation: CommitOperation::Write,
             operation_parameters: vec![
                 ("mode".to_owned(), Some("Append".to_owned())),
@@ -423,6 +433,7 @@ impl DeltaMvTable {
                 table: name.clone(),
                 write_id: file_uuid(),
                 idempotency_key: None,
+                ingest_marks: krishiv_exec::planner::IngestMarks::default(),
                 operation: CommitOperation::Write,
                 operation_parameters: vec![
                     ("mode".to_owned(), Some("Overwrite".to_owned())),

@@ -2,7 +2,7 @@
 //! The cut decisions (S2 R2, R3, R8, R9, R10): split assignment, first-seen splits and starts,
 //! new data, the no-data rule (T10's pure part) and the continuous positions.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use krishiv_types::stream::{
@@ -59,13 +59,17 @@ fn ack(partition: u32, positions: Vec<(SourceSplit, ReadUnit, SourceOffset)>) ->
         event_time: Vec::new(),
         watermarks: Vec::new(),
         split_watermarks: Vec::new(),
-        late_rows: Vec::new(),
         state: Vec::new(),
         prepared: Vec::new(),
         ended_splits: Vec::new(),
         new_splits: Vec::new(),
         rows_in: 0,
         rows_out: 0,
+        late_rows: Vec::new(),
+        key_load: Vec::new(),
+        future_rows: Vec::new(),
+        bad_records: 0,
+        source_gaps: Vec::new(),
     }
 }
 
@@ -88,6 +92,30 @@ fn a_new_split_goes_to_the_task_with_the_fewest_and_stays() {
     assert_eq!(a.owner(&split("a")), None);
     assert_eq!(a.assign(split("e")).ok(), Some(task(0)));
     assert_eq!(a.tasks().collect::<Vec<_>>(), vec![task(0), task(1)]);
+}
+
+#[test]
+fn a_split_goes_only_to_a_task_that_reads_its_source() {
+    let of = |source, name: &str| SourceSplit {
+        source: SourceId(source),
+        ..split(name)
+    };
+    let mut a = Assignment::new([task(0), task(1), task(2)]).reading(BTreeMap::from([
+        (task(0), SourceId(0)),
+        (task(1), SourceId(1)),
+        (task(2), SourceId(1)),
+    ]));
+    // Task 0 has the fewest splits from the second one on, and gets none of source 1.
+    assert_eq!(a.assign(of(1, "a")).ok(), Some(task(1)));
+    assert_eq!(a.assign(of(1, "b")).ok(), Some(task(2)));
+    assert_eq!(a.assign(of(1, "c")).ok(), Some(task(1)));
+    assert_eq!(a.assign(of(0, "a")).ok(), Some(task(0)));
+    // The splits of an ended task stay with the tasks of the same source; without one it is an error.
+    assert_eq!(a.remove_task(task(1)).len(), 2);
+    assert_eq!(a.assign(of(1, "a")).ok(), Some(task(2)));
+    assert_eq!(a.remove_task(task(0)).len(), 1);
+    let err = (a.assign(of(0, "a")).err()).map_or(String::new(), |e| e.to_string());
+    assert!(err.contains("no live source task"), "{err}");
 }
 
 #[test]

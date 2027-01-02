@@ -16,15 +16,14 @@ use iceberg::spec::{
     ManifestList, ManifestStatus, NestedField, PrimitiveLiteral, PrimitiveType, Schema,
     SnapshotReference, SnapshotRetention, TableMetadata, Type,
 };
-use krishiv_common::error::{
-    ErrorClass, InternalError, KrishivCatalogLimitExceeded, KrishivError, KrishivUnsupportedFeature,
-};
+use krishiv_common::error::{ErrorClass, InternalError, KrishivCatalogLimitExceeded, KrishivError};
 use krishiv_io::{ColumnPath, PushdownExpr};
 
 use super::manifest_avro;
 use super::manifest_cache::{Cached, CachedEntry, ManifestCache, ManifestKey};
+use super::manifest_read::read_manifest;
 use super::storage::from_iceberg;
-use super::types::spark_schema;
+use super::types::{LaterType, later_type, spark_schema};
 use crate::plan::bounds::min_be_bytes;
 use crate::plan::deletes::DeleteIndex;
 use crate::plan::entry::{
@@ -40,9 +39,10 @@ use crate::plan::snapshot::{
 use crate::plan::types::{
     IcebergType, PartitionFieldInfo, PartitionSpecInfo, PartitionSpecs, SchemaField, Transform,
 };
+use crate::plan::version::{ReadDialect, ReadRequest, choose};
 
 /// Manifests read at once by one plan.
-const MANIFEST_CONCURRENCY: usize = 8;
+pub(crate) const MANIFEST_CONCURRENCY: usize = 8;
 
 fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
@@ -70,6 +70,12 @@ pub(crate) fn iceberg_type(p: &PrimitiveType) -> IcebergType {
         PrimitiveType::Uuid => IcebergType::Uuid,
         PrimitiveType::Fixed(n) => IcebergType::Fixed(*n),
         PrimitiveType::Binary => IcebergType::Binary,
+        // A type this crate does not name is never compared, like `unknown`.
+        other => match later_type(&other.to_string()) {
+            Some(LaterType::Geometry { .. }) => IcebergType::Geometry,
+            Some(LaterType::Geography { .. }) => IcebergType::Geography,
+            Some(LaterType::Unknown) | None => IcebergType::Unknown,
+        },
     }
 }
 
@@ -103,6 +109,27 @@ pub(crate) fn schema_fields(schema: &Schema) -> Vec<SchemaField> {
                 Type::Struct(s) => walk(s.fields(), &path, out),
                 Type::List(_) | Type::Map(_) | Type::Variant(_) => {}
             }
+        }
+    }
+    let mut out = Vec::new();
+    walk(schema.as_struct().fields(), &[], &mut out);
+    out
+}
+
+/// Every field of `schema` reachable through structs, the structs too, as field id, path and type.
+pub(crate) fn named_fields(schema: &Schema) -> Vec<(i32, ColumnPath, &Type)> {
+    fn walk<'a>(
+        fields: &'a [Arc<NestedField>],
+        prefix: &[String],
+        out: &mut Vec<(i32, ColumnPath, &'a Type)>,
+    ) {
+        for f in fields {
+            let mut path = prefix.to_vec();
+            path.push(f.name.clone());
+            if let Type::Struct(s) = f.field_type.as_ref() {
+                walk(s.fields(), &path, out);
+            }
+            out.push((f.id, ColumnPath(path), f.field_type.as_ref()));
         }
     }
     let mut out = Vec::new();
@@ -253,6 +280,18 @@ pub(crate) fn metadata_view(
     })
 }
 
+/// The version `request` reads of `metadata` ([`choose`]).
+///
+/// # Errors
+/// As [`choose`].
+pub(crate) fn read_version(
+    metadata: &TableMetadata,
+    dialect: ReadDialect,
+    request: &ReadRequest,
+) -> Result<Option<VersionSpec>, KrishivError> {
+    choose(&metadata_view(metadata, true)?, dialect, request)
+}
+
 /// The snapshot `version` of `metadata` reads.
 ///
 /// # Errors
@@ -263,7 +302,10 @@ pub(crate) fn table_snapshot(
     metadata: &TableMetadata,
     version: &VersionSpec,
 ) -> Result<TableSnapshot, KrishivError> {
-    let view = metadata_view(metadata, matches!(version, VersionSpec::Ref(_)))?;
+    let view = metadata_view(
+        metadata,
+        matches!(version, VersionSpec::Ref(_) | VersionSpec::Branch(_)),
+    )?;
     let Resolved {
         snapshot,
         schema_id,
@@ -466,7 +508,7 @@ pub(crate) async fn read_manifest_files(
 }
 
 /// A partition value in the spec's single-value serialisation.
-fn primitive_bytes(p: &PrimitiveLiteral) -> Option<Vec<u8>> {
+pub(crate) fn primitive_bytes(p: &PrimitiveLiteral) -> Option<Vec<u8>> {
     Some(match p {
         PrimitiveLiteral::Boolean(b) => vec![u8::from(*b)],
         PrimitiveLiteral::Int(v) => v.to_le_bytes().to_vec(),
@@ -557,13 +599,16 @@ pub(crate) fn content_file(f: &iceberg::spec::DataFile, spec_id: i32) -> Content
 }
 
 /// The live entries of one manifest, read, parsed and inherited, or from the
-/// manifest cache of `env`.
+/// manifest cache of `env`. An encrypted manifest is neither looked up nor kept
+/// there: every user of the storage registration shares that cache.
 async fn manifest_entries(
     io: &FileIO,
     manifest: &ManifestFileEntry,
     env: PlanEnv<'_>,
 ) -> Result<Arc<[CachedEntry]>, KrishivError> {
-    let cache = env.cache.filter(|(_, limit)| *limit > 0);
+    let cache = env
+        .cache
+        .filter(|(_, limit)| *limit > 0 && !manifest.encrypted);
     let key = cache.map(|_| ManifestKey::of(manifest));
     if let (Some((c, _)), Some(k)) = (cache, &key)
         && let Some(hit) = c.get(k)
@@ -576,18 +621,10 @@ async fn manifest_entries(
         )?;
         return Ok(hit.entries);
     }
-    if manifest.encrypted {
-        return Err(KrishivUnsupportedFeature {
-            feature: "encrypted Iceberg manifests".to_owned(),
-        }
-        .into());
-    }
-    let declared = u64::try_from(manifest.length).ok().filter(|n| *n > 0);
-    let bytes = read_capped(
+    let bytes = read_manifest(
         io,
-        "manifest",
-        &manifest.path,
-        declared,
+        manifest,
+        "encrypted Iceberg manifests",
         env.max_metadata_bytes,
     )
     .await?;

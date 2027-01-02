@@ -339,10 +339,11 @@ impl Session {
 
 /// One value as text (`NULL` for null).
 pub(super) fn cell(a: &dyn Array, row: usize) -> String {
-    if a.is_null(row) {
+    if a.is_null(row) || *a.data_type() == A::Null {
         return "NULL".to_owned();
     }
     match a.data_type() {
+        A::Boolean => a.as_boolean().value(row).to_string(),
         A::Int32 => a.as_primitive::<Int32Type>().value(row).to_string(),
         A::Int64 => a.as_primitive::<Int64Type>().value(row).to_string(),
         A::Date32 => a.as_primitive::<Date32Type>().value(row).to_string(),
@@ -371,6 +372,24 @@ pub(super) fn render(batches: &[RecordBatch]) -> Vec<String> {
 
 pub(super) fn int64s(v: &[i64]) -> ArrayRef {
     Arc::new(Int64Array::from(v.to_vec()))
+}
+
+/// A row `to_json` wrote, or Spark's row, without its NULL fields (`to_json` leaves them out), as
+/// text two of them compare by.
+pub(super) fn json_row(mut row: serde_json::Value) -> String {
+    use serde_json::Value;
+    fn drop_nulls(v: &mut Value) {
+        match v {
+            Value::Object(o) => {
+                o.retain(|_, v| !v.is_null());
+                o.values_mut().for_each(drop_nulls);
+            }
+            Value::Array(a) => a.iter_mut().for_each(drop_nulls),
+            _ => {}
+        }
+    }
+    drop_nulls(&mut row);
+    row.to_string()
 }
 
 pub(super) fn strings(v: &[&str]) -> ArrayRef {

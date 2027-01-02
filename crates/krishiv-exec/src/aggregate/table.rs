@@ -260,11 +260,55 @@ impl AggTable {
         }
     }
 
+    /// The group of each row of the batch last [`apply`](Self::apply)ed.
+    pub(crate) fn last_ids(&self) -> &[u32] {
+        &self.ids
+    }
+
     /// Bytes held.
     pub(crate) fn memory_size(&self) -> usize {
         self.keys.memory_size()
             + self.ids.capacity() * size_of::<u32>()
             + self.accs.iter().map(Accumulator::size).sum::<usize>()
+    }
+
+    /// [`memory_size`](Self::memory_size), and for a global aggregate what writing its one row takes beside it
+    /// ([`Accumulator::output_bound`]). Grouped output is reserved a batch at a time where it is written
+    /// ([`copy_bound`](Self::copy_bound)).
+    pub(crate) fn size_with_output(&self) -> usize {
+        let output = if self.core.keys() == 0 {
+            self.accs
+                .iter()
+                .map(|a| a.output_bound(0))
+                .fold(0, usize::saturating_add)
+        } else {
+            0
+        };
+        self.memory_size().saturating_add(output)
+    }
+
+    /// The bytes that writing the output or the partial states of groups `ids` takes beside a grouped table
+    /// ([`Accumulator::output_bound`]); 0 for a global aggregate, which holds them already
+    /// ([`size_with_output`](Self::size_with_output)).
+    pub(crate) fn copy_bound(&self, ids: &[u32]) -> usize {
+        if self.core.keys() == 0 {
+            return 0;
+        }
+        super::accumulator::copy_bound(&self.accs, ids.iter().copied())
+    }
+
+    /// The most [`copy_bound`](Self::copy_bound) gives for one batch of groups.
+    pub(crate) fn copy_headroom(&self) -> usize {
+        if self.core.keys() == 0 {
+            return 0;
+        }
+        super::accumulator::copy_headroom(&self.accs)
+    }
+
+    /// How many of `ids`, from the front, one batch of partial states takes: at least one when `ids` is not empty.
+    pub(crate) fn state_prefix(&self, ids: &[u32]) -> usize {
+        let cap = super::accumulator::batch_cap(&self.accs);
+        super::accumulator::state_prefix(&self.accs, ids, &mut 0, cap)
     }
 
     /// Encodes the keys of an input batch (`states`: a batch in the state
@@ -639,17 +683,12 @@ impl Table {
     }
 
     /// The ids of the groups at positions `range`, cut where their partial states pass
-    /// [`STATE_BATCH_BYTES`](super::accumulator::STATE_BATCH_BYTES): at least one group.
+    /// [`batch_cap`](super::accumulator::batch_cap): at least one group.
     pub(crate) fn state_ids(&self, range: Range<usize>) -> Vec<u32> {
         match self {
             Self::Keys(t) => {
                 let mut ids = self.ids(range);
-                let n = super::accumulator::state_prefix(
-                    &t.accs,
-                    &ids,
-                    &mut 0,
-                    super::accumulator::STATE_BATCH_BYTES,
-                );
+                let n = t.state_prefix(&ids);
                 ids.truncate(n);
                 ids
             }
@@ -661,30 +700,41 @@ impl Table {
     /// byte bound): at least one when `ids` is not empty.
     pub(crate) fn state_cut(&self, ids: &[u32]) -> usize {
         match self {
-            Self::Keys(t) => super::accumulator::state_prefix(
-                &t.accs,
-                ids,
-                &mut 0,
-                super::accumulator::STATE_BATCH_BYTES,
-            ),
+            Self::Keys(t) => t.state_prefix(ids),
             Self::Rows(t) => t.state_cut(ids),
         }
     }
 
-    /// The summed bound bytes of the partial states of groups `ids` ([`Accumulator::state_bound`]): what
-    /// [`state_batch`](Self::state_batch) builds, about twice over (the rows, then the column's copy).
-    pub(crate) fn state_bound(&self, ids: &[u32]) -> usize {
+    /// The bytes held while the table's output is written: see [`AggTable::size_with_output`].
+    pub(crate) fn size_with_output(&self) -> usize {
+        match self {
+            Self::Keys(t) => t.size_with_output(),
+            Self::Rows(t) => t.memory_size(),
+        }
+    }
+
+    /// The bytes [`state_batch`](Self::state_batch) builds for the partial states of groups `ids`
+    /// ([`Accumulator::build_bound`], summed).
+    pub(crate) fn build_bound(&self, ids: &[u32]) -> usize {
         match self {
             Self::Keys(t) => ids
                 .iter()
                 .map(|&g| {
                     t.accs
                         .iter()
-                        .map(|a| a.state_bound(g))
+                        .map(|a| a.build_bound(g))
                         .fold(0, usize::saturating_add)
                 })
                 .fold(0, usize::saturating_add),
-            Self::Rows(t) => t.state_bound(ids),
+            Self::Rows(t) => t.build_bound(ids),
+        }
+    }
+
+    /// The bytes that writing groups `ids` takes beside the table: see [`AggTable::copy_bound`].
+    pub(crate) fn copy_bound(&self, ids: &[u32]) -> usize {
+        match self {
+            Self::Keys(t) => t.copy_bound(ids),
+            Self::Rows(t) => t.copy_bound(ids),
         }
     }
 

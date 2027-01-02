@@ -17,15 +17,15 @@ Status per surface. Anything not listed here is unknown and not supported.
 | JSON | supported |  |
 | Text | supported |  |
 | Avro | supported |  |
-| ORC | not yet |  |
-| Writing ORC (`df.write.orc`, `format("orc").save`) | not yet | Fails with KRISHIV_UNSUPPORTED_FEATURE; `df.write.orc` does not exist. |
+| ORC | supported | Main reads and writes ORC files; 0.3.2 refuses both. `lzo` and `brotli` are not written. |
+| XML file source (`format('xml')`) | supported | Main reads and writes XML files; 0.3.2 fails with DATA_SOURCE_NOT_FOUND: xml. |
 
 ## Lakehouse tables
 
 | Surface | Status | Notes |
 | --- | --- | --- |
-| Delta Lake: read, `INSERT`, CTAS, `DELETE`, `UPDATE`, `MERGE INTO` | supported | Copy-on-write; a table feature Krishiv cannot read is refused with DELTA_UNSUPPORTED_FEATURES_FOR_READ. In the Python wheel and the Docker image. See [Iceberg and Delta tables](../guides/lakehouse-tables.md) and [Delta DML](../guides/delta-dml.md). |
-| Delta Lake: time travel, deletion vectors on write | not yet | A `versionAsOf` or `timestampAsOf` read is refused. Tables with deletion vectors are read correctly but a change rewrites the whole file. |
+| Delta Lake: read, `INSERT`, CTAS, `DELETE`, `UPDATE`, `MERGE INTO` | supported | Copy-on-write, or deletion vectors on a table with `delta.enableDeletionVectors = true`; a table feature Krishiv cannot read is refused with DELTA_UNSUPPORTED_FEATURES_FOR_READ. In the Python wheel and the Docker image. See [Iceberg and Delta tables](../guides/lakehouse-tables.md) and [Delta DML](../guides/delta-dml.md). |
+| Delta Lake: time travel | not yet | A `versionAsOf` or `timestampAsOf` read is refused. |
 | Delta Lake: change data feed reads | supported | `readChangeFeed` with the four range options, `table_changes` and `table_changes_by_path`, as delta-spark 4.4.1; what is refused is in [Known differences](known-differences.md#delta-change-data-feed-reads). |
 | Apache Iceberg reads and REST catalogs | partial | Reads and REST catalogs work in a build with the `catalog-iceberg-rest` feature (the Python wheel from 0.3.1 has it); what is refused is listed in [Iceberg and Delta tables](../guides/lakehouse-tables.md). |
 
@@ -33,21 +33,21 @@ Status per surface. Anything not listed here is unknown and not supported.
 
 | Surface | Status | Notes |
 | --- | --- | --- |
-| Python (PySpark names: 552 functions, 287 session, DataFrame, column, reader, writer and catalog methods) | partial | Has 505 of 552 functions and 238 of 287 methods by name, checked against PySpark 4.3.0 in CI. |
-| Rust (typed builders; every SQL function is also reachable through SQL text) | partial | Has 151 of 287 PySpark method names and 19 typed function builders. |
-| JavaScript and TypeScript | partial | Has 30 of 287 PySpark method names and 11 typed function builders; SQL text reaches every SQL function. |
+| Python (PySpark names: 552 functions, 287 session, DataFrame, column, reader, writer and catalog methods) | partial | Has 518 of 552 functions and 281 of 287 methods by name, checked against PySpark 4.3.0 in CI. |
+| Rust (typed builders; every SQL function is also reachable through SQL text) | partial | Has 222 of 287 PySpark method names and 522 of 552 typed function builders. |
+| JavaScript and TypeScript | partial | Has 139 of 287 PySpark method names and 521 of 552 typed function builders; SQL text reaches every SQL function. |
 
 ## Not covered
 
 | Surface | Status | Notes |
 | --- | --- | --- |
-| RDD API, `SparkContext`, `SparkConf` and broadcast variables | not yet | The Python package has no `sparkContext`, `rdd` or `SparkConf`; use DataFrames and SQL. |
+| RDD API, broadcast variables and accumulators | not yet | Use DataFrames and SQL. `SparkConf` and `sparkContext` are stand-ins for setup code only (see the known differences). |
 | `pyspark.pandas` (pandas API on Spark) | not yet | Not provided. `toPandas()` and scalar `pandas_udf` work. |
 | `pyspark.ml` and MLlib | not yet | Not provided. |
 | `spark-submit` and cluster managers (`master('yarn')`, `spark.executor.*` keys) | not yet | Not provided; a script runs in-process. |
-| Spark Streaming and Structured Streaming APIs in Python | not yet | Not provided. |
-| XML file source (`format('xml')`) | not yet | Fails with DATA_SOURCE_NOT_FOUND: xml. |
-| JDBC data source and Hive support | not yet | Not provided. |
+| Spark Streaming and Structured Streaming APIs in Python | partial | Main runs a part of Structured Streaming ([Streaming queries in Python](../guides/streaming-queries-python.md)); DStreams (`pyspark.streaming`) are not provided. |
+| JDBC data source | not yet | In no release artifact; a source build [writes to PostgreSQL](../connectors/jdbc.md) from Rust. |
+| Hive support | not yet | Not provided. |
 
 ## Object stores
 
@@ -64,15 +64,15 @@ Status per surface. Anything not listed here is unknown and not supported.
 | Queries (SELECT, joins, aggregates, window functions, set operations, CTEs) | partial | Measured by the Spark golden suite below. |
 | Subqueries (scalar, IN, EXISTS, correlated) | partial | Common shapes are supported; remaining gaps appear as failures in the golden suite. |
 | DDL and DML (CREATE/INSERT/DELETE on file-backed tables and views) | partial | Statements the golden suite covers are counted in its pass rates. |
-| `bucketBy` on writes | not yet | Fails with a clear unsupported-feature error. |
-| DataFrameWriterV2 (`writeTo`) | partial | `create`, `append` and `partitionedBy` on columns work, from a Python session and from Spark Connect clients. `replace` and `createOrReplace` replace a Delta table in place and are refused for a table of another format; `overwrite(condition)` and `overwritePartitions` always fail with KRISHIV_UNSUPPORTED_FEATURE; `clusterBy` fails when the write runs. |
+| `bucketBy` on writes | partial | `saveAsTable` creates and writes a bucketed table on main (buckets, sort columns, `CLUSTERED BY` in `SHOW CREATE TABLE`). `save` and `insertInto` of a bucketed writer are refused, as in Spark. |
+| DataFrameWriterV2 (`writeTo`) | partial | `create`, `append` and `partitionedBy` on columns work, from a Python session and from Spark Connect clients. `replace` and `createOrReplace` replace a Delta table in place and are refused for a table of another format; `overwritePartitions` replaces partitions of a Delta table and is refused for another format; `overwrite(condition)` always fails with KRISHIV_UNSUPPORTED_FEATURE; `clusterBy` fails when the write runs. |
 | Spark version | partial | `krishiv server` gives each Spark Connect session the behaviour of the Spark release its client declares (`--spark-profile auto`, the default: a PySpark 3.5 client gets Spark 3.5 behaviour, ANSI mode off), or one release for every session (`--spark-profile 3.5` to `4.3`, also `krishiv.connect.sparkProfile`). Embedded sessions choose one with `SessionBuilder::profile`. Differences between releases are covered where the goldens show them, the ANSI default first. |
 
 ## Spark Connect
 
 | Surface | Status | Notes |
 | --- | --- | --- |
-| Spark Connect server (subset) | partial | `krishiv server` serves it on port 15002. Python table functions (UDTFs) and Python data sources are not available over Connect yet; see the [coverage page](../reference/connect/coverage.md). |
+| Spark Connect server (subset) | partial | `krishiv server` serves it on port 15002. A Python data source can be registered and read over Connect, but not written. These PySpark calls fail there: `colRegex`, `transpose`, `df.to(schema)`, `spark.tvf`, `spark.read.json(df)`, `mergeInto`, `repartitionById`, DataFrame subqueries (`scalar()`, `exists()`, `isin(df)`), a `datetime.time` literal, a cast to `char`/`varchar`, and `createDataFrame` of a frame too large for one request. Python table functions are partly supported; see the [coverage page](../reference/connect/coverage.md). |
 
 ## User-defined functions
 
@@ -80,8 +80,8 @@ Status per surface. Anything not listed here is unknown and not supported.
 | --- | --- | --- |
 | Rust UDFs | supported |  |
 | Python `@udf` and scalar `pandas_udf` / `arrow_udf` | supported |  |
-| Grouped-aggregate `pandas_udf`, `applyInPandas`, `mapInPandas`, `cogroup` | supported | Embedded relation UDFs run on the Python pool, one pool thread per task (`krishiv.python.udf.threads`). `barrier=True` is refused. Grouped-aggregate UDFs over a window (`.over(window)`) are refused. |
-| Scalar-iterator `pandas_udf` / `arrow_udf` | not yet | Refused as NOT_IMPLEMENTED when embedded. |
+| Grouped-aggregate `pandas_udf`, `applyInPandas`, `mapInPandas`, `cogroup` | supported | Embedded relation UDFs run on the Python pool, one pool thread per task (`krishiv.python.udf.threads`). `barrier=True` is refused. A grouped-aggregate `pandas_udf` runs over a window too; the iterator form is refused there. |
+| Scalar-iterator `pandas_udf` / `arrow_udf` | supported |  |
 
 ## Spark golden suite
 
@@ -90,8 +90,8 @@ Measured against Apache Spark v4.3.0's own SQL test files (20779 statements in 3
 | Check | Passed | Total | Rate |
 | --- | --- | --- | --- |
 | Parse | 20078 | 20308 | 98.8% |
-| Error class of negative cases | 3826 | 4049 | 94.4% |
-| Result rows | 15491 | 16686 | 92.8% |
+| Error class of negative cases | 3950 | 4049 | 97.5% |
+| Result rows | 15882 | 16686 | 95.1% |
 
 ## Pass rates by area
 
@@ -99,15 +99,15 @@ The same three checks, summed per directory of Spark's test files (`general` is 
 
 | Area | Parse | Error class | Result rows |
 | --- | --- | --- | --- |
-| general | 98.6% | 92.5% | 88.9% |
-| nonansi | 95.3% | 99.3% | 94.0% |
-| postgreSQL | 100.0% | 98.8% | 99.4% |
+| general | 98.6% | 97.8% | 93.0% |
+| nonansi | 95.3% | 99.3% | 94.4% |
+| postgreSQL | 100.0% | 99.4% | 99.4% |
 | scripting | 100.0% | n/a | 94.4% |
-| subquery | 100.0% | 86.8% | 97.6% |
+| subquery | 100.0% | 89.4% | 97.6% |
 | timestampNTZ | 100.0% | 100.0% | 98.2% |
-| typeCoercion | 100.0% | 100.0% | 99.9% |
+| typeCoercion | 100.0% | 100.0% | 100.0% |
 | udaf | 98.3% | 72.0% | 93.0% |
-| udf | 99.7% | 94.5% | 97.8% |
+| udf | 99.7% | 95.8% | 98.5% |
 | udtf | 100.0% | 0.0% | 24.0% |
 | variant | 100.0% | n/a | 100.0% |
 

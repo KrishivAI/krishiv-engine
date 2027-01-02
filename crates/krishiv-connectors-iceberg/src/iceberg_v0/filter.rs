@@ -76,12 +76,13 @@ use iceberg::spec::{
     DataContentType, DataFile, DataFileFormat, FormatVersion, ManifestContentType, ManifestFile,
     ManifestStatus, TableMetadata, UNASSIGNED_SEQUENCE_NUMBER,
 };
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_io::PushdownExpr;
 
 use super::manifest_avro;
+use super::manifest_read::read_manifest;
 use super::merge::{manifest_writer, rebuild, with_first_row_id};
-use super::scan::{content_file, partition_specs, read_capped, schema_fields};
+use super::scan::{content_file, partition_specs, schema_fields};
 use super::storage::from_iceberg;
 use crate::plan::PartitionValue;
 use crate::plan::bounds::decode;
@@ -110,6 +111,9 @@ pub(crate) struct Removals {
     /// A `ReplacePartitions` (operation `overwrite` always, summary
     /// `replace-partitions=true`).
     pub(crate) replace_partitions: bool,
+    /// A cherry-picked `ReplacePartitions`: still an `overwrite`, but Java's `CherryPickOperation`
+    /// writes no `replace-partitions` property on the copy.
+    pub(crate) picked: bool,
     /// A delete file of [`Self::delete_files`] no longer live is skipped, not
     /// "Missing required files to delete": a merge-on-read `DELETE`'s
     /// `RowDelta` without `validateDeletedFiles` (Java checks
@@ -740,18 +744,10 @@ async fn rewrite(
     if !m.has_added_files() && !m.has_existing_files() {
         return Ok(None);
     }
-    if m.key_metadata.is_some() {
-        return Err(KrishivError::from(KrishivUnsupportedFeature {
-            feature: "removing files from encrypted Iceberg manifests".to_owned(),
-        })
-        .into());
-    }
-    let declared = u64::try_from(m.manifest_length).ok().filter(|n| *n > 0);
-    let bytes = read_capped(
+    let bytes = read_manifest(
         cx.io,
-        "manifest",
-        &m.manifest_path,
-        declared,
+        m,
+        "removing files from encrypted Iceberg manifests",
         cx.max_metadata_bytes,
     )
     .await?;

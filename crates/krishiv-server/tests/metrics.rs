@@ -76,6 +76,7 @@ fn full_registry() -> Arc<MetricsRegistry> {
     // The Delta gauges, as a runtime built with the session's `delta` feature registers them,
     // so the exporter's text for them is checked in every build.
     for (name, value) in [
+        ("krishiv.iceberg.signer.calls", 4),
         ("krishiv.delta.log_pool.wait_ms", 5),
         ("krishiv.delta.snapshot_cache.hits", 3),
         ("krishiv.delta.snapshot_cache.misses", 1),
@@ -87,11 +88,31 @@ fn full_registry() -> Arc<MetricsRegistry> {
     for name in ["krishiv.events.dropped", "krishiv.events.queue_depth"] {
         registry.add_gauge(name, Vec::new(), || Some(0)).unwrap();
     }
+    // The stream gauges, as the session's stream registry registers them.
+    for state in ["starting", "running", "stopped", "failed"] {
+        registry
+            .add_gauge(
+                "krishiv.stream.queries",
+                vec![("state".to_owned(), state.to_owned())],
+                || Some(0),
+            )
+            .unwrap();
+    }
+    for def in CATALOGUE {
+        if def.name.starts_with("krishiv.stream.") && def.labels.is_empty() {
+            registry
+                .add_gauge(def.name, Vec::new(), || Some(0))
+                .unwrap();
+        }
+    }
     registry
         .add_gauge("krishiv.memory.reserved", Vec::new(), || Some(8))
         .unwrap();
     registry
         .add_gauge("krishiv.memory.limit", Vec::new(), || Some(16))
+        .unwrap();
+    registry
+        .add_gauge("krishiv.python.workers.resident", Vec::new(), || Some(32))
         .unwrap();
     registry
         .add_gauge("krishiv.spill.disk.used", Vec::new(), || Some(0))
@@ -441,6 +462,7 @@ async fn metrics_serves_every_sourced_catalogue_metric() {
     assert!(parsed.contains_key("krishiv_query_count_total"));
     // The Delta gauges report the fixture's fixed values.
     for (metric, value) in [
+        ("krishiv.iceberg.signer.calls", 4.0),
         ("krishiv.delta.log_pool.wait_ms", 5.0),
         ("krishiv.delta.snapshot_cache.hits", 3.0),
         ("krishiv.delta.snapshot_cache.misses", 1.0),

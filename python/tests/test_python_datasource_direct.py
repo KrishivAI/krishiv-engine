@@ -54,9 +54,13 @@ def _source(reader: DataSourceReader, ddl: str = "a INT, b STRING") -> DataSourc
 
 
 def _read(spark: SparkSession, reader: DataSourceReader, ddl: str = "a INT, b STRING") -> list[tuple[Any, ...]]:
-    _, read = ds._plan_and_read(spark, _source(reader, ddl), _schema(ddl), "t")
-    table = read()
-    return [tuple(r.values()) for r in table.to_pylist()]
+    _, read = ds._plan_and_read(ds._Settings(spark), _source(reader, ddl), _schema(ddl), "t")
+    return _rows(read())
+
+
+def _rows(planned: Any) -> list[tuple[Any, ...]]:
+    batches = [b for i in range(planned.count) for b in planned.open(i)]
+    return [tuple(r.values()) for b in batches for r in b.to_pylist()]
 
 
 class Rows(DataSourceReader):
@@ -126,9 +130,9 @@ def test_partitions_planning(spark: SparkSession) -> None:
     assert _read(spark, reader) == [(1, "x"), (1, "x")]
     assert _read(spark, Rows((1, "x"), partitions=[])) == [(1, "x")]
     with pytest.raises(AnalysisException):
-        ds._plan_and_read(spark, _source(Rows(partitions=(InputPartition(0),))), _schema("a INT"), "t")
+        ds._plan_and_read(ds._Settings(spark), _source(Rows(partitions=(InputPartition(0),))), _schema("a INT"), "t")
     with pytest.raises(AnalysisException):
-        ds._plan_and_read(spark, _source(Rows(partitions=[1])), _schema("a INT"), "t")
+        ds._plan_and_read(ds._Settings(spark), _source(Rows(partitions=[1])), _schema("a INT"), "t")
 
 
 @pytest.mark.parametrize(
@@ -162,21 +166,21 @@ def test_reader_shape_errors(spark: SparkSession) -> None:
             return object()
 
     with pytest.raises(AnalysisException):
-        ds._plan_and_read(spark, NotAReader(options={}), schema, "t")
+        ds._plan_and_read(ds._Settings(spark), NotAReader(options={}), schema, "t")
 
     class Filtering(Rows):
         def pushFilters(self, filters: Any) -> Any:
             return filters
 
     with pytest.raises(AnalysisException):
-        ds._plan_and_read(spark, _source(Filtering()), schema, "t")
+        ds._plan_and_read(ds._Settings(spark), _source(Filtering()), schema, "t")
 
     class ListRead(Rows):
         def read(self, partition: Any) -> Any:
             return [(1,)]
 
     with pytest.raises(PySparkRuntimeError):
-        ds._plan_and_read(spark, _source(ListRead()), schema, "t")[1]()
+        ds._plan_and_read(ds._Settings(spark), _source(ListRead()), schema, "t")[1]().open(0)
 
 
 def test_pushdown_conf_is_read_and_tolerates_a_broken_session() -> None:
@@ -185,13 +189,9 @@ def test_pushdown_conf_is_read_and_tolerates_a_broken_session() -> None:
         def conf(self) -> Any:
             raise RuntimeError("no conf")
 
-    assert ds._pushdown_enabled(Broken()) is False  # ty: ignore[invalid-argument-type]
-
-
-def test_byte_limit(spark: SparkSession, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ds, "MAX_SOURCE_BYTES", 1)
-    with pytest.raises(PySparkRuntimeError):
-        _read(spark, Rows((1, "x")))
+    broken = Broken()
+    settings = ds._Settings(broken)  # ty: ignore[invalid-argument-type]
+    assert settings.pushdown() is False
 
 
 def test_load_read_callback_and_dropped_session(spark: SparkSession, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -219,7 +219,7 @@ def test_load_read_callback_and_dropped_session(spark: SparkSession, monkeypatch
 
     entry = ds._Registered(Src, "src", 1)
     ds.load(spark, entry, {}, None)
-    assert seen["read"]().to_pylist() == [{"a": 1}]
+    assert _rows(seen["read"]()) == [(1,)]
     ds.load(spark, entry, {}, "a INT")
     assert ds._registry(spark) is ds._registry(spark)
     assert ds.registered(spark, "SRC") is None
@@ -231,8 +231,8 @@ def test_load_read_callback_and_dropped_session(spark: SparkSession, monkeypatch
     ds.load(holder, entry, {}, None)  # ty: ignore[invalid-argument-type]
     del holder
     gc.collect()
-    with pytest.raises(PySparkRuntimeError):
-        seen["read"]()
+    # A view over the source may outlive the session (a global temporary one).
+    assert _rows(seen["read"]()) == [(1,)]
 
 
 def test_register_accepts_an_empty_name(spark: SparkSession) -> None:
@@ -317,14 +317,14 @@ def test_push_filters_marks_what_the_reader_took(spark: SparkSession) -> None:
         def pushFilters(self, filters: Any) -> Any:
             return [filters[1]]  # keeps the second, takes the first
 
-    pushed, _ = ds._plan_and_read(spark, _source(Takes()), schema, "t", [eq, gt], True)
+    pushed, _ = ds._plan_and_read(ds._Settings(spark), _source(Takes()), schema, "t", [eq, gt], True)
     assert pushed == [True, False]
 
     class TakesAll(Rows):
         def pushFilters(self, filters: Any) -> Any:
             return None
 
-    pushed, _ = ds._plan_and_read(spark, _source(TakesAll()), schema, "t", [eq], True)
+    pushed, _ = ds._plan_and_read(ds._Settings(spark), _source(TakesAll()), schema, "t", [eq], True)
     assert pushed == [True]
 
     class Invents(Rows):
@@ -332,10 +332,10 @@ def test_push_filters_marks_what_the_reader_took(spark: SparkSession) -> None:
             return [ds.EqualTo(("a",), 1)]  # equal, but not one that was offered
 
     with pytest.raises(AnalysisException):
-        ds._plan_and_read(spark, _source(Invents()), schema, "t", [eq], True)
+        ds._plan_and_read(ds._Settings(spark), _source(Invents()), schema, "t", [eq], True)
 
     # no filters offered: pushFilters is not called
-    pushed, _ = ds._plan_and_read(spark, _source(Invents()), schema, "t", [], True)
+    pushed, _ = ds._plan_and_read(ds._Settings(spark), _source(Invents()), schema, "t", [], True)
     assert pushed == []
 
 
@@ -375,7 +375,7 @@ def test_plan_callback_offers_filters_only_when_pushdown_is_on(
 
     ds.load(spark, ds._Registered(Src, "src", 1), {}, None)
     specs = [("EqualTo", ("a",), 1)]
-    monkeypatch.setattr(ds, "_pushdown_enabled", lambda _s: False)
+    monkeypatch.setattr(ds._Settings, "pushdown", lambda _s: False)
     assert seen["plan"](specs)[0] == [False]
-    monkeypatch.setattr(ds, "_pushdown_enabled", lambda _s: True)
+    monkeypatch.setattr(ds._Settings, "pushdown", lambda _s: True)
     assert seen["plan"](specs)[0] == [True]

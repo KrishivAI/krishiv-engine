@@ -17,6 +17,7 @@ hive = ["dep:thrift", "dep:krishiv-plan", "dep:krishiv-types", "dep:krishiv-stor
 # The Iceberg REST catalog client (async reqwest over rustls on a thread of its own, every request on krishiv-store's
 # egress policy client). Off by default.
 iceberg-rest = [
+    "dep:sha2",
     "dep:reqwest",
     "dep:serde_json",
     "dep:tokio",
@@ -24,7 +25,7 @@ iceberg-rest = [
     "tokio/time",
     "tokio/sync",
     "dep:krishiv-store",
-    "krishiv-store/cloud",
+    "krishiv-store/remote-signing",
 ]
 # The catalog factories of the session's registry (design P3-T067 §2.3): `iceberg-rest` declared catalogs.
 # The declared tables' reads open through the Iceberg connector (design P3-T067 PR-58b).
@@ -37,6 +38,7 @@ session = [
     "dep:krishiv-exec",
     "dep:krishiv-connectors-iceberg",
     "dep:async-trait",
+    "dep:uuid",
     "tokio/rt",
 ]
 # Declared `unity` catalogs on the session's registry (design 0.4-unity §3).
@@ -91,6 +93,8 @@ glue = [
 
 # The embedded SQLite catalog (`rusqlite` with the bundled C amalgamation: a C build). Off by default.
 sqlite = ["dep:rusqlite", "dep:serde_json", "dep:krishiv-plan", "dep:krishiv-types"]
+# The embedded catalog's file also keeps a session's materialized views (`krishiv_session::mv::store::MvStore`).
+mv-store = ["sqlite", "dep:krishiv-session"]
 
 [dependencies]
 krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
@@ -119,11 +123,15 @@ serde_json = { workspace = true, features = ["std"], optional = true }
 url = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
+# The `Idempotency-Key` of a scan planning request (REST spec: a UUIDv7).
+uuid = { workspace = true, optional = true, features = ["std", "v7"] }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 futures = { workspace = true, features = ["alloc", "executor"] }
 krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0", features = ["testing"] }
 tempfile.workspace = true
 # The declared-table read tests serve a table the connector's test helper writes.
 krishiv-connectors-iceberg = { path = "../krishiv-connectors-iceberg", version = "=0.3.0", features = ["testing"] }
 arrow-array = { workspace = true }
+arrow-schema = { workspace = true }

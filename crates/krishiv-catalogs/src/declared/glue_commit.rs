@@ -89,6 +89,14 @@ pub(crate) fn glue_type(t: &Type) -> String {
             }
             PrimitiveType::Fixed(_) | PrimitiveType::Binary => "binary".to_owned(),
             PrimitiveType::Decimal { precision, scale } => format!("decimal({precision},{scale})"),
+            // The default arm again: `unknown`, `geometry`, `geography`, which iceberg-rust
+            // 0.11.0 from crates.io has no variants for.
+            other => {
+                let text = other.to_string();
+                text.split_once('(')
+                    .map_or(text.as_str(), |(name, _)| name)
+                    .to_owned()
+            }
         },
         Type::Struct(s) => {
             let fields: Vec<String> = s
@@ -366,7 +374,10 @@ impl PointerStore for GluePointerStore {
             new.base.clone(),
         );
         let (this, base_location) = (self.clone(), base.location.clone());
+        // A statement that is cancelled is not ended while this call runs.
+        let kept = krishiv_exec::kept();
         let joined = tokio::task::spawn_blocking(move || {
+            let _kept = kept;
             let proposed = Proposed::new(&location, &metadata, &base_metadata);
             let done = this.swap_blocking(&base_location, &proposed);
             // Invalidate here, not after the await: a dropped swap future must still

@@ -31,7 +31,9 @@ use krishiv_memory::Reservation;
 use crate::plan::types::IcebergType;
 
 use super::super::append::metadata_dir;
-use super::super::commit::{Budget, CommitClock, CommitOutcome, CommitTable, REMOVED};
+use super::super::commit::{
+    Budget, CommitClock, CommitOutcome, CommitTable, REMOVED, refused_error,
+};
 use super::super::provider::{IcebergTableProvider, SnapshotSource};
 use super::super::scan::iceberg_type;
 use super::super::sink::{WriteTarget, io_clock, random_uuid};
@@ -97,7 +99,7 @@ fn resolve(
             .as_struct()
             .fields()
             .iter()
-            .filter(|f| f.field_type.is_primitive())
+            .filter(|f| matches!(f.field_type.as_ref(), Type::Primitive(p) if iceberg_type(p).is_ordered()))
             .map(Arc::clone)
             .collect(),
         Some(names) => {
@@ -117,6 +119,13 @@ fn resolve(
                         "Can't compute stats on non-primitive type column: {name} ({})",
                         type_text(&field.field_type)
                     )));
+                }
+                if matches!(field.field_type.as_ref(), Type::Primitive(p) if !iceberg_type(p).is_ordered())
+                {
+                    return Err(unsupported(
+                        table,
+                        "statistics of an unknown, geometry or geography column",
+                    ));
                 }
                 found.push(Arc::clone(field));
             }
@@ -389,14 +398,34 @@ impl StatisticsCommit<'_> {
             }];
             let conflict = match self.table.commit(requirements, updates).await {
                 CommitOutcome::Committed(_) => return Ok(()),
-                CommitOutcome::Conflict { stale: true } => {
-                    "a stale request (the table moved on another branch)".to_owned()
-                }
-                CommitOutcome::Conflict { stale: false } => {
-                    "a conflict (the table changed)".to_owned()
+                CommitOutcome::Conflict { stale, class } => {
+                    let answer = if stale {
+                        "a stale request (the table moved on another branch)"
+                    } else {
+                        "a conflict (the table changed)"
+                    };
+                    class.map_or_else(|| answer.to_owned(), |c| format!("{answer}, class {c}"))
                 }
                 CommitOutcome::Unknown(reason) => return Err(unknown(reason)),
                 CommitOutcome::Failed(e) => return Err(Failure::NotApplied(e)),
+                CommitOutcome::Refused { class, status } => {
+                    // Final. A copy of the request may have landed first, and
+                    // then the file must stay: only the table tells.
+                    let refused = refused_error(name.clone(), class, status);
+                    let now = match self.table.load(true).await {
+                        Ok(now) if now.uuid() == base.uuid() => now,
+                        Ok(_) => return Err(unknown(format!("{refused}; the table was replaced"))),
+                        Err(e) => return Err(unknown(format!("{refused}; then the table: {e}"))),
+                    };
+                    let landed = now
+                        .statistics_for_snapshot(snapshot_id)
+                        .is_some_and(|s| s.statistics_path == file.statistics_path);
+                    return if landed {
+                        Ok(())
+                    } else {
+                        Err(Failure::NotApplied(refused))
+                    };
+                }
             };
             let elapsed = u64::try_from(self.clock.now_ms().saturating_sub(started)).unwrap_or(0);
             let exhausted = attempts > self.budget.num_retries || elapsed > self.budget.total_ms;

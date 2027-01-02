@@ -29,7 +29,7 @@ fn run(text: &str) -> Result<String, KrishivError> {
         &Sources {
             conf: &conf,
             default: &default,
-            environment: true,
+            environment: &|_| true,
         },
     )
     .map(Cow::into_owned)
@@ -109,6 +109,8 @@ fn a_missing_environment_variable_takes_the_registered_default_or_stays() {
 fn without_the_environment_env_and_system_stay_as_written() {
     // `PATH` is set in every test environment; the configuration still substitutes.
     let conf = |k: &str| Ok(Some(if k == "a" { "${env:PATH}" } else { "" }.to_owned()));
+    let shown: &dyn Fn(&str) -> bool = &|_| true;
+    let hidden: &dyn Fn(&str) -> bool = &|_| false;
     let sources = |environment| Sources {
         conf: &conf,
         default: &default,
@@ -116,12 +118,12 @@ fn without_the_environment_env_and_system_stay_as_written() {
     };
     let text = "${env:PATH} ${system:PATH} ${a} ${env:spark.sql.shuffle.partitions}";
     assert_eq!(
-        substitute(text, &sources(false)).ok().as_deref(),
+        substitute(text, &sources(hidden)).ok().as_deref(),
         Some("${env:PATH} ${system:PATH} ${env:PATH} ${env:spark.sql.shuffle.partitions}")
     );
     let path = std::env::var("PATH").expect("PATH is set in every test environment");
     assert_eq!(
-        substitute(text, &sources(true)).ok().as_deref(),
+        substitute(text, &sources(shown)).ok().as_deref(),
         Some(format!("{path} {path} {path} 200").as_str())
     );
 }
@@ -132,7 +134,7 @@ fn a_hidden_setting_stays_as_written() {
     let sources = Sources {
         conf: &conf,
         default: &default,
-        environment: true,
+        environment: &|_| true,
     };
     assert_eq!(
         substitute("${secret}|${hivevar:secret}|${other}", &sources)
@@ -182,7 +184,7 @@ fn limit_of(conf: &dyn Fn(&str) -> Result<Option<String>, KrishivError>, text: &
     let sources = Sources {
         conf,
         default: &default,
-        environment: true,
+        environment: &|_| true,
     };
     let e = substitute(text, &sources).expect_err("a limit");
     assert_eq!(
@@ -204,7 +206,7 @@ fn a_long_chain_of_values_ends_in_an_error_not_a_stack_overflow() {
     let sources = Sources {
         conf: &chain(100, 1, "a"),
         default: &default,
-        environment: true,
+        environment: &|_| true,
     };
     assert_eq!(substitute("${v100}", &sources).ok().as_deref(), Some("a"));
 }
@@ -220,4 +222,50 @@ fn values_that_name_their_predecessor_twice_end_in_an_error_not_a_gigabyte() {
         text.contains("number of references of a ${..} substitution exceeds 10000"),
         "{text}"
     );
+}
+
+#[test]
+fn the_body_of_a_function_in_another_language_stays_as_written() {
+    // Outside the body the statement is substituted; a tag and a comment before the body change nothing.
+    assert_eq!(
+        ok(
+            "CREATE FUNCTION f${x}(s STRING) RETURNS STRING LANGUAGE JAVASCRIPT AS $$ return `${s}`; $$"
+        ),
+        "CREATE FUNCTION fv(s STRING) RETURNS STRING LANGUAGE JAVASCRIPT AS $$ return `${s}`; $$"
+    );
+    let tagged = "create or replace temporary function f() returns int language typescript as /* ts */ $a$`${x}$$`$a$";
+    assert_eq!(ok(tagged), tagged);
+    let quoted = "CREATE FUNCTION f() RETURNS INT LANGUAGE `JAVASCRIPT` AS $$`${x}`$$";
+    assert_eq!(ok(quoted), quoted);
+    assert_eq!(
+        ok("CREATE FUNCTION f() RETURNS INT LANGUAGE `sql` AS $$${x}$$"),
+        "CREATE FUNCTION f() RETURNS INT LANGUAGE `sql` AS $$v$$"
+    );
+    // The next statement of a script is substituted again.
+    assert_eq!(
+        ok("CREATE FUNCTION f() RETURNS INT LANGUAGE JAVASCRIPT AS $$`${x}`$$; SELECT $$${x}$$"),
+        "CREATE FUNCTION f() RETURNS INT LANGUAGE JAVASCRIPT AS $$`${x}`$$; SELECT $$v$$"
+    );
+}
+
+#[test]
+fn other_dollar_quoted_text_is_substituted_as_in_spark() {
+    for (text, expected) in [
+        ("SELECT $$${x}$$", "SELECT $$v$$"),
+        (
+            "CREATE FUNCTION f() RETURNS STRING LANGUAGE SQL AS $$SELECT '${x}'$$",
+            "CREATE FUNCTION f() RETURNS STRING LANGUAGE SQL AS $$SELECT 'v'$$",
+        ),
+        (
+            "SELECT 'language javascript' AS $$${x}$$",
+            "SELECT 'language javascript' AS $$v$$",
+        ),
+        // A column named `language` in a statement that creates no function.
+        (
+            "SELECT language javascript, 1 AS $$${x}$$",
+            "SELECT language javascript, 1 AS $$v$$",
+        ),
+    ] {
+        assert_eq!(ok(text), expected);
+    }
 }

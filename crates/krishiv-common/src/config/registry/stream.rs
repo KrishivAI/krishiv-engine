@@ -1,16 +1,54 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The config entries of the streaming runtime: the credit budget of a
 //! stream receiver and the largest frame a sender cuts (S0 §1.3, S3), the
-//! adaptive epoch's ceiling and switch (S3-B), late rows, delivery, unaligned checkpoints, and the
+//! adaptive epoch's ceiling and switch (S3-B), late rows, future rows, delivery, unaligned checkpoints, and the
 //! entries read when a streaming query starts: checkpoint retention and the
 //! recovery rules of its start (S0 §5.4, §5.5; design 0.4-S6-S7 D3-D5), each
-//! fixed for the query when it starts (a later `SET` applies to the next start).
+//! fixed for the query when it starts (a later `SET` applies to the next start);
+//! and the operator's limits on active queries (design 0.4-DS-2 §4), set at start-up.
 
 use std::borrow::Cow;
 use std::time::Duration;
 
 use super::MIB;
 use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
+
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &STREAM_MIN_INPUT_BYTES,
+    &STREAM_RECEIVER_BYTES,
+    &STREAM_MAX_FRAME_BYTES,
+    &STREAM_LATE_ROWS,
+    &SUBSCRIBE_RETENTION,
+    &STREAM_FUTURE_ROWS_MAX_AHEAD,
+    &STREAM_FUTURE_ROWS_ACTION,
+    &STREAM_DELIVERY,
+    &EXPERIMENTAL_UNALIGNED_CHECKPOINTS,
+    &STREAM_MAX_EPOCH_INTERVAL,
+    &EXPERIMENTAL_STREAM_ADAPT_EPOCHS,
+    &STREAM_MIN_EPOCHS_TO_RETAIN,
+    &STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT,
+    &STREAM_RESTORE_ON_DEFINITION_CHANGE,
+    &STREAM_RECOVERY_VERIFY_STATE,
+    &STREAM_RECOVERY_MAX_FAILED_STARTS,
+    &STREAM_RECOVERY_MAX_ANCESTORS,
+    &STREAM_RECOVERY_CLOSE_TIMEOUT,
+    &STREAM_SINK_COMMIT_RETRY_TIMEOUT,
+    &STREAM_WRITER_TOKEN,
+    &STREAM_STATE_FORMAT_UPGRADE,
+    &STREAM_JOIN_STATE_BUCKET_MS,
+    &STREAM_EPOCH_INTERVAL,
+    &STREAM_CHECKPOINT_INTERVAL,
+    &STREAM_COMMIT_EVERY_CHECKPOINTS,
+    &STREAM_MAX_IN_FLIGHT_CHECKPOINTS,
+    &STREAM_MAX_EPOCH_ATTEMPTS,
+    &STREAM_CANCEL_GRACE_PERIOD,
+    &STREAM_MAX_ACTIVE_QUERIES,
+    &STREAM_MAX_ACTIVE_QUERIES_PER_PRINCIPAL,
+    &STREAM_AUTHORIZATION_INTERVAL,
+    &STREAM_STATE_TTL,
+    &STREAM_STATE_TTL_CLOCK,
+];
 
 /// The credit floor each input of a stream receiver keeps (S0 §1.3).
 pub static STREAM_MIN_INPUT_BYTES: ConfigEntry = ConfigEntry {
@@ -68,13 +106,54 @@ pub static STREAM_LATE_ROWS: ConfigEntry = ConfigEntry {
     value_type: ValueType::Enum(&["auto", "drop", "side_output"]),
     default: Some(ConfigValue::String(Cow::Borrowed("auto"))),
     doc: "What a stateful streaming operator does with a row that arrives at or below the \
-          watermark. Every late row is counted per operator either way (`system.streams` \
-          `late_rows_dropped`). `drop` drops it, as Spark does. `side_output` also writes it to \
-          the table `<target>__late` beside the query's target, with the columns `_epoch`, \
-          `_operator` and `_watermark_us` added. `auto` is `side_output` for pipelines and \
-          incremental views and `drop` for Spark-API (`writeStream`) queries, which keep \
-          Spark's behaviour unless this is set. No streaming operator reads this key yet, so \
-          setting it has no effect.",
+          watermark. Every late row is counted per operator either way. `drop` drops it, as \
+          Spark does. `side_output` also writes it to the table `<target>__late` beside the \
+          query's target, with the columns `_epoch`, `_operator` and `_watermark_us` added. \
+          `auto` is `side_output` for pipelines and incremental views and `drop` for Spark-API \
+          (`writeStream`) queries, which keep Spark's behaviour unless this is set. The side \
+          table needs exactly-once sinks and one input schema for all late rows: without them \
+          `auto` falls back to `drop`, and an explicit `side_output` is refused before the query \
+          starts. Queries started from SQL, Python or Spark Connect do not write the side table \
+          yet, and `system.streams` does not show the counts yet.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.stream.futureRows.maxAhead`.
+pub static STREAM_FUTURE_ROWS_MAX_AHEAD: ConfigEntry = ConfigEntry {
+    key: "krishiv.stream.futureRows.maxAhead",
+    value_type: ValueType::Duration,
+    default: None,
+    doc: "How far ahead of its epoch's timestamp the event time of a streaming row may be. A row \
+          further ahead is a future row: it is counted per watermark and handled as \
+          `krishiv.stream.futureRows.action` says, so one record with a wrong clock cannot move \
+          the watermark past every open window. Unset, the default, there is no such limit, as \
+          in Spark. The epoch's recorded timestamp is used, so a replayed epoch judges its rows \
+          alike. In the continuous profile the value must be at least \
+          `krishiv.stream.maxEpochInterval`. Fixed for a run when it starts.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.stream.futureRows.action`.
+pub static STREAM_FUTURE_ROWS_ACTION: ConfigEntry = ConfigEntry {
+    key: "krishiv.stream.futureRows.action",
+    value_type: ValueType::Enum(&["ignore", "cap", "side_output"]),
+    default: Some(ConfigValue::String(Cow::Borrowed("ignore"))),
+    doc: "What happens to a row further ahead than `krishiv.stream.futureRows.maxAhead`; without \
+          that limit this has no effect. `ignore` keeps the row in the query but does not count \
+          it for the watermark. `cap` keeps the row and counts it as if its event time were at \
+          the limit, which can close windows early when the limit is larger than the watermark \
+          delay. `side_output` does not count it and writes it to the table `<target>__future` \
+          instead of passing it on. Under `ignore` and `cap` a row dated 2099 still opens a 2099 \
+          window, whose state stays until the watermark gets there; use `side_output` to keep \
+          such rows out of the state.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     group: ConfigGroup::General,
@@ -106,7 +185,7 @@ pub static EXPERIMENTAL_UNALIGNED_CHECKPOINTS: ConfigEntry = ConfigEntry {
     key: "krishiv.experimental.unalignedCheckpoints",
     value_type: ValueType::Bool,
     default: Some(ConfigValue::Bool(false)),
-    doc: "Experimental: allow unaligned checkpoints under sustained backpressure.",
+    doc: "Experimental, no effect yet: allow unaligned checkpoints under sustained backpressure.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     group: ConfigGroup::General,
@@ -182,7 +261,7 @@ pub static STREAM_MIN_EPOCHS_TO_RETAIN: ConfigEntry = per_query(
     // ("minBatchesToRetain has to be positive"); so does the coordinator (S2 R16 (b)).
     ValueType::Int32 { min: i32::MIN },
     Some(ConfigValue::Int(100)),
-    "How many of its newest usable checkpoints a streaming query keeps; older ones and the state \
+    "No effect yet. How many of its newest usable checkpoints a streaming query keeps; older ones and the state \
      only they name are deleted. A query that may fall back to an older checkpoint \
      (`krishiv.stream.recovery.onCorruptCheckpoint` = `previous`) needs at least 2. A value below 1 is \
      accepted when set and refused when the query starts, as in Spark.",
@@ -265,10 +344,21 @@ pub static STREAM_RECOVERY_CLOSE_TIMEOUT: ConfigEntry = per_query(
     ConfigGroup::General,
     ValueType::Duration,
     Some(ConfigValue::Duration(Duration::from_secs(10))),
-    "How long a streaming query that fails before its first checkpoint waits for each task to \
-     close its state before it deletes the state the attempt wrote. A task that does not close in \
-     time keeps its state until a later checkpoint cleans it up. Counted inside the recovery time \
-     of a retry.",
+    "How long a streaming query waits for its tasks to close their state when a run ends, and \
+     how long closing a session waits for its queries to end. A task that does not close in time \
+     keeps its state until a later checkpoint cleans it up.",
+    None,
+);
+/// How long a failed sink commit is retried before the query fails.
+pub static STREAM_SINK_COMMIT_RETRY_TIMEOUT: ConfigEntry = per_query(
+    "krishiv.stream.sinkCommitRetryTimeout",
+    ConfigGroup::General,
+    ValueType::Duration,
+    Some(ConfigValue::Duration(Duration::from_secs(60))),
+    "How long a streaming query repeats a sink commit that failed, with growing waits between the \
+     attempts, before the query fails with the last error. The checkpoint is already durable, so \
+     only the commit is repeated and no data is read or computed again. Any error is repeated \
+     except that another writer took over the query. `0s` fails the query at the first error.",
     None,
 );
 /// The writer token of a start: orders the starts of one query across processes.
@@ -299,6 +389,25 @@ pub static STREAM_STATE_FORMAT_UPGRADE: ConfigEntry = per_query(
      uses `refuse` and one without uses `allow`.",
     None,
 );
+
+/// The bucket width of a stream-stream join's new state (S13 D2).
+pub static STREAM_JOIN_STATE_BUCKET_MS: ConfigEntry = ConfigEntry {
+    key: "krishiv.stream.join.stateBucketMs",
+    value_type: ValueType::PositiveInt,
+    default: None,
+    doc: "Width in milliseconds of the event-time buckets that hold the buffered rows of a \
+          stream-stream join with a time bound on both ends. A bucket is dropped once all of it \
+          is behind the watermark, so a wider bucket keeps rows longer and a narrower one makes \
+          an input row read more buckets. Unset: a quarter of the join's time interval, at least \
+          one second. A query restarted from a checkpoint keeps the width its state was written \
+          with. Joins on a window ignore it: their bucket is the window. SQL and \
+          DataFrame queries cannot plan a stream-stream join yet, so it has no effect on them so far.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+    group: ConfigGroup::General,
+};
 
 /// The interval between a continuous query's barriers (S0 §2.4, S2 §4.3).
 pub static STREAM_EPOCH_INTERVAL: ConfigEntry = ConfigEntry {
@@ -400,6 +509,68 @@ pub static STREAM_CANCEL_GRACE_PERIOD: ConfigEntry = ConfigEntry {
           A task still running after it counts as lost: the query retries without it, or, \
           after a second grace period, fails. Fixed for a run when it starts. Nothing reads it yet: it takes effect when streaming queries run on \
           the epoch coordinator (0.4).",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// The most streaming queries one process runs at a time (DS-2 §4).
+pub static STREAM_MAX_ACTIVE_QUERIES: ConfigEntry = ConfigEntry {
+    key: "krishiv.stream.maxActiveQueries",
+    value_type: ValueType::Int32 { min: 1 },
+    default: Some(ConfigValue::Int(64)),
+    doc: "Most streaming queries active in one process at a time. Each holds a thread and its own \
+          query memory until it stops. A start past the limit is refused with \
+          `KRISHIV_STREAM_TOO_MANY_QUERIES`. At least 1.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// The most streaming queries one principal runs at a time (DS-2 §4).
+pub static STREAM_MAX_ACTIVE_QUERIES_PER_PRINCIPAL: ConfigEntry = ConfigEntry {
+    key: "krishiv.stream.maxActiveQueriesPerPrincipal",
+    value_type: ValueType::Int32 { min: 1 },
+    default: Some(ConfigValue::Int(16)),
+    doc: "Most streaming queries one principal has active in one process at a time, over all of \
+          its sessions; `krishiv.stream.maxActiveQueries` still bounds them together. A start \
+          past the limit is refused with `KRISHIV_STREAM_TOO_MANY_QUERIES`. At least 1.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// How long a running query goes without its rights checked again (DS-2 §4).
+pub static STREAM_AUTHORIZATION_INTERVAL: ConfigEntry = ConfigEntry {
+    key: "krishiv.stream.authorizationInterval",
+    value_type: ValueType::Duration,
+    default: Some(ConfigValue::Duration(Duration::from_secs(60))),
+    doc: "Longest time a running streaming query goes on without its principal's rights to its \
+          source and sink being checked again. They are also checked at every start and at the \
+          first epoch after a grant changes. A check runs between two epochs; a query whose \
+          right is gone fails there. Zero checks before every epoch.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.subscribe.retention` (design 0.4-S19): the oldest position a subscription resumes.
+pub static SUBSCRIBE_RETENTION: ConfigEntry = ConfigEntry {
+    key: "krishiv.subscribe.retention",
+    value_type: ValueType::Duration,
+    default: Some(ConfigValue::Duration(Duration::from_secs(24 * 60 * 60))),
+    doc: "How old the first change after a resumed position may be for a changelog \
+          subscription to resume there. An older position is refused with \
+          `KRISHIV_SUBSCRIPTION_EXPIRED`. A subscription may ask for its own value. Read when \
+          the subscription opens.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     group: ConfigGroup::General,

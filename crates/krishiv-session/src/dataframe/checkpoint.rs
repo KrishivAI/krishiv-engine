@@ -208,7 +208,12 @@ impl DataFrame {
         // On the session's executor: listing files needs its runtime, not the caller's.
         let df = self.clone();
         self.session
-            .on_executor(async move { df.analysis().await.map(|_| ()) })
+            .on_executor(async move {
+                let analysis = df.analysis().await?;
+                Ok(krishiv_plan::analyzer::check_batch(
+                    analysis.analyzed.plan.root(),
+                )?)
+            })
             .await?;
         let marker = self.session.next_plan_id();
         // A leaf, not the source's plan: the lineage stays with `LazyCheckpoint::source` until the
@@ -350,6 +355,7 @@ impl Session {
     /// Asks the policy about writing checkpoint files under `dir`: the canonical directory it was
     /// asked about, the one to write to.
     async fn authorize_checkpoint_dir(&self, dir: &Path) -> Result<CheckedDir, KrishivError> {
+        self.refuse_app(StatementClass::Write, "a checkpoint to a directory")?;
         self.authorize_path(
             dir,
             &[Privilege::Modify, Privilege::Create],

@@ -29,6 +29,7 @@ krishiv-kernels = { path = "../krishiv-kernels", version = "=0.3.0" }
 krishiv-functions = { path = "../krishiv-functions", version = "=0.3.0" }
 krishiv-sql = { path = "../krishiv-sql", version = "=0.3.0" }
 reedline = { workspace = true }
+krishiv-metadata = { path = "../krishiv-metadata", version = "=0.3.0", optional = true }
 krishiv-server = { path = "../krishiv-server", version = "=0.3.0", optional = true }
 krishiv-session = { path = "../krishiv-session", version = "=0.3.0", optional = true }
 krishiv-mcp = { path = "../krishiv-mcp", version = "=0.3.0", optional = true }
@@ -41,6 +42,7 @@ axum = { workspace = true, optional = true }
 # `tonic::service::Routes` carries the statement API and Flight SQL on the Connect listener (feature `server`).
 tonic = { workspace = true, features = ["router"], optional = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread"], optional = true }
+tracing-subscriber = { workspace = true, optional = true, features = ["registry", "std"] }
 serde_json = { workspace = true }
 krishiv-client = { workspace = true, features = ["commands"], optional = true }
 # `krishiv health` and the container entrypoint (feature `server`).
@@ -53,6 +55,7 @@ jiff = { workspace = true, features = ["std"], optional = true }
 mimalloc = { workspace = true, optional = true }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 arrow-array.workspace = true
 # Signs the OIDC token of `tests/server.rs`.
 aws-lc-rs.workspace = true
@@ -77,6 +80,10 @@ platform = ["dep:krishiv-client"]
 # Strictly additive (ADR 0027); each forwards to the facade crate.
 iceberg = ["krishiv/iceberg"]
 delta = ["krishiv/delta"]
+streaming = ["krishiv/streaming"]
+# Vortex files; needs a C++17 compiler and libclang on Linux, so it is opt-in and not in `full`.
+vortex = ["krishiv/vortex"]
+jdbc = ["krishiv/jdbc"]
 # The Connect server hosts the Python UDF worker pool; the binary runs its sandbox trampoline (P3-T014).
 connect = ["krishiv/connect", "dep:krishiv-udf-pool"]
 # Arrow Flight SQL on the Spark Connect port of `krishiv server` (P3-T101); implies `server`.
@@ -87,6 +94,8 @@ mcp-http = ["mcp", "server", "krishiv-server/mcp-http", "dep:reqwest"]
 collations-icu = ["krishiv/collations-icu"]
 # `krishiv server`: Spark Connect (gRPC) and the admin server (healthz, readyz, metrics).
 server = [
+    # The cluster record of `krishiv.coordinator.dir`.
+    "dep:krishiv-metadata",
     "dep:krishiv-server",
     "krishiv-server/session",
     "krishiv-server/metrics-prometheus",
@@ -124,7 +133,7 @@ ui = ["krishiv/ui", "server"]
 catalog-iceberg-rest = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/session", "catalog-sql"]
 # `krishiv server` builds declared `sql` catalogs: Iceberg's JDBC catalog on a SQLite file, shared with PyIceberg's
 # `SqlCatalog` (IF-2a). A C build (bundled SQLite).
-catalog-sql = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/session", "krishiv-catalogs/sqlite"]
+catalog-sql = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/session", "krishiv-catalogs/sqlite", "krishiv-catalogs/mv-store"]
 # `krishiv server` builds declared `unity` catalogs (Delta and unpartitioned Parquet scans).
 catalog-unity = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
 # `krishiv server` builds declared `hive` catalogs (Iceberg tables by their metadata file, Delta and unpartitioned
@@ -140,10 +149,12 @@ mimalloc = ["dep:mimalloc", "dep:krishiv-alloc"]
 # needs `RUSTFLAGS="--cfg tokio_unstable"` for the task names.
 tokio-console = ["krishiv/tokio-console"]
 # JSON logs on stderr with `KRISHIV_LOG=json` (T116).
-telemetry-logs = ["krishiv/telemetry-logs", "dep:krishiv-session"]
+telemetry-logs = ["krishiv/telemetry-logs", "dep:krishiv-session", "dep:tracing-subscriber"]
 # OTLP export of the query spans and engine metrics.
-telemetry-otlp = ["krishiv/telemetry-otlp", "dep:krishiv-session"]
+telemetry-otlp = ["krishiv/telemetry-otlp", "dep:krishiv-session", "dep:tracing-subscriber"]
 # Cloud object stores (S3, GCS, Azure). Opt-in so the default build stays
 # inside the dependency and binary-size budgets.
 cloud = ["krishiv/cloud"]
+# `hdfs://` for `krishiv sql` and the other embedded commands; `krishiv server` refuses it (ADR 0080).
+hdfs = ["cloud", "krishiv/hdfs"]
 full = ["krishiv/full", "catalog-iceberg-rest", "catalog-unity"]

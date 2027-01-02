@@ -8,7 +8,8 @@
 //! The `double` functions are compared bit for bit except where the JVM's
 //! intrinsics differ from every pure-Rust implementation in the last bit
 //! (see `krishiv_kernels::math`); those functions may differ in at most the
-//! listed share of inputs, and by at most one ulp.
+//! listed share of inputs, and by at most one ulp. `sin`/`cos`/`tan` and
+//! their reciprocals have no allowance on x86-64, where they are the JVM's.
 #![forbid(unsafe_code)]
 
 use std::sync::Arc;
@@ -250,6 +251,19 @@ const ULP_TOLERANCE: &[(&str, usize)] = &[
     // Spark 4.0 and 4.1: `log(x + sqrt(x*x + 1))` on the JVM's `log`.
     ("asinh", 30),
 ];
+
+/// The share of `func`'s inputs that may differ, or `None` if it must match
+/// bit for bit.
+fn tolerance(func: &str) -> Option<usize> {
+    let trig = matches!(func, "sin" | "cos" | "tan" | "cot" | "csc" | "sec");
+    if trig && cfg!(all(target_arch = "x86_64", not(miri))) {
+        return None;
+    }
+    ULP_TOLERANCE
+        .iter()
+        .find(|(n, _)| *n == func)
+        .map(|(_, m)| *m)
+}
 
 /// The largest distance in ulps a tolerated function may be off.
 fn max_ulps(func: &str) -> u64 {
@@ -611,8 +625,7 @@ fn check(version: &str, spark: SparkVersion, min_rows: usize) -> R {
         for (i, (g_, w)) in got.iter().zip(&want).enumerate() {
             checked += 1;
             if g_ != w {
-                let tolerated = ULP_TOLERANCE.iter().any(|(n, _)| *n == func);
-                if tolerated {
+                if tolerance(func).is_some() {
                     *diffs.entry(func.to_owned()).or_default() += 1;
                     if !within_ulps(g_, w, max_ulps(func)) {
                         failures.push(format!(
@@ -625,16 +638,13 @@ fn check(version: &str, spark: SparkVersion, min_rows: usize) -> R {
                 }
             }
         }
-        if ULP_TOLERANCE.iter().any(|(n, _)| *n == func) {
+        if tolerance(func).is_some() {
             *totals.entry(func.to_owned()).or_default() += rows.len();
         }
     }
     for (f, bad) in &diffs {
         let total = totals.get(f).copied().unwrap_or(1);
-        let limit = ULP_TOLERANCE
-            .iter()
-            .find(|(n, _)| n == f)
-            .map_or(0, |(_, m)| *m);
+        let limit = tolerance(f).unwrap_or(0);
         if bad * 1000 > total * limit {
             failures.push(format!(
                 "{f}: {bad} of {total} inputs differ from Spark, more than {limit} per mille"
@@ -651,16 +661,16 @@ fn math_kernels_match_spark_4_2() -> R {
     check("4.2.0", SparkVersion::V4_2, 30_000)
 }
 
-/// Spark 4.0 and 4.1 (JDK 17) differ from 4.2 (JDK 21) in `asinh` and `acosh`
-/// only; their fixtures hold just those groups.
+/// Spark 4.0 and 4.1 differ from 4.2 in `asinh` and `acosh` only; their
+/// fixtures hold just those groups, from the latest patch of each (ADR 0003).
 #[test]
 fn math_kernels_match_spark_4_1() -> R {
-    check("4.1.0", SparkVersion::V4_1, 500)
+    check("4.1.4", SparkVersion::V4_1, 500)
 }
 
 #[test]
 fn math_kernels_match_spark_4_0() -> R {
-    check("4.0.0", SparkVersion::V4_0, 500)
+    check("4.0.5", SparkVersion::V4_0, 500)
 }
 
 fn within_ulps(got: &Value, want: &Value, ulps: u64) -> bool {

@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `krishiv._native.Session`: a handle on a `krishiv-session` `Session`.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use arrow_array::RecordBatch;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::SourceFilter;
 use krishiv_plan::ARROW_TABLE_PREFIX;
-use krishiv_session::{PlannedRead, Session, SourcePlanner};
+use krishiv_session::{
+    PartitionBatches, PartitionedSource, PlannedPartitions, PlannedRead, Session, SessionBuilder,
+    SourcePlanner, SourceRead,
+};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -106,11 +111,13 @@ impl PySession {
 /// one, so it stays configuration, listed with the unknown-key warning as before. Without a
 /// declaration the session is built as before, on a private runtime; with one it runs on a runtime
 /// of its own, so it has a result cache of its own rather than the process-wide one (ADR 0037 §6).
-fn build_session(config: Vec<(String, String)>) -> Result<Session, KrishivError> {
+pub(crate) fn build_session(
+    builder: SessionBuilder,
+    config: Vec<(String, String)>,
+) -> Result<Session, KrishivError> {
     use krishiv_session::catalog_decl::DeclMode;
     use krishiv_session::catalog_registry::CatalogSetup;
 
-    let builder = Session::builder().source("krishiv-python");
     if !config.iter().any(|(k, _)| declares(k)) {
         return config
             .into_iter()
@@ -173,7 +180,11 @@ impl PySession {
     #[new]
     #[pyo3(signature = (config=None))]
     fn new(py: Python<'_>, config: Option<Vec<(String, String)>>) -> PyResult<Self> {
-        let inner = build_session(config.unwrap_or_default()).map_err(|e| to_py(py, &e))?;
+        let inner = build_session(
+            Session::builder().source("krishiv-python"),
+            config.unwrap_or_default(),
+        )
+        .map_err(|e| to_py(py, &e))?;
         let live = std::sync::Arc::new(inner.clone());
         crate::errors::register_session(&live);
         let session = Self {
@@ -396,14 +407,47 @@ impl PySession {
         Ok(entry.version)
     }
 
-    /// `options` are `spark.read`'s for this table, in the order they were set.
-    #[pyo3(signature = (name, options = Vec::new()))]
+    /// `options` are `spark.read`'s for this table, in the order they were set; `secrets` as
+    /// [`Self::read`]'s.
+    #[pyo3(signature = (name, options = Vec::new(), secrets = Vec::new()))]
     #[expect(clippy::needless_pass_by_value, reason = "PyO3 extracts an owned Vec")]
-    fn table(&self, name: &str, options: Vec<(String, String)>) -> PyDataFrame {
+    fn table(
+        &self,
+        name: &str,
+        options: Vec<(String, String)>,
+        secrets: Vec<(String, String, String)>,
+    ) -> PyDataFrame {
         let reader = options
             .iter()
             .fold(self.inner.read(), |r, (k, v)| r.option(k, v));
+        let reader = secrets
+            .iter()
+            .fold(reader, |r, (o, scope, key)| r.option_secret(o, scope, key));
         PyDataFrame::new(reader.table(name))
+    }
+
+    /// The changes of the table `name` (`spark.read.changes`), with `options` as for [`Self::table`].
+    #[pyo3(signature = (name, options = Vec::new()))]
+    #[expect(clippy::needless_pass_by_value, reason = "PyO3 extracts an owned Vec")]
+    fn changes(
+        &self,
+        py: Python<'_>,
+        name: &str,
+        options: Vec<(String, String)>,
+    ) -> PyResult<PyDataFrame> {
+        let reader = options
+            .iter()
+            .fold(self.inner.read(), |r, (k, v)| r.option(k, v));
+        reader
+            .changes(name)
+            .map(PyDataFrame::new)
+            .map_err(|e| to_py(py, &e))
+    }
+
+    /// The rows of the table-valued function `name` called with `args` (`spark.tvf`).
+    fn table_function(&self, name: &str, args: Vec<PyColumn>) -> PyDataFrame {
+        let args = args.into_iter().map(|c| c.inner);
+        PyDataFrame::new(self.inner.table_function(name, args))
     }
 
     /// Drops the temporary table or view `name`; whether it existed. The
@@ -416,8 +460,10 @@ impl PySession {
     /// The DataFrame reading the files `paths` as `format`, with `options`
     /// and the user's schema, if any: `schema_json` a struct type's JSON form
     /// (`StructType.json()`), or `schema_ddl` a DDL string (`"a INT"`), as
-    /// PySpark's `DataFrameReader.schema` hands either to Spark.
-    #[pyo3(signature = (format, paths, options=None, schema_json=None, schema_ddl=None))]
+    /// PySpark's `DataFrameReader.schema` hands either to Spark. `secrets` are the options that
+    /// name a secret, as (option, scope, key); no name is also in `options`.
+    #[pyo3(signature = (format, paths, options=None, schema_json=None, schema_ddl=None, secrets=Vec::new()))]
+    #[expect(clippy::too_many_arguments, reason = "one Python call's arguments")]
     fn read(
         &self,
         py: Python<'_>,
@@ -426,8 +472,12 @@ impl PySession {
         options: Option<Vec<(String, String)>>,
         schema_json: Option<&str>,
         schema_ddl: Option<&str>,
+        secrets: Vec<(String, String, String)>,
     ) -> PyResult<PyDataFrame> {
         let mut reader = self.inner.read().format(format);
+        for (option, scope, key) in secrets {
+            reader = reader.option_secret(&option, &scope, &key);
+        }
         for (key, value) in options.unwrap_or_default() {
             reader = reader.option(&key, &value);
         }
@@ -471,14 +521,16 @@ impl PySession {
 
     /// A DataFrame over a Python data source (design P3-T040): `schema` is any Arrow
     /// object carrying the source's schema (read now, from an empty table), `read` a
-    /// callable returning an Arrow object of that schema. The engine calls it once for
-    /// every scan of the table in a query, so a source that lists its
-    /// partitions in `read` sees new ones on the next action. A failure of `read` is `PYTHON_EXCEPTION`; a planning failure the
-    /// Python side classed as `PYTHON_DATA_SOURCE_ERROR` keeps its action and type.
+    /// callable returning the planned partitions: an object with `count` and
+    /// `open(index)`, an iterator of Arrow record batches of that schema. The engine
+    /// calls `read` once for every scan of the table in a query, so a source that lists
+    /// its partitions there sees new ones on the next action, and reads the partitions in
+    /// parallel, batch by batch. A failure of `read` is `PYTHON_EXCEPTION`; a planning
+    /// failure the Python side classed as `PYTHON_DATA_SOURCE_ERROR` keeps its action and type.
     ///
     /// `plan`, when given, is called once per physical plan whose scan has filters the source can be
     /// offered, with `[(kind, attribute path, value)]`; it returns `(pushed flags, read)` where `read`
-    /// is as above for that plan (design P3-T040 part 2 §4).
+    /// is as above for that plan, or `None` for the table's own `read` (design P3-T040 part 2 §4).
     #[pyo3(signature = (label, schema, read, plan=None))]
     fn register_python_source(
         &self,
@@ -500,10 +552,11 @@ impl PySession {
             user_schema: None,
         }
         .table_name(load);
-        let source = python_batch_source(read);
+        let source = python_partitioned_source(read);
         let planner = plan.map(|plan| {
             std::sync::Arc::new(PythonPlanner {
                 plan: std::sync::Arc::new(plan),
+                unfiltered: source.clone(),
             }) as std::sync::Arc<dyn SourcePlanner>
         });
         let guard = self
@@ -851,10 +904,7 @@ fn source_failure(py: Python<'_>, err: &PyErr) -> krishiv_common::error::Krishiv
         .call_method0("getCondition")
         .and_then(|c| c.extract::<String>())
         .ok();
-    if matches!(
-        class.as_deref(),
-        Some("PYTHON_DATA_SOURCE_ERROR" | "KRISHIV_PYTHON_DATA_SOURCE_LIMIT")
-    ) {
+    if matches!(class.as_deref(), Some("PYTHON_DATA_SOURCE_ERROR")) {
         let parameter = |key: &str| {
             value
                 .call_method0("getMessageParameters")
@@ -862,15 +912,6 @@ fn source_failure(py: Python<'_>, err: &PyErr) -> krishiv_common::error::Krishiv
                 .and_then(|v| v.extract::<String>())
                 .unwrap_or_default()
         };
-        if class.as_deref() == Some("KRISHIV_PYTHON_DATA_SOURCE_LIMIT") {
-            return krishiv_common::error::KrishivError::from(
-                krishiv_common::error::KrishivPythonDataSourceLimit {
-                    source: parameter("source"),
-                    bytes: parameter("bytes"),
-                    limit: parameter("limit"),
-                },
-            );
-        }
         return krishiv_common::error::KrishivError::from(
             krishiv_common::error::PythonDataSourceError {
                 action: parameter("action"),
@@ -889,22 +930,104 @@ fn source_failure(py: Python<'_>, err: &PyErr) -> krishiv_common::error::Krishiv
     })
 }
 
-/// The batches a Python callable returns (an Arrow object), read on the calling thread.
-fn python_batch_source(read: Py<PyAny>) -> krishiv_session::BatchSource {
-    std::sync::Arc::new(move || {
+/// A Python data source whose planned read is `read()`: an object with the number of partitions
+/// in `count` and an iterator of Arrow record batches per partition from `open(index)`.
+fn python_partitioned_source(read: Py<PyAny>) -> SourceRead {
+    SourceRead::Partitions(Arc::new(PythonPartitions { read }))
+}
+
+struct PythonPartitions {
+    read: Py<PyAny>,
+}
+
+impl PartitionedSource for PythonPartitions {
+    fn plan(&self) -> Result<Arc<dyn PlannedPartitions>, KrishivError> {
         Python::attach(|py| {
-            let table = read.call0(py).map_err(|e| source_failure(py, &e))?;
-            let (_, batches) = ArrowStream::from_arrow(table.bind(py))
-                .and_then(|s| s.read_all())
+            let planned = self.read.call0(py).map_err(|e| source_failure(py, &e))?;
+            let count = planned
+                .getattr(py, "count")
+                .and_then(|count| count.extract::<usize>(py))
                 .map_err(|e| source_failure(py, &e))?;
-            Ok(batches)
+            Ok(Arc::new(PythonPlanned { count, planned }) as Arc<dyn PlannedPartitions>)
         })
-    })
+    }
+}
+
+struct PythonPlanned {
+    count: usize,
+    planned: Py<PyAny>,
+}
+
+impl PlannedPartitions for PythonPlanned {
+    fn count(&self) -> usize {
+        self.count
+    }
+
+    fn open(&self, partition: usize) -> Result<PartitionBatches, KrishivError> {
+        Python::attach(|py| {
+            let batches = self
+                .planned
+                .call_method1(py, "open", (partition,))
+                .map_err(|e| source_failure(py, &e))?;
+            Ok(Box::new(PythonBatches { batches }) as PartitionBatches)
+        })
+    }
+}
+
+/// The batches of one partition; each `next` holds the GIL only while Python makes one batch.
+struct PythonBatches {
+    batches: Py<PyAny>,
+}
+
+impl Iterator for PythonBatches {
+    type Item = Result<RecordBatch, KrishivError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        Python::attach(|py| {
+            let next = self.batches.bind(py).try_iter().and_then(|mut batches| {
+                batches
+                    .next()
+                    .transpose()?
+                    .map(|batch| record_batch(&batch))
+                    .transpose()
+            });
+            next.map_err(|e| source_failure(py, &e)).transpose()
+        })
+    }
+}
+
+impl Drop for PythonBatches {
+    /// Closes the generator now, so the reader's `finally` runs when a limit, a cancel or a failure ends the read
+    /// early: a `Py` dropped without the GIL waits for the next thread that takes it.
+    fn drop(&mut self) {
+        // `None` while the interpreter shuts down.
+        Python::try_attach(|py| {
+            if let Err(e) = self.batches.call_method0(py, "close") {
+                // As Python treats a failure in a generator it collects.
+                e.write_unraisable(py, Some(self.batches.bind(py)));
+            }
+        });
+    }
+}
+
+/// One `pyarrow.RecordBatch` as an Arrow batch, over the C data interface.
+fn record_batch(batch: &Bound<'_, PyAny>) -> PyResult<RecordBatch> {
+    let (schema, mut batches) = ArrowStream::from_arrow(batch)?.read_all()?;
+    if batches.len() > 1 {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "a data source partition yields one Arrow record batch at a time",
+        ));
+    }
+    Ok(batches
+        .pop()
+        .unwrap_or_else(|| RecordBatch::new_empty(schema)))
 }
 
 /// A source's planning in Python: `reader()`, `pushFilters` and `partitions()`.
 struct PythonPlanner {
     plan: std::sync::Arc<Py<PyAny>>,
+    /// The table's read without filters, the answer while nothing is offered to the source.
+    unfiltered: SourceRead,
 }
 
 impl SourcePlanner for PythonPlanner {
@@ -917,6 +1040,7 @@ impl SourcePlanner for PythonPlanner {
         let filters = filters.to_vec();
         // Cloned as an `Arc`: a `Py` clone needs the GIL on this thread, which a cancel could not interrupt.
         let plan = std::sync::Arc::clone(&self.plan);
+        let unfiltered = self.unfiltered.clone();
         krishiv_session::run_python_source_call(move || {
             Python::attach(|py| {
                 let offered = filters
@@ -927,11 +1051,11 @@ impl SourcePlanner for PythonPlanner {
                 let answer = plan
                     .call1(py, (offered,))
                     .map_err(|e| source_failure(py, &e))?;
-                let (pushed, read): (Vec<bool>, Py<PyAny>) =
+                let (pushed, read): (Vec<bool>, Option<Py<PyAny>>) =
                     answer.extract(py).map_err(|e| source_failure(py, &e))?;
                 Ok(PlannedRead {
                     pushed,
-                    read: python_batch_source(read),
+                    read: read.map_or(unfiltered, python_partitioned_source),
                 })
             })
         })

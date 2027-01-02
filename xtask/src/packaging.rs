@@ -11,7 +11,9 @@
 //! Every cell that is not available carries a reason in `ROWS`; a reason on a cell that is available is an error, so
 //! the reasons stay true. The command writes `docs/reference/packaging.md` and `tests/packaging/matrix.json`;
 //! `--check` (also run by `source-guard`) fails when either differs, so a feature-list change that drops or adds a
-//! row in some artifact fails CI until the matrix (and its reasons) is regenerated.
+//! row in some artifact fails CI until the matrix (and its reasons) is regenerated. Both forms also fail when an
+//! artifact would link a crate from a git repository (the Arrow patch excepted): a release takes crates from crates.io.
+//! They fail as well when a crate for crates.io depends on one that is not, even optionally (`release_check`).
 
 #![expect(clippy::print_stdout, reason = "command output is the interface")]
 
@@ -172,6 +174,9 @@ struct Row {
     reasons: &'static [(&'static str, &'static str)],
 }
 
+/// Why no wheel has Vortex.
+const WHEEL_VORTEX: &str = "no published wheel enables `vortex` yet; on Linux its build needs a C++17 compiler and libclang";
+
 const ROWS: &[Row] = &[
     Row {
         key: "delta",
@@ -184,6 +189,34 @@ const ROWS: &[Row] = &[
                 "the CLI's default features have no `delta`; `cargo install krishiv-cli --features delta`",
             ),
             ("crate", "opt-in feature `delta`"),
+        ],
+    },
+    Row {
+        key: "vortex",
+        name: "Vortex files (read and write)",
+        source: Source::Feature("krishiv-session", "vortex"),
+        everywhere: None,
+        reasons: &[
+            ("wheel", WHEEL_VORTEX),
+            ("wheel-cp314t", WHEEL_VORTEX),
+            (
+                "cli-release",
+                "`vortex` is not in `RELEASE_FEATURES` yet; `cargo install krishiv-cli --features vortex` (on Linux with a C++17 compiler and libclang)",
+            ),
+            (
+                "docker",
+                "`vortex` is not in the image's `KRISHIV_FEATURES` yet",
+            ),
+            (
+                "cargo-install",
+                "the CLI's default features have no `vortex`; `cargo install krishiv-cli --features vortex` (on Linux with a C++17 compiler and libclang)",
+            ),
+            ("crate", "opt-in feature `vortex`"),
+            (
+                "crate-full",
+                "`full` does not include `vortex`, which on Linux needs a C++17 compiler and libclang; enable it by name",
+            ),
+            ("npm", "the addon does not enable `vortex` yet"),
         ],
     },
     Row {
@@ -244,10 +277,109 @@ const ROWS: &[Row] = &[
     },
     Row {
         key: "kafka",
-        name: "Kafka sources and sinks",
+        name: "Kafka source for `readStream` (preview)",
         source: Source::Crate("krishiv-connectors-kafka"),
+        everywhere: None,
+        reasons: &[
+            (
+                "wheel",
+                "the Python package cannot start a streaming query yet",
+            ),
+            (
+                "wheel-cp314t",
+                "the Python package cannot start a streaming query yet",
+            ),
+            (
+                "cli-release",
+                "the server cannot start a streaming query yet",
+            ),
+            ("docker", "the server cannot start a streaming query yet"),
+            (
+                "cargo-install",
+                "the CLI cannot start a streaming query yet",
+            ),
+            ("crate", "opt-in feature `kafka`"),
+            ("npm", "the addon cannot start a streaming query yet"),
+        ],
+    },
+    Row {
+        key: "kinesis",
+        name: "Amazon Kinesis sources and sinks",
+        source: Source::Crate("krishiv-connectors-kinesis"),
         everywhere: Some(
-            "no artifact links `krishiv-connectors-kafka` yet; the facade and the CLI have no `kafka` feature until the connector does something (ADR 0066)",
+            "no artifact links `krishiv-connectors-kinesis` yet; the facade and the CLI have no `kinesis` feature until the connector reads and writes a stream (ADR 0066)",
+        ),
+        reasons: &[],
+    },
+    Row {
+        key: "cloudfiles",
+        name: "File notifications for cloudFiles (Amazon SQS, Azure Queue Storage)",
+        source: Source::Crate("krishiv-connectors-cloudfiles"),
+        everywhere: Some(
+            "no artifact links `krishiv-connectors-cloudfiles` yet; the facade and the CLI have no `cloudfiles` feature until a session can start a cloudFiles stream (ADR 0066)",
+        ),
+        reasons: &[],
+    },
+    Row {
+        key: "pulsar",
+        name: "Apache Pulsar sources and sinks",
+        source: Source::Crate("krishiv-connectors-pulsar"),
+        everywhere: Some(
+            "no artifact links `krishiv-connectors-pulsar` yet; the facade and the CLI have no `pulsar` feature until a session can use the connector (ADR 0066)",
+        ),
+        reasons: &[],
+    },
+    Row {
+        key: "nats",
+        name: "NATS JetStream sources and sinks",
+        source: Source::Crate("krishiv-connectors-nats"),
+        everywhere: Some(
+            "no artifact links `krishiv-connectors-nats` yet; the facade and the CLI have no `nats` feature until the connector reads and writes a stream (ADR 0066)",
+        ),
+        reasons: &[],
+    },
+    Row {
+        key: "redis",
+        name: "Redis Streams sources and sinks",
+        source: Source::Crate("krishiv-connectors-redis"),
+        everywhere: Some(
+            "no artifact links `krishiv-connectors-redis` yet; the facade and the CLI have no `redis` feature until the connector reads and writes a stream (ADR 0066)",
+        ),
+        reasons: &[],
+    },
+    Row {
+        key: "pubsub",
+        name: "Google Pub/Sub sources and sinks",
+        source: Source::Crate("krishiv-connectors-pubsub"),
+        everywhere: Some(
+            "no artifact links `krishiv-connectors-pubsub` yet; the facade and the CLI have no `pubsub` feature until a session can use the connector (ADR 0066)",
+        ),
+        reasons: &[],
+    },
+    Row {
+        key: "rabbitmq",
+        name: "RabbitMQ sources and sinks",
+        source: Source::Crate("krishiv-connectors-rabbitmq"),
+        everywhere: Some(
+            "no artifact links `krishiv-connectors-rabbitmq` yet; the facade and the CLI have no `rabbitmq` feature until a session can use the connector (ADR 0066)",
+        ),
+        reasons: &[],
+    },
+    Row {
+        key: "mqtt",
+        name: "MQTT sources and sinks",
+        source: Source::Crate("krishiv-connectors-mqtt"),
+        everywhere: Some(
+            "no artifact links `krishiv-connectors-mqtt` yet; the facade and the CLI have no `mqtt` feature until a session can use the connector (ADR 0066)",
+        ),
+        reasons: &[],
+    },
+    Row {
+        key: "fluss",
+        name: "Apache Fluss sources and sinks",
+        source: Source::Crate("krishiv-connectors-fluss"),
+        everywhere: Some(
+            "no artifact links `krishiv-connectors-fluss` yet; the facade and the CLI have no `fluss` feature until a session can use the connector (ADR 0066)",
         ),
         reasons: &[],
     },
@@ -579,6 +711,67 @@ fn count_third_party(out: &str) -> u64 {
     u64::try_from(set.len()).unwrap_or(u64::MAX)
 }
 
+/// The git repositories a shipped artifact may take crates from: the Arrow and iceberg patches of the root
+/// `Cargo.toml` (ADR 0028 updates 2026-11-22 and 2026-12-31). Each goes when its patch goes.
+const GIT_SOURCES_ALLOWED: &[&str] = &[
+    "https://github.com/KrishivAI/arrow-rs",
+    "https://github.com/KrishivAI/iceberg-rust",
+];
+
+/// The packages in `cargo tree --prefix none -f '{p}|{f}'` output that come from a git repository outside
+/// [`GIT_SOURCES_ALLOWED`]: what a release must not carry, such as Sarathi before it is on crates.io.
+fn unreleased_git_crates(out: &str) -> BTreeSet<&str> {
+    out.lines()
+        .filter_map(|l| l.split_once('|').map(|(p, _)| p.trim()))
+        .filter(|p| {
+            // A git package shows its source: `name v1.2.3 (https://host/repo?rev=abc#abc)`; a path package shows a
+            // path and a registry package nothing. A proc macro has `(proc-macro)` before it.
+            p.rsplit_once(" (")
+                .map(|(_, source)| source)
+                .filter(|source| source.contains("://"))
+                .is_some_and(|source| {
+                    let repo = source.split(['?', '#', ')']).next().unwrap_or(source);
+                    !GIT_SOURCES_ALLOWED.contains(&repo.trim_end_matches(".git"))
+                })
+        })
+        .collect()
+}
+
+/// Fails when an artifact's tree has a crate from git: `artifacts` pairs a matrix column with its `cargo tree` output.
+fn check_git_crates(artifacts: &[(&str, &str)]) -> Result<(), String> {
+    let hits: Vec<String> = artifacts
+        .iter()
+        .flat_map(|(key, out)| {
+            unreleased_git_crates(out).into_iter().map(move |package| {
+                format!(
+                    "{key}: links {package} from git; a shipped artifact takes its crates from crates.io"
+                )
+            })
+        })
+        .collect();
+    if hits.is_empty() {
+        Ok(())
+    } else {
+        Err(hits.join("\n"))
+    }
+}
+
+/// Fails when a crate for crates.io depends on one of ours that is not, such as `krishiv-assistant` while it needs a
+/// crate from git. `cargo tree` leaves an optional dependency out, so this reads the manifests.
+fn check_unlisted_dependencies(root: &Path) -> Result<(), String> {
+    let hits: Vec<String> = crate::release_check::unlisted_dependencies(root)?
+        .into_iter()
+        .map(|(name, dependency)| {
+            format!("{name}: is for crates.io and depends on {dependency}, which is not")
+        })
+        .collect();
+    if hits.is_empty() {
+        Ok(())
+    } else {
+        Err(hits.join("\n"))
+    }
+}
+
 /// The raw `cargo tree` output of `package` with (or without) its default features plus `features`.
 fn run_tree(root: &Path, package: &str, defaults: bool, features: &str) -> Result<String, String> {
     let mut cmd = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
@@ -672,11 +865,6 @@ fn check_features_link_something(root: &Path) -> Result<(), String> {
     } else {
         Err(hits.join("\n"))
     }
-}
-
-fn resolve(root: &Path, build: &Build) -> Result<(String, Resolved), String> {
-    let (flags, out) = tree(root, build)?;
-    Ok((flags, parse_tree(&out)))
 }
 
 /// Third-party crates linked by each artifact of the matrix, keyed by its key (`wheel`, `cli-release`, ...): the
@@ -845,13 +1033,17 @@ fn render_json(flags: &[String], table: &[Vec<Cell>]) -> Result<String, String> 
 /// The generated `(path, text)` pairs.
 fn generate(root: &Path) -> Result<[(&'static str, String); 2], String> {
     check_features_link_something(root)?;
+    check_unlisted_dependencies(root)?;
     let mut flags = Vec::new();
-    let mut resolved = Vec::new();
+    let mut trees = Vec::new();
     for b in BUILDS {
-        let (f, r) = resolve(root, b)?;
+        let (f, out) = tree(root, b)?;
         flags.push(f);
-        resolved.push(r);
+        trees.push((b.key, out));
     }
+    let sources: Vec<(&str, &str)> = trees.iter().map(|(k, out)| (*k, out.as_str())).collect();
+    check_git_crates(&sources)?;
+    let resolved: Vec<Resolved> = trees.iter().map(|(_, out)| parse_tree(out)).collect();
     let table = evaluate(ROWS, &resolved)?;
     Ok([
         (MD, render_md(&flags, &table)),
@@ -969,6 +1161,73 @@ mod tests {
                    serde_derive v1.0.219|\n";
         assert_eq!(count_third_party(out), 4);
         assert_eq!(count_third_party(""), 0);
+    }
+
+    #[test]
+    fn a_crate_from_git_fails_the_artifact_that_links_it() {
+        let clean = "krishiv-cli v0.4.0 (/x/crates/krishiv-cli)|default\n\
+                     serde_derive v1.0.219 (proc-macro)|\n\
+                     arrow v60.2.0 (https://github.com/KrishivAI/arrow-rs?rev=db75bd4#db75bd43)|\n\
+                     iceberg v0.11.0 (https://github.com/KrishivAI/iceberg-rust?rev=d59c914#d59c9143)|\n\
+                     iceberg-property-macro v0.11.0 (proc-macro) (https://github.com/KrishivAI/iceberg-rust?rev=d59c914#d59c9143)|\n";
+        assert_eq!(
+            check_git_crates(&[("docker", clean), ("npm", clean)]),
+            Ok(())
+        );
+
+        let linked = format!(
+            "{clean}sarathi v0.0.0 (https://github.com/KrishivAI/sarathi?rev=26a0c26#26a0c26f)|\n\
+             sarathi v0.0.0 (https://github.com/KrishivAI/sarathi?rev=26a0c26#26a0c26f)| (*)\n"
+        );
+        let error = check_git_crates(&[("docker", clean), ("cli-release", &linked)]).unwrap_err();
+        assert_eq!(error.lines().count(), 1, "one line per crate: {error}");
+        assert!(
+            error.starts_with("cli-release: links sarathi v0.0.0 (https://"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_repository_that_only_starts_like_an_allowed_one_is_refused() {
+        let out = "x v1.0.0 (https://github.com/KrishivAI/arrow-rs-fork?rev=1#1)|\n\
+                   y v1.0.0 (ssh://git@github.com/KrishivAI/arrow-rs#1)|\n\
+                   z v1.0.0 (https://github.com/apache/iceberg-rust?rev=1#1)|\n\
+                   m v1.0.0 (proc-macro) (https://github.com/apache/iceberg-rust?rev=1#1)|\n";
+        assert_eq!(unreleased_git_crates(out).len(), 4);
+    }
+
+    #[test]
+    fn a_crate_for_the_registry_may_not_depend_on_one_that_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            ".github/scripts/publish-crates.txt",
+            "krishiv-common\nkrishiv-cli\n",
+        );
+        write("crates/krishiv-common/Cargo.toml", "");
+        write("crates/krishiv-assistant/Cargo.toml", "");
+        // `krishiv-client` is no crate of this workspace: it comes from crates.io.
+        let common = "[dependencies]\nkrishiv-common = { workspace = true }\n\
+                      krishiv-client = { workspace = true }\n";
+        write("crates/krishiv-cli/Cargo.toml", common);
+        assert_eq!(check_unlisted_dependencies(dir.path()), Ok(()));
+
+        let optional =
+            format!("{common}krishiv-assistant = {{ workspace = true, optional = true }}\n");
+        write("crates/krishiv-cli/Cargo.toml", &optional);
+        assert_eq!(
+            check_unlisted_dependencies(dir.path()).unwrap_err(),
+            "krishiv-cli: is for crates.io and depends on krishiv-assistant, which is not"
+        );
+
+        // A test may use it: the uploaded crate does not name it.
+        let test_only = format!("{common}[dev-dependencies]\nkrishiv-assistant.workspace = true\n");
+        write("crates/krishiv-cli/Cargo.toml", &test_only);
+        assert_eq!(check_unlisted_dependencies(dir.path()), Ok(()));
     }
 
     #[test]

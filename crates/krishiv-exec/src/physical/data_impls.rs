@@ -12,6 +12,8 @@ plan_data!(tuple SubqueryId(id));
 plan_data!(tuple ExchangeId(id));
 plan_data!(tuple SharedId(id));
 plan_data!(struct SharedPlan { id, plan, explain, deterministic, ordered });
+plan_data!(struct TransferStep { plan, filters, explain });
+plan_data!(struct TransferFilter { id, column, options });
 plan_data!(
     enum ValueId {
         Filter(id),
@@ -148,9 +150,18 @@ plan_data!(enum PhysNode {
     StreamExchange(exchange),
     StreamDeltaScan(plan),
     StreamDeltaJoin(plan),
+    StreamMatchJoin(plan),
+    StreamSymmetricJoin(plan),
+    StreamDedup(plan),
+    StreamLimit(plan),
+    StreamTopN(plan),
+    StreamWindow(plan),
     StreamIncAggregate(plan),
     StreamDistinct(plan),
     StreamRecomputeGroups(plan),
+    StreamLookupJoin(plan),
+    StreamSource(plan),
+    StreamWatermark(plan),
     StreamExchangeSource { edge, keys, schema },
     SharedRead { id, layout },
     UnionLoop { id, anchor, recursive, layout, nullable, limits },
@@ -214,4 +225,4 @@ plan_data!(struct SortMergeJoinPlan {
 plan_data!(struct NestedLoopPlan {
     probe, build, join_type, residual, marks, probe_schema
 });
-plan_data!(struct PhysicalPlan { root, shared, schema, explain, warnings, env, guarded });
+plan_data!(struct PhysicalPlan { root, shared, schema, explain, warnings, env, guarded, transfers });
