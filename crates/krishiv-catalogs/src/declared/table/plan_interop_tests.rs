@@ -77,6 +77,7 @@ fn run(s: &Session, sql: &str) {
 }
 
 /// Position deletes (format 2) and deletion vectors (format 3), files of two partition specs and of two schemas.
+/// The filters go to the server, whose plan must keep every row they keep.
 /// Equality deletes are not here: no SQL of Krishiv or Spark writes them.
 #[test]
 fn a_real_server_plans_the_rows_krishiv_plans() {
@@ -114,6 +115,18 @@ fn a_real_server_plans_the_rows_krishiv_plans() {
             (
                 format!("SELECT id, label FROM {t} WHERE id > 3 AND label <> 'd'"),
                 pairs(&[(6, "f")]),
+            ),
+            (
+                format!("SELECT id, label FROM {t} WHERE id IN (1, 4, 5) OR label LIKE 'f%'"),
+                pairs(&[(1, "a"), (4, "d"), (6, "f")]),
+            ),
+            (
+                format!("SELECT id, label FROM {t} WHERE NOT (id < 4 OR label IS NULL)"),
+                pairs(&[(4, "d"), (6, "f")]),
+            ),
+            (
+                format!("SELECT id, label FROM {t} WHERE id NOT IN (1, 3) AND length(label) = 1"),
+                pairs(&[(4, "d"), (6, "f")]),
             ),
             (
                 format!("SELECT count(*), max(label) FROM {t}"),
