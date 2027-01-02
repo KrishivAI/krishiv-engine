@@ -6,7 +6,7 @@
 //! compares the rows left, the last commit's operation, the number of commits and the error class.
 
 use futures::executor::block_on;
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connectors_iceberg::testing::{WrittenTable, write_table};
 use krishiv_plan::analyzer::{
     AccessDecision, AccessPolicy, BoxFuture, PolicyVersion, Principal, Privilege, Securable,
@@ -297,6 +297,44 @@ fn a_backslash_in_a_static_partition_value_names_that_partition_only() {
             let expected = expected.map(|(id, row)| (id, row.to_owned()));
             assert_eq!(left, expected, "escapedStringLiterals={escaped} {target}");
         }
+    }
+}
+
+/// A static value of a typed column is one value, whatever characters it holds and however the
+/// session reads literals: text that is no number fails the cast and no row is replaced.
+#[test]
+fn a_quote_or_backslash_in_a_typed_static_value_fails_the_cast() {
+    for escaped in ["false", "true"] {
+        let dir = tempfile::tempdir().unwrap();
+        let table = empty_table(dir.path(), "two");
+        let (server, _lake) = catalog(&table, &[]);
+        let s = writable(&server);
+        s.conf()
+            .set("spark.sql.parser.escapedStringLiterals", escaped)
+            .unwrap();
+        run(&s, "INSERT INTO lake.db.t VALUES (1L,'a',1),(2L,'a',2)").unwrap();
+        for value in [
+            r#""1' AS INT) + CAST('1""#,
+            r#""1'""#,
+            r"'1\\'",
+            r#""\' AS INT) -- ""#,
+        ] {
+            let sql =
+                format!("INSERT OVERWRITE lake.db.t PARTITION (p = 'a', q = {value}) SELECT 9L");
+            let e = run(&s, &sql).unwrap_err();
+            assert_eq!(
+                e.error_class(),
+                ErrorClass::CastInvalidInput,
+                "escapedStringLiterals={escaped} {value}: {e}"
+            );
+        }
+        assert_eq!(
+            rows(
+                &s,
+                "SELECT id, concat(p, '/', q) FROM lake.db.t ORDER BY id"
+            ),
+            [(1, "a/1".to_owned()), (2, "a/2".to_owned())]
+        );
     }
 }
 

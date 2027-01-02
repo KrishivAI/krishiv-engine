@@ -28,7 +28,7 @@ use std::sync::{Arc, OnceLock};
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
-use krishiv_exec::{FileSelections, GlobalState, LocalState, Source, TaskContext};
+use krishiv_exec::{ClaimReport, FileSelections, GlobalState, LocalState, Source, TaskContext};
 use krishiv_io::{
     FieldMapping, FileFormat, FileRef, FilterId, FormatOptions, IoContext, MetadataPins,
     RowSelection, VersionToken, WithoutFieldIds,
@@ -355,6 +355,27 @@ impl Source for DeleteSource {
         global: &GlobalState,
     ) -> krishiv_exec::Result<LocalState> {
         self.inner.local_state(ctx, global)
+    }
+
+    fn single_partition(&self, global: &GlobalState) -> bool {
+        self.inner.single_partition(global)
+    }
+
+    fn parked(&self, local: &LocalState, parked: bool) {
+        self.inner.parked(local, parked);
+    }
+
+    fn set_turn(
+        &self,
+        local: &mut LocalState,
+        turn: Arc<krishiv_io::ScanTurn>,
+        claims: ClaimReport,
+    ) {
+        self.inner.set_turn(local, turn, claims);
+    }
+
+    fn unmark_spark_dpp(&self, id: FilterId) {
+        self.inner.unmark_spark_dpp(id);
     }
 
     fn get_data<'a>(

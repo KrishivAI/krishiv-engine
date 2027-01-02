@@ -70,7 +70,8 @@ pub(crate) enum DeclaredMode<'a> {
 /// The condition `INSERT OVERWRITE .. PARTITION (k = v, ..)` replaces the rows of, as SQL text.
 /// Each value is a literal of its column's type: a cast in the filter would not translate to the
 /// table's own. With `escaped_strings` (`spark.sql.parser.escapedStringLiterals`) a literal is
-/// read as written, so a value is not escaped, and one that cannot be quoted so is refused.
+/// read as written, so a value is not escaped, and one that cannot be quoted so is refused. A
+/// number or boolean goes in without quotes, so a text that is not one of its type is refused.
 fn static_condition(
     columns: &[TableColumn],
     statics: &[(String, String)],
@@ -100,6 +101,12 @@ fn static_condition(
             .iter()
             .find(|c| c.name == *key)
             .map(|c| &c.data_type);
+        if let Some(t) = data_type.filter(|t| !reads_as(value, t)) {
+            return Err(super::internal(format!(
+                "the static value of the partition column {name} is not a literal of its type {}",
+                t.simple_string()
+            )));
+        }
         let literal = match data_type {
             Some(DataType::String) => text()?,
             Some(DataType::Boolean | DataType::Integer) => value.to_owned(),
@@ -119,6 +126,31 @@ fn static_condition(
         parts.push(format!("{name} = {literal}"));
     }
     Ok(parts.join(" AND "))
+}
+
+/// Whether `value` is the text of a number or boolean of `data_type`; any text is one of a type
+/// whose literal [`static_condition`] quotes.
+fn reads_as(value: &str, data_type: &DataType) -> bool {
+    match data_type {
+        DataType::Boolean => matches!(value, "true" | "false"),
+        DataType::Byte => value.parse::<i8>().is_ok(),
+        DataType::Short => value.parse::<i16>().is_ok(),
+        DataType::Integer => value.parse::<i32>().is_ok(),
+        DataType::Long => value.parse::<i64>().is_ok(),
+        DataType::Decimal(_) => {
+            let (number, exponent) = value
+                .split_once(['e', 'E'])
+                .map_or((value, None), |(n, e)| (n, Some(e)));
+            let number = number.strip_prefix(['+', '-']).unwrap_or(number);
+            let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+            let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+            digits(whole)
+                && digits(fraction)
+                && !(whole.is_empty() && fraction.is_empty())
+                && exponent.is_none_or(|e| e.parse::<i32>().is_ok())
+        }
+        _ => true,
+    }
 }
 
 /// Iceberg's write option that names the branch a write goes to.
@@ -1065,6 +1097,55 @@ mod tests {
                 text[at..].to_owned()
             }
         }
+    }
+
+    /// A number or boolean is written into the condition without quotes, so only the text of one is.
+    #[test]
+    fn a_static_value_that_is_not_of_its_type_makes_no_condition() {
+        let decimal = DataType::Decimal(krishiv_types::DecimalType::try_new(10, 2).unwrap());
+        let condition = |data_type: &DataType, value: &str| {
+            let column = TableColumn::new("p", data_type.clone(), true);
+            let statics = [("p".to_owned(), value.to_owned())];
+            super::static_condition(&[column], &statics, false)
+        };
+        for (data_type, value, literal) in [
+            (DataType::Boolean, "true", "true"),
+            (DataType::Byte, "-128", "-128Y"),
+            (DataType::Short, "7", "7S"),
+            (DataType::Integer, "-7", "-7"),
+            (DataType::Long, "7", "7L"),
+            (decimal.clone(), "-1.50", "-1.50BD"),
+            (decimal.clone(), "0E-7", "0E-7BD"),
+            (DataType::Date, "2024-01-05", "DATE '2024-01-05'"),
+        ] {
+            let text = condition(&data_type, value).unwrap();
+            assert_eq!(text, format!("`p` = {literal}"));
+        }
+        for data_type in [
+            DataType::Boolean,
+            DataType::Byte,
+            DataType::Short,
+            DataType::Integer,
+            DataType::Long,
+            decimal,
+        ] {
+            for value in [
+                "",
+                "x",
+                "1 OR 1=1",
+                "true OR true",
+                "1--",
+                ".",
+                "-",
+                "1e",
+                "1.2.3",
+            ] {
+                let e = condition(&data_type, value).unwrap_err();
+                assert_eq!(e.error_class(), ErrorClass::InternalError, "{value}: {e}");
+            }
+        }
+        assert!(condition(&DataType::Byte, "128").is_err());
+        assert!(condition(&DataType::Integer, "TRUE").is_err());
     }
 
     /// The longest ending of the target's name goes; the table's own name does not qualify a branch.

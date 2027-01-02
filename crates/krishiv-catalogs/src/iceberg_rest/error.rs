@@ -207,7 +207,7 @@ impl RestError {
 
     /// What a user may be told: Krishiv's own words for the kind of failure, and the HTTP status. Never a
     /// server's message; an `ErrorModel.type` only when it is a plain identifier.
-    fn reason(&self) -> String {
+    pub(super) fn reason(&self) -> String {
         match self {
             Self::Timeout => "the request timed out".to_owned(),
             Self::Limit(_) => "a limit was exceeded".to_owned(),

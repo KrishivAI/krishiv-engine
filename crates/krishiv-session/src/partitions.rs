@@ -32,14 +32,14 @@ use krishiv_common::error::{
     LegacyErrorTemp1267, LegacyErrorTemp2036, PartitionsAlreadyExist, PartitionsNotFound,
 };
 use krishiv_common::names::check_column_name_duplication;
-use krishiv_plan::Literal;
 use krishiv_plan::analyzer::Privilege;
+use krishiv_plan::{Literal, LogicalPlan, PlanNode};
 use krishiv_sql::StatementClass;
 use krishiv_sql::ast::{AlterTableAction, BucketSpec, Expr, PartitionSpec, PartitionWithLocation};
 use krishiv_types::DataType;
 
 use crate::dataframe::DataFrame;
-use crate::functions::col;
+use crate::functions::{col, lit};
 use crate::session::Session;
 use crate::store::{
     BucketMeta, CatalogPartition, CatalogStore, CatalogTable, PartitionStats, StoreColumn,
@@ -736,15 +736,16 @@ impl Session {
             )?;
             env.config = Arc::new(config);
             env.analysis.conf.ansi = ansi;
-            let sql = format!(
-                "SELECT CAST(CAST('{}' AS {}) AS STRING)",
-                static_value(value)
-                    .unwrap_or(value)
-                    .replace('\\', "\\\\")
-                    .replace('\'', "\\'"),
-                column.data_type.simple_string()
-            );
-            let analysis = self.analyze_variable_query_in(&sql, env).await?;
+            // Built as a plan, never as SQL text: how a literal is read depends on the session's
+            // parser settings.
+            let cast = lit(static_value(value).unwrap_or(value).to_owned())
+                .cast(column.data_type.clone())
+                .cast(DataType::String);
+            let row = LogicalPlan::new(PlanNode::OneRowRelation);
+            let analysis = DataFrame::new(self.clone(), Arc::new(row))
+                .select([cast])
+                .analyzed_in(env)
+                .await?;
             let batches = self.run_analyzed_variable_query(&analysis).await?;
             let batch = batches
                 .iter()

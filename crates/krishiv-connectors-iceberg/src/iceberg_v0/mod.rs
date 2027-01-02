@@ -107,6 +107,8 @@ mod cow_tests;
 #[cfg(test)]
 mod data_file_tests;
 #[cfg(test)]
+mod delete_source_tests;
+#[cfg(test)]
 mod delete_tests;
 #[cfg(test)]
 mod delete_where_tests;

@@ -3023,6 +3023,42 @@ fn added_and_inserted_partition_values_are_cast_to_their_types() {
     assert!(dir.path().join("b/p=7").is_dir());
 }
 
+/// A partition value is one value, whatever characters it holds and however the session reads
+/// literals: a quote or a backslash in a value of a typed column fails its cast.
+#[test]
+fn a_quote_or_backslash_in_a_typed_partition_value_fails_the_cast() {
+    for escaped in ["false", "true"] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(dir.path());
+        run(
+            &s,
+            &format!("set spark.sql.parser.escapedStringLiterals={escaped}"),
+        );
+        run(
+            &s,
+            "create table a(x int, p int, d date) using parquet partitioned by (p, d)",
+        );
+        run(&s, "insert into a partition (p=1, d='2024-01-05') select 1");
+        for (p, d) in [
+            (r#""1' AS INT) + CAST('1""#, "'2024-01-05'"),
+            (r#""1'""#, "'2024-01-05'"),
+            (r"'1\\'", "'2024-01-05'"),
+            ("1", r#""2024-01-05' AS DATE) + CAST('1""#),
+            ("1", r#""2024-01-05'""#),
+            ("1", r"'2024-01-05\\'"),
+        ] {
+            for sql in [
+                format!("insert overwrite a partition (p={p}, d={d}) select 9"),
+                format!("alter table a add partition (p={p}, d={d})"),
+            ] {
+                assert_eq!(class(&s, &sql), "CAST_INVALID_INPUT", "{escaped} {sql}");
+            }
+        }
+        assert_eq!(rows(&s, "show partitions a"), ["p=1/d=2024-01-05"]);
+        assert_eq!(rows(&s, "select concat_ws('|', x, p) from a"), ["1|1"]);
+    }
+}
+
 /// `ALTER TABLE .. PARTITION (..) SET LOCATION` casts its spec as ADD and RENAME do: the rows of a real Spark run
 /// (3.5.9, 4.0.5, 4.1.4 and 4.2.0 agree; krishiv-internal `research/spark/partition-followups/probe4.py`).
 #[test]

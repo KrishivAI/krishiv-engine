@@ -31,6 +31,9 @@
 //! A limit, in Java too (`WapUtil.isWapIdPublished`, `lookupAncestorBySourceSnapshot`): the checks
 //! look at the snapshots of `main` the table still holds. A copy leaves the picked snapshot where it
 //! is, so once the copy has expired and the picked snapshot has not, a repeated call is not noticed.
+//!
+//! A snapshot that is neither an append nor a dynamic overwrite (a `DELETE`, `UPDATE` or `MERGE`)
+//! only moves `main` forward, and its WAP id is not looked up first, as in `CherryPickOperation`.
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
