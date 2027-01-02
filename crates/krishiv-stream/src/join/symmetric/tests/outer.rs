@@ -463,7 +463,9 @@ async fn rows_after_a_restart_follow_the_new_interval_and_the_old_ones_stay_gone
 
             for id in [21, 22] {
                 again = restored(&mut again, spec(within(-10, 0))).await;
-                assert_eq!(again.committed(Left).await, 4, "{case}");
+                // The inner join's old row stays in its bucket, noted as gone.
+                let held = if outer { 4 } else { 5 };
+                assert_eq!(again.committed(Left).await, held, "{case}");
                 again.begin(10).await;
                 let matched = again.push(Right, &batch(&[row(1, 20, id)])).await;
                 assert_eq!(matched, [(11, id), (12, id), (13, id)], "{case}");
@@ -477,4 +479,54 @@ async fn rows_after_a_restart_follow_the_new_interval_and_the_old_ones_stay_gone
             assert_eq!(again.committed(Left).await, 0, "{case}");
         }
     }
+}
+
+/// Many old rows in the bucket the old bound fell into need no memory when a run with a wider interval takes over.
+#[tokio::test]
+async fn a_restart_with_a_wider_interval_fits_a_small_memory_limit() {
+    const ROWS: i64 = 4_000;
+    let backend = Arc::new(MemoryBackend::new());
+    let spec = |bounds| {
+        let mut spec = join(StreamJoinType::Inner, &backend, 100);
+        spec.bounds = bounds;
+        spec
+    };
+    let mut run = Run::new(spec(within(10, 60))).await;
+    run.begin(NO_WATERMARK).await;
+    let old: Vec<_> = (0..ROWS).map(|id| row(1, 25, id)).collect();
+    run.push(Left, &batch(&old)).await;
+    run.push(Left, &batch(&[row(1, 50, ROWS)])).await;
+    // The rows at 25 go; their bucket, up to 100, stays.
+    run.begin(20).await;
+    let snapshots = run.checkpoint().await;
+
+    let mut wider = spec(within(-40, 60));
+    wider.restore = RestoreFrom::for_tests(&snapshots);
+    let mut again = Run::with_memory(wider, Some(64 << 10)).await;
+    again.epoch = run.epoch;
+    again.budget = 16 << 10;
+    again.begin(20).await;
+    again.push(Left, &batch(&[row(1, 25, 9_000)])).await;
+    let snapshots = again.checkpoint().await;
+    again.begin(20).await;
+    let right = batch(&[row(1, 30, 9_100)]);
+    assert_eq!(
+        again.push(Right, &right).await,
+        [(ROWS, 9_100), (9_000, 9_100)]
+    );
+
+    // Wider once more: what either run evicted stays gone.
+    let mut widest = spec(within(-90, 60));
+    widest.restore = RestoreFrom::for_tests(&snapshots);
+    let mut last = Run::with_memory(widest, Some(64 << 10)).await;
+    last.epoch = again.epoch;
+    last.budget = 16 << 10;
+    last.begin(20).await;
+    assert_eq!(
+        last.push(Right, &right).await,
+        [(ROWS, 9_100), (9_000, 9_100)]
+    );
+    last.begin(200).await;
+    last.checkpoint().await;
+    assert_eq!(last.committed(Left).await, 0);
 }

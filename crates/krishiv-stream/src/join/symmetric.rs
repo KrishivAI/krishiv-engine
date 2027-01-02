@@ -168,8 +168,6 @@ struct JoinTask {
     handle: Box<dyn StateHandle>,
     memory: Reservation,
     epoch: Option<EpochId>,
-    /// The first epoch of this run: rows of earlier ones come from the checkpoint.
-    first: Option<EpochId>,
     predicates: StreamJoinPredicates,
     watermark: WatermarkView,
     cursor: Option<Cursor>,
@@ -185,14 +183,8 @@ struct SideState {
     overlay: Overlay,
     /// By key group.
     meta: BTreeMap<KeyGroup, JoinMeta>,
-    /// The `evicted_us` of each group's record at the start. The checkpoint's rows at or below it are gone for the run
-    /// that wrote it, and for this one whatever its interval, though the bucket the bound fell into still holds them.
-    /// It says nothing of the rows of this run: where this run evicts less, its first barrier deletes those old rows,
-    /// takes the group from here and goes on with its own bound (`restored`).
-    restored_us: BTreeMap<KeyGroup, i64>,
-    /// Where the deletion of the old rows goes on in its group; `None` at a group's start.
-    restored_from: Option<Bytes>,
-    /// The groups whose `evicted_us` moved since the last checkpoint, which deletes their rows and stores the record.
+    /// The groups whose `evicted_us` moved since the last checkpoint, by an eviction or a restart: the next one deletes
+    /// their rows and stores the record.
     moved: BTreeSet<KeyGroup>,
     /// The groups the overlay may hold rows of.
     held: BTreeSet<KeyGroup>,
@@ -434,7 +426,6 @@ impl SymmetricJoin {
             handle,
             memory: ctx.exec.consumer().reservation(),
             epoch: None,
-            first: None,
             predicates: StreamJoinPredicates {
                 left: spec.left.predicate.clone(),
                 right: spec.right.predicate.clone(),
@@ -458,17 +449,17 @@ impl SymmetricJoin {
         store: &mut Box<dyn StateHandle>,
     ) -> Result<SideState> {
         let mut meta = BTreeMap::new();
-        let mut restored_us = BTreeMap::new();
         let matched = self.matched_rows(side);
         if (self.spec.restore.as_ref()).is_none_or(|r| r.snapshots.is_empty()) {
             let new = JoinMeta {
                 buckets: self.buckets,
                 evicted_us: i64::MIN,
                 matched,
+                gone: Vec::new(),
             };
             for &group in owned {
                 store.put(JoinMeta::key(group, self.meta.slot, side), new.encode());
-                meta.insert(group, new);
+                meta.insert(group, new.clone());
             }
         } else {
             let keys: Vec<Bytes> = owned
@@ -503,7 +494,6 @@ impl SymmetricJoin {
                     stored.matched = matched;
                     store.put(JoinMeta::key(group, self.meta.slot, side), stored.encode());
                 }
-                restored_us.insert(group, stored.evicted_us);
                 meta.insert(group, stored);
             }
         }
@@ -511,8 +501,6 @@ impl SymmetricJoin {
             place: self.rows[index(side)],
             overlay: Overlay::default(),
             meta,
-            restored_us,
-            restored_from: None,
             moved: BTreeSet::new(),
             held: BTreeSet::new(),
             stored: HashMap::new(),
@@ -650,7 +638,6 @@ impl SymmetricJoin {
         let late_us = task.watermark.for_late_events_us;
         let unstored = self.unstored_us(task, cursor.side);
         let epoch = task.epoch.map(|epoch| epoch.0);
-        let first_epoch = task.first.map_or(0, |epoch| epoch.0);
         loop {
             if cursor.scans.is_empty() {
                 let next = self.next_scan(cursor, &task.sides[other], late_us)?;
@@ -708,13 +695,9 @@ impl SymmetricJoin {
                     let row = cursor.rows.get(probe.at);
                     row.is_some_and(|row| row.event_us <= expired)
                 });
-                let gone_us = (cursor.rows.get(probe.at))
-                    .and_then(|row| task.sides[other].restored_us.get(&row.group));
-                let gone = |row: &RowKey<'_>| {
-                    row.epoch < first_epoch
-                        && row.event_us != NULL_TIME
-                        && gone_us.is_some_and(|&at| row.event_us <= at)
-                };
+                let meta = (cursor.rows.get(probe.at))
+                    .and_then(|row| task.sides[other].meta.get(&row.group));
+                let gone = |row: &RowKey<'_>| meta.is_some_and(|meta| meta.is_gone(row));
                 counters.scans += 1;
                 cursor.work = cursor.work.saturating_add(chunk.read + SCAN_BYTES);
                 let mut entries = chunk.entries.into_iter().peekable();
@@ -967,8 +950,7 @@ impl SymmetricJoin {
             };
             let state = &mut task.sides[index(side)];
             for (&group, meta) in &mut state.meta {
-                if expired > meta.evicted_us {
-                    meta.evicted_us = expired;
+                if meta.evict(expired) {
                     state.moved.insert(group);
                 }
             }
@@ -991,11 +973,6 @@ impl SymmetricJoin {
                 "a barrier of epoch {} reached a stream join in {:?}",
                 frame.epoch.0, task.epoch
             )));
-        }
-        if task.eviction.is_none()
-            && let Some(step) = self.forget_restored(task).await?
-        {
-            return Ok(step);
         }
         if let Some(step) = self.return_expired(task).await? {
             return Ok(step);
@@ -1089,7 +1066,6 @@ impl JoinTask {
 
     fn begin(&mut self, epoch: &EpochContext) {
         self.epoch = Some(epoch.epoch);
-        self.first.get_or_insert(epoch.epoch);
         self.watermark = epoch.watermark;
         for side in &mut self.sides {
             side.stored.clear();
@@ -1219,7 +1195,11 @@ impl StreamStateOp for SymmetricJoin {
                     if let Some(conditions) = &self.spec.conditions {
                         task.predicates = conditions.at(epoch.batch_timestamp_us)?;
                     }
+                    let first = task.epoch.is_none();
                     task.begin(epoch);
+                    if first {
+                        self.restart(task, epoch.epoch.0);
+                    }
                 }
                 EmitTrigger::Watermark(view) => task.watermark = *view,
                 EmitTrigger::Barrier(frame) => return self.barrier(*frame, task).await,
