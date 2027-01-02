@@ -51,6 +51,8 @@ pub(crate) use declared::confined_inputs;
 #[cfg(test)]
 mod declared_tests;
 mod file_tables;
+#[cfg(feature = "streaming")]
+mod followed;
 mod frozen_reads;
 use frozen_reads::frozen_target;
 pub(crate) use frozen_reads::{freeze_reads, frozen_reads, thaw};
@@ -394,10 +396,10 @@ pub(crate) struct QueryCatalog {
     files: Arc<FileReads>,
     /// The Delta tables of the query's scans, opened before planning.
     #[cfg_attr(
-        not(feature = "delta"),
+        not(any(feature = "delta", feature = "streaming")),
         expect(
             dead_code,
-            reason = "read by the Delta reads of the `delta` feature only"
+            reason = "read by Delta reads and by streams joined with a table only"
         )
     )]
     pub(crate) delta: Arc<crate::delta::DeltaReads>,

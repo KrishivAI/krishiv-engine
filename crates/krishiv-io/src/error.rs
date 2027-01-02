@@ -268,6 +268,12 @@ pub(crate) fn not_found(path: &str) -> KrishivError {
     .into()
 }
 
+/// `FAILED_READ_FILE.FILE_NOT_EXIST`, as the read of `file` would fail if it is gone.
+#[must_use]
+pub fn file_not_exist(file: &crate::FileRef) -> KrishivError {
+    not_found(&file.display_path())
+}
+
 /// `KRISHIV_FILE_CHANGED_DURING_READ`.
 pub(crate) fn changed(path: &str, version: &str) -> KrishivError {
     KrishivFileChangedDuringRead {

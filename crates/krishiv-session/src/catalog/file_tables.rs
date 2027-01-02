@@ -357,7 +357,7 @@ impl QueryCatalog {
 
     /// The `avgLen` of each analyzed column of the permanent table `key` reads (none for any
     /// other read).
-    fn stored_widths(&self, key: &FilesKey) -> Vec<(String, f64)> {
+    pub(super) fn stored_widths(&self, key: &FilesKey) -> Vec<(String, f64)> {
         let (FilesKey::Table(k) | FilesKey::Reference { key: k, .. }) = key else {
             return Vec::new();
         };

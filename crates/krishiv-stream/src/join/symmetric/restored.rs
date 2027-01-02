@@ -19,7 +19,7 @@ impl SymmetricJoin {
     /// Takes the restored records over at the run's first epoch, `epoch`, whose watermark the task has.
     pub(super) fn restart(&self, task: &mut JoinTask, epoch: u64) {
         for side in [JoinSide::Left, JoinSide::Right] {
-            let bound = self.expired_us(task, side).unwrap_or(i64::MIN);
+            let bound = self.expired_us(&task.watermark, side).unwrap_or(i64::MIN);
             let state = &mut task.sides[index(side)];
             for (&group, meta) in &mut state.meta {
                 if meta.restart(epoch, bound) {

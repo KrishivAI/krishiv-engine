@@ -743,6 +743,7 @@ impl Decoder {
             Kind::StreamDeltaJoin(j) => self.stream_delta_join(j)?,
             Kind::StreamMatchJoin(j) => self.stream_match_join(j)?,
             Kind::StreamSymmetricJoin(j) => self.stream_symmetric_join(j)?,
+            Kind::StreamStaticJoin(j) => self.stream_static_join(j)?,
             Kind::StreamDedup(d) => self.stream_dedup(d)?,
             Kind::StreamLimit(l) => self.stream_limit(l)?,
             Kind::StreamWatermark(w) => self.stream_watermark(w)?,
@@ -911,7 +912,7 @@ impl Decoder {
         .transpose()
     }
 
-    fn hash_join(&mut self, j: &pb::HashJoinNode) -> Result<HashJoinPlan> {
+    pub(crate) fn hash_join(&mut self, j: &pb::HashJoinNode) -> Result<HashJoinPlan> {
         let (probe_keys, build_keys) = (usizes(&j.probe_keys)?, usizes(&j.build_keys)?);
         if probe_keys.len() != build_keys.len() || probe_keys.len() != j.null_safe.len() {
             return Err(corrupt("a hash join whose key lists differ in length"));

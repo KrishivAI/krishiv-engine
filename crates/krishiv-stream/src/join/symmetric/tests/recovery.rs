@@ -32,6 +32,7 @@ pub(super) async fn task_over(spec: SymmetricJoinSpec, groups: Range<u32>, epoch
         local,
         budget: 200,
         returned: Vec::new(),
+        keys: Default::default(),
         epoch,
     }
 }
@@ -171,8 +172,9 @@ async fn a_hot_key_larger_than_memory_joins_within_the_budget() {
         let step = run.op.prefetch(1, &right, BUDGET, &mut run.local).await;
         let step = step.expect("prefetch");
         let cursor = run.task().cursor.as_ref().expect("a cursor");
-        let largest = cursor.pinned.iter().map(|row| row.value.len()).max();
+        let largest = cursor.pairs.pinned.iter().map(|row| row.value.len()).max();
         let held = cursor
+            .pairs
             .pinned
             .iter()
             .map(|row| row.key.len() + row.value.len());
@@ -341,10 +343,24 @@ fn before_now() -> StreamJoinConditions {
 /// An epoch that runs again has the time it had before, which is before the restart's.
 #[tokio::test]
 async fn a_condition_on_the_current_time_follows_each_epoch_and_a_restart() {
+    for unbounded in [false, true] {
+        follows_the_clock(unbounded).await;
+    }
+}
+
+/// `unbounded`: the join has no time bound, so its rows are stored key first and not in buckets.
+async fn follows_the_clock(unbounded: bool) {
     let backend = Arc::new(MemoryBackend::new());
-    let spec = || SymmetricJoinSpec {
-        conditions: Some(before_now()),
-        ..interval(&backend)
+    let spec = || {
+        let mut spec = interval(&backend);
+        spec.conditions = Some(before_now());
+        if unbounded {
+            spec.bounds = JoinStateBounds {
+                left: SideBound::None,
+                right: SideBound::None,
+            };
+        }
+        spec
     };
     let watermark = WatermarkView {
         for_late_events_us: NO_WATERMARK,

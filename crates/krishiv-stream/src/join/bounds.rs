@@ -141,6 +141,38 @@ pub fn state_watermark(bounds: &JoinStateBounds, side: JoinSide, watermark_us: i
     }
 }
 
+/// How the rows of a join's two sides, left then right, expire in the key-first layout, or `None` for a join whose
+/// state is laid out by time buckets.
+///
+/// Buckets need a probe that ends at both sides and a watermark that expires both: a key that is the event time, or a
+/// time interval when both sides have a watermark (`both_late`). Any other join reads whole keys. There a row expires
+/// once its event time plus the offset, in microseconds, is at or below the eviction watermark, as in
+/// [`state_watermark`]; a side without an offset is kept for ever. As in Spark, a time condition expires nothing unless
+/// both sides have a watermark.
+#[must_use]
+pub(crate) fn key_first_expiry(
+    bounds: &JoinStateBounds,
+    both_late: bool,
+) -> Option<[Option<i64>; 2]> {
+    let by_key = |bound| matches!(bound, SideBound::KeyWatermark { .. });
+    let interval = |bound| matches!(bound, SideBound::Interval { .. });
+    if by_key(bounds.left) && by_key(bounds.right)
+        || both_late && interval(bounds.left) && interval(bounds.right)
+    {
+        return None;
+    }
+    let offset = |bound| match bound {
+        SideBound::Interval { lower, .. } | SideBound::LowerOnly { lower } if both_late => {
+            let past = if lower.strict { 0 } else { MILLISECOND_US };
+            let offset = past - i128::from(lower.offset_us);
+            // Saturates only for an offset of `i64::MIN`, which then expires a microsecond early at most.
+            Some(i64::try_from(offset).unwrap_or(i64::MAX))
+        }
+        _ => None,
+    };
+    Some([offset(bounds.left), offset(bounds.right)])
+}
+
 impl SideBound {
     /// The inclusive range of this side's event times that a row of the other side at `event_us` can match, or `None`
     /// when it is empty. An open end is the end of the type; a key bound does not restrict the time.

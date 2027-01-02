@@ -111,6 +111,8 @@ pub struct ViewExpansion {
     /// view's query (an `EXPLAIN`, a query profile) is asked them too, as an invoker would be.
     /// Empty otherwise.
     pub owner_reads: Vec<super::SecurableUse>,
+    /// For a [`ViewSecurity::Definer`] view: who `owner_reads` were authorized for. A running query asks them again.
+    pub owner: Option<String>,
 }
 
 impl ViewExpansion {
@@ -131,6 +133,7 @@ impl ViewExpansion {
             bases_authorized,
             output: None,
             owner_reads: Vec::new(),
+            owner: None,
         }
     }
 

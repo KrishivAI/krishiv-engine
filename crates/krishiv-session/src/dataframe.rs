@@ -922,16 +922,18 @@ impl DataFrame {
     /// which lists them again. A run ([`Self::action_analysis`]) also takes, once, an analysis
     /// that read files but has not run yet.
     pub(crate) async fn analysis(&self) -> Result<Arc<Analysis>, KrishivError> {
-        self.analysis_with(false, false, None).await
+        self.analysis_with(false, false, None, None).await
     }
 
     /// `run`: the analysis is for a run of the query, which may take an unrun analysis that
     /// read files ([`Analysis::unrun`]). `whole`: where a trial leaves a definer view's failure.
+    /// `policy`: asked in place of the session's, by a fresh analysis.
     async fn analysis_with(
         &self,
         quiet_denials: bool,
         run: bool,
         whole: Option<&WholeRefusal>,
+        policy: Option<&Arc<dyn krishiv_plan::analyzer::AccessPolicy>>,
     ) -> Result<Arc<Analysis>, KrishivError> {
         let cached = self
             .analysis
@@ -960,6 +962,7 @@ impl DataFrame {
             _ => None,
         };
         if let Some(a) = cached
+            && policy.is_none()
             && !a.env.catalog.has_bound_scans()
             && !a.env.catalog.has_listed_files()
             && a.is_current(&env)
@@ -970,7 +973,7 @@ impl DataFrame {
         {
             return Ok(a);
         }
-        env.set_quiet_denials(quiet_denials, &self.session.state.policy);
+        env.set_quiet_denials(quiet_denials, policy.unwrap_or(&self.session.state.policy));
         if let Some(slot) = whole {
             env.leave_refusal_in(slot);
         }
@@ -1001,7 +1004,7 @@ impl DataFrame {
     /// class. A first analysis that fails is left to the caller, as before:
     /// inside `sql` its refusal handler records it.
     pub(crate) async fn action_analysis(&self) -> Result<Arc<Analysis>, KrishivError> {
-        let error = match self.analysis_with(false, true, None).await {
+        let error = match self.analysis_with(false, true, None, None).await {
             Ok(a) => return Ok(a),
             Err(error) => error,
         };

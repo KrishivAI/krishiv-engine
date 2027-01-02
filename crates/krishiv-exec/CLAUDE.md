@@ -55,6 +55,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `output_cap.rs` `OutputCap`: a hash join output batch ends at `batch_size` rows or a byte target
 - `nested/build.rs` the nested-loop join's build sink, `nested/build/combined.rs` the spill hook of its ended drivers' rows
 - `broadcast.rs` `BroadcastTables`, a worker resource
+- `kept.rs` `KeptBuild`, `KeptProbe`: a build kept across the batches of a stream
 - `planner/aggregate.rs` aggregate lowering; a `GROUP BY` key that other column keys determine is not hashed (`tests/planner/dependent_keys.rs`)
 
 ## Key files
@@ -75,6 +76,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/physical/mod.rs` `PhysNode` and `PhysicalPlan` as serializable data
 - `src/physical/stream.rs` the incremental-view stream nodes and the streaming source as plan data
 - `src/physical/instantiate/stream_ops.rs` a streaming plan's filters, projections and generators as operators, compiled again per epoch
+- `src/physical/instantiate/stream_static.rs` the join of a stream with a table as one operator and its static input
+- `src/planner/stream_static_join.rs` plans that join: the stream probes, the static side is a batch plan
 - `src/planner/incremental.rs` `plan_incremental`: a view's change plan to the incremental physical nodes
 - `src/physical/instantiate/stream_join.rs` `StreamJoinConditions`: the one-sided conditions and residual of a `StreamSymmetricJoinPlan`, compiled for each epoch's time (S13); `delta_join_residual`: the compiled residual of a delta join (0.4 M1)
 - `src/planner/event_time.rs` `withWatermark` as `PhysNode::StreamWatermark`: numbers a query's watermarks

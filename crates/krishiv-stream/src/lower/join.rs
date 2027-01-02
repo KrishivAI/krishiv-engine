@@ -20,8 +20,8 @@ use super::{
 };
 use crate::definition::Definition;
 use crate::join::bounds::JoinSide;
-use crate::join::lower::{JoinState, check_bounds, join_spec};
-use crate::join::symmetric::{META, SymmetricJoin, output_schema, rows_state};
+use crate::join::lower::{JoinState, check_time_key, join_spec, state_expiry};
+use crate::join::symmetric::{META, SymmetricJoin, expiry_state, output_schema, rows_state};
 use crate::local::LocalInput;
 use crate::operator::StreamStateOp;
 use crate::plan_check::{OperatorDescriptor, OperatorKind, StateSchemas};
@@ -127,7 +127,8 @@ fn join_stage(
     left: &LoweredQuery,
     right: &LoweredQuery,
 ) -> Result<(StatefulStage, Definition), KrishivError> {
-    check_bounds(node, left.schema(), right.schema())?;
+    // Before the query has touched anything.
+    check_time_key(node, left.schema(), right.schema())?;
     let (hashes, definition) = Definition::join(left.defined()?, right.defined()?, node)?;
     let (left, right) = (Arc::clone(left.schema()), Arc::clone(right.schema()));
     let types: Vec<DataType> = node.keys.iter().map(|k| k.data_type.clone()).collect();
@@ -162,7 +163,16 @@ fn join_stage(
     };
     descriptor
         .states
-        .extend([right_state, (META.to_owned(), meta)]);
+        .extend([right_state, (META.to_owned(), meta.clone())]);
+    let expiring = [JoinSide::Left, JoinSide::Right]
+        .into_iter()
+        .zip(state_expiry(node)?);
+    descriptor.states.extend(
+        expiring
+            .filter(|(_, offset)| offset.is_some())
+            .map(|(side, _)| (expiry_state(&encoder, side), meta.clone())),
+    );
+    let spill = worker.spill_scope_if_available();
 
     let conditions = StreamJoinConditions::new(node, &left, &right, plan.env(), worker)?;
     let mut node = node.clone();
@@ -183,6 +193,7 @@ fn join_stage(
                     backend: state.backend,
                     layout: state.layout,
                     restore: state.restore,
+                    spill: spill.clone(),
                 },
             )?;
             spec.operator = state.operator;

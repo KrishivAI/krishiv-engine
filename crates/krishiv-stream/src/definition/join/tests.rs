@@ -234,3 +234,95 @@ fn the_stored_values_of_a_join_never_change() {
         ]
     );
 }
+
+/// The rows of a stream `a, b` joined on `a` with the first column of a table `k, x, x`, after `edit`.
+fn with_table(edit: impl FnOnce(&mut HashJoinPlan)) -> Definition {
+    let mut plan = crate::static_join::tests::join(JoinType::Inner, 1).join;
+    edit(&mut plan);
+    let table = ["k", "x", "x"].map(|name| Field::new(name, ArrowType::Int64, true));
+    let table = Schema::new(table.to_vec());
+    source(&["a", "b"], false)
+        .static_join(&plan, &table)
+        .unwrap()
+}
+
+/// What an edit of a stream-static join changes, and the edit.
+type StaticEdit = (&'static str, fn(&mut HashJoinPlan));
+
+#[test]
+fn each_part_of_a_stream_static_join_is_part_of_its_rows() {
+    let edits: [StaticEdit; 8] = [
+        ("outer", |p| p.join_type = JoinType::LeftOuter),
+        ("semi", |p| p.join_type = JoinType::LeftSemi),
+        ("one match", |p| p.single_match = true),
+        ("null safe", |p| p.null_safe = vec![true]),
+        ("stream key", |p| p.probe_keys = vec![1]),
+        ("table key", |p| p.build_keys = vec![1]),
+        ("the other x", |p| p.build_keys = vec![2]),
+        ("residual", |p| {
+            p.residual = Some(Residual {
+                layout: (0..5).map(AttrId).collect(),
+                conjuncts: vec![greater(3, 1)],
+            });
+        }),
+    ];
+    let mut rows = vec![with_table(|_| ()).rows];
+    for (what, edit) in edits {
+        let other = with_table(edit).rows;
+        assert!(!rows.contains(&other), "{what}");
+        rows.push(other);
+    }
+}
+
+/// A checkpoint of an aggregate above the join goes on when only the table's contents or plan changed.
+#[test]
+fn how_the_table_is_read_is_no_part_of_the_rows() {
+    let other = with_table(|p| *p.build = leaf());
+    assert_eq!(other, with_table(|_| ()));
+}
+
+#[test]
+fn a_stream_static_join_has_the_columns_its_type_returns() {
+    let stream = source(&["a", "b"], false).columns;
+    for (join_type, more) in [
+        (JoinType::Inner, 3),
+        (JoinType::LeftOuter, 3),
+        (JoinType::LeftSemi, 0),
+        (JoinType::NullAwareAnti, 0),
+        (JoinType::Existence, 1),
+    ] {
+        let columns = with_table(|p| p.join_type = join_type).columns;
+        assert_eq!(columns[..2], stream[..], "{join_type:?}");
+        assert_eq!(columns.len(), 2 + more, "{join_type:?}");
+        let distinct: std::collections::HashSet<_> = columns.iter().map(|c| c.hash).collect();
+        assert_eq!(distinct.len(), columns.len(), "{join_type:?}");
+    }
+}
+
+/// The size of a tumbling window on the stream's side is told to the operators above, apart from the lineage.
+#[test]
+fn a_window_size_changes_the_exact_rows_of_a_stream_static_join_alone() {
+    let plan = |join_type| {
+        let mut plan = crate::static_join::tests::join(JoinType::Inner, 1).join;
+        plan.join_type = join_type;
+        plan
+    };
+    let table = Schema::new(vec![Field::new("k", ArrowType::Int64, true)]);
+    let edits: [fn(&mut Definition) -> &mut Column; 2] =
+        [|stream| &mut stream.rows, |stream| &mut stream.columns[0]];
+    for edit in edits {
+        let joined = |size: u128| {
+            let mut stream = source(&["a", "b"], false);
+            edit(&mut stream).exact ^= size;
+            stream
+                .static_join(&plan(JoinType::Existence), &table)
+                .unwrap()
+        };
+        let (one, other) = (joined(1), joined(2));
+        assert_eq!(one.rows.hash, other.rows.hash);
+        assert_ne!(one.rows.exact, other.rows.exact);
+        let (one, other) = (one.columns[2], other.columns[2]);
+        assert_eq!(one.hash, other.hash);
+        assert_ne!(one.exact, other.exact);
+    }
+}

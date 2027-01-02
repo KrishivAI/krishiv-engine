@@ -112,6 +112,54 @@ fn a_table_of_many_files_opens_in_chunks() {
     assert_eq!(id.nulls, Some(0));
 }
 
+/// A table opened again over other files has their statistics and keeps its columns.
+#[test]
+fn a_reopened_table_describes_its_new_files() {
+    use krishiv_common::config::Config;
+    use krishiv_exec::planner::{FileTable, ListedFile, TableProvider as _};
+    use krishiv_io::parquet::ParquetFormat;
+    use krishiv_io::{FileFormat, FileRef, FormatOptions, IoConfig, IoScheduler, StoreId};
+    use object_store::ObjectStore;
+    use std::sync::Arc;
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/planner");
+    let store = Arc::new(object_store::local::LocalFileSystem::new_with_prefix(&dir).unwrap());
+    let sched = IoScheduler::new(IoConfig::default());
+    let id = StoreId::new("file://");
+    sched.register_store(id.clone(), Arc::clone(&store) as Arc<dyn ObjectStore>);
+    let at = object_store::path::Path::from("t.parquet");
+    let meta = rt
+        .block_on(object_store::ObjectStoreExt::head(store.as_ref(), &at))
+        .unwrap();
+    let file = FileRef::from_meta(id, &meta);
+    let schema = Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+        "id",
+        arrow_schema::DataType::Int32,
+        true,
+    )]));
+    let format: Arc<dyn FileFormat> = Arc::new(ParquetFormat);
+    let options = FormatOptions::defaults(ParquetFormat.options());
+    let config = Config::new();
+    rt.block_on(async {
+        let files = vec![file];
+        let open = FileTable::open(format, sched.context(), schema, files, options, &config, 2);
+        let old = open.await.unwrap();
+        let there = old.listed()[0].clone();
+        assert!(!there.gone);
+        let gone = ListedFile {
+            gone: true,
+            ..there.clone()
+        };
+        let listed = vec![there.clone(), gone, there];
+        let new = old.reopened(listed.clone(), &config, 2).await.unwrap();
+        assert_eq!(new.listed(), listed);
+        assert_eq!(old.statistics().unwrap().rows, 8);
+        assert_eq!(new.statistics().unwrap().rows, 16);
+        assert_eq!(new.files().len(), 2);
+    });
+}
+
 /// A table's footers are decoded on several threads of the I/O runtime, and
 /// no more of them are in progress than the request limit allows.
 #[test]

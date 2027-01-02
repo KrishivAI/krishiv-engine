@@ -30,16 +30,6 @@ const JOINS: &str = include_str!("../../../tests/spark-golden/streaming/join/spa
 const RESTARTS: &str =
     include_str!("../../../tests/spark-golden/streaming/join-restart/spark-4.2.0.json");
 
-/// Conditions that leave a side's state without a bound on both ends. Spark runs them as inner joins; here their
-/// state needs the key-first layout, and until it is used they are refused.
-const UNBOUNDED: [&str; 5] = [
-    "equi_only",
-    "interval_cast_long",
-    "lower_only",
-    "non_time_residual",
-    "upper_only",
-];
-
 /// The runs' chains: an operator with state above a join is refused.
 const CHAINS: [&str; 3] = [
     "chain-join-agg",
@@ -54,6 +44,8 @@ const UNSUPPORTED: &str = "KRISHIV_UNSUPPORTED_FEATURE";
 struct Input {
     side: &'static str,
     batches: Mutex<Vec<RecordBatch>>,
+    /// The source of the query that runs, which gets every later step's rows too.
+    running: Mutex<Option<Arc<MemorySource>>>,
 }
 
 impl Input {
@@ -61,6 +53,7 @@ impl Input {
         let input = Self {
             side,
             batches: Mutex::default(),
+            running: Mutex::default(),
         };
         Arc::new(input)
     }
@@ -95,7 +88,11 @@ impl Input {
     fn add(&self, rows: &Value) {
         let rows = rows.as_array().unwrap();
         if !rows.is_empty() {
-            self.batches.lock().unwrap().push(self.batch(rows));
+            let batch = self.batch(rows);
+            if let Some(source) = &*self.running.lock().unwrap() {
+                source.add(batch.clone()).unwrap();
+            }
+            self.batches.lock().unwrap().push(batch);
         }
     }
 }
@@ -131,6 +128,7 @@ impl StreamSourceFactory for Recorded {
         for batch in self.0.batches.lock().unwrap().iter() {
             source.add(batch.clone())?;
         }
+        *self.0.running.lock().unwrap() = Some(Arc::clone(&source));
         Ok(BuiltStreamSource::new(source, "Recorded"))
     }
 }
@@ -385,7 +383,7 @@ fn a_join_restarted_before_every_step_emits_what_spark_emitted() {
         }
         for (n, step) in observed["steps"].as_array().unwrap().iter().enumerate() {
             let got = replay.step(&step["input"], run, on);
-            if chain || UNBOUNDED.contains(&cond) {
+            if chain {
                 let error = got.expect_err(id);
                 assert_eq!(error.error_class().name(), UNSUPPORTED, "{id}: {error}");
                 counts[1] += 1;
@@ -394,10 +392,10 @@ fn a_join_restarted_before_every_step_emits_what_spark_emitted() {
             let got = got.unwrap_or_else(|e| panic!("{id}, step {n}: {e}"));
             assert_eq!(got, expected(step), "{id}, step {n}");
         }
-        counts[2] += usize::from(!chain && !UNBOUNDED.contains(&cond));
+        counts[2] += usize::from(!chain);
     }
     // Refused by both, refused only here, and equal.
-    assert_eq!(counts, [6, 15, 68]);
+    assert_eq!(counts, [6, 2, 81]);
 }
 
 /// The input of the restart cases: the `STEPS` of their generator, which the golden file does not repeat.
@@ -466,6 +464,7 @@ fn a_join_restarted_with_another_definition_does_what_spark_did() {
     ]);
     let inputs = restart_steps();
     let mut wrong = Vec::new();
+    let mut refused = 0;
     let cases = restarts["cases"].as_array().unwrap();
     for case in cases {
         let id = case["id"].as_str().unwrap();
@@ -490,16 +489,18 @@ fn a_join_restarted_with_another_definition_does_what_spark_did() {
                     // The one step that fails for its rows does so in the generator's own sink.
                     let spark = spark_class(step).filter(|c| c.starts_with("STATE_STORE_"));
                     let ours = error.error_class().name();
-                    // A join this engine does not run yet is refused before its state is looked at: its condition
-                    // bounds one end at most, or one of its inputs has no watermark.
-                    let one_end = UNBOUNDED.contains(&cond) || definition["wm"] != "both";
-                    let unbounded = one_end && error.to_string().contains("without a time bound");
-                    if spark.is_some_and(|spark| spark != ours) && !unbounded {
+                    if spark.is_some_and(|spark| spark != ours) {
                         wrong.push(format!("{id}, step {n}: Spark {spark:?}, here: {error}"));
                     }
                 }
-                Err(error) if UNBOUNDED.contains(&cond) => {
-                    assert_eq!(error.error_class().name(), UNSUPPORTED, "{id}: {error}");
+                // Time bounds on both ends keep the rows in another layout than the checkpoint has: refused, not converted.
+                Err(error) if id == "cond-inner-equi_only-to-interval" => {
+                    // The query's own failure names its cause in its text only.
+                    let bounds = "restarting a stream join with other time bounds";
+                    if !error.message().contains(bounds) || n != 2 {
+                        wrong.push(format!("{id}, step {n}: {error}"));
+                    }
+                    refused += 1;
                     break;
                 }
                 Err(error) => {
@@ -519,6 +520,65 @@ fn a_join_restarted_with_another_definition_does_what_spark_did() {
             }
         }
     }
-    assert_eq!(cases.len(), 36);
+    assert_eq!((cases.len(), refused), (36, 1));
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// One query over a stream and a directory of files, which gains a file and then has one rewritten (rule 22 of the
+/// goldens' README): the list of files is the one the query started with, their content is the current one.
+#[test]
+fn a_stream_joined_with_files_reads_them_again_when_they_change() {
+    let golden = golden(JOINS);
+    let steps = golden["static_refresh"]["steps"].as_array().unwrap();
+    let replay = Replay::new(&Value::Null);
+    let table = tempfile::tempdir().unwrap();
+    let write = |file: &str, key: &str, value: &str| {
+        let row = json!({"rk": key, "rt": "2026-01-01 00:00:15", "rv": value});
+        let new = table.path().join("_new");
+        std::fs::write(&new, format!("{row}\n")).unwrap();
+        std::fs::rename(&new, table.path().join(file)).unwrap();
+    };
+    let left = |rows: &[(&str, u32)]| {
+        let row = |(key, second): &(&str, u32)| json!({"lk": key, "lt": format!("2026-01-01 00:00:{second:02}"), "lv": "x"});
+        replay.inputs[0].add(&rows.iter().map(row).collect());
+    };
+    write("part-0.json", "a", "v1");
+    left(&[("a", 1), ("b", 2)]);
+
+    let stream = replay.session.read_stream().format("l").load().unwrap();
+    let files = (replay.session.read())
+        .schema_ddl("rk STRING, rt TIMESTAMP, rv STRING")
+        .unwrap()
+        .json([table.path().to_str().unwrap()]);
+    let on = replay.session.expr("lk = rk").unwrap();
+    let told = Arc::clone(&replay.told);
+    let writer = (stream.join(&files, on, JoinType::LeftOuter).write_stream())
+        .option(
+            "checkpointLocation",
+            replay.checkpoint.path().to_str().unwrap(),
+        )
+        .foreach_batch(move |batch, id| {
+            let rows = emitted(&batch, id)?;
+            told.lock().unwrap().push(rows);
+            Ok(())
+        });
+    let query = block_on(writer.start()).unwrap();
+    assert_eq!(steps.len(), 3);
+    for (n, step) in steps.iter().enumerate() {
+        match n {
+            0 => {}
+            1 => {
+                write("part-1.json", "b", "v1");
+                left(&[("a", 3), ("b", 4)]);
+            }
+            _ => {
+                write("part-0.json", "a", "v2");
+                left(&[("a", 5)]);
+            }
+        }
+        block_on(query.process_all_available()).unwrap();
+        let got = std::mem::take(&mut *replay.told.lock().unwrap());
+        assert_eq!(got, expected(step), "step {n}");
+    }
+    block_on(query.stop()).unwrap();
 }

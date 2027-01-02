@@ -4,7 +4,7 @@
 #![cfg(test)]
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -1035,4 +1035,417 @@ fn a_socket_stream_checks_its_options_and_schema_at_load() {
     let schema = block_on(stamped.schema()).unwrap();
     let names: Vec<_> = schema.fields().iter().map(|f| f.name()).collect();
     assert_eq!(names, ["value", "timestamp"]);
+}
+
+/// Runs `joined` into the memory table `name` until it has `rows` rows.
+async fn joined_rows(
+    s: &Session,
+    joined: DataFrame,
+    name: &str,
+    rows: u64,
+) -> Result<(), KrishivError> {
+    let writer = joined.write_stream().format("memory").query_name(name);
+    let query = writer.start().await?;
+    filled(s, name, rows).await?;
+    query.stop().await?;
+    match query.exception() {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// A table in memory, a range and a subquery over files are static sides too; the time of a static side is the batch's.
+#[test]
+fn a_stream_joins_what_a_batch_query_can_compute() {
+    let s = Session::new().unwrap();
+    block_on(async {
+        for (n, (table, rows)) in [
+            (
+                "SELECT * FROM VALUES (1L, 'one'), (2L, 'two') AS t(id, word)",
+                2,
+            ),
+            (
+                "SELECT id, count(*) AS word FROM range(0, 4) GROUP BY id",
+                4,
+            ),
+            ("SELECT id, current_timestamp() AS word FROM range(0, 1)", 1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let on = s.expr("value = id")?;
+            let joined = ticks(&s).join(&s.sql(table).await?, on, krishiv_session::JoinType::Inner);
+            let name = format!("joined{n}");
+            joined_rows(&s, joined, &name, rows).await?;
+            let found = format!("SELECT * FROM {name} WHERE value = id AND word IS NOT NULL");
+            assert_eq!(s.sql(&found).await?.count().await?, rows, "{table}");
+        }
+        Ok::<_, KrishivError>(())
+    })
+    .unwrap();
+}
+
+/// A table whose changes cannot be followed yet is refused at the start, not read once and for all.
+#[test]
+fn a_stream_joined_with_a_system_table_is_refused() {
+    let s = Session::new().unwrap();
+    block_on(async {
+        let table = s.sql("SELECT 1L AS id FROM system.queries").await?;
+        let on = s.expr("value = id")?;
+        let joined = ticks(&s).join(&table, on, krishiv_session::JoinType::Inner);
+        let error = joined_rows(&s, joined, "refused", 1).await.unwrap_err();
+        assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+        assert!(error.message().contains("system."), "{error}");
+        Ok::<_, KrishivError>(())
+    })
+    .unwrap();
+}
+
+/// Decides reads by column: nobody may read the table `t` as a whole or its column `b`, `bob` no column of it, and
+/// `ana` its column `a` until `closed`.
+#[derive(Debug, Default)]
+struct Columns {
+    version: AtomicU64,
+    closed: AtomicBool,
+}
+
+impl AccessPolicy for Columns {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(self.version.load(Ordering::SeqCst))
+    }
+
+    fn check<'a>(
+        &'a self,
+        principal: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let refused = privilege == Privilege::Select
+            && match securable {
+                Securable::Table(table) => table.name == "t",
+                Securable::Column { table, column } if table.name == "t" => {
+                    column == "b" || principal.name == "bob" || self.closed.load(Ordering::SeqCst)
+                }
+                _ => false,
+            };
+        let decision = if refused {
+            AccessDecision::Deny {
+                reason: "columns".to_owned(),
+            }
+        } else {
+            AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+
+    fn column_level(&self) -> bool {
+        true
+    }
+}
+
+/// Waits for two batches that began after this call.
+fn two_more_batches(query: &StreamingQuery) {
+    let from = query.last_progress().map_or(0, |p| p.batch_id);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while query.last_progress().is_none_or(|p| p.batch_id < from + 2) {
+        assert!(query.is_active(), "{:?}", query.exception());
+        assert!(std::time::Instant::now() < deadline, "no batch");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A runtime whose tables are in `dir`.
+fn warehouse(dir: &Path) -> Arc<EngineRuntime> {
+    EngineRuntime::builder()
+        .config("spark.sql.warehouse.dir", dir.to_str().unwrap())
+        .build()
+        .unwrap()
+}
+
+/// The session of the user `name`.
+fn user_of(
+    runtime: &Arc<EngineRuntime>,
+    policy: &Arc<impl AccessPolicy + 'static>,
+    name: &str,
+) -> Session {
+    Session::builder()
+        .runtime(Arc::clone(runtime))
+        .principal(Principal::new(name, PrincipalKind::User))
+        .access_policy(Arc::clone(policy) as Arc<dyn AccessPolicy>)
+        .build()
+        .unwrap()
+}
+
+/// A view that reads with its owner's rights, joined with a stream: the running query asks for the columns the owner
+/// reads, as the owner, and its plan shows them to a reader who may read them.
+#[test]
+fn a_stream_joined_with_a_definer_view_keeps_to_its_owners_rights() {
+    let dir = tempfile::tempdir().unwrap();
+    let policy = Arc::new(Columns::default());
+    let runtime = warehouse(dir.path());
+    let [ana, bob] = ["ana", "bob"].map(|name| user_of(&runtime, &policy, name));
+    block_on(async {
+        for sql in [
+            "CREATE TABLE t (a BIGINT, b BIGINT) USING parquet",
+            "INSERT INTO t VALUES (1, 2), (3, 4)",
+            "CREATE VIEW v SQL SECURITY DEFINER AS SELECT a FROM t WHERE a < 1234567",
+        ] {
+            ana.sql(sql).await?.collect().await?;
+        }
+        let mut queries = Vec::new();
+        for (s, name) in [(&ana, "of_ana"), (&bob, "of_bob")] {
+            let view = s.sql("SELECT a FROM v").await?;
+            let on = s.expr("value = a")?;
+            let joined = ticks(s).join(&view, on, krishiv_session::JoinType::Inner);
+            let writer = joined.write_stream().format("memory").query_name(name);
+            queries.push(writer.start().await?);
+            filled(s, name, 2).await?;
+        }
+        let [of_ana, of_bob] = &queries[..] else {
+            panic!("two queries");
+        };
+        assert!(of_ana.explain().contains("1234567"), "{}", of_ana.explain());
+        let shown = of_bob.explain();
+        assert!(shown.contains("with its owner's rights"), "{shown}");
+        assert!(!shown.contains("1234567"), "{shown}");
+
+        // Asked again, every column they read is still allowed.
+        policy.version.fetch_add(1, Ordering::SeqCst);
+        two_more_batches(of_ana);
+        two_more_batches(of_bob);
+
+        policy.closed.store(true, Ordering::SeqCst);
+        policy.version.fetch_add(1, Ordering::SeqCst);
+        for query in &queries {
+            let error = query.await_termination().await.unwrap_err();
+            assert_eq!(error.error_class().name(), "STREAM_FAILED");
+            let cause = " privilege on ";
+            assert!(error.to_string().contains(cause), "{error}");
+            // The refusal of the owner's read does not say what the view reads.
+            assert!(!error.to_string().contains(".t"), "{error}");
+        }
+        Ok::<_, KrishivError>(())
+    })
+    .unwrap();
+}
+
+/// Allows everything but what one principal (the first name) asks about one object (the second).
+#[derive(Debug, Default)]
+struct Revoked {
+    version: AtomicU64,
+    now: std::sync::Mutex<Option<(&'static str, &'static str)>>,
+}
+
+impl Revoked {
+    fn set(&self, revoked: Option<(&'static str, &'static str)>) {
+        *self.now.lock().unwrap() = revoked;
+        self.version.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl AccessPolicy for Revoked {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(self.version.load(Ordering::SeqCst))
+    }
+
+    fn check<'a>(
+        &'a self,
+        principal: &'a Principal,
+        securable: &'a Securable,
+        _: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let object = match securable {
+            Securable::Table(named) | Securable::View(named) => Some(named.name.as_str()),
+            Securable::Function(parts) => parts.last().map(String::as_str),
+            _ => None,
+        };
+        let now = *self.now.lock().unwrap();
+        let refused = now.is_some_and(|(who, what)| principal.name == who && object == Some(what));
+        let decision = if refused {
+            AccessDecision::Deny {
+                reason: "revoked".to_owned(),
+            }
+        } else {
+            AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// Every right the start of a query needed stops the query once it is gone: on a stored function, and those of each
+/// author of views that read each other. Only what the query itself names is named to its caller.
+#[test]
+fn a_right_that_goes_away_stops_the_query_whoever_it_belonged_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let policy = Arc::new(Revoked::default());
+    let runtime = warehouse(dir.path());
+    let [carol, ana, bob] = ["carol", "ana", "bob"].map(|name| user_of(&runtime, &policy, name));
+    block_on(async {
+        for (s, sql) in [
+            (&carol, "CREATE TABLE deep_t (a BIGINT) USING parquet"),
+            (&carol, "INSERT INTO deep_t VALUES (1), (3)"),
+            (
+                &carol,
+                "CREATE VIEW inner_v SQL SECURITY DEFINER AS SELECT a FROM deep_t",
+            ),
+            (
+                &ana,
+                "CREATE FUNCTION hidden_f(x BIGINT) RETURNS BIGINT RETURN x",
+            ),
+            (
+                &ana,
+                "CREATE VIEW outer_v SQL SECURITY DEFINER AS SELECT hidden_f(a) AS a FROM inner_v",
+            ),
+            (
+                &bob,
+                "CREATE FUNCTION shown_f(x BIGINT) RETURNS BIGINT RETURN x",
+            ),
+        ] {
+            s.sql(sql).await?.collect().await?;
+        }
+        for (n, (who, what, named)) in [
+            ("carol", "deep_t", false),
+            ("ana", "inner_v", false),
+            ("ana", "hidden_f", false),
+            ("bob", "outer_v", true),
+            ("bob", "shown_f", true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let view = bob.sql("SELECT a FROM outer_v").await?;
+            let on = bob.expr("value = a")?;
+            let joined = ticks(&bob).join(&view, on, krishiv_session::JoinType::Inner);
+            let joined = joined.select_expr(["shown_f(value) AS x"])?;
+            let name = format!("revoked_{n}");
+            let writer = joined.write_stream().format("memory").query_name(&name);
+            let query = writer.start().await?;
+            filled(&bob, &name, 2).await?;
+            // A change of the policy that takes none of its rights leaves the query alone.
+            policy.set(Some(("bob", "another")));
+            two_more_batches(&query);
+            policy.set(Some((who, what)));
+            let error = query.await_termination().await.unwrap_err();
+            assert_eq!(error.error_class().name(), "STREAM_FAILED");
+            let error = error.to_string();
+            assert!(error.contains(" privilege on "), "{what}: {error}");
+            assert_eq!(error.contains(what), named, "{what}: {error}");
+            policy.set(None);
+        }
+        Ok::<_, KrishivError>(())
+    })
+    .unwrap();
+}
+
+/// A file that a view reads with its owner's rights and that is gone fails the query; only a reader who may read what
+/// the view reads is told which file it was.
+#[test]
+fn a_lost_file_of_a_definer_view_is_named_only_to_those_who_may_read_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let policy = Arc::new(Columns::default());
+    let runtime = warehouse(dir.path());
+    let [ana, bob] = ["ana", "bob"].map(|name| user_of(&runtime, &policy, name));
+    block_on(async {
+        for sql in [
+            "CREATE TABLE t (a BIGINT, b BIGINT) USING parquet",
+            "INSERT INTO t VALUES (1, 2), (3, 4)",
+            "CREATE VIEW v SQL SECURITY DEFINER AS SELECT a FROM t",
+        ] {
+            ana.sql(sql).await?.collect().await?;
+        }
+        let mut queries = Vec::new();
+        for (s, name) in [(&ana, "lost_ana"), (&bob, "lost_bob")] {
+            let view = s.sql("SELECT a FROM v").await?;
+            let on = s.expr("value = a")?;
+            let joined = ticks(s).join(&view, on, krishiv_session::JoinType::Inner);
+            let writer = joined.write_stream().format("memory").query_name(name);
+            // The file goes away between two batches.
+            let writer = writer.trigger(Trigger::ProcessingTime { interval_ms: 2_000 });
+            queries.push(writer.start().await?);
+            filled(s, name, 2).await?;
+        }
+        let mut folders = vec![dir.path().to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|e| e == "parquet") {
+                    std::fs::remove_file(path).unwrap();
+                }
+            }
+        }
+        for (query, named) in queries.iter().zip([true, false]) {
+            let error = query.await_termination().await.unwrap_err().to_string();
+            assert!(error.contains("FAILED_READ_FILE.FILE_NOT_EXIST"), "{error}");
+            assert_eq!(error.contains(".parquet"), named, "{error}");
+        }
+        Ok::<_, KrishivError>(())
+    })
+    .unwrap();
+}
+
+/// How many rows of the memory table `name` the query's newest batch added; each batch reads the next five values.
+async fn rows_of_last_batch(
+    s: &Session,
+    name: &str,
+    query: &StreamingQuery,
+) -> Result<u64, KrishivError> {
+    let batch = query.last_progress().unwrap().batch_id;
+    let rows = format!("SELECT * FROM {name} WHERE value DIV 5 = {batch}");
+    s.sql(&rows).await?.count().await
+}
+
+/// A file of a static side that is gone fails the query though no other file changed, unless the reads skip such files.
+#[test]
+fn a_static_side_that_loses_a_file_fails_unless_missing_files_are_skipped() {
+    let s = Session::new().unwrap();
+    block_on(async {
+        for skip in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            for id in [1, 2] {
+                let part = s.sql(&format!("SELECT {id}L AS id")).await?;
+                let at = dir.path().to_str().unwrap();
+                part.write()
+                    .format("parquet")
+                    .mode("append")
+                    .save(at)
+                    .await?;
+            }
+            let table = (s.read().format("parquet"))
+                .option("ignoreMissingFiles", &skip.to_string())
+                .load([dir.path().to_str().unwrap()]);
+            let on = s.expr("value % 5 = id")?;
+            let joined = ticks(&s).join(&table, on, krishiv_session::JoinType::Inner);
+            let name = format!("lost_{skip}");
+            let writer = joined.write_stream().format("memory").query_name(&name);
+            let query = writer.start().await?;
+            filled(&s, &name, 2).await?;
+            let gone = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| path.extension().is_some_and(|e| e == "parquet"))
+                .unwrap();
+            let aside = tempfile::tempdir().unwrap();
+            let kept = aside.path().join("kept");
+            std::fs::rename(&gone, &kept).unwrap();
+            if skip {
+                // The rows of the file are left out while it is gone, and read again once it is back.
+                two_more_batches(&query);
+                assert_eq!(rows_of_last_batch(&s, &name, &query).await?, 1);
+                std::fs::rename(&kept, &gone).unwrap();
+                two_more_batches(&query);
+                assert_eq!(rows_of_last_batch(&s, &name, &query).await?, 2);
+                query.stop().await?;
+            } else {
+                ended(&query);
+                let error = query.exception().unwrap();
+                assert_eq!(error.error_class().name(), "STREAM_FAILED");
+                let cause = "[FAILED_READ_FILE.FILE_NOT_EXIST]";
+                assert!(error.to_string().contains(cause), "{error}");
+            }
+        }
+        Ok::<_, KrishivError>(())
+    })
+    .unwrap();
 }

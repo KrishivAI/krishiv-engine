@@ -139,9 +139,10 @@ pub use executor::{
 pub use idle::{QueryRun, queries_running, query_run};
 pub use join::{
     AsOfChecks, AsOfDistance, AsOfMergeDirection, AsOfMergeSpec, AsOfSortColumns, BroadcastKey,
-    BroadcastTables, HashJoin, HashJoinNode, JoinRuntimeFilter, JoinSpec, JoinType, MarksPublisher,
-    NestedLoopJoin, NestedLoopJoinNode, NestedLoopSpec, SharedBuildJoinNode, SkewSplit,
-    SortMergeJoin, SortMergeJoinNode, merge_join_supported, skew_split_sides,
+    BroadcastTables, HashJoin, HashJoinNode, JoinRuntimeFilter, JoinSpec, JoinType, KeptBuild,
+    KeptProbe, MarksPublisher, NestedLoopJoin, NestedLoopJoinNode, NestedLoopSpec,
+    SharedBuildJoinNode, SkewSplit, SortMergeJoin, SortMergeJoinNode, merge_join_supported,
+    skew_split_sides,
 };
 pub use kept::{Kept, inherit, keeping, kept};
 pub use metrics::prometheus;

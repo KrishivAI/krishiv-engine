@@ -124,3 +124,49 @@ fn a_stored_row_past_its_state_watermark_is_out_of_every_later_probe() {
         assert!(from > expired);
     }
 }
+
+#[test]
+fn a_key_first_row_expires_with_its_sides_state_watermark() {
+    let lower_only = |lower| SideBound::LowerOnly { lower };
+    let upper_only = |upper| SideBound::UpperOnly { upper };
+    for lower in [
+        TimeEnd::strict(-8 * S),
+        TimeEnd::inclusive(-8 * S),
+        TimeEnd::inclusive(3 * S),
+    ] {
+        let bounds = JoinStateBounds {
+            left: lower_only(lower),
+            right: upper_only(TimeEnd::strict(8 * S)),
+        };
+        let Some([Some(offset), None]) = key_first_expiry(&bounds, true) else {
+            panic!("only the left side expires");
+        };
+        // The last row the watermark expires is the last one at or below the state watermark.
+        let expired = state_watermark(&bounds, JoinSide::Left, WM).expect("a state watermark");
+        assert_eq!(expired + offset, WM, "{lower:?}");
+        // As in Spark, one watermark expires nothing.
+        assert_eq!(key_first_expiry(&bounds, false), Some([None, None]));
+    }
+}
+
+#[test]
+fn only_a_join_that_both_watermarks_bound_has_buckets() {
+    let end = TimeEnd::inclusive(5 * S);
+    let interval = JoinStateBounds {
+        left: interval(TimeEnd::inclusive(-5 * S), end),
+        right: interval(TimeEnd::inclusive(-5 * S), end),
+    };
+    assert_eq!(key_first_expiry(&interval, true), None);
+    assert_eq!(key_first_expiry(&interval, false), Some([None, None]));
+    let key = SideBound::KeyWatermark { ordinal: 0 };
+    let key = JoinStateBounds {
+        left: key,
+        right: key,
+    };
+    assert_eq!(key_first_expiry(&key, false), None);
+    let none = JoinStateBounds {
+        left: SideBound::None,
+        right: SideBound::None,
+    };
+    assert_eq!(key_first_expiry(&none, true), Some([None, None]));
+}

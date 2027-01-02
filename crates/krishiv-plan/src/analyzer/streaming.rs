@@ -857,6 +857,46 @@ fn reads_stream(e: &Expr) -> bool {
     .is_break()
 }
 
+/// Whether the static rows that the streams of `root` are joined with can change although no table did: they, or the
+/// condition they are joined on, read the clock or hold a nondeterministic call.
+#[must_use]
+pub fn static_rows_vary(root: &LogicalPlan) -> bool {
+    let varies = |node: Node<'_>| {
+        visit_distinct(node, |n| {
+            let varies = match n {
+                Node::Plan(p) => !crate::python_relation_is_deterministic(&p.node),
+                Node::Expr(e) => matches!(
+                    &e.node,
+                    ExprNode::Resolved(ResolvedExpr::Function(f))
+                        if !f.deterministic || crate::reads_clock(f)
+                ),
+            };
+            if varies {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        })
+        .is_break()
+    };
+    let facts = Facts::of(root);
+    facts.bottom_up.iter().any(|p| {
+        let (mut static_input, mut found) = (false, false);
+        if facts.streams(p) {
+            p.for_each_child(&mut |c| {
+                if !facts.streams(c) {
+                    static_input = true;
+                    found |= varies(Node::Plan(c));
+                }
+            });
+        }
+        if static_input {
+            p.for_each_expr(&mut |e| found |= varies(Node::Expr(e)));
+        }
+        found
+    })
+}
+
 /// Whether the relation `p`, which reads a stream, may be in a streaming query. Every relation is named here, so a
 /// new one does not compile until it is placed.
 fn allowed(p: &LogicalPlan, streams: impl Fn(&LogicalPlan) -> bool) -> bool {

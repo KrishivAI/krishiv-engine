@@ -1500,6 +1500,7 @@ impl Session {
                 Ok(owner_reads) => {
                     if let Some(v) = inlined.get_mut(d.view) {
                         v.owner_reads = owner_reads;
+                        v.owner = Some(d.definer.clone());
                     }
                 }
                 Err(e) => return Err(self.definer_failure(env, e)),
@@ -1931,6 +1932,8 @@ mod ops;
 
 pub(crate) mod planning;
 pub(crate) use planning::Planned;
+#[cfg(feature = "streaming")]
+pub(crate) use planning::{ReleaseFooters, StreamPlanner};
 
 #[cfg(feature = "unstable-ir")]
 mod plan_frames;

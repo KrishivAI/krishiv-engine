@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Trial analysis: a `DataFrame` analysed without the audit record of a read denial.
+//! Trial analysis: a `DataFrame` analysed without the audit record of a read denial. And the analysis of a streaming
+//! query's start, whose rights are kept.
 
 use std::sync::{Arc, PoisonError};
 
@@ -13,7 +14,7 @@ impl DataFrame {
     /// caller answers a denial with an analysis of its own, which is audited. A success is
     /// the frame's ordinary analysis and is kept as one.
     pub(crate) async fn trial_analysis(&self) -> Result<Arc<Analysis>, KrishivError> {
-        self.analysis_with(true, false, None).await
+        self.analysis_with(true, false, None, None).await
     }
 
     /// [`Self::trial_analysis`], whose failure in a definer view comes with the whole error the
@@ -22,7 +23,7 @@ impl DataFrame {
         &self,
     ) -> Result<Arc<Analysis>, Box<(KrishivError, Option<KrishivError>)>> {
         let slot = WholeRefusal::default();
-        let trial = self.analysis_with(true, false, Some(&slot)).await;
+        let trial = self.analysis_with(true, false, Some(&slot), None).await;
         trial.map_err(|shown| {
             let whole = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
             // Only the error the analysis failed with: one it went on after is another refusal's.
@@ -31,5 +32,15 @@ impl DataFrame {
             });
             Box::new((shown, whole))
         })
+    }
+
+    /// An analysis made now, whatever the frame keeps, that asks the session's policy through `rights`.
+    #[cfg(feature = "streaming")]
+    pub(crate) async fn recorded_analysis(
+        &self,
+        rights: &Arc<crate::access::RecordingPolicy>,
+    ) -> Result<Arc<Analysis>, KrishivError> {
+        let policy = Arc::clone(rights) as Arc<dyn krishiv_plan::analyzer::AccessPolicy>;
+        self.analysis_with(false, false, None, Some(&policy)).await
     }
 }

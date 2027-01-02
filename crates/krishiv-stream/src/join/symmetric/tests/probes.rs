@@ -246,7 +246,7 @@ async fn the_reads_of_a_slice_stay_within_its_budget() {
         let step = run.op.prefetch(input, &right, budget, &mut run.local);
         let step = step.await.expect("prefetch");
         let task = task_of(&mut run.local).expect("the join's state");
-        let pinned = &task.cursor.as_ref().expect("a slice").pinned;
+        let pinned = &task.cursor.as_ref().expect("a slice").pairs.pinned;
         let bytes = |pair: &Pinned| pair.key.len() + pair.value.len();
         let most = pinned.iter().map(bytes).max().unwrap_or(0);
         let all: usize = pinned.iter().map(bytes).sum();

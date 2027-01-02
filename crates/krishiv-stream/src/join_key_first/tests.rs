@@ -28,9 +28,16 @@ impl Task {
         self.side.load(self.handle.as_ref(), keys).await
     }
 
-    fn store(&mut self, group: KeyGroup, key: &[u8], time: i64, payload: Bytes) -> Result<()> {
+    fn store(
+        &mut self,
+        group: KeyGroup,
+        key: &[u8],
+        time: i64,
+        payload: Bytes,
+        matched: bool,
+    ) -> Result<()> {
         let handle = self.handle.as_mut();
-        self.side.store(handle, group, key, time, payload)
+        self.side.store(handle, group, key, time, payload, matched)
     }
 
     fn mark_matched(&mut self, group: KeyGroup, key: &[u8], row: &Row) -> Result<()> {
@@ -40,6 +47,19 @@ impl Task {
 
     fn delete(&mut self, group: KeyGroup, key: &[u8], row: &Row) -> Result<()> {
         self.side.delete(self.handle.as_mut(), group, key, row)
+    }
+
+    fn next_seq(&self, group: KeyGroup, key: &[u8]) -> Result<u64> {
+        self.side.next_seq(group, key)
+    }
+
+    fn unload_headers(&mut self) {
+        self.side.unload_headers(self.handle.as_mut());
+    }
+
+    async fn spill(&mut self) -> Result<()> {
+        self.side.spill(self.handle.as_mut()).await?;
+        self.handle.flush().await
     }
 
     async fn evict_step(
@@ -95,7 +115,7 @@ fn side(
 fn store(side: &mut Task, key: &[u8], times: &[i64]) -> Result<()> {
     block_on(side.load(&[(g(), key)]))?;
     for t in times {
-        side.store(g(), key, *t, Bytes::from(t.to_string()))?;
+        side.store(g(), key, *t, Bytes::from(t.to_string()), false)?;
     }
     Ok(())
 }
@@ -138,8 +158,10 @@ fn all(side: &Task, key: &[u8]) -> Result<Vec<String>> {
 fn evict(side: &mut Task, watermark: i64, budget: usize) -> Result<Vec<(Bytes, Vec<String>)>> {
     let mut out = Vec::new();
     while let Some(e) = block_on(side.evict_step(watermark, 1, budget))? {
-        let rows = payloads(&e.rows).into_iter().map(str::to_owned).collect();
-        out.push((e.key, rows));
+        if !e.rows.is_empty() {
+            let rows = payloads(&e.rows).into_iter().map(str::to_owned).collect();
+            out.push((e.key, rows));
+        }
     }
     Ok(out)
 }
@@ -229,10 +251,10 @@ fn nothing_changes_between_eviction_steps() -> Test {
     let mut s = side(&MemoryBackend::default(), Some(0), true, 0, None)?;
     store(&mut s, b"k", &(0..50).collect::<Vec<_>>())?;
     assert!(block_on(s.evict_step(100, 8, 64))?.is_some());
-    assert!(s.store(g(), b"k", 200, Bytes::new()).is_err());
+    assert!(s.store(g(), b"k", 200, Bytes::new(), false).is_err());
     assert!(block_on(s.commit(EpochId(1))).is_err());
     evict(&mut s, 100, 64)?;
-    s.store(g(), b"k", 200, Bytes::from_static(b"200"))?;
+    s.store(g(), b"k", 200, Bytes::from_static(b"200"), false)?;
     assert_eq!(all(&s, b"k")?, ["200"]);
     assert_eq!(evict(&mut s, 200, 64)?.len(), 1);
     // A watermark that moves in the middle is refused.
@@ -277,9 +299,27 @@ fn extreme_times_and_offsets() -> Test {
     assert_eq!(evict(&mut s, i64::MAX, 64)?.len(), 1);
     assert_eq!(all(&s, b"k")?.len(), 2);
     let mut s = side(&MemoryBackend::default(), Some(-10), true, 0, None)?;
-    store(&mut s, b"k", &[i64::MIN, i64::MAX])?;
+    store(&mut s, b"k", &[i64::MIN, i64::MAX - 1])?;
     assert_eq!(evict(&mut s, i64::MIN, 64)?.len(), 1);
     assert_eq!(evict(&mut s, i64::MAX, 64)?.len(), 1);
+    assert!(all(&s, b"k")?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_row_without_an_event_time_never_expires() -> Test {
+    for inline in [4096, 0] {
+        for offset in [-10, 0, 10] {
+            let mut s = side(&MemoryBackend::default(), Some(offset), true, inline, None)?;
+            store(&mut s, b"k", &[NULL_TIME, 5])?;
+            store(&mut s, b"n", &[NULL_TIME])?;
+            assert_eq!(evict(&mut s, i64::MAX, 64)?.len(), 1, "offset {offset}");
+            assert_eq!(all(&s, b"k")?, [NULL_TIME.to_string()]);
+            assert_eq!(all(&s, b"n")?, [NULL_TIME.to_string()]);
+            let (rows, _) = probe(&s, b"k", None, Some(NULL_TIME - 1), 1 << 20)?;
+            assert!(rows.is_empty());
+        }
+    }
     Ok(())
 }
 
@@ -298,8 +338,66 @@ fn a_restart_goes_on_from_the_snapshot() -> Test {
         let got: Vec<_> = evict(&mut s, 20, 1 << 20)?;
         assert_eq!(got, [(Bytes::from_static(b"k"), vec!["15".to_owned()])]);
         assert_eq!(all(&s, b"k")?, ["20"], "inline {inline}");
-        block_on(s.side.spill())?;
+        block_on(s.spill())?;
         assert!(s.side.memory_bytes() > 0);
+    }
+    Ok(())
+}
+
+/// A row stored as matched is not returned when it expires, a step says how many rows it read and removed, and
+/// headers unloaded in the middle of an epoch are read again.
+#[test]
+fn steps_count_their_rows_and_skip_matched_ones() -> Test {
+    for inline in [4096, 0] {
+        let mut s = side(&MemoryBackend::default(), Some(0), true, inline, None)?;
+        store(&mut s, b"k", &[1, 2, 50])?;
+        let next = s.next_seq(g(), b"k")?;
+        s.store(g(), b"k", 3, Bytes::from_static(b"3"), true)?;
+        assert_eq!(s.next_seq(g(), b"k")?, next + 1);
+        s.unload_headers();
+        assert!(s.next_seq(g(), b"k").is_err());
+        block_on(s.load(&[(g(), b"k")]))?;
+        let (mut rows, mut scanned, mut removed) = (Vec::new(), 0, 0);
+        while let Some(step) = block_on(s.evict_step(10, 8, 1 << 20))? {
+            rows.extend(step.rows);
+            scanned += step.scanned;
+            removed += step.removed;
+        }
+        assert_eq!(payloads(&rows), ["1", "2"], "inline {inline}");
+        assert_eq!((scanned, removed), (4, 3), "inline {inline}");
+        assert_eq!(all(&s, b"k")?, ["50"]);
+    }
+    Ok(())
+}
+
+/// A spill between two steps of an eviction forgets no key the next step goes on with.
+#[test]
+fn an_eviction_goes_on_after_a_spill() -> Test {
+    for preserved in [false, true] {
+        let mut s = side(&MemoryBackend::default(), Some(0), preserved, 4096, None)?;
+        store(&mut s, b"a", &[1, 50])?;
+        store(&mut s, b"b", &[2, 60])?;
+        // One key whose rows take several steps when they are returned.
+        let mut wide = side(&MemoryBackend::default(), Some(0), preserved, 0, None)?;
+        store(&mut wide, b"w", &(0..60).collect::<Vec<_>>())?;
+        for (task, most) in [(&mut s, 1), (&mut wide, 64)] {
+            let (mut steps, mut returned) = (0, 0);
+            while let Some(step) = block_on(task.evict_step(40, 2, most))? {
+                returned += step.rows.len();
+                steps += 1;
+                block_on(task.spill())?;
+            }
+            // One step removes all of a key's rows unless they are returned.
+            let least = if most == 1 || preserved { 2 } else { 1 };
+            assert!(steps >= least, "{steps} steps, preserved {preserved}");
+            let expired = if most == 1 { 2 } else { 41 };
+            assert_eq!(returned, if preserved { expired } else { 0 });
+        }
+        block_on(s.load(&[(g(), b"a"), (g(), b"b")]))?;
+        block_on(wide.load(&[(g(), b"w")]))?;
+        assert_eq!(all(&s, b"a")?, ["50"]);
+        assert_eq!(all(&s, b"b")?, ["60"]);
+        assert_eq!(all(&wide, b"w")?.len(), 19, "preserved {preserved}");
     }
     Ok(())
 }

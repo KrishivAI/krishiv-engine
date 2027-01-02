@@ -345,6 +345,7 @@ impl Partition {
             backend: Arc::clone(backend),
             layout: join.clone(),
             restore: restore.cloned(),
+            spill: None,
         };
         let mut plan = join_plan();
         plan.operator_id = OperatorId(JOIN.0);

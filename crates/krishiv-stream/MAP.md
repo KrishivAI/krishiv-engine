@@ -16,12 +16,20 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   late rows; a window key is its start and end columns, and so must the exchange in front of it be keyed).
   `symmetric/outer.rs`: the matched markers' use at a barrier, which rows of a preserved side are returned with NULLs
   before they are evicted (in steps: the driver calls `emit` again after `Batch` and `Continue`).
+  `symmetric/key_first.rs`: the layout of the joins that are not bounded on both ends by both watermarks (a one-sided
+  bound, no time condition, an interval with one watermark; `bounds::key_first_expiry` decides, `KeyFirstMeta` records
+  it). Each side is a `KeyFirstSide`; the rows of a batch probe one after another, unlike the ranges by buckets, which are
+  read together. A side without a lower bound is never evicted. `Operator::spill` moves the epoch's writes to disk; the
+  keys of the slice under way are loaded again. A right row of a left semi join that the epoch evicts is not stored and
+  meets the left rows of earlier epochs only (`first_seq`). The report on wide and hot keys is dropped at a commit.
   `symmetric/restored.rs`: at a run's first epoch, notes in the layout record (`JoinMeta::gone`, by epoch and time) the
   rows of earlier runs that the restored cutoff had passed and this run's has not, so that new rows follow the new
   interval alone. Nothing is deleted there: deletions wait in memory, and a bucket can hold any number of such rows.
   `symmetric/tests/goldens.rs` replays the runs of `tests/spark-golden/streaming/join/spark-4.2.0.json` batch by
-  batch (rows, late, stored, removed); the key-first conditions are skipped by name until that layout exists.
+  batch (rows, late, stored, removed), in both layouts.
   `symmetric/tests/outer.rs`: outer and semi joins over barriers, restores, more tasks and a full pool.
+  `symmetric/tests/key_first.rs`: random runs of every join type and bound over spills, checkpoints and restarts against
+  a nested loop; other bounds, layouts and join types refused at a restart.
   `symmetric/tests/probes.rs`: the reads of a slice run together and give what reading in turn gives.
   `symmetric/tests/recovery.rs`: restores, more tasks over the same state, a hot key larger than memory, an hour of rows.
 - `columns.rs`: what the stateful operators read from a batch: key columns (a window by its fields) and event times.
@@ -256,6 +264,12 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   (`Feed`) whose rows reach the join's one task over an exchange edge each; the edge has the number of the fragment that
   writes it, so a fragment's own edges move up when it is added. Two watermarks with one id are an error. The descriptor
   names both row states and `join_meta`, because a restart restores declared states only.
+- `static_join.rs` (+ `static_join/tests.rs`, S13 part B): `StreamStaticJoinOp`, the join of a stream with a table. It keeps
+  the build of the static side from one epoch to the next and asks its `StaticSide` at the start of each: `Unchanged` keeps
+  the build, `Changed` gives a `StaticQuery` to build again. All tasks of an epoch probe one build. `EveryEpoch` is the
+  side without a follower: it is read in every epoch.
+- `lower/static_join.rs` (+ `lower/static_join/tests.rs`, S13 part B): `lower_static`, the join as a stage of the stream's fragment;
+  it keeps no state. `LoweredQuery::follow_static` gives each such join its `StaticSide`.
 - `definition/join.rs` (+ `definition/join/tests.rs`, S13): `Definition::join`. The inputs and the keys are the lineage; the
   join type, the bound, the one-sided conditions and the residual are the detail. The values are stored and pinned by a test.
 - `local.rs` (+ `local/tests.rs`, DS-2b): `LocalQuery` runs a lowered query's tasks in this process, `LocalIo` is their

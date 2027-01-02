@@ -165,6 +165,35 @@ fn expired_buckets_stop_before_the_boundary_and_null_times() {
 }
 
 #[test]
+fn a_key_first_record_reads_back_and_is_no_other_record() {
+    for matched in [
+        MatchedRows::Unmarked,
+        MatchedRows::Marked,
+        MatchedRows::Dropped,
+    ] {
+        for expiry_us in [None, Some(0), Some(-5), Some(i64::MAX)] {
+            let meta = KeyFirstMeta { expiry_us, matched };
+            let value = meta.encode();
+            assert_eq!(KeyFirstMeta::decode(&value), Some(meta));
+            assert_eq!(JoinMeta::decode(&value), None);
+            let mut long = value.to_vec();
+            long.push(0);
+            assert_eq!(KeyFirstMeta::decode(&long), None);
+            assert_eq!(KeyFirstMeta::decode(&value[..value.len() - 1]), None);
+        }
+    }
+    // An offset without its flag, and a flag that is neither.
+    assert_eq!(
+        KeyFirstMeta::decode(&[2, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0]),
+        None
+    );
+    assert_eq!(
+        KeyFirstMeta::decode(&[2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+        None
+    );
+}
+
+#[test]
 fn restarts_with_wider_intervals_keep_what_was_evicted() {
     let row = |epoch, event_us| RowKey {
         group: group(1),

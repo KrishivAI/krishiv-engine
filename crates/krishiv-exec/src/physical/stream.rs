@@ -12,6 +12,7 @@
 //! `stream_source`: its rows are appended ones, and krishiv-stream's `lower` binds it to a running source.
 //!
 //! [`StreamSymmetricJoinPlan`] is the join of two append-only streams (S13), under the `stream_join_v1` feature.
+//! [`StreamStaticJoinPlan`] is the join of a stream with a batch plan (S13), under `stream_static_join_v1`.
 //! [`StreamDedupPlan`] is the deduplication of one (P4-T032), under the `stream_dedup_v1` feature.
 //! [`StreamLimitPlan`] is the `LIMIT` of one (P4-T034), under `stream_limit_v1`, and [`StreamTopNPlan`] the top rows of
 //! each partition of a stream, which may take rows back, under `stream_topn_v1`. [`StreamWindowPlan`] is every other
@@ -29,6 +30,7 @@ use krishiv_types::stream::WatermarkId;
 
 use super::data::plan_data;
 use super::{AggregatePlan, PhysNode, Residual, ScanNode};
+use super::{HashJoinPlan, JoinDistribution};
 use crate::SortKey;
 use crate::join::JoinType;
 use crate::window::{RankLike, WindowFunction, WindowFunctionPlan};
@@ -302,6 +304,34 @@ impl StreamSymmetricJoinPlan {
         };
         (timed && (self.left.time.is_none() || self.right.time.is_none()))
             .then_some("a stream join bounded by an event time a side does not have")
+    }
+}
+
+/// The join of each row of a stream with the rows a batch plan returns (S13). The stream is the probe side and the
+/// batch plan the build side, which the operator keeps from one batch to the next while what it read is unchanged.
+/// Nothing of it is state: a restart reads the batch plan again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamStaticJoinPlan {
+    /// The join. Its columns are the stream's, then the batch plan's where the join type returns them.
+    pub join: HashJoinPlan,
+}
+
+impl StreamStaticJoinPlan {
+    /// Why the plan is no join an operator can run, if it is not. The plan codec refuses such a plan both ways.
+    #[must_use]
+    pub fn fault(&self) -> Option<&'static str> {
+        let join = &self.join;
+        if join.join_type.builds_preserved() {
+            Some("a stream-static join that returns the static rows without a match")
+        } else if join.probe_keys.is_empty() {
+            Some("a stream-static join without a key")
+        } else if join.distribution != JoinDistribution::Broadcast {
+            Some("a stream-static join whose static side is not whole in every task")
+        } else if !join.runtime_filters.is_empty() || join.select.is_some() {
+            Some("a stream-static join that filters the stream's scan")
+        } else {
+            None
+        }
     }
 }
 
@@ -641,6 +671,7 @@ plan_data!(struct StreamJoinRange { lower, upper });
 plan_data!(enum StreamJoinBound { Key(key), Time { left, right } });
 plan_data!(struct StreamJoinSide { input, time, predicate });
 plan_data!(struct StreamSymmetricJoinPlan { operator_id, join_type, left, right, keys, bound, residual });
+plan_data!(struct StreamStaticJoinPlan { join });
 plan_data!(struct StreamDedupKey { column, field, data_type });
 plan_data!(struct StreamDedupTime { column, window });
 plan_data!(enum StreamDedupKind { Keys, WithinWatermark { delay_us } });

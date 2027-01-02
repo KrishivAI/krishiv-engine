@@ -12,8 +12,8 @@
 //! The rows and the index are two states of the operator, in its one handle: the task owns the handle, passes it to
 //! every call, and commits it once at the barrier.
 //!
-//! A row without an event time must not be stored here: a null time meets no time bound, so the caller drops the row
-//! or emits it with nulls. On a side without a time bound the time only orders the rows, and any value will do.
+//! A row without an event time is stored at [`NULL_TIME`], after every other row of its key, and never expires. It
+//! meets no time bound, so a probe with one ends below [`NULL_TIME`].
 //!
 //! A failed call can leave the index and the rows apart, so the query must restart from its last checkpoint.
 
@@ -27,6 +27,8 @@ use krishiv_state::wide::{
     BarrierReport, Expired, ExpiryIndex, OverlaySpill, Row, RowValue, WideKeyLimits, WideKeyState,
 };
 use krishiv_state::{KeyGroup, StateHandle, StateSlot};
+
+use crate::join::layout::NULL_TIME;
 
 fn internal(message: &str) -> KrishivError {
     InternalError {
@@ -48,15 +50,19 @@ pub struct KeyFirstExpiry {
     pub offset: i64,
 }
 
-/// Rows that expired without a match, on a preserved side. One key can come back in several chunks.
+/// What one step of an eviction did. One key can take several steps.
 #[derive(Debug, Clone)]
 pub struct Evicted {
     /// The key group.
     pub group: KeyGroup,
     /// The join key.
     pub key: Bytes,
-    /// The unmatched rows, in event time order.
+    /// The unmatched rows of a preserved side, in event time order; empty when the step found none.
     pub rows: Vec<Row>,
+    /// How many stored rows the step read to find them.
+    pub scanned: u64,
+    /// How many rows the step removed.
+    pub removed: u64,
 }
 
 /// An eviction that has started and not finished.
@@ -116,7 +122,13 @@ impl KeyFirstSide {
         self.rows.load_headers(handle, keys).await
     }
 
-    /// Stores a row with event time `time` in microseconds.
+    /// The `seq` the next stored row of a loaded key gets: every row stored so far has a lower one.
+    pub fn next_seq(&self, group: KeyGroup, key: &[u8]) -> Result<u64> {
+        Ok(self.rows.header(group, key)?.next_seq)
+    }
+
+    /// Stores a row with event time `time` in microseconds, [`NULL_TIME`] for none. `matched` says that the row has
+    /// found a match already; only a preserved side records it.
     pub fn store(
         &mut self,
         handle: &mut dyn StateHandle,
@@ -124,11 +136,16 @@ impl KeyFirstSide {
         key: &[u8],
         time: i64,
         payload: Bytes,
+        matched: bool,
     ) -> Result<()> {
         self.check_no_eviction()?;
         let before = self.first_expiry(group, key)?;
         let value = RowValue {
-            expiry: self.expiry.as_ref().map(|e| time.saturating_add(e.offset)),
+            expiry: self.expiry.as_ref().map(|e| match time {
+                NULL_TIME => i64::MAX,
+                time => time.saturating_add(e.offset),
+            }),
+            matched: matched && self.preserved,
             ..RowValue::new(payload)
         };
         self.rows
@@ -187,9 +204,9 @@ impl KeyFirstSide {
         self.move_entry(handle, group, key, before)
     }
 
-    /// Goes on removing the rows that expired at `watermark` and returns the next unmatched ones of a preserved
-    /// side, or `None` once every expired row is gone. Call it until it returns `None`, with the same watermark:
-    /// the side takes no new rows and no barrier in between.
+    /// Goes on removing the rows that expired at `watermark`: one step, on one key. Returns what the step did, or
+    /// `None` once every expired row is gone. Call it until it returns `None`, with the same watermark: the side
+    /// takes no new rows and no barrier in between.
     ///
     /// `limit` is the number of keys taken from the index at a time, `budget` the bytes read at a time.
     pub async fn evict_step(
@@ -218,7 +235,8 @@ impl KeyFirstSide {
                 }
                 // Above every row of that time, below the next time: a row's key goes on with its
                 // `seq`, big-endian, whose first byte is below 0xFF.
-                let mut bound = sort_i64(i64::try_from(time).unwrap_or(i64::MAX));
+                let time = i64::try_from(time).unwrap_or(NULL_TIME);
+                let mut bound = sort_i64(time.min(NULL_TIME - 1));
                 bound.push(0xFF);
                 Eviction {
                     watermark,
@@ -243,22 +261,30 @@ impl KeyFirstSide {
                 continue;
             };
             let (group, key) = (*group, rest.clone());
-            let mut unmatched = Vec::new();
+            let mut step = Evicted {
+                group,
+                key: key.clone(),
+                rows: Vec::new(),
+                scanned: 0,
+                removed: 0,
+            };
             if self.preserved {
                 let cursor = eviction.cursor.take();
                 let (mut rows, next) = self
                     .rows
                     .rows(handle, group, &key, None, cursor, budget)
                     .await?;
+                step.scanned = rows.len() as u64;
                 let past_end = truncate_from(&mut rows, |row| {
                     row.full_sort() >= eviction.bound.as_slice()
                 });
                 rows.retain(|row| !row.value.matched);
-                unmatched = rows;
+                step.rows = rows;
                 eviction.cursor = if past_end { None } else { next };
             }
             if eviction.cursor.is_none() {
-                self.rows
+                step.removed = self
+                    .rows
                     .evict_below(handle, group, &key, &eviction.bound)
                     .await?;
                 let header = self.rows.header(group, &key)?;
@@ -271,14 +297,8 @@ impl KeyFirstSide {
                 }
                 eviction.keys.pop_front();
             }
-            if !unmatched.is_empty() {
-                self.eviction = Some(eviction);
-                return Ok(Some(Evicted {
-                    group,
-                    key,
-                    rows: unmatched,
-                }));
-            }
+            self.eviction = Some(eviction);
+            return Ok(Some(step));
         }
     }
 
@@ -289,14 +309,28 @@ impl KeyFirstSide {
         self.rows.memory_bytes() + index
     }
 
-    /// With an [`OverlaySpill`], moves the epoch's writes to disk: call it, and flush the handle, when the task is
-    /// over its budget.
-    pub async fn spill(&mut self) -> Result<()> {
+    /// Forgets the loaded headers after writing the changed ones, as [`WideKeyState::unload_headers`] does.
+    pub fn unload_headers(&mut self, handle: &mut dyn StateHandle) {
+        self.rows.unload_headers(handle);
+    }
+
+    /// With an [`OverlaySpill`], moves the epoch's writes to disk and forgets the loaded headers: a key must be loaded
+    /// again before another call names it, except for the keys of an eviction under way. Call it, and flush the handle,
+    /// when the task is over its budget.
+    pub async fn spill(&mut self, handle: &mut dyn StateHandle) -> Result<()> {
+        self.unload_headers(handle);
         self.rows.spill().await?;
-        match &mut self.expiry {
-            Some(e) => e.index.spill().await,
-            None => Ok(()),
+        if let Some(e) = &mut self.expiry {
+            e.index.spill().await?;
         }
+        if let Some(eviction) = &self.eviction {
+            // The next step goes on with these keys.
+            let keys: Vec<_> = (eviction.keys.iter())
+                .map(|e| (e.group, e.rest.as_ref()))
+                .collect();
+            self.rows.load_headers(handle, &keys).await?;
+        }
+        Ok(())
     }
 
     /// Writes what the epoch still holds to `handle`, which the task then commits; [`Self::committed`] comes after

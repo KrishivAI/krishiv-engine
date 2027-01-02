@@ -207,7 +207,10 @@ fn a_refused_join_leaves_the_memory_table_of_an_earlier_query() {
             frame()?.select_expr(["a AS z", "b AS w"])?,
         );
         let joined = left.join(&right, s.expr("x = z")?, JoinType::Inner);
-        let e = writer(joined).start().await.unwrap_err();
+        let e = writer(joined.drop_duplicates(["x"]))
+            .start()
+            .await
+            .unwrap_err();
         assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
         assert_eq!(s.sql("SELECT * FROM kept").await?.count().await?, 3);
         Ok::<_, KrishivError>(())

@@ -174,6 +174,14 @@ fn the_header_lists_exactly_the_features_in_use() {
     assert_eq!(message("spark_version").features, ["spark_version"]);
     assert_eq!(message("stream_exchange").features, ["stream_exchange"]);
     assert_eq!(message("stream_join_time").features, ["stream_join_v1"]);
+    assert_eq!(
+        message("stream_static_join").features,
+        ["stream_static_join_v1"]
+    );
+    assert_eq!(
+        message("stream_static_join_single").features,
+        ["join_single_match", "stream_static_join_v1"]
+    );
     assert_eq!(message("stream_dedup_within").features, ["stream_dedup_v1"]);
     assert_eq!(
         message("stream_aggregate_time").features,
@@ -925,6 +933,11 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
         ("stream_exchange", &["stream_exchange"][..]),
         ("stream_exchange_source", &["stream_exchange"][..]),
         ("stream_join_window", &["stream_join_v1"][..]),
+        ("stream_static_join", &["stream_static_join_v1"][..]),
+        (
+            "stream_static_join_single",
+            &["join_single_match", "stream_static_join_v1"][..],
+        ),
         ("stream_dedup_window", &["stream_dedup_v1"][..]),
         ("stream_aggregate_time", &["stream_aggregate_time_v1"][..]),
         ("stream_limit", &["stream_limit_v1"][..]),
@@ -3282,6 +3295,7 @@ fn ivm_node(m: &mut pb::PhysicalPlan) -> &mut pb::node::Kind {
                     | pb::node::Kind::StreamDeltaJoin(_)
                     | pb::node::Kind::StreamMatchJoin(_)
                     | pb::node::Kind::StreamSymmetricJoin(_)
+                    | pb::node::Kind::StreamStaticJoin(_)
                     | pb::node::Kind::StreamDedup(_)
                     | pb::node::Kind::StreamLimit(_)
                     | pb::node::Kind::StreamWatermark(_)
@@ -3604,6 +3618,70 @@ fn stream_join_types_round_trip() {
         )));
         assert_eq!(decode(&encode(&plan).unwrap()).unwrap(), plan);
     }
+}
+
+/// A stream-static join no operator can run is refused both ways, by the same rule.
+#[test]
+fn malformed_stream_static_joins_are_refused() {
+    use krishiv_exec::JoinType;
+    use krishiv_exec::physical::{HashJoinPlan, JoinDistribution};
+    let wire = |change: fn(&mut pb::StreamStaticJoinNode), expected: &str| {
+        let e = corrupted("stream_static_join", |k| match k {
+            pb::node::Kind::StreamStaticJoin(j) => change(j),
+            other => panic!("not a stream-static join: {other:?}"),
+        });
+        assert_eq!(e, CodecError::Corrupt(expected.to_owned()));
+    };
+    let plan = |change: fn(&mut HashJoinPlan), expected: &str| {
+        let mut j = inventory::stream_static_join(JoinType::Inner);
+        change(&mut j.join);
+        let e = encode(&plan_of(PhysNode::StreamStaticJoin(Box::new(j)))).unwrap_err();
+        assert_eq!(e, CodecError::Unsupported(expected.to_owned()));
+    };
+
+    wire(|j| j.join = None, "a stream-static join without its join");
+
+    let unmatched = "a stream-static join that returns the static rows without a match";
+    wire(
+        |j| j.join.as_mut().unwrap().join_type = pb::JoinType::FullOuter as i32,
+        unmatched,
+    );
+    for join_type in [
+        JoinType::RightOuter,
+        JoinType::RightSemi,
+        JoinType::RightAnti,
+    ] {
+        let mut j = inventory::stream_static_join(join_type);
+        j.join.residual = None;
+        let e = encode(&plan_of(PhysNode::StreamStaticJoin(Box::new(j)))).unwrap_err();
+        assert_eq!(e, CodecError::Unsupported(unmatched.to_owned()));
+    }
+
+    let no_key = "a stream-static join without a key";
+    wire(
+        |j| {
+            let j = j.join.as_mut().unwrap();
+            j.probe_keys.clear();
+            j.build_keys.clear();
+            j.null_safe.clear();
+        },
+        no_key,
+    );
+    plan(|j| j.probe_keys.clear(), no_key);
+
+    let split = "a stream-static join whose static side is not whole in every task";
+    wire(
+        |j| {
+            j.join.as_mut().unwrap().distribution = pb::JoinDistribution::Partitioned as i32;
+        },
+        split,
+    );
+    plan(|j| j.distribution = JoinDistribution::Partitioned, split);
+
+    plan(
+        |j| j.runtime_filters = inventory::join_plan(JoinType::Inner).runtime_filters,
+        "a stream-static join that filters the stream's scan",
+    );
 }
 
 /// A stream join no operator can run is refused both ways, by the same rule: no key, a bound that names a key it does

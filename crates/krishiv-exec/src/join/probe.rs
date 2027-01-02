@@ -11,7 +11,7 @@ use arrow_array::{Array, ArrayRef, BooleanArray, Int64Array, UInt32Array, new_nu
 use arrow_buffer::BooleanBuffer;
 use futures::future::BoxFuture;
 use krishiv_common::error::{ArithmeticOverflow, KrishivError, ScalarSubqueryTooManyRows};
-use krishiv_memory::SpillSignal;
+use krishiv_memory::{Reservation, SpillSignal};
 use krishiv_types::batch::{Batch, Weights};
 
 use super::build::{BuildGlobal, Built, Level0, nanos};
@@ -21,7 +21,7 @@ use super::keys::{Hashing, MAX_RADIX_BITS};
 use super::output_cap::{OutputCap, row_widths};
 use super::table::{JoinTable, NONE, RowArena};
 use super::{Counter, JoinType, Shared, record, take_batch};
-use crate::context::TaskContext;
+use crate::context::{ExecConfig, TaskContext};
 use crate::error::{Result, internal};
 use crate::hash::ProbeCount;
 use crate::operator::{FlushOutput, LocalState, Operator, OperatorOutput};
@@ -761,7 +761,7 @@ fn too_many_rows() -> KrishivError {
     ScalarSubqueryTooManyRows {}.into()
 }
 
-struct ProbeLocal {
+pub(super) struct ProbeLocal {
     build: Arc<BuildGlobal>,
     /// The build's level-0 tables, from this driver's first batch or flush
     /// until it is done with them.
@@ -900,6 +900,37 @@ impl ProbeLocal {
     }
 }
 
+impl ProbeLocal {
+    /// The state of a probe that the caller drives over a build that stays ([`super::kept`]): it never releases the
+    /// build, and holds no rows back.
+    pub(super) fn kept(
+        build: Arc<BuildGlobal>,
+        config: &ExecConfig,
+        limit: Option<usize>,
+        partition: u32,
+        memory: impl Fn() -> Reservation,
+    ) -> Self {
+        let fanout = build.hashing.fanout0();
+        Self {
+            build,
+            level0: None,
+            releases: false,
+            flushing: false,
+            detailed: config.detailed_metrics,
+            direct: config.join_direct_index && !config.detailed_metrics,
+            cursor: None,
+            parts: (0..fanout).map(|_| Part::with_memory(memory())).collect(),
+            signal: Arc::default(),
+            flush: Flush::default(),
+            cap: OutputCap::new(config.batch_size, limit),
+            partition,
+            select: None,
+            selected: None,
+            held: Held::new(config.batch_size, 0),
+        }
+    }
+}
+
 impl Drop for ProbeLocal {
     fn drop(&mut self) {
         self.leave();
@@ -913,7 +944,12 @@ fn local_mut(local: &mut LocalState) -> Result<&mut ProbeLocal> {
 }
 
 impl ProbeOp {
-    fn execute_inner(&self, received: &Batch, l: &mut ProbeLocal) -> Result<OperatorOutput> {
+    /// [`Operator::execute`] on this probe's own state.
+    pub(super) fn execute_inner(
+        &self,
+        received: &Batch,
+        l: &mut ProbeLocal,
+    ) -> Result<OperatorOutput> {
         let s = &*self.0;
         let g = &*l.build;
         let built = g

@@ -15,6 +15,7 @@ use krishiv_plan::ivm::{counts_matches, is_constant_relation, is_linear};
 use krishiv_plan::{
     AttrId, Builtin, Expr, ExprNode, FunctionId, FunctionKind, Grouping, JoinCondition, JoinKind,
     LogicalPlan, Plan, PlanNode, ResolvedExpr, ResolvedFunction, SetOperation, SubqueryKind,
+    reads_clock,
 };
 use krishiv_types::DataType;
 
@@ -370,7 +371,7 @@ impl<'a> Walk<'a> {
                     }
                     subqueries.push(plan);
                 }
-                ExprNode::Resolved(ResolvedExpr::Function(f)) if is_clock(f) => {
+                ExprNode::Resolved(ResolvedExpr::Function(f)) if reads_clock(f) => {
                     self.found(if in_filter {
                         RefreshReason::NonIncrementalOperator(NonIncrementalOp::TemporalFilter)
                     } else {
@@ -754,17 +755,6 @@ fn is_equi(c: &Expr, left: &Attrs, right: &Attrs) -> bool {
     let (x, y) = (expr::references(x), expr::references(y));
     let within = |a: &Attrs, side: &Attrs| !a.is_empty() && a.is_subset(side);
     (within(&x, left) && within(&y, right)) || (within(&x, right) && within(&y, left))
-}
-
-/// The clock functions: a query reading one changes its result as time passes, with no change in
-/// its sources.
-pub(super) fn is_clock(f: &ResolvedFunction) -> bool {
-    match f.id.name().to_ascii_lowercase().as_str() {
-        "current_date" | "curdate" | "current_timestamp" | "now" | "localtimestamp"
-        | "current_time" => true,
-        "unix_timestamp" | "to_unix_timestamp" => f.args.is_empty(),
-        _ => false,
-    }
 }
 
 enum Rule {

@@ -12,8 +12,8 @@ use krishiv_exec::physical::{
     StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound,
     StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
     StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
-    StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
-    StreamWatermarkPlan, StreamWindowOutput, StreamWindowPlan,
+    StreamSourcePlan, StreamStaticJoinPlan, StreamSymmetricJoinPlan, StreamTopNOutput,
+    StreamTopNPlan, StreamWatermarkPlan, StreamWindowOutput, StreamWindowPlan,
 };
 use krishiv_plan::TableVersion;
 use krishiv_types::stream::WatermarkId;
@@ -321,6 +321,19 @@ impl Decoder {
             return Err(corrupt(fault));
         }
         Ok(PhysNode::StreamWindow(plan))
+    }
+
+    /// The join of a stream with a batch plan ([`StreamStaticJoinPlan::fault`] says which are corrupt).
+    pub(crate) fn stream_static_join(&mut self, j: &pb::StreamStaticJoinNode) -> Result<PhysNode> {
+        let join =
+            (j.join.as_ref()).ok_or_else(|| corrupt("a stream-static join without its join"))?;
+        let plan = StreamStaticJoinPlan {
+            join: self.hash_join(join)?,
+        };
+        if let Some(fault) = plan.fault() {
+            return Err(corrupt(fault));
+        }
+        Ok(PhysNode::StreamStaticJoin(Box::new(plan)))
     }
 
     /// A stream join ([`StreamSymmetricJoinPlan::fault`] says which are corrupt).

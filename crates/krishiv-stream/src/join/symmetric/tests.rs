@@ -20,6 +20,7 @@ use crate::state_layout::{RestoreFrom, test_layout};
 use krishiv_types::stream::QueryId;
 
 mod goldens;
+mod key_first;
 mod outer;
 mod probes;
 mod recovery;
@@ -112,7 +113,8 @@ fn side() -> JoinSideSpec {
 
 /// `l.k = r.k AND r.t BETWEEN l.t AND l.t + 10 seconds`, with one-second buckets.
 fn interval(backend: &Arc<MemoryBackend>) -> SymmetricJoinSpec {
-    let names = SymmetricJoin::state_names(&[DataType::Long]).expect("the names");
+    // A test that changes the bounds may need the places of the expiry too.
+    let names = SymmetricJoin::state_names(&[DataType::Long], [Some(0); 2]).expect("the names");
     SymmetricJoinSpec {
         operator: StateOperatorId(3),
         join_type: StreamJoinType::Inner,
@@ -134,6 +136,7 @@ fn interval(backend: &Arc<MemoryBackend>) -> SymmetricJoinSpec {
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
         layout: test_layout(&names),
         restore: None,
+        spill: None,
     }
 }
 
@@ -187,6 +190,8 @@ struct Run {
     epoch: u64,
     /// What the barriers returned, until a test takes it.
     returned: Vec<Batch>,
+    /// The keys each side's batches had, for a join that stores its rows by key.
+    keys: [BTreeSet<(KeyGroup, Vec<u8>)>; 2],
 }
 
 impl Run {
@@ -207,6 +212,7 @@ impl Run {
             budget: usize::MAX,
             epoch: 0,
             returned: Vec::new(),
+            keys: Default::default(),
         }
     }
 
@@ -260,9 +266,29 @@ impl Run {
         snapshots.expect("a checkpoint has snapshots")
     }
 
+    /// Notes the keys of a batch, for [`Run::stored`].
+    fn note(&mut self, side: JoinSide, batch: &Batch) {
+        if !matches!(self.op.layout, Layout::KeyFirst { .. }) {
+            return;
+        }
+        let of = self.op.side(side);
+        let rows = of
+            .rows(
+                batch.data(),
+                of.predicate.as_ref(),
+                &self.op.encoder,
+                i64::MIN,
+                true,
+            )
+            .expect("the batch's rows")
+            .rows;
+        self.keys[index(side)].extend(rows.into_iter().map(|row| (row.group, row.key)));
+    }
+
     /// The slices of one batch, each the ids of its pairs.
     async fn slices(&mut self, side: JoinSide, batch: &Batch) -> Vec<Vec<(i64, i64)>> {
         let input = side.input();
+        self.note(side, batch);
         let mut slices = Vec::new();
         loop {
             let step = self
@@ -301,6 +327,12 @@ impl Run {
 
     /// How many rows a side holds, those of NULL time included and those of passed buckets not.
     async fn stored(&mut self, side: JoinSide) -> usize {
+        if let Layout::KeyFirst { .. } = self.op.layout {
+            let task = super::key_first::task_of(&mut self.local).expect("the join's state");
+            let keys = self.keys[index(side)].iter();
+            let keys = keys.map(|(group, key)| (*group, key.as_slice()));
+            return task.rows_of(side, keys).await.expect("the side's rows");
+        }
         let JoinTask { handle, sides, .. } = self.task();
         let (handle, state) = (handle.as_ref(), &sides[index(side)]);
         let evicted = |key: &[u8]| {
@@ -776,18 +808,9 @@ fn a_join_that_cannot_run_is_refused() {
         refusal(&|s| s.left.keys[0].data_type = DataType::Timestamp).contains("differ in type")
     );
     assert!(
-        refusal(&|s| s.bounds.left = SideBound::None).contains("without a time bound on both ends")
+        refusal(&|s| s.bounds.left = SideBound::KeyWatermark { ordinal: 0 })
+            .contains("a watermarked key on one side only")
     );
-    for left in [true, false] {
-        let one_watermark = refusal(&|s| {
-            let side = if left { &mut s.left } else { &mut s.right };
-            side.time.as_mut().expect("a time").late = false;
-        });
-        assert!(
-            one_watermark.contains("needs a watermark on both sides"),
-            "{one_watermark}"
-        );
-    }
     assert!(refusal(&|s| s.bucket_us = Some(0)).contains("a join bucket of 0 us"));
     assert!(
         refusal(&|s| {

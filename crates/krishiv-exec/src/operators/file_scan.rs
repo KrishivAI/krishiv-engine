@@ -335,6 +335,16 @@ impl FileScan {
         &self.files
     }
 
+    /// The columns read as partition columns.
+    pub(crate) fn partition_fields(&self) -> &[FieldRef] {
+        &self.partition_columns
+    }
+
+    /// The roots `_metadata.file_path` prints files under.
+    pub(crate) fn path_roots(&self) -> &PathRoots {
+        &self.roots
+    }
+
     /// The URI of each of [`Self::files`], as Spark's `inputFiles` and `input_file_name()` print it.
     pub(crate) fn file_uris(&self) -> impl Iterator<Item = String> + '_ {
         self.files.iter().map(|f| spark_file_uri(f, &self.roots))

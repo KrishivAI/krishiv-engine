@@ -4,7 +4,7 @@
 use arrow_schema::{DataType as ArrowType, Field, Schema, TimeUnit};
 use krishiv_exec::physical::{
     OperatorId, StreamDedupKey, StreamDedupKind, StreamDedupPlan, StreamJoinBound,
-    StreamJoinColumn, StreamJoinKey, StreamJoinRange, StreamJoinTime, StreamJoinType,
+    StreamJoinColumn, StreamJoinKey, StreamJoinTime, StreamJoinType,
 };
 use krishiv_types::stream::SourceId;
 
@@ -130,30 +130,6 @@ fn the_edges_of_a_later_input_follow_those_of_the_first() {
     assert_eq!(written, [0, 1, 2, 3, 4]);
     assert_eq!(edges(&query.feeds[4].input), [2, 3]);
     assert_eq!(edges(&query.input), [0, 1]);
-}
-
-#[test]
-fn a_join_without_a_bound_on_both_ends_is_refused_before_it_starts() {
-    let PhysNode::StreamSymmetricJoin(mut root) =
-        join(watermark(0, leaf(), 0), watermark(1, leaf(), 0))
-    else {
-        panic!("a join");
-    };
-    let open = StreamJoinRange {
-        lower: None,
-        upper: None,
-    };
-    root.bound = StreamJoinBound::Time {
-        left: open,
-        right: open,
-    };
-    let root = PhysNode::StreamSymmetricJoin(root);
-    let error = lowered_over(root, sources(2), vec![0]).unwrap_err();
-    assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
-    assert!(
-        error.to_string().contains("time bound on both ends"),
-        "{error}"
-    );
 }
 
 #[test]

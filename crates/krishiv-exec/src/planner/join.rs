@@ -101,8 +101,15 @@ impl Planner<'_> {
         request: Option<Request>,
     ) -> Result<Planned> {
         let logical = (Arc::clone(logical.0), Arc::clone(logical.1));
-        if reads_stream(&planned.0.node) && reads_stream(&planned.1.node) {
-            return self.stream_join((&logical.0, &logical.1), planned, kind, on);
+        match (reads_stream(&planned.0.node), reads_stream(&planned.1.node)) {
+            (true, true) => {
+                return self.stream_join((&logical.0, &logical.1), planned, kind, on);
+            }
+            (false, false) => {}
+            (stream_left, _) => {
+                let table = if stream_left { &logical.1 } else { &logical.0 };
+                return self.stream_static_join(planned, table, stream_left, kind, on);
+            }
         }
         let (left, right) = planned;
         let left_ids: HashSet<AttrId> = left.layout.iter().copied().collect();
@@ -111,42 +118,11 @@ impl Planner<'_> {
         if let Some(on) = on {
             split_and(on, &mut conjuncts);
         }
-        // Keys as (left side, right side, null-safe).
-        let mut keys: Vec<(Arc<Expr>, Arc<Expr>, bool)> = Vec::new();
-        let mut residual: Vec<&Expr> = Vec::new();
-        let mut null_aware = false;
-        if kind == JoinKind::LeftAnti
-            && let [only] = conjuncts.as_slice()
-            && let Some((l, r)) = null_aware_key(only)
-            && let Some((p, b)) = sides(l, r, &left_ids, &right_ids)
-        {
-            null_aware = true;
-            keys.push((p, b, false));
-        } else {
-            for c in &conjuncts {
-                let key = equality(c).and_then(|(l, r, null_safe)| {
-                    sides(l, r, &left_ids, &right_ids).map(|(p, b)| (p, b, null_safe))
-                });
-                match key {
-                    Some(k) => keys.push(k),
-                    None => residual.push(c),
-                }
-            }
-            if keys.is_empty() {
-                // `(k = x AND ...) OR (k = x AND ...)` (TPC-H Q19): an
-                // equality every disjunct holds is a key; the disjunction
-                // stays as the residual.
-                for c in &residual {
-                    for e in common_equalities(c) {
-                        if let Some((l, r, null_safe)) = equality(e)
-                            && let Some((p, b)) = sides(l, r, &left_ids, &right_ids)
-                        {
-                            keys.push((p, b, null_safe));
-                        }
-                    }
-                }
-            }
-        }
+        let JoinKeys {
+            mut keys,
+            residual,
+            null_aware,
+        } = join_keys(kind, &conjuncts, &left_ids, &right_ids);
         let choice = self.strategy(kind, hints, !keys.is_empty());
         if choice.cartesian {
             // `SHUFFLE_REPLICATE_NL`: every pair of rows, the whole
@@ -565,8 +541,73 @@ impl Planner<'_> {
     }
 }
 
+/// An equality of a join: the left side's expression, the right side's, and whether it is null-safe.
+pub(super) type JoinKey = (Arc<Expr>, Arc<Expr>, bool);
+
+/// The conjuncts of a join's condition, told apart.
+pub(super) struct JoinKeys<'a> {
+    pub(super) keys: Vec<JoinKey>,
+    /// What is checked on each pair of rows with equal keys.
+    pub(super) residual: Vec<&'a Expr>,
+    /// The one key is `NOT IN`'s: the join is the null-aware anti join.
+    pub(super) null_aware: bool,
+}
+
+/// The keys of a join of `kind` on `conjuncts`, whose inputs have the columns `left_ids` and `right_ids`.
+pub(super) fn join_keys<'a>(
+    kind: JoinKind,
+    conjuncts: &[&'a Expr],
+    left_ids: &HashSet<AttrId>,
+    right_ids: &HashSet<AttrId>,
+) -> JoinKeys<'a> {
+    let mut keys: Vec<JoinKey> = Vec::new();
+    let mut residual: Vec<&'a Expr> = Vec::new();
+    let mut null_aware = false;
+    if kind == JoinKind::LeftAnti
+        && let &[only] = conjuncts
+        && let Some((l, r)) = null_aware_key(only)
+        && let Some((p, b)) = sides(l, r, left_ids, right_ids)
+    {
+        null_aware = true;
+        keys.push((p, b, false));
+    } else {
+        for &c in conjuncts {
+            let key = equality(c).and_then(|(l, r, null_safe)| {
+                sides(l, r, left_ids, right_ids).map(|(p, b)| (p, b, null_safe))
+            });
+            match key {
+                Some(k) => keys.push(k),
+                None => residual.push(c),
+            }
+        }
+        if keys.is_empty() {
+            // `(k = x AND ...) OR (k = x AND ...)` (TPC-H Q19): an
+            // equality every disjunct holds is a key; the disjunction
+            // stays as the residual.
+            for c in &residual {
+                for e in common_equalities(c) {
+                    if let Some((l, r, null_safe)) = equality(e)
+                        && let Some((p, b)) = sides(l, r, left_ids, right_ids)
+                    {
+                        keys.push((p, b, null_safe));
+                    }
+                }
+            }
+        }
+    }
+    JoinKeys {
+        keys,
+        residual,
+        null_aware,
+    }
+}
+
 /// The conjuncts `residual` over probe then build columns.
-fn residual_of(probe: &Planned, build: &Planned, residual: &[&Expr]) -> Option<Residual> {
+pub(super) fn residual_of(
+    probe: &Planned,
+    build: &Planned,
+    residual: &[&Expr],
+) -> Option<Residual> {
     if residual.is_empty() {
         return None;
     }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `DataStreamWriter::start` past its checks: from the analyzed frame to a running query.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::sync::{Arc, OnceLock};
 
@@ -11,7 +11,7 @@ use krishiv_common::error::{KrishivError, LegacyErrorTemp1299};
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::physical::StreamSourcePlan;
 use krishiv_plan::ReadSource;
-use krishiv_plan::analyzer::{OutputMode, Privilege, Securable, SecurableUse, authorize};
+use krishiv_plan::analyzer::{OutputMode, Principal, Privilege, Securable, SecurableUse};
 use krishiv_stream::checkpoint_log::CheckpointLog;
 use krishiv_stream::checkpoint_root::CheckpointRoot;
 use krishiv_stream::coordinator::drive::SourceFacts;
@@ -33,6 +33,9 @@ use super::env::Reported;
 use super::registry::Launch;
 use super::rights::{Recheck, Rights};
 use super::run::{self, Checkpoint, SinkFactory, Starting};
+use super::statics;
+use crate::access::{Allowed, RecordingPolicy};
+use crate::session::ReleaseFooters;
 use crate::streams::DeliveryGuarantee;
 use crate::{DataFrame, Session};
 
@@ -86,29 +89,55 @@ pub(crate) struct Request {
 /// Starts the query of `df`. Runs on the session's executor.
 pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQuery, KrishivError> {
     let session = df.session.clone();
-    let reads: Arc<OnceLock<Vec<SecurableUse>>> = Arc::default();
+    let needed: Arc<OnceLock<Needed>> = Arc::default();
     // The policy version is recorded before the analysis asks the policy, so a change in between is seen.
-    let rights = Rights::of(&session.state, recheck(&df, &reads));
-    let analysis = df.analysis().await?;
-    let mut uses = analysis.analyzed.securables.clone();
-    let plan = session.physical_stream(&analysis.analyzed, &analysis.env)?;
+    let rights = Rights::of(&session.state, recheck(&df, &needed));
+    let policy = Arc::new(RecordingPolicy::new(Arc::clone(&session.state.policy)));
+    let analysis = df.recorded_analysis(&policy).await?;
+    let mut held = policy.allowed();
+    let views = &analysis.analyzed.views;
+    let mut named = views.iter().any(|view| view.owner.is_some()).then(|| {
+        let of_owners = |used: &SecurableUse| {
+            let mut reads = views.iter().flat_map(|view| &view.owner_reads);
+            reads.any(|read| read.securable == used.securable)
+        };
+        let uses = analysis.analyzed.securables.iter();
+        let named = uses.filter(|used| !of_owners(used));
+        named.map(|used| used.securable.clone()).collect::<Vec<_>>()
+    });
+
+    let planner = session.stream_planner(&analysis.analyzed, &analysis.env)?;
+    let catalog = &analysis.env.catalog;
+    catalog.refuse_unfollowed(analysis.analyzed.plan.root())?;
+    // The tables the streams are joined with; a stream is no scan.
+    let plan = {
+        let _release = ReleaseFooters(catalog);
+        catalog
+            .open_files_unsampled(analysis.analyzed.plan.root())
+            .await?;
+        planner.plan(catalog, planner.start)?
+    };
+    let worker = session.stream_worker(&analysis.env);
     let mut facts = Vec::new();
     let mut described = Vec::new();
-    let lowered = lower(
-        &plan,
-        &session.stream_worker(&analysis.env),
-        sink_mode(request.mode),
-        |scan| {
-            // As in Spark, a source's id is its place among the plan's sources.
-            let id = u32::try_from(facts.len()).map(SourceId).map_err(|_| {
-                crate::partitions::internal("a query has too many sources to number".into())
-            })?;
-            let (binding, found, description) = source(&session, id, scan)?;
-            facts.push(found);
-            described.push((id, description));
-            Ok(binding)
-        },
-    )?;
+    let mut lowered = lower(&plan, &worker, sink_mode(request.mode), |scan| {
+        // As in Spark, a source's id is its place among the plan's sources.
+        let id = u32::try_from(facts.len()).map(SourceId).map_err(|_| {
+            crate::partitions::internal("a query has too many sources to number".into())
+        })?;
+        let (binding, found, description) = source(&session, id, scan)?;
+        facts.push(found);
+        described.push((id, description));
+        Ok(binding)
+    })?;
+    let sees_views = session.may_see_definer_reads(views).await;
+    let tables = statics::Tables {
+        planner,
+        worker,
+        catalog: Arc::clone(catalog),
+        may_name: sees_views,
+    };
+    statics::follow(&mut lowered, tables, &plan)?;
     let schema = Arc::clone(lowered.schema());
     let shown = matches!(request.target, Target::Memory)
         .then(|| request.name.clone())
@@ -121,7 +150,11 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     let checkpoint = match &request.checkpoint {
         Some(text) => {
             let (root, location, place) = session.checkpoint_root(text, &analysis.env).await?;
-            uses.extend(location_uses(&location));
+            let rights = location_rights(&session.state.principal, &location);
+            if let Some(named) = &mut named {
+                named.extend(rights.iter().map(|right| right.securable.clone()));
+            }
+            held.extend(rights);
             if matches!(request.target, Target::Memory) {
                 restoring = memory_restart(&session, &root, &location, request.mode).await?;
             }
@@ -129,8 +162,17 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
         }
         None => Checkpoint::Temporary,
     };
-    // Set once: `reads` was made above and nothing else fills it.
-    let _ = reads.set(uses);
+    // Set once: `needed` was made above and nothing else fills it.
+    let _ = needed.set(Needed {
+        rights: held,
+        named,
+    });
+    // As a batch query's profile: the plan shows what a view's owner reads only to a reader who may read that too.
+    let shown_plan = if sees_views {
+        plan.to_string()
+    } else {
+        WITHHELD_PLAN.to_owned()
+    };
     let (sink_name, sink_counts) = described_sink(&request.target);
     let reported = Reported::new(described, sink_name.to_owned(), sink_counts);
     let sink = sink(&session, &request, &schema, restoring)?;
@@ -144,7 +186,7 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
             sink,
             guarantee: DeliveryGuarantee::AtLeastOnce,
             trigger: request.trigger,
-            plan: plan.to_string(),
+            plan: shown_plan,
             checkpoint,
             rights,
             reported,
@@ -216,35 +258,77 @@ async fn memory_restart(
 }
 
 /// The rights a query needs on its checkpoint folder for as long as it runs: those its start asked for.
-fn location_uses(location: &str) -> [SecurableUse; 2] {
-    [Privilege::Modify, Privilege::Create].map(|privilege| SecurableUse {
+fn location_rights(principal: &Principal, location: &str) -> [Allowed; 2] {
+    [Privilege::Modify, Privilege::Create].map(|privilege| Allowed {
+        principal: principal.clone(),
         securable: Securable::Path(OptionValue::from_user("path", location)),
         privilege,
-        columns: BTreeSet::new(),
+        rows: None,
     })
 }
 
-/// Asks the policy again for what the query's analysis read and for its checkpoint folder. The query is not analyzed again: that would follow a
-/// temporary view replaced since the start. Holds no session, and keeps what the frame must keep alive.
-fn recheck(df: &DataFrame, reads: &Arc<OnceLock<Vec<SecurableUse>>>) -> Recheck {
+/// What the plan of a query says to a reader who may not see what the views it reads are made of.
+const WITHHELD_PLAN: &str = "(not shown: the query reads a view with its owner's rights, and you may not read all that the view reads)";
+
+/// What a query needs the right to for as long as it runs.
+struct Needed {
+    rights: Vec<Allowed>,
+    /// What the query itself names, when it also reads what only a view of another author names.
+    named: Option<Vec<Securable>>,
+}
+
+impl Needed {
+    /// Whether the caller may be told of `right`. Of what a view's owner reads, and of what only the view's text names,
+    /// the caller learns no more than that a right is gone, as at the start.
+    /// A function is always named: the caller is never asked for one that only a view's text calls.
+    fn may_name(&self, right: &Allowed) -> bool {
+        right.principal.definer_for.is_none()
+            && self.named.as_ref().is_none_or(|named| {
+                named.iter().any(|used| match (used, &right.securable) {
+                    // A view's name is asked as a table's too, before it is known to be a view.
+                    (
+                        Securable::Table(read) | Securable::View(read),
+                        Securable::Table(asked)
+                        | Securable::View(asked)
+                        | Securable::Column { table: asked, .. },
+                    ) => read == asked,
+                    (read, asked) => read == asked,
+                }) || matches!(right.securable, Securable::Function(_))
+            })
+    }
+}
+
+/// Asks the policy again for every right that the start's analysis had, each as the principal it was asked for, and
+/// for the checkpoint folder. The query is not analyzed again: that would follow a temporary view replaced since the
+/// start. Holds no session, and keeps what the frame must keep alive.
+fn recheck(df: &DataFrame, needed: &Arc<OnceLock<Needed>>) -> Recheck {
     let policy = Arc::clone(&df.session.state.policy);
-    let principal = Arc::clone(&df.session.state.principal);
-    let reads = Arc::clone(reads);
+    let needed = Arc::clone(needed);
     let keep = df.keep.clone();
     Box::new(move || {
         let _alive = &keep;
-        let (policy, principal, reads) = (
-            Arc::clone(&policy),
-            Arc::clone(&principal),
-            Arc::clone(&reads),
-        );
+        let (policy, needed) = (Arc::clone(&policy), Arc::clone(&needed));
         Box::pin(async move {
-            for read in reads.get().into_iter().flatten() {
-                authorize(&*policy, &principal, &read.securable, read.privilege).await?;
+            let Some(needed) = needed.get() else {
+                return Ok(());
+            };
+            for right in &needed.rights {
+                if let Err(e) = right.ask_again(&*policy).await {
+                    return Err(if needed.may_name(right) {
+                        e
+                    } else {
+                        withheld(&e)
+                    });
+                }
             }
             Ok(())
         })
     })
+}
+
+/// `e` as told to a reader who may not know what it is about: its class and nothing else.
+pub(super) fn withheld(e: &KrishivError) -> KrishivError {
+    e.redacted().without_pending_site()
 }
 
 /// The running source of a scan. A source this build cannot run is refused by its name.

@@ -70,6 +70,8 @@ impl IvmEnv<'_> {
             backend: Arc::clone(&self.backend),
             layout: self.layout(operator),
             restore: self.restore(operator),
+            // No caller of these operators gives them a spill directory.
+            spill: None,
         }
     }
 }

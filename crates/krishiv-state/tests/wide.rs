@@ -203,6 +203,8 @@ enum Step {
     Clear(usize),
     /// Flush: with a spill, the epoch's writes become a run.
     Flush,
+    /// Forget the loaded headers inside the epoch.
+    Unload,
     /// An `EpochOnly` barrier (no commit).
     Barrier,
     /// Commit the epoch.
@@ -220,6 +222,7 @@ fn step() -> impl Strategy<Value = Step> {
         1 => (0..2usize, any::<i8>()).prop_map(|(k, t)| Step::Evict(k, t)),
         1 => (0..4usize).prop_map(Step::Clear),
         3 => Just(Step::Flush),
+        2 => Just(Step::Unload),
         1 => Just(Step::Barrier),
         1 => Just(Step::Commit),
         1 => Just(Step::Restore),
@@ -390,6 +393,7 @@ async fn run_model(
                 };
             }
             Step::Flush => s.flush().await.map_err(|e| e.to_string())?,
+            Step::Unload => s.unload_headers(),
             Step::Barrier => {
                 s.barrier().await.map_err(|e| e.to_string())?;
             }
@@ -610,6 +614,39 @@ async fn barrier_reports_wide_and_hot_keys() {
         "counters reset per barrier"
     );
     assert_eq!(r.rows, 0);
+}
+
+/// Headers unloaded inside an epoch free their memory and lose neither the key's `seq`s nor the barrier's report.
+#[tokio::test(flavor = "multi_thread")]
+async fn unloaded_headers_free_memory_and_are_still_reported() -> Result<()> {
+    let be = MemoryBackend::new();
+    let mut s = Wide::new(open(&be, "r", None).await, small());
+    let (wide, narrow, empty): (&[u8], &[u8], &[u8]) = (b"wide", b"narrow", b"empty");
+    let keys = [(g0(), wide), (g0(), narrow), (g0(), empty)];
+    s.load_headers(&keys).await?;
+    for t in 0..12 {
+        s.append(g0(), wide, &sort_i64(t), payload(0))?;
+    }
+    s.append(g0(), narrow, &sort_i64(0), payload(0))?;
+    s.append(g0(), empty, &sort_i64(0), payload(0))?;
+    for row in all_rows(&s, empty, 1 << 20).await {
+        s.delete(g0(), empty, &row)?;
+    }
+    let next = s.header(g0(), empty)?.next_seq;
+    s.unload_headers();
+    assert!(s.header(g0(), wide).is_err() && s.header(g0(), narrow).is_err());
+    assert_eq!(s.header(g0(), empty)?.next_seq, next);
+    // A key that is loaded again and only read is still reported.
+    s.load_headers(&keys).await?;
+    assert_eq!(all_rows(&s, wide, 1 << 20).await.len(), 12);
+    let report = s.barrier().await?;
+    assert_eq!(report.wide.len(), 1);
+    assert_eq!(
+        report.wide[0].prefix,
+        Bytes::from(key_prefix(g0(), S, wide))
+    );
+    assert!(s.barrier().await?.wide.is_empty());
+    Ok(())
 }
 
 /// The range that deletes the longest key ends one byte past what a key may have, and the next take starts there.

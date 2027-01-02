@@ -294,6 +294,17 @@ pub fn is_deterministic(e: &Expr) -> bool {
     !nondeterministic
 }
 
+/// Whether `f` reads the clock: a query that does gives other rows as time passes, with no change in its sources.
+#[must_use]
+pub fn reads_clock(f: &ResolvedFunction) -> bool {
+    match f.id.name().to_ascii_lowercase().as_str() {
+        "current_date" | "curdate" | "current_timestamp" | "now" | "localtimestamp"
+        | "current_time" => true,
+        "unix_timestamp" | "to_unix_timestamp" => f.args.is_empty(),
+        _ => false,
+    }
+}
+
 /// The conjuncts of `e` in written order (`a AND (b AND c)` gives `a`,
 /// `b`, `c`): the order a filter short-circuits in.
 #[must_use]

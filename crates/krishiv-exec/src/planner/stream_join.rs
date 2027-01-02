@@ -9,9 +9,14 @@
 //!   others stay in the residual: a row leaves the state, and an outer join returns it alone, when Spark's does.
 //! - A condition over one side alone is that side's predicate (rule 16).
 //!
-//! Known difference: event times compared as another type (`CAST(lt AS LONG) > CAST(rt AS LONG) - 5`) give no range,
-//! where Spark finds one side's (rule 8). Offsets of a day or more give none in a time zone that is no fixed offset:
-//! a day there is not always 24 hours.
+//! - Event times compared as whole seconds (`CAST(lt AS LONG) > CAST(rt AS LONG) - 5`) give a range that holds every
+//!   match, and stay in the residual, which checks the seconds.
+//!
+//! Known differences: Spark computes the value of a `BETWEEN` that is no column once, as a column that carries no
+//! watermark, so that it bounds the state of that value's side only (rule 8) and an outer join never returns the other
+//! side's rows alone; here both sides are bounded and those rows are returned. Whole seconds keep a row up to a second of event time longer than Spark does, so an outer join
+//! returns it alone that much later. Offsets of a day or more give no range in a time zone that is no fixed offset: a
+//! day there is not always 24 hours.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -31,6 +36,7 @@ use crate::physical::{
     StreamJoinRange, StreamJoinSide, StreamJoinTime, StreamJoinType, StreamSymmetricJoinPlan,
 };
 
+const MICROS_PER_SECOND: i64 = 1_000_000;
 const MICROS_PER_DAY: i64 = 86_400_000_000;
 
 /// The two expressions of an equality, left and right, and whether it is null-safe.
@@ -49,6 +55,8 @@ struct Marked {
 struct Distance {
     lower: bool,
     end: StreamJoinEnd,
+    /// The end says all that the comparison does, which then need not be checked.
+    exact: bool,
 }
 
 /// The time bounds of a join and what they are made of.
@@ -210,8 +218,9 @@ impl Planner<'_> {
         let mut rest = Vec::new();
         // A range needs the watermark of the other side on each side, so both.
         if let (Some(l), Some(r)) = marks {
-            let across = across.iter().flat_map(comparisons);
-            let across: Vec<_> = across.map(|c| (self.distance(&c, l, r), c)).collect();
+            let across: Vec<_> = (across.into_iter())
+                .map(|c| (self.distance(&c, l, r), c))
+                .collect();
             for (distance, _) in &across {
                 match distance {
                     Some(d) if d.lower => lower = Some(looser(lower, d.end, true)),
@@ -222,7 +231,7 @@ impl Planner<'_> {
             for (distance, c) in across {
                 let chosen = distance.is_some_and(|d| {
                     let end = if d.lower { lower } else { upper };
-                    end == Some(d.end)
+                    d.exact && end == Some(d.end)
                 });
                 if !chosen {
                     rest.push(c);
@@ -271,32 +280,19 @@ impl Planner<'_> {
         let (op, [a, b]) = builtin(e)? else {
             return None;
         };
-        let (a, b) = (self.moved_time(a)?, self.moved_time(b)?);
-        // `a op b` as `left time op right time + offset`.
-        let (op, offset_us) = if a.0 == l.id && b.0 == r.id {
-            (op, b.1.checked_sub(a.1)?)
-        } else if a.0 == r.id && b.0 == l.id {
-            let flipped = match op {
-                Builtin::Lt => Builtin::Gt,
-                Builtin::LtEq => Builtin::GtEq,
-                Builtin::Gt => Builtin::Lt,
-                Builtin::GtEq => Builtin::LtEq,
-                _ => return None,
-            };
-            (flipped, a.1.checked_sub(b.1)?)
-        } else {
-            return None;
+        if let (Some(a), Some(b)) = (self.moved_time(a), self.moved_time(b)) {
+            let (op, offset_us) = oriented(op, a, b, l, r)?;
+            return distance_of(op, offset_us, true);
+        }
+        // Whole seconds of two times are less than a second nearer or farther than the times are: `floor(l) >=
+        // floor(r) + k` is `floor(l) > floor(r) + (k - 1)`, and then `l > r + (k - 1)`.
+        let (op, seconds) = oriented(op, moved_seconds(a)?, moved_seconds(b)?, l, r)?;
+        let (op, seconds) = match op {
+            Builtin::GtEq => (Builtin::Gt, seconds.checked_sub(1)?),
+            Builtin::LtEq => (Builtin::Lt, seconds.checked_add(1)?),
+            _ => (op, seconds),
         };
-        offset_us.checked_neg()?;
-        let (lower, strict) = match op {
-            Builtin::Gt => (true, true),
-            Builtin::GtEq => (true, false),
-            Builtin::Lt => (false, true),
-            Builtin::LtEq => (false, false),
-            _ => return None,
-        };
-        let end = StreamJoinEnd { offset_us, strict };
-        Some(Distance { lower, end })
+        distance_of(op, seconds.checked_mul(MICROS_PER_SECOND)?, false)
     }
 
     /// The timestamp column that `e` moves by a constant, and by how many microseconds.
@@ -314,6 +310,91 @@ impl Planner<'_> {
             return None;
         }
         Some((id, moved.checked_add(by)?))
+    }
+}
+
+/// `a op b`, of a column and what is added to it each, as `left op right + offset`, if the columns are `l` and `r`.
+fn oriented(
+    op: Builtin,
+    a: (AttrId, i64),
+    b: (AttrId, i64),
+    l: Marked,
+    r: Marked,
+) -> Option<(Builtin, i64)> {
+    if a.0 == l.id && b.0 == r.id {
+        return Some((op, b.1.checked_sub(a.1)?));
+    }
+    if a.0 != r.id || b.0 != l.id {
+        return None;
+    }
+    let flipped = match op {
+        Builtin::Lt => Builtin::Gt,
+        Builtin::LtEq => Builtin::GtEq,
+        Builtin::Gt => Builtin::Lt,
+        Builtin::GtEq => Builtin::LtEq,
+        _ => return None,
+    };
+    Some((flipped, a.1.checked_sub(b.1)?))
+}
+
+/// What `left time op right time + offset_us` says of their distance.
+fn distance_of(op: Builtin, offset_us: i64, exact: bool) -> Option<Distance> {
+    // The other side's range has the negated offset.
+    offset_us.checked_neg()?;
+    let (lower, strict) = match op {
+        Builtin::Gt => (true, true),
+        Builtin::GtEq => (true, false),
+        Builtin::Lt => (false, true),
+        Builtin::LtEq => (false, false),
+        _ => return None,
+    };
+    Some(Distance {
+        lower,
+        end: StreamJoinEnd { offset_us, strict },
+        exact,
+    })
+}
+
+/// The column of which `e` takes the whole seconds since the epoch, and how many seconds it adds.
+fn moved_seconds(e: &Expr) -> Option<(AttrId, i64)> {
+    if let ExprNode::Cast {
+        expr,
+        to: DataType::Long,
+        ..
+    } = &e.node
+    {
+        return Some((column_of(expr)?, 0));
+    }
+    let (op, [a, b]) = builtin(e)? else {
+        return None;
+    };
+    let (moved, by) = match op {
+        Builtin::Add => match whole(b) {
+            Some(by) => (a, by),
+            None => (b, whole(a)?),
+        },
+        Builtin::Subtract => (a, whole(b)?.checked_neg()?),
+        _ => return None,
+    };
+    let (id, seconds) = moved_seconds(moved)?;
+    Some((id, seconds.checked_add(by)?))
+}
+
+/// The value of a whole-number constant.
+fn whole(e: &Expr) -> Option<i64> {
+    match &e.node {
+        ExprNode::Literal(Literal::Integer(n)) => Some(i64::from(*n)),
+        ExprNode::Literal(Literal::Long(n)) => Some(*n),
+        ExprNode::Cast {
+            expr,
+            to: DataType::Long,
+            ..
+        } => whole(expr),
+        ExprNode::Resolved(_) => match builtin(e)? {
+            (Builtin::Negative, [of]) => whole(of)?.checked_neg(),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -470,28 +551,6 @@ fn key_bound(
         right: Some(time(marks.1, key.right, right, preserved.1)?),
         rest: across,
     })
-}
-
-/// `e`, or the two comparisons of a `BETWEEN`.
-fn comparisons(e: &Arc<Expr>) -> Vec<Arc<Expr>> {
-    let Some((Builtin::Between, [value, lower, upper])) = builtin(e) else {
-        return vec![Arc::clone(e)];
-    };
-    [(Builtin::GtEq, lower), (Builtin::LtEq, upper)]
-        .into_iter()
-        .map(|(op, end)| compared(e, op, value, end))
-        .collect()
-}
-
-/// `a op b`, typed as the comparison `like` is.
-fn compared(like: &Expr, op: Builtin, a: &Arc<Expr>, b: &Arc<Expr>) -> Arc<Expr> {
-    use krishiv_plan::{FunctionId, ResolvedExpr};
-    let mut e = like.clone();
-    if let ExprNode::Resolved(ResolvedExpr::Function(f)) = &mut e.node {
-        f.id = FunctionId::Builtin(op);
-        f.args = vec![Arc::clone(a), Arc::clone(b)];
-    }
-    Arc::new(e)
 }
 
 /// The microseconds of a constant interval without months and days.

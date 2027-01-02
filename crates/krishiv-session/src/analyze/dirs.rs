@@ -259,6 +259,7 @@ fn push_securable(out: &mut Vec<SecurableUse>, securable: &Securable, privileges
                 securable: securable.clone(),
                 privilege: *privilege,
                 columns: BTreeSet::new(),
+                whole: true,
             });
         }
     }

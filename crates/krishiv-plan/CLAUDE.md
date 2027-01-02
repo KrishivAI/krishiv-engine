@@ -22,6 +22,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/event_time.rs` the event time of a plan: `watermark_delay_ms`, `EventTimes`; `src/analyzer/event_time.rs` resolves `PlanNode::EventTimeWatermark`
 - `src/analyzer/dedup.rs` a stream's `dropDuplicates`, `dropDuplicatesWithinWatermark` and `distinct()` as `PlanNode::StreamDeduplicate`
 - `src/analyzer/streaming.rs` the checks of a streaming query (Spark's `UnsupportedOperationChecker`): `check_streaming`, `check_batch`, `refuse_kept_for_stream`
+- `reads_clock` (`src/raises.rs`) whether a call reads the clock; `static_rows_vary` (`src/analyzer/streaming.rs`) whether the static rows of a stream's joins change with no change of a table
 - `src/analyzer/stream_join.rs` whether a watermark bounds an outer or semi join of two streams; `src/join_bounds.rs` Spark's rules for it
 - `src/plan/compare.rs` `PartialEq` and `Debug` of `LogicalPlan`, linear in distinct nodes; what they keep on the stack per level is bounded by `tests/depth.rs`
 - `src/plan/rebuild.rs` `rebuild`: a node with its children or expressions mapped, the same `Arc` when none changed

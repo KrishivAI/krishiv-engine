@@ -209,6 +209,7 @@ registry! {
     (stream_join_v1, StreamJoinV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamSymmetricJoin` node: the join of two append-only streams, each kept in state for the other (0.4 S13)."),
     (stream_limit_v1, StreamLimitV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamLimit` node: the first rows of an append-only stream over the query's life, their count kept in state (0.4 P4-T034)."),
     (stream_source, StreamSource, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamSource` node: a streaming query's source (`readStream`), its format or table, options and columns (0.4 DS-2)."),
+    (stream_static_join_v1, StreamStaticJoinV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamStaticJoin` node: the join of each row of a stream with the rows of a batch plan, kept between batches while what it read is unchanged (0.4 S13)."),
     (stream_topn_v1, StreamTopnV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamTopN` node: the rows of each partition of a stream whose rank is at most a limit, kept in state (0.4 P4-T034)."),
     (stream_watermark_v1, StreamWatermarkV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamWatermark` node: the event time of a stream and how far its watermark stays behind it (`withWatermark`, 0.4 S1)."),
     (stream_window_v1, StreamWindowV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamWindow` node: window functions over the partitions of a stream, whose rows are kept in state until the watermark closes them (0.4 P4-T034)."),
@@ -344,6 +345,8 @@ pub enum Construct<'a> {
     Generator(krishiv_plan::GeneratorKind),
     /// A hash join's probe selection (`HashJoinPlan.select`).
     ProbeSelect,
+    /// The single-match flag of a join inside another node.
+    SingleMatch,
     /// A hash join's runtime filter collected as a bound from a build
     /// column (`JoinFilterPlan::column`, a one-sided range).
     JoinFilterBound,
@@ -662,6 +665,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             | PhysNode::StreamRecomputeGroups(_) => Some(Feature::IvmV1),
             PhysNode::StreamMatchJoin(_) => Some(Feature::IvmMatchJoinV1),
             PhysNode::StreamSymmetricJoin(_) => Some(Feature::StreamJoinV1),
+            PhysNode::StreamStaticJoin(_) => Some(Feature::StreamStaticJoinV1),
             PhysNode::StreamSource(_) => Some(Feature::StreamSource),
             PhysNode::StreamDedup(_) => Some(Feature::StreamDedupV1),
             PhysNode::StreamLimit(_) => Some(Feature::StreamLimitV1),
@@ -768,6 +772,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         Construct::TableWriteConflict => Some(Feature::TableWriteConflict),
         Construct::LocalRelationSource => Some(Feature::LocalRelationSource),
         Construct::ProbeSelect => Some(Feature::FusedProbe),
+        Construct::SingleMatch => Some(Feature::JoinSingleMatch),
         Construct::JoinFilterBound => Some(Feature::JoinFilterBound),
         Construct::DistinctMapOrder => Some(Feature::DistinctMapOrder),
         Construct::SparkDppFilter => Some(Feature::SparkDppFilter),
@@ -1010,6 +1015,12 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
                 .aggregates
                 .iter()
                 .for_each(|a| aggregate_constructs(a, f));
+        }
+        PhysNode::StreamStaticJoin(j) => {
+            f(Construct::Join(j.join.join_type));
+            if j.join.single_match {
+                f(Construct::SingleMatch);
+            }
         }
         PhysNode::HashJoin(j) => {
             f(Construct::Join(j.join_type));
@@ -1407,6 +1418,9 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
                 .flatten()
                 .flat_map(|r| &r.conjuncts),
         ),
+        PhysNode::StreamStaticJoin(j) => {
+            roots.extend(j.join.residual.iter().flat_map(|r| &r.conjuncts));
+        }
         PhysNode::Filter { predicate, .. } => roots.push(predicate),
         PhysNode::Project { items: i, .. } => roots.extend(items(i)),
         PhysNode::Expand { projections, .. } => {

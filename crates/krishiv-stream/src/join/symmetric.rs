@@ -5,8 +5,12 @@
 //! and is stored on its own side after its last slice, so a pair that arrives in one epoch meets once whatever the
 //! order. Writes wait in an [`Overlay`] until the next checkpoint barrier; every barrier drops the state the watermark
 //! passed. An outer join returns its unmatched rows as they are evicted (`outer`); a left semi join returns a left row
-//! at its first match and keeps it no longer. Built for joins whose state is laid out by time buckets.
+//! at its first match and keeps it no longer.
+//!
+//! A join with a time bound on both ends lays its state out by time buckets, as above. Any other join stores its rows
+//! key first, evicts them one by one and lets the epoch's writes go to disk (`key_first`).
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
@@ -23,7 +27,7 @@ use krishiv_exec::physical::{StreamJoinConditions, StreamJoinPredicates, StreamJ
 use krishiv_exec::rows::norm_key::{NormKeyEncoder, check_state_key_len};
 use krishiv_exec::rows::row_value::{ROW_VALUE_V1, decode_row_bodies, encode_row_body};
 use krishiv_exec::{LocalState, OperatorOutput, Predicate, Result};
-use krishiv_memory::Reservation;
+use krishiv_memory::{Reservation, SpillScope};
 use krishiv_state::{
     KeyGroup, KeyRef, StateBackend, StateHandle, StateOperatorId, put_schema_id, take_schema_id,
 };
@@ -31,8 +35,10 @@ use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochContext, EpochId, NoDataEpoch, WatermarkView};
 
-use super::bounds::{JoinSide, JoinStateBounds, SideBound, state_watermark};
-use super::layout::{Buckets, JoinMeta, MatchedRows, NULL_TIME, RowKey, marker_key, probe_scan};
+use super::bounds::{JoinSide, JoinStateBounds, SideBound, key_first_expiry, state_watermark};
+use super::layout::{
+    Buckets, JoinMeta, KeyFirstMeta, MatchedRows, NULL_TIME, RowKey, marker_key, probe_scan,
+};
 use super::overlay::{Overlay, Span};
 use crate::context::StreamTaskContext;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
@@ -40,11 +46,13 @@ use crate::released::ReleasedThrough;
 use crate::state_layout::{OperatorLayout, RestoreFrom, StatePlace, open_state};
 
 mod input;
+mod key_first;
 mod outer;
 mod restored;
 
 use input::{Input, InputRow};
 pub use input::{JoinKeyPart, JoinSideSpec, NullTime, SideTime};
+use key_first::KeyFirstTask;
 use outer::{Eviction, preserves};
 
 /// Reads see the newest committed epoch; what came after it is in the overlay.
@@ -57,6 +65,14 @@ pub(crate) fn rows_state(encoder: &NormKeyEncoder, side: JoinSide) -> String {
     encoder.state_name(match side {
         JoinSide::Left => "left_rows",
         JoinSide::Right => "right_rows",
+    })
+}
+
+/// The state that holds when the keys of `side` expire, for a side stored key first whose rows do.
+pub(crate) fn expiry_state(encoder: &NormKeyEncoder, side: JoinSide) -> String {
+    encoder.state_name(match side {
+        JoinSide::Left => "left_expiry",
+        JoinSide::Right => "right_expiry",
     })
 }
 
@@ -107,8 +123,11 @@ pub struct SymmetricJoinSpec {
     pub residual: Option<Arc<dyn Predicate>>,
     /// The conditions to compile for each epoch, in place of [`Self::residual`] and the sides' predicates.
     pub conditions: Option<StreamJoinConditions>,
-    /// The bucket width for new state, microseconds; the interval's quarter when unset.
+    /// The bucket width for new state, microseconds; the interval's quarter when unset. Unused without buckets.
     pub bucket_us: Option<i64>,
+    /// Where a join that stores its rows key first puts an epoch's writes when memory runs out. Without it they wait in
+    /// memory for the next checkpoint, as those of the other joins do.
+    pub spill: Option<SpillScope>,
     /// Where the state lives.
     pub backend: Arc<dyn StateBackend>,
     /// The places of the join's states ([`SymmetricJoin::state_names`]).
@@ -125,16 +144,30 @@ pub struct SymmetricJoin {
     /// The columns of a pair: the output's, except that a left semi join returns only the left ones.
     joined: SchemaRef,
     encoder: NormKeyEncoder,
-    buckets: Buckets,
+    layout: Layout,
     /// Where the layout records are.
     meta: StatePlace,
     /// Where each side's rows are: left, then right.
     rows: [StatePlace; 2],
+    /// Where the expiry of each side's rows is, for a side stored key first whose rows expire.
+    expiry: [Option<StatePlace>; 2],
+}
+
+/// How the join lays out its state.
+#[derive(Debug, Clone, Copy)]
+enum Layout {
+    /// By time buckets, for a join bounded at both ends.
+    Buckets(Buckets),
+    /// By join key.
+    KeyFirst {
+        /// The offset from a row's event time to its expiry, left then right; `None` for a side kept for ever.
+        expiry_us: [Option<i64>; 2],
+    },
 }
 
 /// What one task's join did since it started: plain numbers that the driver reads and adds up.
 ///
-/// How many rows are removed is not among them: eviction drops whole buckets without reading them.
+/// How many rows are removed is not among them: eviction by buckets drops them without reading them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct JoinCounters {
     /// Left, then right.
@@ -203,10 +236,21 @@ const PROBE_CONCURRENCY: usize = 16;
 /// little budget left reads one range at a time.
 const PROBE_SHARE: usize = 4 << 10;
 
-/// How far the current batch got.
-struct Cursor {
+/// A batch and the pairs its rows make in the slice under way.
+struct Pairs {
     side: JoinSide,
     rows: Vec<InputRow>,
+    /// The pairs to join next, in the order of the rows and then of the stored keys once the slice is read.
+    pinned: Vec<Pinned>,
+    /// Which rows had a match in an earlier slice.
+    matched: Vec<bool>,
+    /// Rows of the batch to return without a match.
+    rejected: Vec<u32>,
+}
+
+/// How far the current batch got.
+struct Cursor {
+    pairs: Pairs,
     /// The row that probes.
     at: usize,
     /// The buckets the row has yet to read; `None` before its first.
@@ -214,19 +258,13 @@ struct Cursor {
     /// The scans to do next, in the order of the rows and their buckets: either ones that no read has begun, or the
     /// rests of ones that did not fit their share of the budget.
     scans: VecDeque<Probe>,
-    /// The pairs to join next, in the order of the rows and then of the stored keys once the slice is read.
-    pinned: Vec<Pinned>,
     /// What the slice's reads cost so far, against its budget: the bytes read, and [`SCAN_BYTES`] for each read.
     work: usize,
-    /// Which rows had a match in an earlier slice.
-    matched: Vec<bool>,
-    /// Rows of the batch to return without a match.
-    rejected: Vec<u32>,
 }
 
 /// A range of the other side's state that a row of the batch reads.
 struct Probe {
-    /// The place in [`Cursor::rows`].
+    /// The place in [`Pairs::rows`].
     at: usize,
     from: Bytes,
     to: Bytes,
@@ -237,8 +275,9 @@ struct Probe {
 
 /// A row of the batch and a stored row of the other side.
 struct Pinned {
-    /// The place in [`Cursor::rows`].
+    /// The place in [`Pairs::rows`].
     at: usize,
+    /// What tells the stored row from every other one.
     key: Bytes,
     value: Bytes,
     /// Whether the stored row had a match before.
@@ -249,10 +288,11 @@ struct Pinned {
 #[derive(Default)]
 struct Joined {
     output: Option<RecordBatch>,
-    /// Places in [`Cursor::rows`] that found a match.
+    /// Places in [`Pairs::rows`] that found a match.
     matched: Vec<usize>,
-    /// Entries of the other side to change, with their key group: markers to put, or a left semi join's rows to delete.
-    other: BTreeMap<Bytes, KeyGroup>,
+    /// The stored rows to change, each with the place in [`Pairs::pinned`] of its first pair: rows of a preserved side
+    /// to mark as matched, or a left semi join's rows to delete.
+    other: BTreeMap<Bytes, usize>,
 }
 
 pub(super) fn internal(message: impl Into<String>) -> KrishivError {
@@ -262,10 +302,21 @@ pub(super) fn internal(message: impl Into<String>) -> KrishivError {
     .into()
 }
 
-/// The refusal of a join whose state has no bound on both ends.
-pub(super) fn unbounded() -> KrishivError {
+/// A restart whose time bounds need another state layout than the checkpoint's.
+fn other_bounds() -> KrishivError {
     KrishivUnsupportedFeature {
-        feature: "a stream join without a time bound on both ends".to_owned(),
+        feature: "restarting a stream join with other time bounds".to_owned(),
+    }
+    .into()
+}
+
+/// A restart as a join type that the matched rows of `side` in the checkpoint do not fit.
+fn other_type(side: JoinSide) -> KrishivError {
+    KrishivUnsupportedFeature {
+        feature: format!(
+            "restarting a stream join as another join type whose {side:?} rows without a match cannot be told from \
+             the checkpoint's state"
+        ),
     }
     .into()
 }
@@ -294,15 +345,6 @@ fn groups(range: &Range<u32>) -> Result<Vec<KeyGroup>> {
         .collect()
 }
 
-/// The layout records' state, then the left and the right rows'.
-fn names_of(encoder: &NormKeyEncoder) -> [String; 3] {
-    [
-        META.to_owned(),
-        rows_state(encoder, JoinSide::Left),
-        rows_state(encoder, JoinSide::Right),
-    ]
-}
-
 /// State entries to store, and the rows each key group has stored in the epoch with them.
 type NewEntries = (Vec<(Bytes, Bytes)>, HashMap<KeyGroup, u32>);
 
@@ -310,8 +352,7 @@ impl SymmetricJoin {
     /// Checks the spec and builds the operator.
     ///
     /// # Errors
-    /// An internal error when the sides do not fit together. `KRISHIV_UNSUPPORTED_FEATURE` when the join has no time bound
-    /// on both ends: it needs a state layout that is not built.
+    /// An internal error when the sides do not fit together.
     pub fn new(spec: SymmetricJoinSpec) -> Result<Self> {
         let types = spec.left.key_types();
         if types != spec.right.key_types() {
@@ -319,9 +360,13 @@ impl SymmetricJoin {
         }
         spec.left.check()?;
         spec.right.check()?;
-        let buckets = match (&spec.bounds.left, &spec.bounds.right) {
+        let late = |side: &JoinSideSpec| side.time.as_ref().is_some_and(|time| time.late);
+        // A probe of a bucket reads rows that a barrier evicted but left there, and trusts that only a late row could
+        // match them. So the buckets of an interval need a watermark on both sides.
+        let both_late = late(&spec.left) && late(&spec.right);
+        let layout = match (&spec.bounds.left, &spec.bounds.right) {
             (SideBound::KeyWatermark { .. }, SideBound::KeyWatermark { .. }) => {
-                match (&spec.left.time, &spec.right.time) {
+                Layout::Buckets(match (&spec.left.time, &spec.right.time) {
                     (Some(l), Some(r)) if l.window && r.window => Buckets::WindowEnd,
                     (Some(l), Some(r)) if !l.window && !r.window => {
                         width(spec.bucket_us, Buckets::for_interval(0))?
@@ -331,47 +376,69 @@ impl SymmetricJoin {
                             "a join on a watermarked key needs that key's time on both sides",
                         ));
                     }
-                }
+                })
             }
-            (SideBound::Interval { lower, upper }, SideBound::Interval { .. }) => {
-                // A probe reads rows that a barrier evicted but left in their bucket, and trusts that only a late row
-                // could match them. So both sides must have a watermark, without which Spark derives no such bound.
-                if ![&spec.left, &spec.right]
-                    .iter()
-                    .all(|side| side.time.as_ref().is_some_and(|time| time.late))
-                {
-                    return Err(internal(
-                        "a stream join over a time interval needs a watermark on both sides",
-                    ));
-                }
-                let interval = upper.offset_us.saturating_sub(lower.offset_us);
-                width(spec.bucket_us, Buckets::for_interval(interval))?
+            (SideBound::KeyWatermark { .. }, _) | (_, SideBound::KeyWatermark { .. }) => {
+                return Err(internal(
+                    "a stream join is bounded by a watermarked key on one side only",
+                ));
             }
-            _ => return Err(unbounded()),
+            (left, _) => match (key_first_expiry(&spec.bounds, both_late), left) {
+                (Some(expiry_us), _) => Layout::KeyFirst { expiry_us },
+                (None, SideBound::Interval { lower, upper }) => {
+                    let interval = upper.offset_us.saturating_sub(lower.offset_us);
+                    Layout::Buckets(width(spec.bucket_us, Buckets::for_interval(interval))?)
+                }
+                (None, _) => {
+                    return Err(internal("a stream join without an interval has no buckets"));
+                }
+            },
         };
         let encoder = NormKeyEncoder::new(&types)?;
-        let [meta, left_rows, right_rows] = names_of(&encoder);
+        let expiry_us = match layout {
+            Layout::KeyFirst { expiry_us } => expiry_us,
+            Layout::Buckets(_) => [None; 2],
+        };
+        let expiry_place = |side: JoinSide| {
+            (expiry_us[index(side)].is_some())
+                .then(|| spec.layout.place(&expiry_state(&encoder, side)))
+                .transpose()
+        };
         let (left, right) = (&spec.left.schema, &spec.right.schema);
         Ok(Self {
             schema: output_schema(spec.join_type, left, right),
             joined: joined_schema(spec.join_type, left, right),
-            meta: spec.layout.place(&meta)?,
+            layout,
+            meta: spec.layout.place(META)?,
             rows: [
-                spec.layout.place(&left_rows)?,
-                spec.layout.place(&right_rows)?,
+                spec.layout.place(&rows_state(&encoder, JoinSide::Left))?,
+                spec.layout.place(&rows_state(&encoder, JoinSide::Right))?,
+            ],
+            expiry: [
+                expiry_place(JoinSide::Left)?,
+                expiry_place(JoinSide::Right)?,
             ],
             encoder,
-            buckets,
             spec,
         })
     }
 
-    /// The names of the states of a join on keys of the types `keys`, which its layout must place.
+    /// The names of the states of a join on keys of the types `keys`, which its layout must place: the layout records',
+    /// the left and the right rows', and the expiry of each side that has an offset in `expiry_us`
+    /// ([`key_first_expiry`]).
     ///
     /// # Errors
     /// A key type that has no key encoding.
-    pub fn state_names(keys: &[DataType]) -> Result<[String; 3]> {
-        Ok(names_of(&NormKeyEncoder::new(keys)?))
+    pub fn state_names(keys: &[DataType], expiry_us: [Option<i64>; 2]) -> Result<Vec<String>> {
+        let encoder = NormKeyEncoder::new(keys)?;
+        let sides = [JoinSide::Left, JoinSide::Right];
+        let mut names = vec![META.to_owned()];
+        names.extend(sides.map(|side| rows_state(&encoder, side)));
+        let expiring = sides
+            .into_iter()
+            .filter(|side| expiry_us[index(*side)].is_some());
+        names.extend(expiring.map(|side| expiry_state(&encoder, side)));
+        Ok(names)
     }
 
     /// What the task that owns `local` did so far.
@@ -380,7 +447,10 @@ impl SymmetricJoin {
     ///
     /// An internal error when `local` is another operator's.
     pub fn counters(&self, local: &mut LocalState) -> Result<JoinCounters> {
-        Ok(task_of(local)?.counters)
+        match self.layout {
+            Layout::Buckets(_) => Ok(task_of(local)?.counters),
+            Layout::KeyFirst { .. } => Ok(key_first::task_of(local)?.counters()),
+        }
     }
 
     fn side(&self, side: JoinSide) -> &JoinSideSpec {
@@ -405,7 +475,7 @@ impl SymmetricJoin {
         }
     }
 
-    async fn start(&self, ctx: &StreamTaskContext) -> Result<JoinTask> {
+    async fn start(&self, ctx: &StreamTaskContext, buckets: Buckets) -> Result<JoinTask> {
         let owned = groups(&ctx.key_groups)?;
         let spec = &self.spec;
         let backend = spec.backend.as_ref();
@@ -417,20 +487,16 @@ impl SymmetricJoin {
             spec.restore.as_ref(),
         )
         .await?;
-        let left = self.start_side(JoinSide::Left, &owned, &mut handle);
+        let left = self.start_side(JoinSide::Left, buckets, &owned, &mut handle);
         let left = left.await?;
-        let right = self.start_side(JoinSide::Right, &owned, &mut handle);
+        let right = self.start_side(JoinSide::Right, buckets, &owned, &mut handle);
         let right = right.await?;
         Ok(JoinTask {
             sides: [left, right],
             handle,
             memory: ctx.exec.consumer().reservation(),
             epoch: None,
-            predicates: StreamJoinPredicates {
-                left: spec.left.predicate.clone(),
-                right: spec.right.predicate.clone(),
-                residual: spec.residual.clone(),
-            },
+            predicates: self.predicates(),
             watermark: WatermarkView {
                 for_late_events_us: i64::MIN,
                 for_eviction_us: i64::MIN,
@@ -445,6 +511,7 @@ impl SymmetricJoin {
     async fn start_side(
         &self,
         side: JoinSide,
+        buckets: Buckets,
         owned: &[KeyGroup],
         store: &mut Box<dyn StateHandle>,
     ) -> Result<SideState> {
@@ -452,7 +519,7 @@ impl SymmetricJoin {
         let matched = self.matched_rows(side);
         if (self.spec.restore.as_ref()).is_none_or(|r| r.snapshots.is_empty()) {
             let new = JoinMeta {
-                buckets: self.buckets,
+                buckets,
                 evicted_us: i64::MIN,
                 matched,
                 gone: Vec::new(),
@@ -470,10 +537,13 @@ impl SymmetricJoin {
             let read = store.multi_get(&keys, LAST_COMMIT);
             let found = read.await?;
             for (&group, value) in owned.iter().zip(found) {
-                let stored = value.as_deref().and_then(JoinMeta::decode).filter(|m| {
+                let value = value.as_deref();
+                if value.and_then(KeyFirstMeta::decode).is_some() {
+                    return Err(other_bounds());
+                }
+                let stored = value.and_then(JoinMeta::decode).filter(|m| {
                     // Window ends and widths are different layouts; two widths are not.
-                    matches!(m.buckets, Buckets::WindowEnd)
-                        == matches!(self.buckets, Buckets::WindowEnd)
+                    matches!(m.buckets, Buckets::WindowEnd) == matches!(buckets, Buckets::WindowEnd)
                 });
                 let mut stored = stored.ok_or_else(|| {
                     corrupt(format!(
@@ -481,13 +551,7 @@ impl SymmetricJoin {
                     ))
                 })?;
                 if !matched.goes_on_from(stored.matched) {
-                    return Err(KrishivUnsupportedFeature {
-                        feature: format!(
-                            "restarting a stream join as another join type whose {side:?} rows without a match \
-                             cannot be told from the checkpoint's state"
-                        ),
-                    }
-                    .into());
+                    return Err(other_type(side));
                 }
                 // Rows this run adds have no marker, so a later run must not take the state for a marked one.
                 if stored.matched != matched {
@@ -514,8 +578,8 @@ impl SymmetricJoin {
         other: &SideState,
         late_us: i64,
     ) -> Result<Option<Probe>> {
-        while let Some(row) = cursor.rows.get(cursor.at) {
-            let bound = self.spec.bounds.side(cursor.side.other());
+        while let Some(row) = cursor.pairs.rows.get(cursor.at) {
+            let bound = self.spec.bounds.side(cursor.pairs.side.other());
             let by_key = matches!(bound, SideBound::KeyWatermark { .. });
             let range = if by_key {
                 Some((i64::MIN, i64::MAX))
@@ -566,6 +630,38 @@ impl SymmetricJoin {
         Ok(None)
     }
 
+    /// The rows of a batch that take part, before any pair.
+    fn pairs(
+        &self,
+        side: JoinSide,
+        batch: &RecordBatch,
+        predicates: &StreamJoinPredicates,
+        watermark: &WatermarkView,
+        counters: &mut JoinCounters,
+    ) -> Result<Pairs> {
+        let late = watermark.for_late_events_us;
+        let preserved = preserves(self.spec.join_type, side);
+        let predicate = match side {
+            JoinSide::Left => predicates.left.as_ref(),
+            JoinSide::Right => predicates.right.as_ref(),
+        };
+        let Input {
+            rows,
+            late,
+            rejected,
+        } = self
+            .side(side)
+            .rows(batch, predicate, &self.encoder, late, preserved)?;
+        counters.sides[index(side)].late_rows += late;
+        Ok(Pairs {
+            side,
+            matched: vec![false; rows.len()],
+            rejected,
+            rows,
+            pinned: Vec::new(),
+        })
+    }
+
     async fn read(
         &self,
         input: u32,
@@ -573,45 +669,23 @@ impl SymmetricJoin {
         budget: usize,
         task: &mut JoinTask,
     ) -> Result<PrefetchStep> {
-        let side = [JoinSide::Left, JoinSide::Right]
-            .into_iter()
-            .find(|s| s.input() == input)
-            .ok_or_else(|| internal(format!("a stream join has no input {input}")))?;
-        if task.epoch.is_none() {
-            return Err(internal("a stream join got a batch before an epoch began"));
-        }
-        if !batch.is_unweighted() {
-            return Err(internal("a stream join reads append-only input"));
-        }
+        let side = input_side(input, batch, task.epoch)?;
         let mut cursor = match task.cursor.take() {
-            Some(cursor) if cursor.side == side => cursor,
+            Some(cursor) if cursor.pairs.side == side => cursor,
             Some(_) => return Err(internal("a stream join's batch changed between slices")),
             None => {
-                let input = self.side(side).rows(
-                    batch.data(),
-                    match side {
-                        JoinSide::Left => task.predicates.left.as_ref(),
-                        JoinSide::Right => task.predicates.right.as_ref(),
-                    },
-                    &self.encoder,
-                    task.watermark.for_late_events_us,
-                    preserves(self.spec.join_type, side),
-                )?;
-                let Input {
-                    rows,
-                    late,
-                    rejected,
-                } = input;
-                task.counters.sides[index(side)].late_rows += late;
-                Cursor {
+                let pairs = self.pairs(
                     side,
-                    matched: vec![false; rows.len()],
-                    rejected,
-                    rows,
+                    batch.data(),
+                    &task.predicates,
+                    &task.watermark,
+                    &mut task.counters,
+                )?;
+                Cursor {
+                    pairs,
                     at: 0,
                     buckets: None,
                     scans: VecDeque::new(),
-                    pinned: Vec::new(),
                     work: 0,
                 }
             }
@@ -619,6 +693,7 @@ impl SymmetricJoin {
         let step = self.fill(&mut cursor, budget, task).await;
         // The rest of a range is read after the ranges behind it.
         cursor
+            .pairs
             .pinned
             .sort_by(|a, b| (a.at, &a.key).cmp(&(b.at, &b.key)));
         task.cursor = Some(cursor);
@@ -634,9 +709,10 @@ impl SymmetricJoin {
         budget: usize,
         task: &mut JoinTask,
     ) -> Result<PrefetchStep> {
-        let other = index(cursor.side.other());
+        let side = cursor.pairs.side;
+        let other = index(side.other());
         let late_us = task.watermark.for_late_events_us;
-        let unstored = self.unstored_us(task, cursor.side);
+        let unstored = self.unstored_us(&task.watermark, side);
         let epoch = task.epoch.map(|epoch| epoch.0);
         loop {
             if cursor.scans.is_empty() {
@@ -666,6 +742,7 @@ impl SymmetricJoin {
                 let mut reads = Vec::with_capacity(at_once);
                 for probe in cursor.scans.iter().take(at_once) {
                     let evicted = cursor
+                        .pairs
                         .rows
                         .get(probe.at)
                         .and_then(|row| state.meta.get(&row.group))
@@ -686,16 +763,16 @@ impl SymmetricJoin {
                 try_join_all(reads)
             };
             let chunks = reads.await?;
-            let counters = &mut task.counters.sides[index(cursor.side)];
+            let counters = &mut task.counters.sides[index(side)];
             let read: Vec<Probe> = cursor.scans.drain(..at_once).collect();
             let mut rests = VecDeque::new();
             for (probe, chunk) in read.into_iter().zip(chunks) {
                 // Such a row matches the other side's rows of earlier epochs only: see `unstored_us`.
                 let passed = unstored.is_some_and(|expired| {
-                    let row = cursor.rows.get(probe.at);
+                    let row = cursor.pairs.rows.get(probe.at);
                     row.is_some_and(|row| row.event_us <= expired)
                 });
-                let meta = (cursor.rows.get(probe.at))
+                let meta = (cursor.pairs.rows.get(probe.at))
                     .and_then(|row| task.sides[other].meta.get(&row.group));
                 let gone = |row: &RowKey<'_>| meta.is_some_and(|meta| meta.is_gone(row));
                 counters.scans += 1;
@@ -711,7 +788,7 @@ impl SymmetricJoin {
                     {
                         continue;
                     }
-                    cursor.pinned.push(Pinned {
+                    cursor.pairs.pinned.push(Pinned {
                         at: probe.at,
                         key,
                         value,
@@ -748,32 +825,41 @@ impl SymmetricJoin {
             .map_err(|e| corrupt(format!("a stored join row is unreadable: {e}")))
     }
 
+    /// The conditions a task starts with; those of an epoch take their place where the spec has them.
+    fn predicates(&self) -> StreamJoinPredicates {
+        StreamJoinPredicates {
+            left: self.spec.left.predicate.clone(),
+            right: self.spec.right.predicate.clone(),
+            residual: self.spec.residual.clone(),
+        }
+    }
+
     /// The pinned pairs that pass the residual condition.
     fn join(
         &self,
         batch: &RecordBatch,
-        cursor: &Cursor,
+        pairs: &Pairs,
         residual: Option<&Arc<dyn Predicate>>,
     ) -> Result<Joined> {
-        if cursor.pinned.is_empty() {
+        if pairs.pinned.is_empty() {
             return Ok(Joined::default());
         }
-        let own: UInt32Array = cursor
+        let own: UInt32Array = pairs
             .pinned
             .iter()
-            .map(|pair| cursor.rows.get(pair.at).map(|row| row.row))
+            .map(|pair| pairs.rows.get(pair.at).map(|row| row.row))
             .collect();
         let own = taken(batch, &own)?;
-        let other = cursor.side.other();
-        let values = cursor.pinned.iter().map(|pair| &pair.value);
+        let other = pairs.side.other();
+        let values = pairs.pinned.iter().map(|pair| &pair.value);
         let stored = self.stored_rows(other, self.rows[index(other)], values)?;
-        let (mut columns, right) = match cursor.side {
+        let (mut columns, right) = match pairs.side {
             JoinSide::Left => (own, stored),
             JoinSide::Right => (stored, own),
         };
         columns.extend(right);
         let options =
-            arrow_array::RecordBatchOptions::new().with_row_count(Some(cursor.pinned.len()));
+            arrow_array::RecordBatchOptions::new().with_row_count(Some(pairs.pinned.len()));
         let joined = RecordBatch::try_new_with_options(Arc::clone(&self.joined), columns, &options)
             .map_err(|e| internal(format!("a stream join built a bad batch: {e}")))?;
         let passed = match residual {
@@ -784,7 +870,7 @@ impl SymmetricJoin {
         let keep = if self.spec.join_type == StreamJoinType::Inner {
             passed
         } else {
-            Some(self.settle(cursor, passed.as_ref(), &mut result)?)
+            Some(self.settle(pairs, passed.as_ref(), &mut result)?)
         };
         let joined = match &keep {
             Some(keep) => Batch::new(joined).filter(keep)?.into_parts().0,
@@ -821,42 +907,89 @@ impl SymmetricJoin {
         .map_err(|e| internal(format!("a stream join built a bad semi batch: {e}")))
     }
 
+    /// A last slice's `output` with the rows of the batch that match nothing behind it.
+    fn with_rejected(
+        &self,
+        output: Option<RecordBatch>,
+        batch: &RecordBatch,
+        pairs: &Pairs,
+    ) -> Result<Option<RecordBatch>> {
+        if pairs.rejected.is_empty() {
+            return Ok(output);
+        }
+        let unmatched = self.unmatched(batch, pairs.side, &pairs.rejected)?;
+        let Some(joined) = output else {
+            return Ok(Some(unmatched));
+        };
+        arrow_select::concat::concat_batches(&self.schema, [&joined, &unmatched])
+            .map(Some)
+            .map_err(|e| internal(format!("a stream join's output: {e}")))
+    }
+
+    /// How many of the batch's rows `rows` count as stored: see [`SideCounters::stored_rows`].
+    fn kept_rows(
+        &self,
+        pairs: &Pairs,
+        rows: Range<usize>,
+        matched: &[bool],
+        watermark: &WatermarkView,
+    ) -> u64 {
+        let side = pairs.side;
+        let expired = match side {
+            JoinSide::Left => None,
+            JoinSide::Right => self.expired_us(watermark, side),
+        };
+        let preserved = preserves(self.spec.join_type, side);
+        let rows = pairs
+            .rows
+            .iter()
+            .zip(matched)
+            .take(rows.end)
+            .skip(rows.start);
+        rows.filter(|&(row, &matched)| {
+            !(matched && self.returned_at_match(side))
+                && (expired.is_none_or(|at| row.event_us > at) || preserved && !matched)
+        })
+        .count() as u64
+    }
+
     /// Which pairs an outer or semi join returns, and what their matches change; `passed` is the residual's answer.
     fn settle(
         &self,
-        cursor: &Cursor,
+        pairs: &Pairs,
         passed: Option<&BooleanArray>,
         result: &mut Joined,
     ) -> Result<BooleanArray> {
         let semi = self.spec.join_type == StreamJoinType::LeftSemi;
-        let mark_own = preserves(self.spec.join_type, cursor.side) || semi;
-        let mark_other = preserves(self.spec.join_type, cursor.side.other());
-        let mut keep = Vec::with_capacity(cursor.pinned.len());
-        for (i, pair) in cursor.pinned.iter().enumerate() {
+        let mark_own = preserves(self.spec.join_type, pairs.side) || semi;
+        let mark_other = preserves(self.spec.join_type, pairs.side.other());
+        let mut keep = Vec::with_capacity(pairs.pinned.len());
+        for (i, pair) in pairs.pinned.iter().enumerate() {
             if passed.is_some_and(|p| p.is_null(i) || !p.value(i)) {
                 keep.push(false);
                 continue;
             }
-            let group = cursor
-                .rows
-                .get(pair.at)
-                .ok_or_else(|| internal("a stream join pinned a pair of no row"))?
-                .group;
             // Pairs come in the order of the batch's rows, so a row's earlier match in this slice is the last one.
             let first = result.matched.last() != Some(&pair.at)
-                && !cursor.matched.get(pair.at).copied().unwrap_or(false);
+                && !pairs.matched.get(pair.at).copied().unwrap_or(false);
             if mark_own && first {
                 result.matched.push(pair.at);
             }
             if semi {
-                keep.push(match cursor.side {
+                keep.push(match pairs.side {
                     JoinSide::Left => first,
-                    JoinSide::Right => result.other.insert(pair.key.clone(), group).is_none(),
+                    JoinSide::Right => match result.other.entry(pair.key.clone()) {
+                        Entry::Vacant(row) => {
+                            row.insert(i);
+                            true
+                        }
+                        Entry::Occupied(_) => false,
+                    },
                 });
                 continue;
             }
             if mark_other && !pair.marked {
-                result.other.insert(marker_key(&pair.key), group);
+                result.other.entry(pair.key.clone()).or_insert(i);
             }
             keep.push(true);
         }
@@ -873,18 +1006,18 @@ impl SymmetricJoin {
     fn entries(
         &self,
         batch: &RecordBatch,
-        cursor: &Cursor,
+        pairs: &Pairs,
         matched: &[bool],
         epoch: EpochId,
         unstored: Option<i64>,
         state: &SideState,
     ) -> Result<NewEntries> {
-        let marks = preserves(self.spec.join_type, cursor.side);
-        let name = self.state_name(cursor.side);
+        let marks = preserves(self.spec.join_type, pairs.side);
+        let name = self.state_name(pairs.side);
         let mut stored = state.stored.clone();
-        let mut entries = Vec::with_capacity(cursor.rows.len());
-        for (row, &matched) in cursor.rows.iter().zip(matched) {
-            if matched && self.returned_at_match(cursor.side)
+        let mut entries = Vec::with_capacity(pairs.rows.len());
+        for (row, &matched) in pairs.rows.iter().zip(matched) {
+            if matched && self.returned_at_match(pairs.side)
                 || unstored.is_some_and(|expired| row.event_us <= expired)
             {
                 continue;
@@ -920,20 +1053,50 @@ impl SymmetricJoin {
         Ok((entries, stored))
     }
 
+    /// The offset from the event time of a row of `side` to its expiry, for a side stored key first whose rows expire.
+    fn expiry_offset(&self, side: JoinSide) -> Option<i64> {
+        match (self.layout, side) {
+            (Layout::Buckets(_), _) => None,
+            (
+                Layout::KeyFirst {
+                    expiry_us: [left, _],
+                },
+                JoinSide::Left,
+            ) => left,
+            (
+                Layout::KeyFirst {
+                    expiry_us: [_, right],
+                },
+                JoinSide::Right,
+            ) => right,
+        }
+    }
+
+    /// Whether a watermark can expire rows of `side`.
+    fn expires(&self, side: JoinSide) -> bool {
+        match self.layout {
+            Layout::Buckets(_) => true,
+            Layout::KeyFirst { .. } => self.expiry_offset(side).is_some(),
+        }
+    }
+
     /// The event time at or below which this epoch's barrier evicts the side's rows, if any can be.
-    fn expired_us(&self, task: &JoinTask, side: JoinSide) -> Option<i64> {
-        let watermark = task.watermark.for_eviction_us;
+    fn expired_us(&self, watermark: &WatermarkView, side: JoinSide) -> Option<i64> {
+        let watermark = watermark.for_eviction_us;
         // Nothing is older than the first watermark.
-        state_watermark(&self.spec.bounds, side, watermark).filter(|_| watermark != i64::MIN)
+        if watermark == i64::MIN || !self.expires(side) {
+            return None;
+        }
+        state_watermark(&self.spec.bounds, side, watermark)
     }
 
     /// The event time at or below which a row of `side` is not stored at all, only joined to the other side's rows of
     /// earlier epochs: Spark's left semi join reads its right side first, drops the right rows its own state watermark
     /// passed, and then reads the left side, which never sees them. Here either side may come first, so such a right
     /// row must not match this epoch's left rows either.
-    fn unstored_us(&self, task: &JoinTask, side: JoinSide) -> Option<i64> {
+    fn unstored_us(&self, watermark: &WatermarkView, side: JoinSide) -> Option<i64> {
         if self.spec.join_type == StreamJoinType::LeftSemi && side == JoinSide::Right {
-            self.expired_us(task, side)
+            self.expired_us(watermark, side)
         } else {
             None
         }
@@ -945,7 +1108,7 @@ impl SymmetricJoin {
     /// a barrier costs what the epochs since the checkpoint stored, not a delete for every key group.
     fn evict(&self, task: &mut JoinTask) {
         for side in [JoinSide::Left, JoinSide::Right] {
-            let Some(expired) = self.expired_us(task, side) else {
+            let Some(expired) = self.expired_us(&task.watermark, side) else {
                 continue;
             };
             let state = &mut task.sides[index(side)];
@@ -964,16 +1127,98 @@ impl SymmetricJoin {
         }
     }
 
+    /// Joins, applies and stores what the last slice read.
+    fn process_buckets(
+        &self,
+        input: u32,
+        batch: &Batch,
+        task: &mut JoinTask,
+    ) -> Result<OperatorOutput> {
+        let (Some(cursor), Some(epoch)) = (&task.cursor, task.epoch) else {
+            return Err(internal("a stream join's batch was not prefetched"));
+        };
+        if cursor.pairs.side.input() != input {
+            return Err(internal("a stream join's batch changed between slices"));
+        }
+        let last = cursor.scans.is_empty() && cursor.at >= cursor.pairs.rows.len();
+        let (side, own) = (cursor.pairs.side, index(cursor.pairs.side));
+        let residual = task.predicates.residual.as_ref();
+        let joined = self.join(batch.data(), &cursor.pairs, residual)?;
+        let matched = cursor.pairs.matched_with(&joined.matched);
+        // What the matches change on the other side: rows to delete, or markers to put.
+        let deletes = self.returned_at_match(side.other());
+        let mut changes = Vec::with_capacity(joined.other.len());
+        for (key, pair) in joined.other {
+            let group = cursor.pairs.pinned_row(pair)?.group;
+            changes.push((if deletes { key } else { marker_key(&key) }, group));
+        }
+        let mut output = joined.output;
+        let mut entries = NewEntries::default();
+        let mut rejected = 0;
+        if last {
+            let state = &task.sides[own];
+            let unstored = self.unstored_us(&task.watermark, side);
+            let pairs = &cursor.pairs;
+            entries = self.entries(batch.data(), pairs, &matched, epoch, unstored, state)?;
+            rejected = pairs.rejected.len();
+            output = self.with_rejected(output, batch.data(), pairs)?;
+        }
+        let (entries, stored) = entries;
+        let added = entries.iter().map(|(k, v)| Overlay::entry_bytes(k, v));
+        if let Err(bytes) = task.reserve(
+            side.other(),
+            changes.iter().map(|(key, _)| key),
+            added.sum(),
+        ) {
+            return Ok(OperatorOutput::NeedMemory { bytes });
+        }
+        let other = &mut task.sides[index(side.other())];
+        for (key, group) in changes {
+            other.held.insert(group);
+            if deletes {
+                other.overlay.delete(key);
+            } else {
+                other.overlay.put(key, Bytes::new());
+            }
+        }
+        if last {
+            let kept = task.cursor.take().map_or(0, |cursor| {
+                self.kept_rows(
+                    &cursor.pairs,
+                    0..cursor.pairs.rows.len(),
+                    &matched,
+                    &task.watermark,
+                )
+            });
+            let counters = &mut task.counters.sides[own];
+            counters.stored_rows += kept;
+            counters.null_rows += rejected as u64;
+            let state = &mut task.sides[own];
+            state.held.extend(stored.keys().copied());
+            state.stored = stored;
+            for (key, value) in entries {
+                state.overlay.put(key, value);
+            }
+        } else if let Some(cursor) = &mut task.cursor {
+            cursor.pairs.pinned.clear();
+            cursor.work = 0;
+            if self.returned_at_match(side) {
+                // A returned row reads no further.
+                let returned = |at: usize| matched.get(at) == Some(&true);
+                cursor.scans.retain(|probe| !returned(probe.at));
+                if returned(cursor.at) {
+                    cursor.buckets = None;
+                    cursor.at += 1;
+                }
+            }
+            cursor.pairs.matched = matched;
+        }
+        task.settle_memory();
+        Ok(OperatorOutput::NeedMoreInput(output.map(Batch::new)))
+    }
+
     async fn barrier(&self, frame: BarrierFrame, task: &mut JoinTask) -> Result<EmitStep> {
-        if task.cursor.is_some() {
-            return Err(internal("a barrier reached a stream join inside a batch"));
-        }
-        if task.epoch != Some(frame.epoch) {
-            return Err(internal(format!(
-                "a barrier of epoch {} reached a stream join in {:?}",
-                frame.epoch.0, task.epoch
-            )));
-        }
+        check_barrier(frame, task.epoch, task.cursor.is_some())?;
         if let Some(step) = self.return_expired(task).await? {
             return Ok(step);
         }
@@ -1002,6 +1247,20 @@ impl SymmetricJoin {
     }
 }
 
+/// Checks that a barrier comes at the end of the task's epoch, between two batches.
+fn check_barrier(frame: BarrierFrame, epoch: Option<EpochId>, in_batch: bool) -> Result<()> {
+    if in_batch {
+        return Err(internal("a barrier reached a stream join inside a batch"));
+    }
+    if epoch != Some(frame.epoch) {
+        return Err(internal(format!(
+            "a barrier of epoch {} reached a stream join in {epoch:?}",
+            frame.epoch.0
+        )));
+    }
+    Ok(())
+}
+
 /// The columns of the batch's rows `rows`.
 fn taken(batch: &RecordBatch, rows: &UInt32Array) -> Result<Vec<ArrayRef>> {
     batch
@@ -1027,6 +1286,41 @@ fn bucket_of(buckets: Buckets, event_us: i64) -> i64 {
         NULL_TIME
     } else {
         buckets.end_of(event_us)
+    }
+}
+
+/// The side that reads `input`, whose batch arrived in `epoch`.
+fn input_side(input: u32, batch: &Batch, epoch: Option<EpochId>) -> Result<JoinSide> {
+    let side = [JoinSide::Left, JoinSide::Right]
+        .into_iter()
+        .find(|s| s.input() == input)
+        .ok_or_else(|| internal(format!("a stream join has no input {input}")))?;
+    if epoch.is_none() {
+        return Err(internal("a stream join got a batch before an epoch began"));
+    }
+    if !batch.is_unweighted() {
+        return Err(internal("a stream join reads append-only input"));
+    }
+    Ok(side)
+}
+
+impl Pairs {
+    /// Which rows have a match, with those of the slice under way.
+    fn matched_with(&self, slice: &[usize]) -> Vec<bool> {
+        let mut matched = self.matched.clone();
+        for &at in slice {
+            if let Some(matched) = matched.get_mut(at) {
+                *matched = true;
+            }
+        }
+        matched
+    }
+
+    /// The batch's row of the pinned pair `pair`.
+    fn pinned_row(&self, pair: usize) -> Result<&InputRow> {
+        let pair = self.pinned.get(pair);
+        pair.and_then(|pair| self.rows.get(pair.at))
+            .ok_or_else(|| internal("a stream join pinned a pair of no row"))
     }
 }
 
@@ -1079,7 +1373,12 @@ impl StreamStateOp for SymmetricJoin {
     }
 
     fn local_state<'a>(&'a self, ctx: &'a StreamTaskContext) -> BoxFuture<'a, Result<LocalState>> {
-        Box::pin(async move { Ok(Box::new(self.start(ctx).await?) as LocalState) })
+        Box::pin(async move {
+            Ok(match self.layout {
+                Layout::Buckets(buckets) => Box::new(self.start(ctx, buckets).await?) as LocalState,
+                Layout::KeyFirst { .. } => Box::new(self.start_key_first(ctx).await?),
+            })
+        })
     }
 
     fn prefetch<'a>(
@@ -1089,98 +1388,24 @@ impl StreamStateOp for SymmetricJoin {
         budget: usize,
         local: &'a mut LocalState,
     ) -> BoxFuture<'a, Result<PrefetchStep>> {
-        Box::pin(async move { self.read(input, batch, budget, task_of(local)?).await })
+        Box::pin(async move {
+            match self.layout {
+                Layout::Buckets(_) => self.read(input, batch, budget, task_of(local)?).await,
+                Layout::KeyFirst { .. } => {
+                    let task = key_first::task_of(local)?;
+                    self.read_key_first(input, batch, budget, task).await
+                }
+            }
+        })
     }
 
     fn process(&self, input: u32, batch: &Batch, local: &mut LocalState) -> Result<OperatorOutput> {
-        let task = task_of(local)?;
-        let (Some(cursor), Some(epoch)) = (&task.cursor, task.epoch) else {
-            return Err(internal("a stream join's batch was not prefetched"));
-        };
-        if cursor.side.input() != input {
-            return Err(internal("a stream join's batch changed between slices"));
-        }
-        let last = cursor.scans.is_empty() && cursor.at >= cursor.rows.len();
-        let (side, own) = (cursor.side, index(cursor.side));
-        let joined = self.join(batch.data(), cursor, task.predicates.residual.as_ref())?;
-        let mut matched = cursor.matched.clone();
-        for at in joined.matched {
-            if let Some(matched) = matched.get_mut(at) {
-                *matched = true;
+        match self.layout {
+            Layout::Buckets(_) => self.process_buckets(input, batch, task_of(local)?),
+            Layout::KeyFirst { .. } => {
+                self.process_key_first(input, batch, key_first::task_of(local)?)
             }
         }
-        let mut output = joined.output;
-        let mut entries = NewEntries::default();
-        let mut rejected = 0;
-        if last {
-            let state = &task.sides[own];
-            let unstored = self.unstored_us(task, side);
-            entries = self.entries(batch.data(), cursor, &matched, epoch, unstored, state)?;
-            rejected = cursor.rejected.len();
-            if rejected > 0 {
-                let unmatched = self.unmatched(batch.data(), side, &cursor.rejected)?;
-                output = Some(match output {
-                    Some(joined) => {
-                        arrow_select::concat::concat_batches(&self.schema, [&joined, &unmatched])
-                            .map_err(|e| internal(format!("a stream join's output: {e}")))?
-                    }
-                    None => unmatched,
-                });
-            }
-        }
-        let (entries, stored) = entries;
-        let added = entries.iter().map(|(k, v)| Overlay::entry_bytes(k, v));
-        if let Err(bytes) = task.reserve(side.other(), joined.other.keys(), added.sum()) {
-            return Ok(OperatorOutput::NeedMemory { bytes });
-        }
-        let other = &mut task.sides[index(side.other())];
-        for (key, group) in joined.other {
-            other.held.insert(group);
-            if self.returned_at_match(side.other()) {
-                other.overlay.delete(key);
-            } else {
-                other.overlay.put(key, Bytes::new());
-            }
-        }
-        if last {
-            let expired = match side {
-                JoinSide::Left => None,
-                JoinSide::Right => self.expired_us(task, side),
-            };
-            let preserved = preserves(self.spec.join_type, side);
-            let kept = task.cursor.take().map_or(0, |cursor| {
-                let rows = cursor.rows.iter().zip(&matched);
-                rows.filter(|&(row, &matched)| {
-                    !(matched && self.returned_at_match(side))
-                        && (expired.is_none_or(|at| row.event_us > at) || preserved && !matched)
-                })
-                .count()
-            });
-            let counters = &mut task.counters.sides[own];
-            counters.stored_rows += kept as u64;
-            counters.null_rows += rejected as u64;
-            let state = &mut task.sides[own];
-            state.held.extend(stored.keys().copied());
-            state.stored = stored;
-            for (key, value) in entries {
-                state.overlay.put(key, value);
-            }
-        } else if let Some(cursor) = &mut task.cursor {
-            cursor.pinned.clear();
-            cursor.work = 0;
-            if self.returned_at_match(side) {
-                // A returned row reads no further.
-                let returned = |at: usize| matched.get(at) == Some(&true);
-                cursor.scans.retain(|probe| !returned(probe.at));
-                if returned(cursor.at) {
-                    cursor.buckets = None;
-                    cursor.at += 1;
-                }
-            }
-            cursor.matched = matched;
-        }
-        task.settle_memory();
-        Ok(OperatorOutput::NeedMoreInput(output.map(Batch::new)))
     }
 
     fn emit<'a>(
@@ -1189,6 +1414,23 @@ impl StreamStateOp for SymmetricJoin {
         local: &'a mut LocalState,
     ) -> BoxFuture<'a, Result<EmitStep>> {
         Box::pin(async move {
+            if let Layout::KeyFirst { .. } = self.layout {
+                let task: &mut KeyFirstTask = key_first::task_of(local)?;
+                match trigger {
+                    EmitTrigger::EpochStart(epoch) => {
+                        if let Some(conditions) = &self.spec.conditions {
+                            task.predicates = conditions.at(epoch.batch_timestamp_us)?;
+                        }
+                        task.begin(epoch);
+                    }
+                    EmitTrigger::Watermark(view) => task.set_watermark(*view),
+                    EmitTrigger::Barrier(frame) => {
+                        return self.barrier_key_first(*frame, task).await;
+                    }
+                    EmitTrigger::ProcessingTime { .. } => {}
+                }
+                return Ok(EmitStep::Done(None));
+            }
             let task = task_of(local)?;
             match trigger {
                 EmitTrigger::EpochStart(epoch) => {
@@ -1214,7 +1456,7 @@ impl StreamStateOp for SymmetricJoin {
     fn no_data_epoch(&self) -> NoDataEpoch {
         let expires = [JoinSide::Left, JoinSide::Right]
             .into_iter()
-            .any(|side| state_watermark(&self.spec.bounds, side, 0).is_some());
+            .any(|side| self.expires(side));
         if expires {
             NoDataEpoch::OnWatermarkAdvance
         } else {
@@ -1222,14 +1464,20 @@ impl StreamStateOp for SymmetricJoin {
         }
     }
 
-    /// Frees nothing: rows wait in memory for the next checkpoint, which empties the overlays.
+    /// Moves the epoch's writes to disk for a join that stores its rows key first. The other joins free nothing: their
+    /// rows wait in memory for the next checkpoint, which empties the overlays.
     fn spill<'a>(
         &'a self,
         _ctx: &'a StreamTaskContext,
         _target: usize,
-        _local: &'a mut LocalState,
+        local: &'a mut LocalState,
     ) -> BoxFuture<'a, Result<usize>> {
-        Box::pin(async { Ok(0) })
+        Box::pin(async move {
+            match self.layout {
+                Layout::Buckets(_) => Ok(0),
+                Layout::KeyFirst { .. } => key_first::task_of(local)?.spill().await,
+            }
+        })
     }
 }
 

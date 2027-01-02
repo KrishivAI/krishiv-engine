@@ -67,7 +67,7 @@ use crate::loops::UnionLoopSource;
 use crate::operator::{Operator, Sink, Source};
 use crate::operators::{
     FileWrite, FileWriteSink, FilterPushdown, LateFetch, Predicate, RuntimeFilters, Sample,
-    ScanPushdown, ScanPushdowns, Sort, SortKey,
+    ScanPushdown, ScanPushdowns, Sort,
 };
 use crate::pipeline::{ExecNode, PipelineBuilder};
 use crate::planner::TableProviderResolver;
@@ -86,6 +86,7 @@ mod order;
 mod python_eval;
 mod python_relation;
 mod reads;
+mod sort_buckets;
 mod stream_ops;
 mod table_write;
 mod transfer;
@@ -106,9 +107,11 @@ pub use stream_ops::{
 mod compile;
 mod observe;
 mod stream_join;
+mod stream_static;
 pub use stream_join::{
     StreamJoinConditions, StreamJoinPredicates, delta_join_residual, match_join_residual,
 };
+pub use stream_static::{StreamStaticJoin, stream_static_join};
 
 use bad_records::{bad_rows, item_exprs};
 pub(crate) use compile::{
@@ -121,6 +124,7 @@ pub(crate) use expand::expand_op;
 pub(crate) use join::{hash_join, sort_merge_join};
 pub(crate) use observe::collect_metrics_op;
 use order::{limit_reads_in_order, range_ordered_evals, reads_range_in_order};
+use sort_buckets::{bucketed, hash_buckets};
 
 /// Creates the spill scope of one instantiation: the query's own spill
 /// directory on this worker, removed when the scope's last holder (the
@@ -265,6 +269,13 @@ impl WorkerContext {
             execution_reads: None,
             fuse_aggregates: true,
         }
+    }
+
+    /// The same context reading `tables` instead: a plan made again over newer versions of its tables.
+    #[must_use]
+    pub fn with_tables(mut self, tables: Arc<dyn TableProviderResolver>) -> Self {
+        self.tables = tables;
+        self
     }
 
     /// The same context invoking session UDFs from `udfs`. A plan calling
@@ -528,6 +539,18 @@ fn instantiate_with_schemas(
     worker: &WorkerContext,
     task: &TaskSpec,
 ) -> Result<(Arc<dyn ExecNode>, PlanSchemas)> {
+    let (built, schemas) = instantiate_root(plan, worker, task, true)?;
+    Ok((built.node, schemas))
+}
+
+/// [`instantiate_with_schemas`], with the columns of the root. They must be the plan's if `planned`: a part of a plan
+/// does not know its own.
+fn instantiate_root(
+    plan: &PhysicalPlan,
+    worker: &WorkerContext,
+    task: &TaskSpec,
+    planned: bool,
+) -> Result<(Built, PlanSchemas)> {
     let run = || {
         let spill = worker.spill_scope_if_available();
         let mut env = EvalEnv::from_plan(plan.env());
@@ -579,7 +602,7 @@ fn instantiate_with_schemas(
             }
             (None, root) => cx.node(root)?,
         };
-        if built.schema.fields() != plan.schema().fields() {
+        if planned && built.schema.fields() != plan.schema().fields() {
             return Err(internal(format!(
                 "the plan instantiates to {:?} where it planned {:?}",
                 built.schema.fields(),
@@ -597,7 +620,10 @@ fn instantiate_with_schemas(
         };
         let node = cx.after_transfers(plan.transfers(), node)?;
         Ok((
-            node,
+            Built {
+                node,
+                schema: built.schema,
+            },
             PlanSchemas {
                 exchanges: cx.schemas,
                 nested_loop_probes: cx.probes,
@@ -1098,6 +1124,7 @@ impl Instantiation<'_> {
             | PhysNode::StreamDeltaJoin(_)
             | PhysNode::StreamMatchJoin(_)
             | PhysNode::StreamSymmetricJoin(_)
+            | PhysNode::StreamStaticJoin(_)
             | PhysNode::StreamDedup(_)
             | PhysNode::StreamLimit(_)
             | PhysNode::StreamTopN(_)
@@ -1902,41 +1929,6 @@ fn operator(input: Built, op: Arc<dyn Operator>) -> Built {
         node: Arc::new(OperatorNode {
             input: input.node,
             op,
-        }),
-    }
-}
-
-/// The hash keys of the exchange below a sort by those keys first (the
-/// sort below a window with partitioning): the sort's buckets, which the
-/// exchange lowers into on one worker (design P2-T055 4a).
-fn hash_buckets<'p>(input: &'p PhysNode, keys: &[SortKey]) -> Option<&'p [usize]> {
-    // A reduce task's sort reads a hash exchange's partition: the buckets
-    // split it again by the sort's own table hash (P2-T176 unit 1).
-    let partitioning = match input {
-        PhysNode::Exchange(e) => &e.partitioning,
-        PhysNode::ExchangeSource { partitioning, .. } => partitioning,
-        _ => return None,
-    };
-    let Partitioning::Hash { keys: hash, .. } = partitioning else {
-        return None;
-    };
-    let mut lead: Vec<usize> = keys.get(..hash.len())?.iter().map(|k| k.column).collect();
-    let mut want = hash.clone();
-    lead.sort_unstable();
-    want.sort_unstable();
-    (!hash.is_empty() && lead == want).then_some(hash.as_slice())
-}
-
-/// A bucketed sort's breaker: its buckets are read by several drivers, so
-/// the order holds within each bucket only.
-fn bucketed(input: Built, sort: Arc<Sort>) -> Built {
-    Built {
-        schema: Source::schema(&*sort),
-        node: Arc::new(BreakerNode {
-            input: input.node,
-            sink: Arc::clone(&sort) as Arc<dyn Sink>,
-            source: sort,
-            ordered: false,
         }),
     }
 }

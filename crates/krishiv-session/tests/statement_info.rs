@@ -52,6 +52,27 @@ fn tpch_securables_with_columns_match_the_snapshot() {
     insta::assert_snapshot!(out);
 }
 
+/// The parts of one statement read one table: its entry says that whole rows are read if any part reads them.
+#[test]
+fn a_statement_reads_whole_rows_if_one_of_its_parts_does() {
+    let s = session();
+    let by_column = "INSERT INTO region SELECT n_regionkey, n_name, n_comment";
+    let whole = "INSERT INTO region SELECT CAST(count(*) AS INT), 'n', 'c'";
+    for (parts, expected) in [
+        ([by_column, by_column], false),
+        ([by_column, whole], true),
+        ([whole, by_column], true),
+    ] {
+        let sql = format!("FROM nation {} {}", parts[0], parts[1]);
+        let info = block_on(s.statement_info(&sql)).unwrap();
+        let read: Vec<_> = (info.securables.iter())
+            .filter(|u| u.privilege == Privilege::Select)
+            .collect();
+        assert_eq!(read.len(), 1, "{read:?}");
+        assert_eq!(read[0].whole, expected, "{sql}");
+    }
+}
+
 #[test]
 fn classes_explain_kinds_and_reads_of_statements() {
     let s = session();

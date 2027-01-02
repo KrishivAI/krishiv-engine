@@ -240,6 +240,7 @@ impl Session {
                     securable,
                     privilege: Privilege::Select,
                     columns: std::collections::BTreeSet::new(),
+                    whole: true,
                 });
             }
         }

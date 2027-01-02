@@ -30,6 +30,7 @@ pub(super) fn streaming_leaves(root: &PhysNode) -> (Vec<&krishiv_exec::physical:
             | PhysNode::StreamDeltaJoin(_)
             | PhysNode::StreamMatchJoin(_)
             | PhysNode::StreamSymmetricJoin(_)
+            | PhysNode::StreamStaticJoin(_)
             | PhysNode::StreamDedup(_)
             | PhysNode::StreamLimit(_)
             | PhysNode::StreamWatermark(_)

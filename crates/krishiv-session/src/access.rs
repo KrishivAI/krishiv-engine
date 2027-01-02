@@ -38,6 +38,8 @@ mod own_refusals;
 mod path_prefix;
 mod quiet_policy;
 mod read_only;
+#[cfg(feature = "streaming")]
+mod recording_policy;
 mod statement_context;
 mod write_target;
 pub(crate) use write_target::WriteTargetPolicy;
@@ -53,6 +55,8 @@ pub(crate) use path_prefix::same_place;
 pub use path_prefix::{allowed_roots, overlap, resolve_links};
 pub(crate) use quiet_policy::QuietPolicy;
 pub use read_only::ReadOnlyPolicy;
+#[cfg(feature = "streaming")]
+pub(crate) use recording_policy::{Allowed, RecordingPolicy};
 pub use statement_context::StatementContext;
 
 use crate::dataframe::DataFrame;
@@ -213,6 +217,7 @@ impl Session {
                     securable,
                     privilege: target.privilege,
                     columns: std::collections::BTreeSet::new(),
+                    whole: true,
                 });
             }
         }
@@ -287,14 +292,17 @@ pub(crate) struct StatementParts {
 }
 
 /// Adds the reads `used` to `securables`: one entry per (securable, privilege), with the union of
-/// the columns.
+/// the columns, whole if one of them is.
 pub(crate) fn merge_reads(securables: &mut Vec<SecurableUse>, used: &[SecurableUse]) {
     for used in used {
         match securables
             .iter_mut()
             .find(|s| s.securable == used.securable && s.privilege == used.privilege)
         {
-            Some(seen) => seen.columns.extend(used.columns.iter().cloned()),
+            Some(seen) => {
+                seen.columns.extend(used.columns.iter().cloned());
+                seen.whole |= used.whole;
+            }
             None => securables.push(used.clone()),
         }
     }
@@ -936,22 +944,8 @@ impl Session {
         let mut out = Vec::new();
         for view in views.iter().filter(|v| v.security == ViewSecurity::Definer) {
             for used in &view.owner_reads {
-                let per_column =
-                    used.privilege == Privilege::Select && column_level && !used.columns.is_empty();
-                match &used.securable {
-                    Securable::Table(t) | Securable::View(t) if per_column => {
-                        out.extend(used.columns.iter().map(|c| {
-                            (
-                                Securable::Column {
-                                    table: t.clone(),
-                                    column: c.clone(),
-                                },
-                                used.privilege,
-                            )
-                        }));
-                    }
-                    other => out.push((other.clone(), used.privilege)),
-                }
+                let asked = used.asked(column_level).into_iter();
+                out.extend(asked.map(|securable| (securable, used.privilege)));
             }
         }
         out

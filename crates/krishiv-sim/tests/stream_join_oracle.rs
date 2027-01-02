@@ -467,6 +467,7 @@ impl Task {
             backend: Arc::clone(backend) as _,
             layout,
             restore: RestoreFrom::for_tests(&restore),
+            spill: None,
         };
         let spec = join_spec(
             &schedule.plan(),

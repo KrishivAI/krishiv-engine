@@ -112,6 +112,10 @@ impl Wide {
         self.state.clear(&mut *self.handle, group, key)
     }
 
+    pub(super) fn unload_headers(&mut self) {
+        self.state.unload_headers(&mut *self.handle);
+    }
+
     pub(super) async fn flush(&mut self) -> Result<()> {
         self.state.spill().await?;
         self.handle.flush().await

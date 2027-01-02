@@ -8,6 +8,7 @@
 //! marker  row key ++ 0x01, with an empty value
 //! meta    (key group u16 BE) (slot u16 BE) (side u8) -> 0x01 (bucket width i64 BE) (evicted up to i64 BE)
 //!         (matched rows u8) (gone count u32 BE) { (gone before epoch u64 BE) (gone up to i64 BE) }*
+//!         or 0x02 (expires u8) (expiry offset i64 BE) (matched rows u8), key first
 //! ```
 //!
 //! Each side's rows and the meta records have a slot of their own ([`crate::state_layout`]). `i64` fields of a key are
@@ -36,6 +37,7 @@ pub const ROW_PREFIX_LEN: usize = KEY_HEAD_BYTES + 8;
 pub const MARKER: u8 = 0x01;
 
 const META_V1: u8 = 0x01;
+const KEY_FIRST_META_V1: u8 = 0x02;
 
 /// The smallest default bucket.
 const MIN_BUCKET_US: i64 = 1_000_000;
@@ -189,6 +191,24 @@ impl MatchedRows {
     pub fn goes_on_from(self, stored: Self) -> bool {
         self == stored || (self, stored) == (Self::Unmarked, Self::Marked)
     }
+
+    const fn byte(self) -> u8 {
+        match self {
+            Self::Unmarked => 0,
+            Self::Marked => 1,
+            Self::Dropped => 2,
+        }
+    }
+
+    /// The end of a record.
+    const fn read(rest: &[u8]) -> Option<Self> {
+        match rest {
+            [0] => Some(Self::Unmarked),
+            [1] => Some(Self::Marked),
+            [2] => Some(Self::Dropped),
+            _ => None,
+        }
+    }
 }
 
 /// Rows that an earlier run evicted and that the state may still hold: those stored before an epoch, up to a time.
@@ -276,11 +296,7 @@ impl JoinMeta {
         value.push(META_V1);
         value.extend_from_slice(&width.to_be_bytes());
         value.extend_from_slice(&self.evicted_us.to_be_bytes());
-        value.push(match self.matched {
-            MatchedRows::Unmarked => 0,
-            MatchedRows::Marked => 1,
-            MatchedRows::Dropped => 2,
-        });
+        value.push(self.matched.byte());
         // One per restart that kept rows longer: never near the limit.
         let count = u32::try_from(self.gone.len()).unwrap_or(u32::MAX);
         value.extend_from_slice(&count.to_be_bytes());
@@ -322,13 +338,49 @@ impl JoinMeta {
         Some(Self {
             buckets,
             evicted_us: i64::from_be_bytes(*evicted_us),
-            matched: match matched {
-                0 => MatchedRows::Unmarked,
-                1 => MatchedRows::Marked,
-                2 => MatchedRows::Dropped,
+            matched: MatchedRows::read(&[*matched])?,
+            gone,
+        })
+    }
+}
+
+/// What a key group's state was written with, per side, for a join whose rows are stored key first: under the key of
+/// [`JoinMeta::key`], and told from a [`JoinMeta`] by its first byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyFirstMeta {
+    /// The offset from a row's event time to its expiry, which the stored rows carry; `None` when they never expire.
+    pub expiry_us: Option<i64>,
+    /// How the side's matched rows are kept.
+    pub matched: MatchedRows,
+}
+
+impl KeyFirstMeta {
+    /// The record's value.
+    #[must_use]
+    pub fn encode(&self) -> Bytes {
+        let mut value = Vec::with_capacity(11);
+        value.push(KEY_FIRST_META_V1);
+        value.push(u8::from(self.expiry_us.is_some()));
+        value.extend_from_slice(&self.expiry_us.unwrap_or(0).to_be_bytes());
+        value.push(self.matched.byte());
+        Bytes::from(value)
+    }
+
+    /// Reads a record's value back; `None` when the bytes are not one.
+    #[must_use]
+    pub fn decode(value: &[u8]) -> Option<Self> {
+        let (&KEY_FIRST_META_V1, rest) = value.split_first()? else {
+            return None;
+        };
+        let (&expires, rest) = rest.split_first()?;
+        let (offset, rest) = rest.split_first_chunk::<8>()?;
+        Some(Self {
+            expiry_us: match (expires, i64::from_be_bytes(*offset)) {
+                (0, 0) => None,
+                (1, offset) => Some(offset),
                 _ => return None,
             },
-            gone,
+            matched: MatchedRows::read(rest)?,
         })
     }
 }

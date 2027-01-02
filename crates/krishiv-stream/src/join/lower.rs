@@ -10,14 +10,14 @@ use krishiv_exec::physical::{
     StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinPredicates,
     StreamJoinRange, StreamJoinSide, StreamSymmetricJoinPlan,
 };
+use krishiv_memory::SpillScope;
 use krishiv_state::{StateBackend, StateOperatorId};
 use krishiv_types::DataType;
 
-use super::bounds::{JoinStateBounds, SideBound, TimeEnd};
+use super::bounds::{JoinStateBounds, SideBound, TimeEnd, key_first_expiry};
 use super::config::state_bucket_us;
 use super::symmetric::{
     JoinKeyPart, JoinSideSpec, NullTime, SideTime, SymmetricJoin, SymmetricJoinSpec, internal,
-    unbounded,
 };
 use crate::state_layout::{OperatorLayout, RestoreFrom};
 
@@ -30,15 +30,28 @@ pub struct JoinState {
     pub layout: OperatorLayout,
     /// The checkpoint to start from; `None` for new state.
     pub restore: Option<RestoreFrom>,
+    /// Where a join that stores its rows key first puts an epoch's writes when memory runs out.
+    pub spill: Option<SpillScope>,
 }
 
 /// The names of the states of the operator that runs `plan`.
 ///
 /// # Errors
-/// A key type that has no key encoding.
-pub fn join_state_names(plan: &StreamSymmetricJoinPlan) -> Result<[String; 3]> {
+/// A key type that has no key encoding, and an internal error for a key whose position does not fit 32 bits.
+pub fn join_state_names(plan: &StreamSymmetricJoinPlan) -> Result<Vec<String>> {
     let keys: Vec<DataType> = plan.keys.iter().map(|key| key.data_type.clone()).collect();
-    SymmetricJoin::state_names(&keys)
+    SymmetricJoin::state_names(&keys, state_expiry(plan)?)
+}
+
+/// The offset from a row's event time to its expiry for the sides of `plan` that are stored key first and expire, left
+/// then right.
+///
+/// # Errors
+/// As [`state_bounds`].
+pub(crate) fn state_expiry(plan: &StreamSymmetricJoinPlan) -> Result<[Option<i64>; 2]> {
+    let late = |side: &StreamJoinSide| side.time.is_some_and(|time| time.late);
+    let both_late = late(&plan.left) && late(&plan.right);
+    Ok(key_first_expiry(&state_bounds(plan)?, both_late).unwrap_or_default())
 }
 
 /// The spec of the operator that runs `plan`, whose inputs have the schemas `left` and `right`. `predicates` are its
@@ -59,7 +72,7 @@ pub fn join_spec(
         return Err(internal(fault));
     }
     check_time_key(plan, &left, &right)?;
-    let bounds = join_bounds(plan)?;
+    let bounds = state_bounds(plan)?;
     Ok(SymmetricJoinSpec {
         join_type: plan.join_type,
         operator: StateOperatorId(plan.operator_id.0),
@@ -79,14 +92,18 @@ pub fn join_spec(
         residual: predicates.residual,
         conditions: None,
         bucket_us: state_bucket_us(conf)?,
+        spill: state.spill,
         backend: state.backend,
         layout: state.layout,
         restore: state.restore,
     })
 }
 
-/// How long the join `plan` keeps its rows.
-fn join_bounds(plan: &StreamSymmetricJoinPlan) -> Result<JoinStateBounds> {
+/// Which rows of each side a row of the other one reads, and with that how long the state of `plan` is kept.
+///
+/// # Errors
+/// An internal error for a key whose position does not fit 32 bits.
+pub(crate) fn state_bounds(plan: &StreamSymmetricJoinPlan) -> Result<JoinStateBounds> {
     Ok(match plan.bound {
         StreamJoinBound::Key(ordinal) => {
             let ordinal = u32::try_from(ordinal)
@@ -104,29 +121,13 @@ fn join_bounds(plan: &StreamSymmetricJoinPlan) -> Result<JoinStateBounds> {
     })
 }
 
-/// Refuses a join that [`SymmetricJoin::new`] does not run, before its query has touched anything. `left` and `right`
-/// are the schemas of its inputs.
-///
-/// # Errors
-/// `KRISHIV_UNSUPPORTED_FEATURE` without a time bound on both ends; [`join_spec`]'s errors for a bad key.
-pub(crate) fn check_bounds(
-    plan: &StreamSymmetricJoinPlan,
-    left: &SchemaRef,
-    right: &SchemaRef,
-) -> Result<()> {
-    check_time_key(plan, left, right)?;
-    let bounds = join_bounds(plan)?;
-    match (bounds.left, bounds.right) {
-        (SideBound::KeyWatermark { .. }, SideBound::KeyWatermark { .. })
-        | (SideBound::Interval { .. }, SideBound::Interval { .. }) => Ok(()),
-        _ => Err(unbounded()),
-    }
-}
-
 /// State bounded by a key is laid out and evicted by each side's event time, which is right only when the key is that
 /// time: a window's start alone is not, as windows of two lengths can share it. A window's event time is its field
 /// `end`, at whatever position, as the operator reads it.
-fn check_time_key(
+///
+/// # Errors
+/// An internal error for a plan that is bounded by a key that is not both sides' event time.
+pub(crate) fn check_time_key(
     plan: &StreamSymmetricJoinPlan,
     left: &SchemaRef,
     right: &SchemaRef,

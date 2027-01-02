@@ -211,6 +211,7 @@ pub use metric_view::{is_unplannable, refuse_unplannable};
 pub use sqlfn::{SqlFunction, SqlParam};
 pub use streaming::{
     OutputMode, StreamingRules, check_batch, check_streaming, refuse_kept_for_stream,
+    static_rows_vary,
 };
 pub use table_change::{
     AlterInput, AlterRules, AlteredTable, CatalogCapabilities, ColumnPosition, NamespaceChange,
@@ -988,6 +989,31 @@ pub struct SecurableUse {
     pub privilege: Privilege,
     /// The columns referenced (catalog spelling).
     pub columns: BTreeSet<String>,
+    /// Whether the securable itself is read besides `columns`: some read takes whole rows, or it is no table.
+    pub whole: bool,
+}
+
+impl SecurableUse {
+    /// What a policy is asked for this use. One that [decides columns](AccessPolicy::column_level) is asked `Select` on
+    /// each column of a table, and on the table only for whole rows; any other on the securable.
+    #[must_use]
+    pub fn asked(&self, column_level: bool) -> Vec<Securable> {
+        let columns = match &self.securable {
+            Securable::Table(table) | Securable::View(table)
+                if column_level && self.privilege == Privilege::Select =>
+            {
+                (self.columns.iter())
+                    .map(|column| Securable::Column {
+                        table: table.clone(),
+                        column: column.clone(),
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        let itself = (self.whole || columns.is_empty()).then(|| self.securable.clone());
+        itself.into_iter().chain(columns).collect()
+    }
 }
 
 /// Where analysis time went (ADR 0037 §8).
@@ -1468,6 +1494,7 @@ async fn analyze_with(
     let reads = reads::column_reads(&root, &bindings, &hinted);
     for (used, read) in securables.iter_mut().zip(&reads) {
         used.columns.clone_from(&read.columns);
+        used.whole = read.whole;
     }
     access::authorize_columns(
         ctx,
