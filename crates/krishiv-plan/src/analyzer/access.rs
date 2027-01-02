@@ -398,6 +398,15 @@ pub fn table_ident(catalogs: &dyn CatalogResolver, parts: &[String]) -> Option<T
     })
 }
 
+/// Whether access to a name of the catalog `catalog` is asked for its folded form besides the form
+/// written: the session folds names (`case_sensitive` is `false`), or the catalog does whatever the
+/// session says ([`Catalog::folds_names`](super::Catalog::folds_names)). Otherwise `T` and `t` are
+/// two objects, and a right on one says nothing of the other.
+#[must_use]
+pub fn folds_names(catalogs: &dyn CatalogResolver, catalog: &str, case_sensitive: bool) -> bool {
+    !case_sensitive || catalogs.catalog(catalog).is_some_and(|c| c.folds_names())
+}
+
 /// The namespace the name `parts` names, as [`Securable::Namespace`]
 /// parts: the catalog, then the namespace (a first part naming a catalog
 /// qualifies it, under that catalog's own name, otherwise the current
@@ -803,5 +812,57 @@ mod tests {
                 "{written:?}"
             );
         }
+    }
+
+    #[test]
+    fn names_fold_when_the_session_or_the_catalog_folds_them() {
+        /// A catalog whose [`Catalog::folds_names`](crate::analyzer::Catalog::folds_names) is `.0`.
+        #[derive(Debug)]
+        struct Lake(bool);
+
+        impl crate::analyzer::Catalog for Lake {
+            fn name(&self) -> &str {
+                "lake"
+            }
+
+            fn epoch(&self) -> u64 {
+                0
+            }
+
+            fn folds_names(&self) -> bool {
+                self.0
+            }
+
+            fn load_table<'a>(
+                &'a self,
+                _: &'a TableIdent,
+                _: crate::TableRead,
+                _: crate::analyzer::NameForm,
+            ) -> BoxFuture<'a, Result<Option<crate::analyzer::TableMeta>, KrishivError>>
+            {
+                Box::pin(std::future::ready(Ok(None)))
+            }
+        }
+
+        for (catalog_folds, case_sensitive, folds) in [
+            (false, false, true),
+            (false, true, false),
+            (true, false, true),
+            (true, true, true),
+        ] {
+            let catalogs = crate::analyzer::testing::OneCatalog(
+                std::sync::Arc::new(Lake(catalog_folds)),
+                Vec::new(),
+            );
+            assert_eq!(
+                folds_names(&catalogs, "lake", case_sensitive),
+                folds,
+                "{catalog_folds} {case_sensitive}"
+            );
+        }
+        // A catalog the session does not have answers nothing of its own.
+        let none = crate::analyzer::testing::OneCatalog(std::sync::Arc::new(Lake(true)), vec![]);
+        assert!(!folds_names(&none, "nowhere", true));
+        assert!(folds_names(&none, "nowhere", false));
     }
 }

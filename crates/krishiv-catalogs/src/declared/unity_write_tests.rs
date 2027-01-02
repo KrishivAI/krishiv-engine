@@ -32,13 +32,17 @@ use crate::s3_test_server::{S3Server, serve_s3};
 
 const READ_KEY: &str = "AKIAREADKEY";
 const WRITE_KEY: &str = "AKIAWRITEKEY";
-const LOCATION: &str = "s3://bucket/uc/t";
+pub(super) const LOCATION: &str = "s3://bucket/uc/t";
 const CREDENTIALS: &str = "/api/2.1/unity-catalog/temporary-table-credentials";
 
 /// A UC server whose `lake.db.t` is a `format` table of `table_type` at `location` (table id `id-1`); its
 /// `temporary-table-credentials` vends [`READ_KEY`] for `READ` and [`WRITE_KEY`] for `READ_WRITE`. The operations
 /// asked for, in order.
-fn uc(format: &str, table_type: &str, location: &str) -> (Server, Arc<Mutex<Vec<String>>>) {
+pub(super) fn uc(
+    format: &str,
+    table_type: &str,
+    location: &str,
+) -> (Server, Arc<Mutex<Vec<String>>>) {
     let table = format!(
         r#"{{"name": "t", "catalog_name": "lake", "schema_name": "db", "table_type": "{table_type}",
             "data_source_format": "{format}", "storage_location": "{location}", "table_id": "id-1",

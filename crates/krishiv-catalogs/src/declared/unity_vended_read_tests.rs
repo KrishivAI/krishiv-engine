@@ -160,6 +160,10 @@ impl CatalogFactory for ClockedUnity {
         CatalogType::Unity
     }
 
+    fn folds_names(&self, decl: &CatalogDecl) -> bool {
+        UnityFactory.folds_names(decl)
+    }
+
     fn validate(&self, decl: &CatalogDecl, deps: &CatalogDeps) -> Result<(), KrishivError> {
         UnityFactory.validate(decl, deps)
     }

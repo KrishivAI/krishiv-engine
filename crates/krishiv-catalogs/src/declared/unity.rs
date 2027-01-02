@@ -88,6 +88,10 @@ impl CatalogFactory for UnityFactory {
         CatalogType::Unity
     }
 
+    fn folds_names(&self, _: &CatalogDecl) -> bool {
+        true
+    }
+
     fn validate(&self, decl: &CatalogDecl, deps: &CatalogDeps) -> Result<(), KrishivError> {
         writes(decl)?;
         Self::config(decl, deps, false)?.validate()

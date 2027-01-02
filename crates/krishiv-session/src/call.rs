@@ -155,10 +155,10 @@ impl Session {
         // the read privilege, asked before it opens the table. One that creates its table needs
         // the create privilege on the namespace, as `CREATE TABLE` does, and on a location it is given.
         if let (Some(id), Some(privilege)) = (&named, privilege) {
-            // The name as written, then folded: some catalogs fold the names they look up, whatever
-            // `spark.sql.caseSensitive` says.
-            let folded = crate::access::folded(id);
-            for id in std::iter::once(id).chain((folded != *id).then_some(&folded)) {
+            // The name as written, then folded, as any other statement asks it (`folds_names`).
+            let folds = !case_sensitive || view.catalog(&catalog).is_some_and(|c| c.folds_names());
+            let folded = Some(crate::access::folded(id)).filter(|f| folds && f != id);
+            for id in std::iter::once(id).chain(&folded) {
                 let securable = if loaded.creates_table() {
                     let mut parts = vec![id.catalog.clone()];
                     parts.extend(id.namespace.iter().cloned());

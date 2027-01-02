@@ -118,12 +118,20 @@ impl CallerCatalog for Lake {
     }
 }
 
+/// Builds [`Lake`]; `folds` is what it says of its names.
 #[derive(Debug)]
-struct Factory(Calls);
+struct Factory {
+    calls: Calls,
+    folds: bool,
+}
 
 impl CatalogFactory for Factory {
     fn kind(&self) -> CatalogType {
         CatalogType::Memory
+    }
+
+    fn folds_names(&self, _: &CatalogDecl) -> bool {
+        self.folds
     }
 
     fn build(
@@ -131,7 +139,7 @@ impl CatalogFactory for Factory {
         _: &CatalogDecl,
         _: &CatalogDeps,
     ) -> Result<Arc<dyn CallerCatalog>, KrishivError> {
-        Ok(Arc::new(Lake(Arc::clone(&self.0))))
+        Ok(Arc::new(Lake(Arc::clone(&self.calls))))
     }
 }
 
@@ -179,10 +187,18 @@ struct Setup {
 }
 
 fn setup(denied: &'static [&'static str]) -> Setup {
+    setup_over(denied, false)
+}
+
+/// [`setup`] over a catalog that folds names in every session, or does not.
+fn setup_over(denied: &'static [&'static str], folds: bool) -> Setup {
     let calls = Calls::default();
     let log = Arc::default();
     let catalogs = CatalogSetup::new(DeclMode::Embedded)
-        .factory(Arc::new(Factory(Arc::clone(&calls))))
+        .factory(Arc::new(Factory {
+            calls: Arc::clone(&calls),
+            folds,
+        }))
         .setting("krishiv.catalog.lake.type", "memory");
     let rt = EngineRuntime::builder().catalogs(catalogs).build().unwrap();
     let session = Session::builder()
@@ -275,24 +291,45 @@ fn an_argument_that_names_no_file_is_left_to_the_procedure() {
     assert_eq!(s.calls.load(Ordering::SeqCst), 2);
 }
 
-/// The privileges are asked under the catalog's declared name, for the namespace as written and then folded.
+/// The privileges are asked under the catalog's declared name, for the namespace as written, and then
+/// folded when the session or the catalog folds names.
 #[test]
 fn a_call_asks_under_the_declared_catalog_name() {
-    for (sql, namespaces) in [
+    for (sql, case_sensitive, folds, namespaces) in [
         (
             "CALL LAKE.system.register('db.t', '/open/v1.metadata.json')",
+            "false",
+            false,
             &["db"][..],
         ),
         (
             "CALL lake.system.register('LAKE.db.t', '/open/v1.metadata.json')",
+            "false",
+            false,
             &["db"],
         ),
         (
             "CALL Lake.system.register('DB.T', '/open/v1.metadata.json')",
+            "false",
+            false,
+            &["DB", "db"],
+        ),
+        (
+            "CALL Lake.system.register('DB.T', '/open/v1.metadata.json')",
+            "true",
+            false,
+            &["DB"],
+        ),
+        (
+            "CALL Lake.system.register('DB.T', '/open/v1.metadata.json')",
+            "true",
+            true,
             &["DB", "db"],
         ),
     ] {
-        let s = setup(&[]);
+        let s = setup_over(&[], folds);
+        let conf = s.session.conf();
+        conf.set("spark.sql.caseSensitive", case_sensitive).unwrap();
         block_on(async { s.session.sql(sql).await?.collect().await }).unwrap();
         let log = s.log.lock().unwrap().clone();
         let created: Vec<String> = log
@@ -304,6 +341,9 @@ fn a_call_asks_under_the_declared_catalog_name() {
             .iter()
             .map(|n| format!("namespace `lake`.`{n}`"))
             .collect();
-        assert_eq!(created, expected, "{sql}: {log:?}");
+        assert_eq!(
+            created, expected,
+            "{sql}, {case_sensitive}, {folds}: {log:?}"
+        );
     }
 }

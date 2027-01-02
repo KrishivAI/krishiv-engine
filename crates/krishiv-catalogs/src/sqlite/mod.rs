@@ -361,6 +361,11 @@ impl Catalog for SqliteCatalog {
         &self.name
     }
 
+    /// The file's own rule, not the session's.
+    fn folds_names(&self) -> bool {
+        !self.case_sensitive
+    }
+
     /// The epoch in the file, which another process's change moves too. It never goes backwards and never repeats a
     /// value it handed out earlier: when the file cannot be read it answers one more than any earlier answer, and
     /// every later answer is shifted above that (by two, so not even an unchanged file lands on it). Nothing keyed

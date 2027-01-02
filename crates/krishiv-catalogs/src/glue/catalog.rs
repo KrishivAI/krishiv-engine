@@ -196,6 +196,10 @@ impl Catalog for GlueCatalog {
         true
     }
 
+    fn folds_names(&self) -> bool {
+        true
+    }
+
     /// A Glue table has no version Krishiv can name: a pinned read finds nothing, and `AS OF` is refused.
     fn load_table<'a>(
         &'a self,

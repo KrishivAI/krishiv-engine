@@ -1594,6 +1594,11 @@ impl Catalog for SystemCatalog {
         SYSTEM
     }
 
+    /// The tables are found without regard to letter case in every session.
+    fn folds_names(&self) -> bool {
+        true
+    }
+
     fn epoch(&self) -> u64 {
         self.records.as_ref().map_or(0, |records| records.epoch())
     }

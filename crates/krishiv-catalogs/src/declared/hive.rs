@@ -162,6 +162,10 @@ impl CatalogFactory for HiveFactory {
         CatalogType::Hive
     }
 
+    fn folds_names(&self, _: &CatalogDecl) -> bool {
+        true
+    }
+
     fn validate(&self, decl: &CatalogDecl, deps: &CatalogDeps) -> Result<(), KrishivError> {
         Self::config(decl, deps)?;
         Self::write_settings(decl).map(|_| ())
