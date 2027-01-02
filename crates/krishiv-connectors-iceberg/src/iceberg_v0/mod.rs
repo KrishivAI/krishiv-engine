@@ -26,6 +26,7 @@ pub(crate) mod deletes;
 pub(crate) mod dynamic;
 pub(crate) mod eq_deletes;
 pub(crate) mod filter;
+mod geo_bounds;
 pub(crate) mod lazy;
 pub(crate) mod lineage;
 pub(crate) mod maintenance;
@@ -73,6 +74,7 @@ pub(crate) mod view;
 pub(crate) mod view_write;
 pub(crate) mod write;
 mod write_format;
+mod write_message;
 pub(crate) mod write_metrics;
 pub(crate) mod write_outcome;
 
@@ -213,5 +215,7 @@ mod validate_prop_tests;
 mod validate_tests;
 #[cfg(test)]
 mod write_conformance_tests;
+#[cfg(test)]
+mod write_message_tests;
 #[cfg(test)]
 mod write_tests;

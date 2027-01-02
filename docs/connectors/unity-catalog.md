@@ -4,8 +4,8 @@ description: "Unity Catalog: declare a Unity server as a catalog; which artifact
 
 # Unity Catalog
 
-**Source: yes, in the wheels, the release binaries and the image. Sink: not yet. The write path for external tables sits behind `krishiv.catalog.<name>.option.write = true` (default `false`, read-only), but the session does not route `INSERT` to declared tables, so no SQL statement reaches it.** `krishiv.catalog.<name>.type = unity`
-(or Spark's `io.unitycatalog.spark.UCSingleCatalog` class under `spark.sql.catalog.<name>`) declares a Unity Catalog server; the declaration needs a `uri`, and
+**Source: yes, in the wheels, the release binaries and the image. Sink: `INSERT INTO` external Delta tables, with `krishiv.catalog.<name>.option.write = true` (default `false`, read-only). Iceberg tables are read-only here; write them through the server's Iceberg REST endpoint, declared as an [`iceberg-rest` catalog](iceberg-rest-catalog.md).** `krishiv.catalog.<name>.type = unity`
+(or Spark's `io.unitycatalog.spark.UCSingleCatalog` class under `spark.sql.catalog.<name>`) declares a Unity Catalog server; the declaration needs a `uri`, `<name>` must be the catalog's name on that server (`warehouse` is ignored, as Spark's connector does), and
 the common keys are in [Iceberg REST catalog](iceberg-rest-catalog.md#iceberg-rest-catalog). Every request goes through the egress policy over `rustls`.
 
 **Where it is built.** The Python wheels, the CLI release binaries and the container image enable `catalog-unity` (the `unity` feature of the `krishiv` facade, part
@@ -13,6 +13,18 @@ of `full`). `cargo install krishiv-cli` and the npm addon do not; see [Packaging
 a declaration of this type and names the type.
 
 **What to do instead, without it.** Read the table's storage location directly with the [object store](object-stores.md) settings, or export it to Delta or Parquet.
+
+## Tables on S3-compatible storage
+
+Since 0.8.0 a Unity Catalog server can keep its tables on MinIO, RustFS or another S3-compatible store and vend short-lived keys for it
+(`krishiv.catalog.<name>.storage = vended`). The server also names the store's endpoint, as it reaches the store itself; inside a compose network that
+is often a name this machine cannot resolve. Krishiv never connects to an endpoint a catalog names, so set the one this machine reaches:
+
+```text
+fs.s3a.endpoint = http://localhost:9100
+```
+
+Without it, a read or write of such a table is refused before any request: the keys belong to that store and would otherwise go to AWS.
 
 ## Known limits of DDL
 

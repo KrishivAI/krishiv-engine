@@ -467,6 +467,7 @@ impl Session {
                 })
                 .collect(),
             version: None,
+            identity: None,
         };
         // No rows of the hidden table: its scan makes the query load it, so the write finds its target.
         let mut hidden = DataFrame::new(

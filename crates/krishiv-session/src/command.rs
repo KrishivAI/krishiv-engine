@@ -44,7 +44,7 @@ use krishiv_sql::ast::{
 };
 use krishiv_types::DataType;
 
-use self::cache_level::quoted_name;
+pub(crate) use self::cache_level::quoted_name;
 use self::default_row::{default_row_query, row_query_has_embedded_default};
 use crate::analyze::command_schema as cols;
 pub(crate) use crate::arrow_values::{arrow_field_value, arrow_value, declared_value};

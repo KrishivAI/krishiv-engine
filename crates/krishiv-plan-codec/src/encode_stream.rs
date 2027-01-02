@@ -8,10 +8,10 @@ use crate::decode_stream::{batch_only_setting, lookup_join_problem, match_join_p
 use crate::encode::{
     Encoder, flagged_schema_bytes, indexes, join_type, rank_like, sort_key, spark_type,
 };
-use crate::encode_source::read_source;
 use crate::encode_window::window_function;
 use crate::error::{CodecError, Result};
 use crate::proto as pb;
+use crate::source::read_source;
 use crate::write_base::bound_column;
 use krishiv_exec::physical::{
     DeltaJoinInput, LookupJoinType, LookupOutputMode, OperatorId, StreamAggregatePlan,
@@ -62,7 +62,7 @@ impl Encoder {
     /// A streaming query's source: what it reads and the columns it gives.
     pub(crate) fn stream_source(&self, s: &StreamSourcePlan) -> Result<pb::StreamSourceNode> {
         Ok(pb::StreamSourceNode {
-            source: Some(read_source(&s.source, &self.nested)?),
+            source: Some(read_source(&s.source, &self.nested, &self.secrets)?),
             output: s
                 .output
                 .iter()
@@ -156,9 +156,13 @@ impl Encoder {
                 "a stream aggregate with {setting}"
             )));
         }
+        if let Some(fault) = a.fault() {
+            return Err(CodecError::Unsupported(fault.to_owned()));
+        }
         Ok(pb::StreamAggregateNode {
             operator_id: operator_id(a.operator_id)?,
             aggregate: Some(self.aggregate(&a.input, &a.aggregate)?),
+            time: a.time.map(stream_time),
         })
     }
 
