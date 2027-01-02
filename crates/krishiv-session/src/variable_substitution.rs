@@ -15,7 +15,9 @@
 //! In a served session (`krishiv server`) `${env:..}` and `${system:..}` stay as written unless
 //! `krishiv.server.sql.substituteEnvironment` is on (a recorded difference from Spark: a client must not read the
 //! server's secrets), and so does a setting that `SET` and Connect `Config.get` hide (a secret-like key, or a value
-//! holding a credential, `krishiv_common::redact::is_redacted_setting`).
+//! holding a credential, `krishiv_common::redact::is_redacted_setting`). In every session, also a library one,
+//! `${env:..}` and `${system:..}` of a variable under the prefix of a declared `env` secret scope stay as written:
+//! only `secret()` reads it, which asks for `USAGE`.
 //!
 //! An unset key that the profile's Spark release registers is read as Spark's `getConfString(key, "")` reads it
 //! (`conf::substitution_text`): a fallback entry reads its parent, and an entry whose converter refuses the empty
@@ -115,7 +117,10 @@ impl crate::Session {
                             _ => crate::conf::registered_default(k),
                         }
                     },
-                    environment: self.reads_environment(config),
+                    environment: &|name| {
+                        self.reads_environment(config)
+                            && !self.runtime().secrets.holds_variable(name)
+                    },
                 },
             )
         } else {
@@ -169,9 +174,9 @@ pub(crate) struct Sources<'l> {
     /// The default of the registered entry named so, for an `${env:..}` or `${system:..}` that finds no
     /// variable (Spark's `ConfigReader.getOrDefault`).
     pub(crate) default: &'l dyn Fn(&str) -> Option<String>,
-    /// Whether `${env:..}` and `${system:..}` read the process environment; when not, they stay
-    /// as written.
-    pub(crate) environment: bool,
+    /// Whether `${env:..}` and `${system:..}` of this name read the process environment; when not,
+    /// they stay as written.
+    pub(crate) environment: &'l dyn Fn(&str) -> bool,
 }
 
 /// The most nested values a substitution follows (a chain of values that name each other, no key twice).
@@ -379,7 +384,7 @@ fn value(
 ) -> Result<Option<String>, KrishivError> {
     Ok(match prefix {
         None | Some("spark" | "sparkconf" | "hivevar" | "hiveconf") => (sources.conf)(name)?,
-        Some("env" | "system") if !sources.environment => None,
+        Some("env" | "system") if !(sources.environment)(name) => None,
         Some("env" | "system") => std::env::var(name).ok().or_else(|| (sources.default)(name)),
         Some(_) => None,
     })

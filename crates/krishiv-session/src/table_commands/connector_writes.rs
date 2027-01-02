@@ -17,7 +17,7 @@ use krishiv_common::error::{
 use krishiv_common::secret::OptionValue;
 use krishiv_connector_sdk::{OpenRequest, OptionValue as SdkValue, Secret};
 use krishiv_exec::connector::{
-    ConnectorTable, SDK_KEY, handed_options, krishiv_error, mark_sensitive, open_arguments,
+    ConnectorTable, SDK_KEY, krishiv_error, mark_sensitive, open_arguments, open_options,
     sdk_options,
 };
 use krishiv_exec::physical::TableWriteRequest;
@@ -79,7 +79,8 @@ impl Session {
         let connector = self.state.connectors.get(format)?;
         // Marked as an analyzed read's options are: the target is part of the plan.
         let options = mark_sensitive(connector.as_ref(), options);
-        let mut opts = sdk_options(format, &options)?;
+        let resolved = open_options(connector.as_ref(), &options, &analysis.env.io).await?;
+        let mut opts = sdk_options(format, &resolved.all)?;
         // The paths of `save` are not options: an error that quotes one is scrubbed all the same.
         for (i, path) in paths.iter().enumerate() {
             if !matches!(OptionValue::from_user("path", path), OptionValue::Plain(_)) {
@@ -89,14 +90,15 @@ impl Session {
                 );
             }
         }
-        let handed = handed_options(connector.as_ref(), &options);
         let paths_given = paths.clone();
-        let (request_options, paths) = open_arguments(format, &handed, paths)?;
+        let (request_options, paths) = open_arguments(format, &resolved.handed, paths)?;
         let table = connector
             .open(&OpenRequest::analyze(request_options, paths, None))
             .await
             .map_err(|e| krishiv_error(format, &opts, &e))?;
-        let provider = Arc::new(ConnectorTable::new(format, opts, table));
+        let provider = Arc::new(
+            ConnectorTable::new(format, opts, table).with_secrets(&options, &analysis.env.io),
+        );
         let quoted = format!("`{format}`");
         provider.check(&mode, &quoted)?;
 

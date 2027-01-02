@@ -94,6 +94,7 @@ use krishiv_common::error::{
 };
 use krishiv_exec::planner::{IngestMarks, RowLevelWrite, WriteOutcomeCell, WriteRequest};
 use krishiv_exec::{ExtraMetrics, GlobalState, LocalState, Sink, SinkStatus, TaskContext};
+use krishiv_types::arrow::is_spatial_struct;
 use krishiv_types::batch::Batch;
 use tokio::sync::{mpsc, oneshot};
 
@@ -104,6 +105,7 @@ use super::filter::{Removals, partition_key};
 use super::merge_schema::{self, Merged};
 use super::statistics_file::{SketchColumn, TaskSketches, sketch_columns, union_tasks};
 use super::storage::{Registered, delete_or_warn};
+use super::stored::holds_spatial;
 use super::types::arrow_schema;
 use super::validate::{PartitionSet, Validation};
 use super::write::{DataFileWriter, TaskIds};
@@ -1099,7 +1101,7 @@ fn check_input(input: &SchemaRef, table: &SchemaRef, name: &str) -> Result<(), K
     let show = |s: &SchemaRef| {
         s.fields()
             .iter()
-            .map(|f| format!("{}: {}", f.name(), f.data_type()))
+            .map(|f| format!("{}: {}", f.name(), shown(f)))
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -1108,7 +1110,7 @@ fn check_input(input: &SchemaRef, table: &SchemaRef, name: &str) -> Result<(), K
             .fields()
             .iter()
             .zip(table.fields())
-            .all(|(a, b)| a.name() == b.name() && same_shape(a.data_type(), b.data_type()));
+            .all(|(a, b)| a.name() == b.name() && same_shape(a, b));
     if fits {
         Ok(())
     } else {
@@ -1123,20 +1125,35 @@ fn check_input(input: &SchemaRef, table: &SchemaRef, name: &str) -> Result<(), K
     }
 }
 
-/// Whether `a` and `b` are one type up to nullability and field metadata
+/// The type of `field` for a message: a geometry or geography by its SQL name, as the Arrow type
+/// of all of them is the same.
+pub(super) fn shown(field: &Field) -> String {
+    match krishiv_types::DataType::from_arrow_field(field) {
+        Ok(t) if holds_spatial(field.data_type()) => t.sql(),
+        _ => field.data_type().to_string(),
+    }
+}
+
+/// Whether `a` and `b` have one type up to nullability and field metadata
 /// (what the writer's retyping accepts): struct fields by name in order.
-pub(super) fn same_shape(a: &DataType, b: &DataType) -> bool {
-    match (a, b) {
+/// A geometry or geography's kind and SRID are in the metadata, and count:
+/// the file would call every value the table's SRID.
+pub(super) fn same_shape(a: &Field, b: &Field) -> bool {
+    if is_spatial_struct(a.data_type()) && is_spatial_struct(b.data_type()) {
+        let of = |f: &Field| krishiv_types::DataType::from_arrow_field(f).ok();
+        return of(a) == of(b);
+    }
+    match (a.data_type(), b.data_type()) {
         (DataType::Struct(x), DataType::Struct(y)) => {
             x.len() == y.len()
                 && x.iter()
                     .zip(y.iter())
-                    .all(|(p, q)| p.name() == q.name() && same_shape(p.data_type(), q.data_type()))
+                    .all(|(p, q)| p.name() == q.name() && same_shape(p, q))
         }
         (DataType::List(x), DataType::List(y))
         | (DataType::LargeList(x), DataType::LargeList(y))
-        | (DataType::Map(x, _), DataType::Map(y, _)) => same_shape(x.data_type(), y.data_type()),
-        _ => a == b,
+        | (DataType::Map(x, _), DataType::Map(y, _)) => same_shape(x, y),
+        (a, b) => a == b,
     }
 }
 

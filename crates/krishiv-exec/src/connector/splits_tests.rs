@@ -2,12 +2,14 @@
 //! A connector scan planned by the driver: the connector is asked once, and the tasks read its one
 //! answer, each partition once.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use arrow_array::cast::AsArray as _;
 use arrow_schema::{DataType as Arrow, Field, Schema, SchemaRef};
 use krishiv_common::error::ErrorClass;
+use krishiv_common::secret::OptionValue;
 use krishiv_connector_sdk::{
     BoxFuture, BoxStream, ConnectorError, Filter, FilterSupport, Options, Partition, PlanContext,
     PushdownResult, ReadContext, ReadTask, ScanPlan, ScanRequest, Table,
@@ -272,6 +274,36 @@ fn splits_of_another_projection_are_refused() {
         let e = read(&table, task, other).await.unwrap_err();
         assert_eq!(e.error_class(), ErrorClass::InternalError);
         assert_eq!(table.asked(), (1, 1));
+    });
+}
+
+/// The driver asks the right to the table's secrets before it plans a scan and again before the
+/// partitions go to the tasks: a `REVOKE` in between stops the scan.
+#[test]
+fn the_planning_of_a_scan_stops_once_its_secret_is_revoked() {
+    let options = BTreeMap::from([("token".to_owned(), OptionValue::reference("scope", "key"))]);
+    block_on(async {
+        for (left, planned) in [(0, 0), (1, 1), (2, 1)] {
+            let table = Changes::new(2);
+            let factory = super::ConnectorTable::new(
+                "changes",
+                Options::new(),
+                Arc::clone(&table) as Arc<dyn Table>,
+            )
+            .with_secrets(&options, &super::tests::revoked_after(left))
+            .scan()
+            .unwrap();
+            let executor: Arc<dyn Executor> = TokioExecutor::deterministic(1).unwrap();
+            let columns = p();
+            let answer = factory
+                .plan_splits(PlanHost::new(&query(), &executor), &columns)
+                .await;
+            assert_eq!(table.asked().1, planned, "{left}");
+            match answer {
+                Ok(_) => assert_eq!(left, 2),
+                Err(e) => assert!(left < 2 && e.sql_state() == Some("42501"), "{left}: {e}"),
+            }
+        }
     });
 }
 

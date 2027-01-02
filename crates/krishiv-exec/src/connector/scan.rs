@@ -8,7 +8,10 @@
 //! Each partition of the plan is one claim: a driver takes the next unclaimed partition, reads its
 //! stream to the end under the query's cancellation, then claims again. Filters go through the decide-once seam:
 //! `decide` asks the connector once per plan and `Exact` conjuncts leave the filter above the scan.
+//! Before each partition and after each batch the scan checks that the query may still use the secrets
+//! the table was opened with ([`ConnectorTable::with_secrets`]).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -20,11 +23,12 @@ use krishiv_connector_sdk::{
     BoxStream, ConnectorError, ContextHost, Filter, FilterSupport, Lease, Options, Partition,
     PlanContext, ReadContext, ReadTask, ScanPlan, ScanRequest, Table,
 };
-use krishiv_io::ColumnPath;
+use krishiv_io::{ColumnPath, IoContext};
 use krishiv_types::batch::Batch;
 
 use super::krishiv_error;
 use super::pushdown::to_filter;
+use super::secret_use::SecretUse;
 use super::sink::ConnectorSink;
 use crate::context::{QueryContext, TaskContext};
 use crate::cores::uncapped;
@@ -41,6 +45,7 @@ use crate::physical::{
 };
 use crate::planner::{TableCapabilities, TableProvider, WriteMode, WriteRequest};
 use krishiv_common::error::UnsupportedFeatureTableOperation;
+use krishiv_common::secret::OptionValue;
 use krishiv_optimizer::TableStats;
 
 /// A connector's opened table as a table provider.
@@ -48,6 +53,7 @@ pub struct ConnectorTable {
     name: String,
     options: Options,
     table: Arc<dyn Table>,
+    secrets: Option<Arc<SecretUse>>,
 }
 
 impl std::fmt::Debug for ConnectorTable {
@@ -66,7 +72,26 @@ impl ConnectorTable {
             name: name.into(),
             options,
             table,
+            secrets: None,
         }
+    }
+
+    /// Checks, while a read or a write of this table runs, that the principal of `io` may still use
+    /// each secret reference of `options`, the options as the plan holds them. Without it a table
+    /// opened with a secret keeps working after the right to the secret was taken away.
+    #[must_use]
+    pub fn with_secrets(mut self, options: &BTreeMap<String, OptionValue>, io: &IoContext) -> Self {
+        self.secrets = SecretUse::of(options, io).map(Arc::new);
+        self
+    }
+
+    fn shared(&self) -> Arc<Shared> {
+        Arc::new(Shared {
+            name: self.name.clone(),
+            options: self.options.clone(),
+            table: Arc::clone(&self.table),
+            secrets: self.secrets.clone(),
+        })
     }
 }
 
@@ -101,11 +126,7 @@ impl ConnectorTable {
 impl TableProvider for ConnectorTable {
     fn scan(&self) -> Result<Arc<dyn ScanPushdown>> {
         Ok(Arc::new(ConnectorScan {
-            shared: Arc::new(Shared {
-                name: self.name.clone(),
-                options: self.options.clone(),
-                table: Arc::clone(&self.table),
-            }),
+            shared: self.shared(),
             decided: None,
             given: None,
         }))
@@ -122,14 +143,7 @@ impl TableProvider for ConnectorTable {
 
     fn writer(&self, request: &WriteRequest) -> Result<Arc<dyn Sink>> {
         self.check(&request.mode, &request.table_name)?;
-        Ok(Arc::new(ConnectorSink::new(
-            Arc::new(Shared {
-                name: self.name.clone(),
-                options: self.options.clone(),
-                table: Arc::clone(&self.table),
-            }),
-            request,
-        )?))
+        Ok(Arc::new(ConnectorSink::new(self.shared(), request)?))
     }
 
     fn statistics(&self) -> Option<TableStats> {
@@ -145,6 +159,7 @@ pub(super) struct Shared {
     pub(super) name: String,
     pub(super) options: Options,
     pub(super) table: Arc<dyn Table>,
+    secrets: Option<Arc<SecretUse>>,
 }
 
 impl Shared {
@@ -164,6 +179,14 @@ impl Shared {
             reason: self.error(e).to_string(),
         }
         .into()
+    }
+
+    /// Passes while the query may still use the secrets the table was opened with.
+    pub(super) async fn check_secrets(&self) -> Result<()> {
+        match &self.secrets {
+            Some(secrets) => secrets.check().await,
+            None => Ok(()),
+        }
     }
 }
 
@@ -341,12 +364,18 @@ impl ScanPushdown for ConnectorScan {
             let request = self.request(&pushdowns);
             let query = Arc::clone(&host.0.query);
             let cx = PlanContext::new(host.0 as Arc<dyn ContextHost>);
-            let planning = std::pin::pin!(self.shared.table.plan_scan(&request, cx));
+            // The query may have waited for long since the table was opened, and the planning may
+            // outlast the right to its secrets: the partitions go to the tasks only while it holds.
+            let planning = std::pin::pin!(async {
+                self.shared.check_secrets().await?;
+                let plan = self.shared.table.plan_scan(&request, cx).await;
+                let plan = plan.map_err(|e| self.shared.error(&e))?;
+                self.shared.check_secrets().await?;
+                Ok::<ScanPlan, krishiv_common::error::KrishivError>(plan)
+            });
             let cancelled = std::pin::pin!(query.cancelled());
             let plan = match futures::future::select(planning, cancelled).await {
-                futures::future::Either::Left((plan, _)) => {
-                    plan.map_err(|e| self.shared.error(&e))?
-                }
+                futures::future::Either::Left((plan, _)) => plan?,
                 futures::future::Either::Right(((), _)) => return Err(query.cancellation()),
             };
             Ok(PlannedConnectorScan {
@@ -572,6 +601,7 @@ impl Source for ConnectorSource {
                     return Ok(None);
                 }
                 if l.stream.is_none() {
+                    self.shared.check_secrets().await?;
                     let cx = PlanContext::new(Arc::clone(&l.plan_cx) as Arc<dyn ContextHost>);
                     let plan = g
                         .plan
@@ -605,6 +635,8 @@ impl Source for ConnectorSource {
                                 l.base
                             ))
                         })?;
+                    // The planning may have taken long, by this driver or the one it waited for.
+                    self.shared.check_secrets().await?;
                     l.stream = Some(self.open(plan, partition, l.cx.clone()).await?);
                 }
                 let Some(stream) = l.stream.as_mut() else {
@@ -614,6 +646,8 @@ impl Source for ConnectorSource {
                     None => l.stream = None,
                     Some(Err(e)) => return Err(self.shared.error(&e)),
                     Some(Ok(batch)) => {
+                        // The batch may have been long in coming.
+                        self.shared.check_secrets().await?;
                         let batch = self.shape(batch)?;
                         g.returned
                             .fetch_add(batch.num_rows() as u64, Ordering::Relaxed);

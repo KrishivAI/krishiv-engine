@@ -8,7 +8,7 @@ use std::sync::{Arc, PoisonError};
 use krishiv_common::error::{KrishivConnectorUnavailable, KrishivError};
 use krishiv_connector_sdk::{Connector, OpenMode, OpenRequest};
 use krishiv_exec::connector::{
-    ConnectorRegistry, ConnectorTable, handed_options, krishiv_error, open_arguments, sdk_options,
+    ConnectorRegistry, ConnectorTable, krishiv_error, open_arguments, open_options, sdk_options,
 };
 use krishiv_exec::physical::{
     PhysicalPlan, PlannedConnectorScan, ScanId, ScanSplits, TaskSpec, assign_connector_splits,
@@ -92,7 +92,7 @@ impl QueryCatalog {
     /// of `plan` (subqueries included), once per distinct read.
     ///
     /// # Errors
-    /// `DATA_SOURCE_NOT_FOUND`, `KRISHIV_CONNECTOR_*` from the connector's `open`.
+    /// `DATA_SOURCE_NOT_FOUND`, `KRISHIV_SECRET_*`, `KRISHIV_CONNECTOR_*` from the connector's `open`.
     pub(crate) async fn open_connectors(
         &self,
         plan: &LogicalPlan,
@@ -125,18 +125,17 @@ impl QueryCatalog {
                 .into());
             }
             let connector = usable_connector(registry, name, *version)?;
-            let opts = sdk_options(name, options)?;
+            // The table is registered under `source`, which keeps the references: only the
+            // connector sees the values.
+            let resolved = open_options(connector.as_ref(), options, &self.scans.io).await?;
+            let opts = sdk_options(name, &resolved.all)?;
             let schema = Arc::new(arrow_schema::Schema::new(
                 scan.output
                     .iter()
                     .map(|c| c.data_type.to_arrow_field(c.name.clone(), c.nullable))
                     .collect::<Vec<_>>(),
             ));
-            let (request_options, paths) = open_arguments(
-                name,
-                &handed_options(connector.as_ref(), options),
-                Vec::new(),
-            )?;
+            let (request_options, paths) = open_arguments(name, &resolved.handed, Vec::new())?;
             let mut req = OpenRequest::analyze(request_options, paths, None);
             req.mode = OpenMode::Execute {
                 schema,
@@ -151,7 +150,10 @@ impl QueryCatalog {
                 .unwrap_or_else(PoisonError::into_inner)
                 .push((
                     source.clone(),
-                    Arc::new(ConnectorTable::new(name.clone(), opts, table)),
+                    Arc::new(
+                        ConnectorTable::new(name.clone(), opts, table)
+                            .with_secrets(options, &self.scans.io),
+                    ),
                 ));
         }
         Ok(())
