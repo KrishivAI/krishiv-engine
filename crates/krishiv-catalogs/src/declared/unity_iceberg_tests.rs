@@ -596,3 +596,21 @@ fn a_token_endpoint_query_survives_validation_the_build_and_the_token_request() 
         .unwrap_err();
     assert!(e.to_string().contains("query"), "{e}");
 }
+
+/// Unity's Iceberg tables keep the refusal of `DESCRIBE`, before the catalog is asked for one.
+#[test]
+fn an_iceberg_table_is_not_described() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let server = server("EXTERNAL", Some(body(&table)));
+    let s = session(&server);
+    for sql in [
+        "DESCRIBE TABLE EXTENDED lake.db.t",
+        "SHOW CREATE TABLE lake.db.t",
+        "SHOW TBLPROPERTIES lake.db.t",
+    ] {
+        let e = run(&s, sql).expect_err(sql);
+        assert_ne!(e.error_class().name(), "TABLE_OR_VIEW_NOT_FOUND", "{e}");
+    }
+    assert!(sent(&server, LOAD).is_empty());
+}

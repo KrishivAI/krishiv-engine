@@ -36,7 +36,7 @@ type NamespaceTarget = (Arc<dyn Catalog>, String, Vec<String>);
 impl Session {
     /// The declared catalog (canonical name) and the namespace parts a `CREATE|DROP SCHEMA` names
     /// with a declared catalog first, or `None` for a session-catalog namespace.
-    fn declared_namespace_target(
+    pub(crate) fn declared_namespace_target(
         &self,
         name: &krishiv_sql::ast::DdlName,
     ) -> Result<Option<NamespaceTarget>, KrishivError> {

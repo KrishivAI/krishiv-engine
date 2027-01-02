@@ -172,7 +172,11 @@ impl crate::Session {
     /// provider, it owns or holds a grant on something under it at any depth (a nested
     /// namespace, a table, a column; `GrantsPolicy::namespace_listable`). Decided from the grant
     /// state alone: no catalog call, so one namespace the catalog refuses cannot fail a listing.
-    async fn declared_namespace_listed(&self, catalog: &str, namespace: &[String]) -> bool {
+    pub(crate) async fn declared_namespace_listed(
+        &self,
+        catalog: &str,
+        namespace: &[String],
+    ) -> bool {
         let securable = declared_namespace(catalog, namespace);
         if let Some(listed) = self
             .state

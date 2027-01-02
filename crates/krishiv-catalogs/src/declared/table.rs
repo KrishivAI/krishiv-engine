@@ -58,7 +58,7 @@ use krishiv_common::error::{
     TableOrViewAlreadyExists,
 };
 use krishiv_common::secret::SecretString;
-use krishiv_connectors_iceberg::plan::{Selector, VersionSpec};
+use krishiv_connectors_iceberg::plan::{Selector, Transform, VersionSpec};
 use krishiv_connectors_iceberg::pointer_store::PointerStore;
 use krishiv_connectors_iceberg::procedure as maintenance_procedure;
 use krishiv_connectors_iceberg::rest_plan::ServerPlan;
@@ -70,12 +70,14 @@ use krishiv_connectors_iceberg::{
 use krishiv_exec::files::PathLocator;
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::TableRead;
+use krishiv_plan::analyzer::NamespaceInfo;
 use krishiv_plan::analyzer::{BoxFuture, NameForm, StoredView, TableIdent, TableMeta, ViewDraft};
 use krishiv_plan::procedure::Procedure;
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogStorage};
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CallerSqlViews, CallerViews, CallerWrite, CatalogCaller, DeclaredTable,
-    IdentityKey, LoadedDeclared, ScanInputs,
+    CallerCatalog, CallerDescribe, CallerSqlViews, CallerViews, CallerWrite, CatalogCaller,
+    DeclaredTable, IdentityKey, LoadedDeclared, PartitionField, PartitionTransform, ScanInputs,
+    TableDescription,
 };
 
 use super::iceberg_read::{
@@ -745,6 +747,29 @@ impl RestCatalog {
     }
 }
 
+impl CallerDescribe for RestCatalog {
+    fn load_namespace<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        namespace: &'a [String],
+    ) -> BoxFuture<'a, Result<Option<NamespaceInfo>, KrishivError>> {
+        let who = rest_caller(caller);
+        let namespace = namespace.to_vec();
+        Box::pin(async move {
+            let loaded = self
+                .blocking(move |c| c.load_namespace_as(&who, &namespace))
+                .await?;
+            Ok(loaded.map(|mut properties| {
+                let mut info = NamespaceInfo::default();
+                info.comment = properties.remove("comment");
+                info.location = properties.remove("location");
+                info.properties = properties;
+                info
+            }))
+        })
+    }
+}
+
 impl CallerCatalog for RestCatalog {
     fn as_write(&self) -> Option<&dyn CallerWrite> {
         self.writes.then_some(self)
@@ -756,6 +781,10 @@ impl CallerCatalog for RestCatalog {
 
     fn base_table(&self, id: &TableIdent) -> Option<TableIdent> {
         super::iceberg_read::base_ident(id)
+    }
+
+    fn as_describe(&self) -> Option<&dyn CallerDescribe> {
+        Some(self)
     }
 
     fn as_views(&self) -> Option<&dyn CallerViews> {
@@ -1325,6 +1354,65 @@ impl DeclaredTable for RestTable {
     ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
         self.open_with(inputs, true)
     }
+
+    fn description(&self) -> Option<TableDescription> {
+        table_description(&self.loaded.metadata)
+    }
+}
+
+/// `metadata` as Iceberg's Spark catalog describes a table. `None` for a table with what these
+/// commands cannot print yet: a sort order, identifier fields, or a partition field this build
+/// does not name.
+fn table_description(metadata: &IcebergMetadata) -> Option<TableDescription> {
+    if metadata.has_sort_order_or_identifiers() {
+        return None;
+    }
+    let partitioning = metadata
+        .partition_columns()?
+        .into_iter()
+        .map(|(transform, column, name)| {
+            let transform = match transform {
+                Transform::Identity => PartitionTransform::Identity,
+                Transform::Bucket(n) => PartitionTransform::Bucket(n),
+                Transform::Truncate(w) => PartitionTransform::Truncate(w),
+                Transform::Year => PartitionTransform::Years,
+                Transform::Month => PartitionTransform::Months,
+                Transform::Day => PartitionTransform::Days,
+                Transform::Hour => PartitionTransform::Hours,
+                _ => return None,
+            };
+            Some(PartitionField::new(name, column, transform))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let mut properties: BTreeMap<String, String> = metadata
+        .properties()
+        .iter()
+        .filter(|(k, _)| !matches!(k.as_str(), "comment" | "owner" | "location" | "provider"))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let format = properties
+        .get("write.format.default")
+        .map_or_else(|| "parquet".to_owned(), |f| f.to_lowercase());
+    properties.insert("format".to_owned(), format!("iceberg/{format}"));
+    properties.insert(
+        "format-version".to_owned(),
+        metadata.format_version().to_string(),
+    );
+    properties.insert(
+        "current-snapshot-id".to_owned(),
+        metadata
+            .current_snapshot_id()
+            .map_or_else(|| "none".to_owned(), |id| id.to_string()),
+    );
+    let mut description = TableDescription::default();
+    description.partitioning = partitioning;
+    description.evolved_partitioning = metadata.partition_spec_count() > 1;
+    description.comment = metadata.properties().get("comment").cloned();
+    description.location = metadata.location().to_owned();
+    description.owner = metadata.properties().get("owner").cloned();
+    description.properties = properties;
+    description.rows = metadata.total_records();
+    Some(description)
 }
 
 impl RestTable {

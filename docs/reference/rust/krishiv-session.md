@@ -3661,6 +3661,12 @@ pub trait DeclaredTable: fmt::Debug + Send + Sync {
   a catalog that grants storage access per operation asks for write access here, never in
   `open`, whose provider may then refuse writes. The default opens it as a scan does.
 
+- ```rust
+  fn description(self: &Self) -> Option<TableDescription> { /* ... */ }
+  ```
+  What `DESCRIBE` and `SHOW` print of the table beyond its columns. `None` (the default)
+  for a table these commands do not reach yet.
+
 #### Trait `CallerSoftDelete`
 
 The soft-delete half of a declared catalog (`UNDROP`, `SHOW .. DROPPED`), with the caller of
@@ -3790,6 +3796,12 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
   [`Self::as_write`]: a catalog can store views and still not create tables. The default follows `as_write`.
 
 - ```rust
+  fn as_describe(self: &Self) -> Option<&dyn CallerDescribe> { /* ... */ }
+  ```
+  What `DESCRIBE` reads, when the catalog's tables give a [`TableDescription`]; a missing table
+  is then `TABLE_OR_VIEW_NOT_FOUND`, not the refusal of the statement. The default is none.
+
+- ```rust
   fn epoch(self: &Self) -> u64 { /* ... */ }
   ```
   As `Catalog::epoch`.
@@ -3884,6 +3896,30 @@ pub trait CatalogFactory: fmt::Debug + Send + Sync {
 
 ```rust
 pub use views::CallerViews;
+```
+
+#### Re-export `CallerDescribe`
+
+```rust
+pub use description::CallerDescribe;
+```
+
+#### Re-export `PartitionField`
+
+```rust
+pub use description::PartitionField;
+```
+
+#### Re-export `PartitionTransform`
+
+```rust
+pub use description::PartitionTransform;
+```
+
+#### Re-export `TableDescription`
+
+```rust
+pub use description::TableDescription;
 ```
 
 #### Re-export `ServerIdentity`

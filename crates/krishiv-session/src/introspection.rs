@@ -25,8 +25,12 @@ use crate::table_commands::TableName;
 use describe_json::describe_json;
 
 mod catalog_views;
+mod declared_table;
 mod describe_json;
 mod show_json;
+mod tree;
+
+pub(crate) use tree::tree_string;
 
 type Cell = Option<String>;
 
@@ -65,62 +69,6 @@ fn simple_string(entries: &[(String, String)]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-/// `StructType.treeString` of `fields` (name, type, nullable), as `printSchema` prints it.
-pub(crate) fn tree_string(fields: &[(&str, &DataType, bool)]) -> String {
-    let mut out = String::from("root\n");
-    for (name, ty, nullable) in fields {
-        tree_field(
-            &mut out,
-            " |",
-            name,
-            ty,
-            &format!("(nullable = {nullable})"),
-        );
-    }
-    out
-}
-
-fn tree_field(out: &mut String, prefix: &str, name: &str, ty: &DataType, note: &str) {
-    out.push_str(&format!("{prefix}-- {name}: {} {note}\n", ty.type_name()));
-    tree_children(out, &format!("{prefix}    |"), ty);
-}
-
-/// `buildFormattedString` of a nested type: its element, key and value, or fields.
-fn tree_children(out: &mut String, prefix: &str, ty: &DataType) {
-    match ty {
-        DataType::Array(a) => tree_field(
-            out,
-            prefix,
-            "element",
-            a.element_type(),
-            &format!("(containsNull = {})", a.contains_null()),
-        ),
-        DataType::Map(m) => {
-            out.push_str(&format!("{prefix}-- key: {}\n", m.key_type().type_name()));
-            tree_children(out, &format!("{prefix}    |"), m.key_type());
-            tree_field(
-                out,
-                prefix,
-                "value",
-                m.value_type(),
-                &format!("(valueContainsNull = {})", m.value_contains_null()),
-            );
-        }
-        DataType::Struct(st) => {
-            for f in st.fields() {
-                tree_field(
-                    out,
-                    prefix,
-                    f.name(),
-                    f.data_type(),
-                    &format!("(nullable = {})", f.nullable()),
-                );
-            }
-        }
-        _ => {}
-    }
 }
 
 pub(crate) fn keep(pattern: Option<&ShowPattern>, name: &str) -> bool {
@@ -467,6 +415,9 @@ impl Session {
             return self.show_as_json(show, kind, original).await;
         }
         if let Some(done) = self.declared_view_show(&show.kind).await? {
+            return Ok(done);
+        }
+        if let Some(done) = self.declared_table_show(&show.kind).await? {
             return Ok(done);
         }
         let store = &self.state.catalog.store;
@@ -1285,6 +1236,14 @@ impl Session {
                 {
                     return Ok(done);
                 }
+                if !partitioned
+                    && !*as_json
+                    && let Some(done) = self
+                        .declared_table_describe(table, mode.as_ref(), column, &env)
+                        .await?
+                {
+                    return Ok(done);
+                }
                 let name = self.table_or_session_view(table, &env)?;
                 let privilege = if mode.is_some() || partitioned {
                     Privilege::Select
@@ -1427,6 +1386,9 @@ impl Session {
                 self.ordered_frame(cols::DESCRIBE_TABLE, &[], rows).await
             }
             DescribeKind::Namespace { extended, name, .. } => {
+                if let Some(df) = self.declared_describe_namespace(name, *extended).await? {
+                    return Ok(df);
+                }
                 let ns = self.database_name(name, &env)?;
                 // One the principal may not list reads as missing (review r2 R4), named as
                 // written.
