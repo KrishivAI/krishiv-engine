@@ -40,9 +40,11 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<Option<DataFrame>, KrishivError> {
         if self.global_entry_of(name, env) {
+            self.may_rename_view(true)?;
             return self.rename_global_view(name, to, env).await.map(Some);
         }
         if self.temp_entry_of(name, env) {
+            self.may_rename_view(false)?;
             return self.rename_temp_view(from, name, to, env).await.map(Some);
         }
         Ok(None)
@@ -108,6 +110,7 @@ impl Session {
             .rename_table(&name.name, &target.name, case_sensitive)
         {
             TempRename::Renamed => {
+                crate::grants::changed_temporary_view();
                 self.state.cache.forget_view(&name.name, case_sensitive);
                 self.state.cache.forget_view(&target.name, case_sensitive);
                 self.empty_frame().await
@@ -149,7 +152,10 @@ impl Session {
             &crate::catalog::global_key(&target.name),
             case_sensitive,
         ) {
-            TempRename::Renamed => self.empty_frame().await,
+            TempRename::Renamed => {
+                crate::grants::changed_temporary_view();
+                self.empty_frame().await
+            }
             TempRename::Missing => Err(name.not_found(self.search_path())),
             TempRename::Taken => Err(krishiv_common::error::TableOrViewAlreadyExists {
                 relation_name: format!("`{}`", target.name.replace('`', "``")),

@@ -990,6 +990,8 @@ impl Session {
         // `DROP TABLE` on a permanent view is refused as Spark's `DropTableCommand` does.
         if self.drops_temp_entry(name, env) {
             // A temporary view shadows a table of the same bare name, and `DROP TABLE` drops it, as in Spark.
+            self.may_drop_own_view(false)?;
+            crate::grants::changed_temporary_view();
             self.state
                 .catalog
                 .drop_table(&name.name, env.analysis.conf.case_sensitive);
@@ -997,7 +999,8 @@ impl Session {
                 .cache
                 .forget_view(&name.name, env.analysis.conf.case_sensitive);
         } else if name.session_view {
-            // The view the statement named is gone since: as a missing one.
+            // The view the statement named is gone since: as a missing one. No stored object is dropped.
+            crate::grants::changed_temporary_view();
             if !if_exists {
                 return Err(name.not_found(self.search_path()));
             }

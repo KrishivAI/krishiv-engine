@@ -9,8 +9,10 @@ use krishiv_plan::analyzer::{AccessPolicy, Privilege, Securable};
 use krishiv_sql::StatementClass;
 use krishiv_sql::ast::Statement;
 
-use super::{READ_ONLY_PRIVILEGES, READ_ONLY_PROVIDER, ReadOnlyPolicy};
-use crate::session::SessionMode;
+use super::{
+    GLOBAL_TEMP, READ_ONLY_PRIVILEGES, READ_ONLY_PROVIDER, ReadOnlyPolicy, audit_read_only,
+};
+use crate::session::{Session, SessionMode, SessionState};
 
 /// The provider name a refusal in `mode` is audited under: `no_paths` for a no-paths session, else `read_only`.
 pub(super) fn refusal_provider(mode: SessionMode) -> &'static str {
@@ -98,6 +100,62 @@ pub(super) fn no_paths_statement(
             SessionMode::NoPaths,
             format!("a statement of class {}", class.name()),
         )),
+    }
+}
+
+/// Refuses a no-paths session's change (`privilege` other than a read) of a global temporary view
+/// or of `global_temp`: every session of the principal shares them, whatever its mode. Asked
+/// whatever the grants say; the refusal is audited as the mode's own.
+///
+/// # Errors
+/// `KRISHIV_SESSION_MODE_NOT_ALLOWED`.
+pub(super) fn refuse_global_temp(
+    state: &SessionState,
+    class: StatementClass,
+    securable: &Securable,
+    privilege: Privilege,
+) -> Result<(), KrishivError> {
+    let (catalog, namespace) = match securable {
+        Securable::Table(t) | Securable::View(t) => (t.catalog.as_str(), t.namespace.as_slice()),
+        Securable::Namespace(parts) => match parts.split_first() {
+            Some((catalog, namespace)) => (catalog.as_str(), namespace),
+            None => return Ok(()),
+        },
+        _ => return Ok(()),
+    };
+    if !state.mode.no_paths()
+        || READ_ONLY_PRIVILEGES.contains(&privilege)
+        // A declared catalog may have a schema of that name; it is not the shared one.
+        || !catalog.eq_ignore_ascii_case(crate::catalog::CATALOG)
+        || !matches!(namespace, [n] if n.eq_ignore_ascii_case(GLOBAL_TEMP))
+    {
+        return Ok(());
+    }
+    Err(global_temp_refusal(state, class))
+}
+
+/// The audited refusal of a change of a global temporary view.
+fn global_temp_refusal(state: &SessionState, class: StatementClass) -> KrishivError {
+    let what = "a change of a global temporary view".to_owned();
+    audit_read_only(state, class, mode_not_allowed(state.mode, what))
+}
+
+impl Session {
+    /// Refuses the rename of a temporary view, `shared` or the session's own, in a restricted
+    /// session. Asked where the view is renamed: it may have been made after the statement was
+    /// checked as one on a stored object.
+    ///
+    /// # Errors
+    /// The mode's refusal.
+    pub(crate) fn may_rename_view(&self, shared: bool) -> Result<(), KrishivError> {
+        let mode = self.state.mode;
+        if shared && mode.no_paths() {
+            return Err(global_temp_refusal(&self.state, StatementClass::Ddl));
+        }
+        if mode.restricted() {
+            return Err(self.refuse_read_only(StatementClass::Session));
+        }
+        Ok(())
     }
 }
 

@@ -136,6 +136,8 @@ pub struct Session {
     pub(crate) inbound_baggage: Arc<[(String, String)]>,
     /// The authentication of the request that started the statement, for delegated catalogs.
     pub(crate) request_inbound: Option<crate::catalog_registry::Inbound>,
+    /// The handle runs a statement of a session a server keeps ([`Session::kept_for_statements`]).
+    pub(crate) kept_for_statements: bool,
 }
 
 pub(crate) struct SessionState {
@@ -546,7 +548,7 @@ impl Session {
     /// ```
     #[must_use]
     pub fn conf(&self) -> RuntimeConf {
-        RuntimeConf::of(&self.state)
+        RuntimeConf::of(&self.state, self.kept_restricted())
     }
 
     /// Runs `query` as Spark's `spark.sql` does: parses and analyzes it now

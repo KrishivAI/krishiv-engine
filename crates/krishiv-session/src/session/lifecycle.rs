@@ -94,6 +94,7 @@ impl Session {
             inbound_trace: None,
             inbound_baggage: Arc::from([]),
             request_inbound: None,
+            kept_for_statements: false,
         }
     }
 
@@ -1398,6 +1399,7 @@ impl Session {
                     crate::catalog_registry::Inbound::new(method, credential)
                 })
                 .or_else(|| self.request_inbound.clone()),
+            kept_for_statements: self.kept_for_statements,
         };
         Ok(handle)
     }

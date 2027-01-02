@@ -916,6 +916,16 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
     }
 }
 
+/// Every SQL statement anywhere in the script `c`, in the order written: what [`statement_targets`]
+/// of a script goes through. For the engine's own access checks; not meant as user API.
+#[doc(hidden)]
+#[must_use]
+pub fn script_statements(c: &Compound) -> Vec<&Statement> {
+    let mut out = Vec::new();
+    script_leaves(c, &mut |leaf| out.push(leaf));
+    out
+}
+
 /// Calls `f` on every SQL statement anywhere in `c`: in nested compounds, branches, loops and
 /// handler bodies.
 pub(crate) fn script_leaves<'a>(c: &'a Compound, f: &mut dyn FnMut(&'a Statement)) {

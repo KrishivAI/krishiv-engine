@@ -23,9 +23,10 @@ use krishiv_session::catalog_registry::{
     CallerCatalog, CallerSqlViews, CatalogCaller, CatalogDeps, CatalogFactory, CatalogSetup,
     ServerIdentity,
 };
+use krishiv_session::grants::{Grants, GrantsPolicy, MemoryGrantStore};
 use krishiv_session::{
-    AccessDecision, AccessPolicy, EngineRuntime, Principal, PrincipalKind, Privilege, Securable,
-    Session, StatementCheck,
+    AccessDecision, AccessPolicy, AllowAll, EngineRuntime, Principal, PrincipalKind, Privilege,
+    Securable, Session, StatementCheck,
 };
 use krishiv_types::DataType;
 
@@ -57,6 +58,15 @@ impl State {
 
     fn names(&self) -> Vec<String> {
         self.views.lock().unwrap().keys().cloned().collect()
+    }
+}
+
+/// The key of a view in [`State::views`]: its name, after the namespace when that is not `db`.
+fn key(id: &TableIdent) -> String {
+    if id.namespace == ["db"] {
+        id.name.clone()
+    } else {
+        format!("{}.{}", id.namespace.join("."), id.name)
     }
 }
 
@@ -114,10 +124,7 @@ impl ViewCatalog for Lake {
         _form: NameForm,
     ) -> BoxFuture<'a, Result<Option<StoredView>, KrishivError>> {
         Box::pin(async move {
-            if id.namespace != ["db"] {
-                return Ok(None);
-            }
-            let sql = self.0.views.lock().unwrap().get(&id.name).cloned();
+            let sql = self.0.views.lock().unwrap().get(&key(id)).cloned();
             self.0.view_loads.lock().unwrap().push(id.name.clone());
             Ok(sql.map(|sql| {
                 let columns = vec![TableColumn::new("n", DataType::Integer, true)];
@@ -140,25 +147,31 @@ impl ViewCatalog for Lake {
     }
 
     fn drop_view<'a>(&'a self, id: &'a TableIdent) -> BoxFuture<'a, Result<bool, KrishivError>> {
-        Box::pin(async move {
-            Ok(id.namespace == ["db"] && self.0.views.lock().unwrap().remove(&id.name).is_some())
-        })
+        Box::pin(async move { Ok(self.0.views.lock().unwrap().remove(&key(id)).is_some()) })
     }
 
     fn create_view<'a>(
         &'a self,
-        _id: &'a TableIdent,
-        _draft: &'a ViewDraft,
+        id: &'a TableIdent,
+        draft: &'a ViewDraft,
     ) -> BoxFuture<'a, Result<(), KrishivError>> {
-        unreachable!("no test writes a view here")
+        Box::pin(async move {
+            let sql = draft.text.sql.clone();
+            self.0.views.lock().unwrap().insert(key(id), sql);
+            Ok(())
+        })
     }
 
     fn replace_view<'a>(
         &'a self,
-        _id: &'a TableIdent,
-        _draft: &'a ViewDraft,
+        id: &'a TableIdent,
+        draft: &'a ViewDraft,
     ) -> BoxFuture<'a, Result<(), KrishivError>> {
-        unreachable!("no test writes a view here")
+        Box::pin(async move {
+            let sql = draft.text.sql.clone();
+            self.0.views.lock().unwrap().insert(key(id), sql);
+            Ok(())
+        })
     }
 
     fn alter_view_properties<'a>(
@@ -172,10 +185,17 @@ impl ViewCatalog for Lake {
 
     fn rename_view<'a>(
         &'a self,
-        _from: &'a TableIdent,
-        _to: &'a TableIdent,
+        from: &'a TableIdent,
+        to: &'a TableIdent,
     ) -> BoxFuture<'a, Result<bool, KrishivError>> {
-        unreachable!("no test writes a view here")
+        Box::pin(async move {
+            let mut views = self.0.views.lock().unwrap();
+            let Some(sql) = views.remove(&key(from)) else {
+                return Ok(false);
+            };
+            views.insert(key(to), sql);
+            Ok(true)
+        })
     }
 }
 
@@ -344,6 +364,13 @@ impl AccessPolicy for Deny {
                     .push(format!("{privilege} {securable}"));
                 self.names.contains(&id.name.as_str())
             }
+            Securable::Namespace(_) => {
+                self.asked
+                    .lock()
+                    .unwrap()
+                    .push(format!("{privilege} {securable}"));
+                false
+            }
             _ => false,
         };
         let decision = if denied {
@@ -414,6 +441,99 @@ fn a_check_lists_the_declared_view_a_bare_drop_names() {
     assert_eq!(state.names(), Vec::<String>::new());
     let asked = policy.asked.lock().unwrap();
     assert!(asked.iter().any(|a| a.starts_with("DROP ")), "{asked:?}");
+}
+
+/// The sessions of an admin and of `bob` over one grant store, on a runtime that declares `lake`.
+fn granted(state: &Arc<State>) -> (Session, Session) {
+    let runtime = Arc::clone(root(state, &[]).runtime());
+    let grants = Grants::new(Arc::new(MemoryGrantStore::new()));
+    let session = |name: &str, admin: bool| {
+        let policy = Arc::new(GrantsPolicy::new(
+            Arc::clone(&grants),
+            Arc::new(AllowAll),
+            admin,
+        ));
+        Session::builder()
+            .runtime(Arc::clone(&runtime))
+            .principal(Principal::new(name, PrincipalKind::User))
+            .access_policy(Arc::clone(&policy) as Arc<dyn AccessPolicy>)
+            .grants(policy)
+            .build()
+            .unwrap()
+    };
+    (session("root", true), session("bob", false))
+}
+
+/// Dropping a temporary view leaves the grants of the declared catalog's view that the same words
+/// would name.
+#[test]
+fn a_drop_of_a_temporary_view_keeps_the_grants_of_a_declared_one() {
+    let state = Arc::new(State::with(&[("session.v", "SELECT 2 AS n")]));
+    let (admin, bob) = granted(&state);
+    let read = "SELECT * FROM lake.session.v";
+    assert_eq!(class(&bob, read), DENIED);
+    run(&admin, "GRANT SELECT ON VIEW lake.session.v TO user:bob");
+    analyzes(&bob, read);
+    let kept = admin
+        .new_read_only_session_with_profile(admin.spark_profile())
+        .kept_for_statements();
+    for s in [admin, kept] {
+        run(&s, "USE lake.db");
+        run(&s, "CREATE TEMPORARY VIEW v AS SELECT 3 AS n");
+        run(&s, "DROP VIEW session.v");
+        assert_eq!(state.names(), ["session.v"]);
+        analyzes(&bob, read);
+    }
+}
+
+/// The records of a declared catalog's view follow its rename, its creator owns it, and replacing
+/// one that exists needs more than `CREATE` in its namespace.
+#[test]
+fn a_declared_view_has_the_records_of_any_object() {
+    let state = Arc::new(State::with(&[("v", "SELECT 1 AS n")]));
+    let (admin, bob) = granted(&state);
+    run(&admin, "GRANT SELECT ON VIEW lake.db.v TO user:bob");
+    run(&admin, "ALTER VIEW lake.db.v RENAME TO lake.db.w");
+    analyzes(&bob, "SELECT * FROM lake.db.w");
+
+    run(&admin, "GRANT CREATE ON SCHEMA lake.db TO user:bob");
+    run(&bob, "CREATE VIEW lake.db.mine AS SELECT 1 AS n");
+    analyzes(&bob, "SELECT * FROM lake.db.mine");
+    run(&bob, "CREATE OR REPLACE VIEW lake.db.mine AS SELECT 2 AS n");
+    let other = "CREATE OR REPLACE VIEW lake.db.w AS SELECT 2 AS n";
+    assert_eq!(class(&bob, other), DENIED);
+    run(&bob, "DROP VIEW lake.db.mine");
+}
+
+/// With a declared catalog current, a view renamed into `global_temp` goes to that catalog's own
+/// namespace: the check names it there, and the grants follow.
+#[test]
+fn a_rename_into_global_temp_stays_in_the_declared_catalog() {
+    let state = Arc::new(State::with(&[("v", "SELECT 1 AS n")]));
+    let policy = Arc::new(Deny::default());
+    let s = root(&state, &[]).new_session_as(user(None), Arc::<Deny>::clone(&policy));
+    run(&s, "USE lake.db");
+    policy.asked.lock().unwrap().clear();
+    run(&s, "ALTER VIEW db.v RENAME TO global_temp.w");
+    assert_eq!(state.names(), ["global_temp.w"]);
+    let asked = policy.asked.lock().unwrap().clone();
+    assert!(
+        asked
+            .iter()
+            .any(|a| a.starts_with("CREATE ") && a.contains("`lake`.`global_temp`")),
+        "{asked:?}"
+    );
+    assert!(
+        !asked.iter().any(|a| a.contains("spark_catalog")),
+        "{asked:?}"
+    );
+
+    let state = Arc::new(State::with(&[("v", "SELECT 1 AS n")]));
+    let (admin, bob) = granted(&state);
+    run(&admin, "GRANT SELECT ON VIEW lake.db.v TO user:bob");
+    run(&admin, "USE lake.db");
+    run(&admin, "ALTER VIEW db.v RENAME TO global_temp.w");
+    analyzes(&bob, "SELECT * FROM lake.global_temp.w");
 }
 
 #[test]

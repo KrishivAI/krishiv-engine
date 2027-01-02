@@ -3,12 +3,17 @@
 //! `WRITE` and `DDL` under the principal's normal grants, and reads and writes no path. Every
 //! other class refuses, except a `USE` of its own current catalog and namespace.
 #![cfg(test)]
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
+use krishiv_plan::analyzer::{BoxFuture, PolicyVersion};
 use krishiv_session::grants::{Grants, GrantsPolicy, MemoryGrantStore};
-use krishiv_session::{AccessPolicy, AllowAll, EngineRuntime, Principal, PrincipalKind, Session};
+use krishiv_session::{
+    AccessDecision, AccessPolicy, AllowAll, EngineRuntime, Principal, PrincipalKind, Privilege,
+    Securable, Session,
+};
 
 const MODE: &str = "KRISHIV_SESSION_MODE_NOT_ALLOWED";
 
@@ -144,6 +149,258 @@ fn only_the_sessions_own_position_may_change() {
         assert!(e.to_string().contains("no-paths"), "names the mode: {e}");
     }
     assert_eq!(s.conf().get("my.app.flag"), None);
+}
+
+/// A session the statement API keeps: its own views over a query and one setting, and no path.
+#[test]
+fn a_kept_session_has_its_own_views_but_no_path() {
+    let (dir, base, s) = sessions();
+    let p = dir.path().join("data");
+    let p = p.to_str().unwrap();
+    run(
+        &base,
+        &format!("INSERT OVERWRITE DIRECTORY '{p}' USING parquet SELECT 1 AS a"),
+    )
+    .unwrap();
+    run(&base, "CREATE TABLE t USING parquet AS SELECT 1 AS a").unwrap();
+    let s = s.kept_for_statements();
+    run(&s, "CREATE TEMPORARY VIEW v AS SELECT a FROM t WHERE a < 9").unwrap();
+    assert_eq!(column(&s, "SELECT a FROM v"), ["1"]);
+    // The view keeps its query, not its rows.
+    run(&s, "INSERT INTO t VALUES (2)").unwrap();
+    assert_eq!(rows(&s, "SELECT a FROM v"), 2);
+    run(&s, "SET spark.sql.shuffle.partitions = 7").unwrap();
+    run(&s, "RESET spark.sql.shuffle.partitions").unwrap();
+    for sql in [
+        format!("CREATE TEMPORARY VIEW f AS SELECT * FROM parquet.`{p}`"),
+        format!("CREATE OR REPLACE TEMPORARY VIEW v AS SELECT * FROM parquet.`{p}`"),
+        format!("CREATE TEMPORARY VIEW f USING parquet OPTIONS (path '{p}')"),
+        "SET TIME ZONE 'UTC'".to_owned(),
+        "SET spark.sql.ansi.enabled = false".to_owned(),
+        "SET my.unknown.key = 1".to_owned(),
+        "RESET".to_owned(),
+        "DECLARE VARIABLE x INT DEFAULT 1".to_owned(),
+        "CREATE TEMPORARY FUNCTION f() RETURNS INT RETURN 1".to_owned(),
+        "CACHE TABLE c AS SELECT 1 AS a".to_owned(),
+    ] {
+        refused(&s, &sql);
+    }
+    assert_eq!(rows(&s, "SELECT a FROM v"), 2);
+    run(&s, "DROP VIEW v").unwrap();
+    run(&s, "SELECT a FROM v").unwrap_err();
+    assert_eq!(rows(&s, "SELECT a FROM t"), 2);
+}
+
+/// What a kept statement runs inside itself has the rules of the mode: the table is made, the view
+/// after it is not.
+#[test]
+fn a_kept_sessions_script_makes_no_view() {
+    let (_dir, _base, s) = sessions();
+    let s = s.kept_for_statements();
+    refused(
+        &s,
+        "BEGIN CREATE TABLE made (a INT) USING parquet; \
+         CREATE TEMPORARY VIEW v AS SELECT 1 AS a; END",
+    );
+    assert_eq!(rows(&s, "SELECT * FROM made"), 0);
+    for sql in [
+        "EXECUTE IMMEDIATE 'CREATE TEMPORARY VIEW v AS SELECT 1 AS a'",
+        "EXECUTE IMMEDIATE 'SET spark.sql.shuffle.partitions = 7'",
+        "BEGIN INSERT INTO made VALUES (1); \
+         EXECUTE IMMEDIATE 'CREATE TEMPORARY VIEW v AS SELECT 1 AS a'; END",
+    ] {
+        refused(&s, sql);
+    }
+    assert_eq!(rows(&s, "SELECT * FROM made"), 1);
+    run(&s, "SELECT * FROM v").unwrap_err();
+    // The handle itself is as it was.
+    run(&s, "CREATE TEMPORARY VIEW v AS SELECT 1 AS a").unwrap();
+}
+
+/// A view of a kept session is changed by that session's own statements only, whatever the spelling:
+/// another handle of it, a script and `EXECUTE IMMEDIATE` have the rules of the mode.
+#[test]
+fn a_kept_view_is_dropped_by_its_own_session_only() {
+    let (_dir, base, s) = sessions();
+    run(&base, "CREATE DATABASE session").unwrap();
+    run(&base, "CREATE VIEW session.stored AS SELECT 5 AS a").unwrap();
+    let kept = s.kept_for_statements();
+    run(&kept, "CREATE TEMPORARY VIEW v AS SELECT 1 AS a").unwrap();
+    for sql in [
+        "DROP VIEW v",
+        "DROP VIEW session.v",
+        "DROP VIEW IF EXISTS Session.V",
+        "DROP VIEW system.session.v",
+        "DROP TABLE v",
+        "DROP TABLE session.v",
+        "DROP TABLE IF EXISTS system.session.v",
+        "ALTER VIEW v RENAME TO w",
+        "ALTER TABLE v RENAME TO w",
+    ] {
+        refused(&s, sql);
+        for inside in [
+            format!("BEGIN {sql}; END"),
+            format!("EXECUTE IMMEDIATE '{sql}'"),
+        ] {
+            // A script's names are placed first, and `system` is the engine's own there.
+            if inside.starts_with("BEGIN") && sql.contains("system.session") {
+                for handle in [&s, &kept] {
+                    let e = run(handle, &inside).unwrap_err();
+                    assert_eq!(e.error_class().name(), "KRISHIV_RESERVED_NAME", "{inside}");
+                }
+                continue;
+            }
+            refused(&s, &inside);
+            refused(&kept, &inside);
+        }
+        // Of these a kept session runs `DROP VIEW` only.
+        if !sql.starts_with("DROP VIEW") {
+            refused(&kept, sql);
+        }
+        assert_eq!(column(&kept, "SELECT a FROM v"), ["1"], "{sql}");
+    }
+    for name in ["session.v", "system.session.v", "Session.V"] {
+        run(&kept, &format!("DROP VIEW {name}")).unwrap_or_else(|e| panic!("{name}: {e}"));
+        run(&kept, "SELECT a FROM v").unwrap_err();
+        run(&kept, "CREATE TEMPORARY VIEW v AS SELECT 1 AS a").unwrap();
+    }
+    // A name that is no view of the session is the stored view of a database `session`.
+    assert_eq!(column(&kept, "SELECT a FROM session.stored"), ["5"]);
+    run(&kept, "DROP VIEW session.stored").unwrap();
+    run(&base, "SELECT a FROM session.stored").unwrap_err();
+}
+
+/// Allows all but what `deny` says; at the first question about the privilege `at` it runs `change`, another
+/// statement between the check and the run.
+pub(crate) struct ChangeOnCheck {
+    changed: AtomicBool,
+    pub(crate) session: OnceLock<Session>,
+    at: Privilege,
+    change: &'static str,
+    deny: fn(&Securable) -> bool,
+}
+
+impl ChangeOnCheck {
+    pub(crate) fn new(
+        at: Privilege,
+        change: &'static str,
+        deny: fn(&Securable) -> bool,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            changed: AtomicBool::new(false),
+            session: OnceLock::new(),
+            at,
+            change,
+            deny,
+        })
+    }
+
+    pub(crate) fn changed(&self) -> bool {
+        self.changed.load(Ordering::SeqCst)
+    }
+}
+
+impl AccessPolicy for ChangeOnCheck {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(0)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        if privilege == self.at
+            && let Some(session) = self.session.get()
+            && !self.changed.swap(true, Ordering::SeqCst)
+        {
+            let (session, change) = (session.clone(), self.change);
+            // Its own thread: this one already runs an executor.
+            std::thread::spawn(move || run(&session, change).map(drop))
+                .join()
+                .unwrap()
+                .unwrap();
+        }
+        let decision = if (self.deny)(securable) {
+            AccessDecision::Deny {
+                reason: "the test says so".to_owned(),
+            }
+        } else {
+            AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// A view made after the check, as the statement is about to run, is still not changed by a handle
+/// whose mode refuses it.
+#[test]
+fn a_view_made_after_the_check_is_not_changed() {
+    for sql in [
+        "DROP VIEW v",
+        "DROP VIEW session.v",
+        "DROP VIEW IF EXISTS session.v",
+        "DROP TABLE v",
+        "DROP TABLE session.v",
+        "ALTER VIEW v RENAME TO w",
+        "ALTER TABLE v RENAME TO w",
+    ] {
+        let policy = ChangeOnCheck::new(
+            Privilege::Drop,
+            "CREATE TEMPORARY VIEW v AS SELECT 1 AS a",
+            |_| false,
+        );
+        let (_dir, base, _) = sessions();
+        let s = Session::builder()
+            .runtime(Arc::clone(base.runtime()))
+            .access_policy(Arc::<ChangeOnCheck>::clone(&policy))
+            .build()
+            .unwrap();
+        let s = s.new_no_paths_session_with_profile(s.spark_profile());
+        let kept = s.kept_for_statements();
+        policy.session.set(kept.clone()).unwrap();
+        // Refused, or done as if the view were not there.
+        let _ = run(&s, sql);
+        assert!(policy.changed(), "{sql}");
+        assert_eq!(column(&kept, "SELECT a FROM v"), ["1"], "{sql}");
+    }
+}
+
+/// The list of a statement's objects has what its run asks about: no stored object for a kept
+/// session's drop of its own view.
+#[test]
+fn a_kept_drop_lists_no_stored_object() {
+    let (_dir, _base, s) = sessions();
+    let kept = s.kept_for_statements();
+    let listed = |sql: &str| block_on(kept.statement_info(sql)).unwrap().securables.len();
+    assert_eq!(listed("DROP VIEW session.v"), 1);
+    run(&kept, "CREATE TEMPORARY VIEW v AS SELECT 1 AS a").unwrap();
+    assert_eq!(listed("DROP VIEW session.v"), 0);
+    assert_eq!(listed("DROP VIEW v"), 0);
+    assert_eq!(listed("DROP VIEW session.other"), 1);
+}
+
+/// Every session of a principal shares the global temporary views, so a no-paths session changes
+/// none, kept or not.
+#[test]
+fn a_global_temporary_view_is_never_changed() {
+    let (_dir, base, s) = sessions();
+    run(&base, "CREATE GLOBAL TEMPORARY VIEW g AS SELECT 1 AS a").unwrap();
+    for s in [s.clone(), s.kept_for_statements()] {
+        for sql in [
+            "CREATE GLOBAL TEMPORARY VIEW h AS SELECT 1 AS a",
+            "CREATE OR REPLACE GLOBAL TEMPORARY VIEW g AS SELECT 2 AS a",
+            "CREATE GLOBAL TEMPORARY VIEW h USING parquet OPTIONS (path '/tmp/x')",
+            "ALTER VIEW global_temp.g AS SELECT 2 AS a",
+            "DROP VIEW global_temp.g",
+            "DROP VIEW GLOBAL_TEMP.g",
+        ] {
+            refused(&s, sql);
+        }
+    }
+    assert_eq!(column(&base, "SELECT a FROM global_temp.g"), ["1"]);
+    run(&base, "SELECT * FROM global_temp.h").unwrap_err();
 }
 
 #[test]
