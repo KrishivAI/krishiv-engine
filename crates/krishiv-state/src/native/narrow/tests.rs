@@ -1,22 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Reads, merges and checks with a pool that has little or nothing left besides the reserves of the store.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use futures::future::join_all;
 use futures::stream::{StreamExt, TryStreamExt};
-use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
+use krishiv_memory::{MemoryConfig, MemoryError, MemoryPool, Reservation, TreePool};
 use krishiv_types::stream::EpochId;
 use tokio::sync::Semaphore;
 
 use super::super::budget::{Budget, RESERVED};
 use super::super::cache::Cache;
+use super::super::cuts::clip;
 use super::super::data::Data;
 use super::super::file::reader::DataFile;
 use super::super::merge::job;
 use super::super::output::{OutputLimits, write};
+use super::super::read::{ASK_BYTES, keep};
 use super::super::testing::{MemFiles, block_on};
-use super::super::types::{DataFiles, Fragment, LAST_PART, NextName, Stamp, Version};
+use super::super::types::{
+    Cut, CutStamp, DataFiles, Fragment, LAST_PART, NextName, Stamp, Valid, Version,
+};
 use super::*;
 use crate::key::{MAX_KEY_BYTES, StateSlot, encode_key};
 use crate::snapshot::KeyGroup;
@@ -186,6 +191,56 @@ fn many_overlapping_files_are_read_with_a_full_pool() {
     );
     let merged = self::version(merged.into_iter().map(Arc::new).collect());
     assert!(store.scan(&merged).unwrap() == pairs(&model));
+    assert_eq!(store.asked(), 0);
+}
+
+#[test]
+fn the_key_lists_of_a_lookup_are_charged() {
+    let (files, spare) = (200, 64 * MIB);
+    let written = Store::new(0);
+    let (version, model) = written.overlapping(files);
+    let keys: Vec<Bytes> = (0..89 * files).step_by(41).map(number).collect();
+    let keys: Vec<&[u8]> = keys.iter().map(|k| &k[..]).collect();
+    let store = Store::over(Arc::clone(&written.files), spare);
+    let look = || {
+        let found = block_on(store.reader.get(&version, &keys)).unwrap();
+        for (key, found) in keys.iter().zip(&found) {
+            assert_eq!(found.as_ref(), model.get(*key));
+        }
+    };
+    look();
+    // Every key lies between the first and the last one of every file.
+    let lists = files * keys.len() * ASK_BYTES;
+    let peak = store.pool.peak_reserved() - RESERVED;
+    assert!(peak >= lists, "{peak} of {lists}");
+    // Room for the open files, but not for the lists: file by file.
+    let filler = fill(&store.pool, RESERVED + spare, lists / 2);
+    look();
+    drop(filler);
+    assert_eq!(store.asked(), 0);
+}
+
+#[test]
+fn cuts_over_many_valid_ranges_are_refused_before_they_are_all_made() {
+    let store = Store::new(MIB);
+    let mut entry = FileEntry::clone(&store.write(1, vec![(number(0), None)])[0]);
+    let ranges = (0..10_000).map(|n| n * 3..n * 3 + 1).collect();
+    entry.valid = Valid::Slots(Arc::from([(StateSlot(0), ranges)]));
+    let cut = Cut {
+        slot: StateSlot(0),
+        groups: 0..30_000,
+        from: Bytes::new(),
+        to: None,
+        at: CutStamp::Fixed(entry.at),
+    };
+    let (mut made, mut out) = (0, Vec::new());
+    let charge = Mutex::new(store.reader.budget().cuts());
+    // A thousand cuts would make ten million pieces.
+    let cuts = (0..1_000).flat_map(|_| clip(&cut, &entry));
+    let kept = keep(cuts.inspect(|_| made += 1), &charge, &mut out);
+    assert!(matches!(kept, Err(MemoryError::Exhausted { .. })));
+    assert!(made == out.len() + 1 && made < 10_000, "{made}");
+    drop(charge);
     assert_eq!(store.asked(), 0);
 }
 

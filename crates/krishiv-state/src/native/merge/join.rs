@@ -82,7 +82,7 @@ impl Source {
         };
         let mut own = Vec::new();
         for cut in DataFile::cuts_in(&self.entry.name, &piece)? {
-            clip(&cut, &self.entry, &mut own);
+            own.extend(clip(&cut, &self.entry));
         }
         tokio::task::yield_now().await;
         Ok(Some((at, own)))

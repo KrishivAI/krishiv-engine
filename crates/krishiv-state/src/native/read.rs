@@ -3,13 +3,15 @@
 //! the lookup of keys in a version.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::ops::Range;
 use std::pin::pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use bytes::Bytes;
 use futures::future::{FutureExt, try_join_all};
 use futures::stream::{self, Stream, StreamExt, TryStreamExt};
+use krishiv_memory::MemoryError;
 use tokio::sync::Semaphore;
 
 use super::budget::{Budget, Charge, Stop};
@@ -59,6 +61,12 @@ pub(super) enum Got {
 
 /// Files whose cuts are read at a time.
 const CUT_FILES: usize = 8;
+
+/// What a key takes in the lists of one file of a lookup: its number, its place in the list of a filter part, and the
+/// block that may have it. The last two lists can be twice as long as what they hold.
+pub(super) const ASK_BYTES: usize = 96;
+/// What a filter part takes in a lookup besides its keys.
+const FILTER_ASK_BYTES: usize = 192;
 
 /// The place of a filter part, and the keys it is asked for with their blocks.
 type FilterAsks = (Range<u64>, Vec<(usize, usize)>);
@@ -359,18 +367,20 @@ impl Reader {
         entries: Vec<Arc<FileEntry>>,
         wanted: impl Fn((StateSlot, StateSlot), &Range<u32>) -> bool + Send + Sync,
     ) -> Result<(Vec<Cut>, Charge), Stop> {
-        let mut charge = self.budget.cuts();
+        let charge = Mutex::new(self.budget.cuts());
         let mut out = Vec::new();
-        let wanted = &wanted;
-        let mut files = pin!(
-            stream::iter(entries)
-                .map(|entry| async move { self.cuts_of(&entry, wanted).await })
-                .buffered(CUT_FILES)
-        );
-        while let Some(cuts) = files.try_next().await? {
-            charge.grow(cuts.iter().map(cut_bytes).sum())?;
-            out.extend(cuts);
+        {
+            let (wanted, charge) = (&wanted, &charge);
+            let mut files = pin!(
+                stream::iter(entries)
+                    .map(|entry| async move { self.cuts_of(&entry, wanted, charge).await })
+                    .buffered(CUT_FILES)
+            );
+            while let Some(cuts) = files.try_next().await? {
+                out.extend(cuts);
+            }
         }
+        let charge = charge.into_inner().unwrap_or_else(PoisonError::into_inner);
         Ok((out, charge))
     }
 
@@ -378,7 +388,8 @@ impl Reader {
         &self,
         entry: &FileEntry,
         wanted: &(impl Fn((StateSlot, StateSlot), &Range<u32>) -> bool + Send + Sync),
-    ) -> Result<Vec<Cut>, StoreError> {
+        charge: &Mutex<Charge>,
+    ) -> Result<Vec<Cut>, Stop> {
         let mut out = Vec::new();
         let file = self.open(entry).await?;
         let places: Vec<_> = file.cuts_at(wanted).collect();
@@ -390,7 +401,7 @@ impl Reader {
                 let Some(at) = places.get(id) else { continue };
                 let cuts = match got {
                     Got::Kept(Part::Cuts(cuts)) => cuts,
-                    Got::Kept(_) => return Err(wrong_part(file.name())),
+                    Got::Kept(_) => return Err(wrong_part(file.name()).into()),
                     Got::Read(stored) => {
                         let cuts: Arc<[Cut]> = Arc::from(file.raw_cuts(&stored)?);
                         self.cache()
@@ -399,7 +410,7 @@ impl Reader {
                     }
                 };
                 for cut in &*cuts {
-                    clip(cut, entry, &mut out);
+                    keep(clip(cut, entry), charge, &mut out)?;
                 }
             }
         }
@@ -445,13 +456,14 @@ impl Reader {
             Ok(()) => {}
             Err(Stop::Store(e)) => return Err(e),
             Err(Stop::Memory(_)) => {
-                // File by file, which needs the reserve only. The values must have room, though.
+                // File by file, which needs the reserve only. The values must have room, though. Those found so far
+                // go before their charge does: the wait for the reserve can be long.
+                asks.found.fill(None);
                 drop((open, values));
                 let _reserve = self.budget.narrow().await;
                 // The reserve has room for one open file.
                 let mut open = Charge::fixed(usize::MAX);
                 let mut values = self.budget.must(self.budget.sizes.batch);
-                asks.found.fill(None);
                 for file in &version.files {
                     let file = std::slice::from_ref(file);
                     self.lookup(file, &mut asks, &mut open, &mut values).await?;
@@ -605,7 +617,8 @@ impl Reader {
     }
 
     /// For each key that is not found yet the blocks that may have a row of it which is not hidden, the newest file
-    /// last. What the open files take goes to `charge`.
+    /// last. What the open files and the lists of keys take goes to `charge`, that of the lists before they are made:
+    /// every file can have one of all keys.
     async fn places(
         &self,
         entries: &[Arc<FileEntry>],
@@ -616,15 +629,18 @@ impl Reader {
         let mut asked: Vec<(Arc<FileEntry>, Vec<usize>)> = Vec::new();
         for entry in entries {
             let from = keys.partition_point(|key| **key < entry.first[..]);
+            let behind = keys.partition_point(|key| !entry.last.is_before(key));
+            let most = behind.saturating_sub(from);
+            charge.grow(most.saturating_mul(ASK_BYTES))?;
             let near = keys.iter().zip(asks.hidden).zip(&asks.found);
-            let near = near.enumerate().skip(from);
+            let near = near.enumerate().take(behind).skip(from);
             let asks: Vec<usize> = near
-                .take_while(|(_, ((key, _), _))| !entry.last.is_before(key))
                 .filter(|(_, ((key, cut), found))| {
                     found.is_none() && !(**cut > Some(entry.at)) && entry.may_hold(key)
                 })
                 .map(|(i, _)| i)
                 .collect();
+            charge.shrink(most.saturating_sub(asks.len()).saturating_mul(ASK_BYTES));
             if !asks.is_empty() {
                 asked.push((Arc::clone(entry), asks));
             }
@@ -653,9 +669,13 @@ impl Reader {
                 let Some((n, at)) = block.and_then(|n| Some((n, file.filter_at(n)?))) else {
                     continue;
                 };
-                let part = filters
-                    .entry((f, at.start))
-                    .or_insert_with(|| (at, Vec::new()));
+                let part = match filters.entry((f, at.start)) {
+                    Entry::Occupied(part) => part.into_mut(),
+                    Entry::Vacant(place) => {
+                        charge.grow(FILTER_ASK_BYTES)?;
+                        place.insert((at, Vec::new()))
+                    }
+                };
                 part.1.push((*i, n));
             }
         }
@@ -714,6 +734,20 @@ fn in_order<'a>(keys: &[&'a [u8]]) -> (Vec<&'a [u8]>, Vec<usize>) {
         *place = sorted.len() - 1;
     }
     (sorted, places)
+}
+
+/// Adds `cuts` to `out`, each charged before the next one is made.
+pub(super) fn keep(
+    cuts: impl Iterator<Item = Cut>,
+    charge: &Mutex<Charge>,
+    out: &mut Vec<Cut>,
+) -> Result<(), MemoryError> {
+    let mut charge = charge.lock().unwrap_or_else(PoisonError::into_inner);
+    for cut in cuts {
+        charge.grow(cut_bytes(&cut))?;
+        out.push(cut);
+    }
+    Ok(())
 }
 
 /// About what a cut takes in a list and its index.

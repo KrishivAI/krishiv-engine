@@ -3,7 +3,6 @@
 //! the stamp of the newest cut that covers it.
 
 use std::collections::{BinaryHeap, HashMap};
-use std::ops::Range;
 
 use krishiv_types::stream::EpochId;
 
@@ -22,27 +21,25 @@ pub(crate) fn split(key: &[u8]) -> Option<(Head, &[u8])> {
     Some((head, key.get(KEY_HEAD_BYTES..)?))
 }
 
-/// Appends the parts of `cut` that lie in the valid part of the file it comes from, with its stamp resolved.
-pub(crate) fn clip(cut: &Cut, file: &FileEntry, out: &mut Vec<Cut>) {
+/// The parts of `cut` that lie in the valid part of the file it comes from, with its stamp resolved. There can be one
+/// for each range of the valid part, so each is made only when it is asked for.
+pub(crate) fn clip<'a>(cut: &'a Cut, file: &'a FileEntry) -> impl Iterator<Item = Cut> + 'a {
     let at = CutStamp::Fixed(cut.at.resolve(file.at.epoch));
-    let mut push = |groups: Range<u32>| {
-        if !groups.is_empty() {
-            out.push(Cut {
-                groups,
-                at,
-                ..cut.clone()
-            });
-        }
+    let (whole, slots) = match &file.valid {
+        Valid::All => (Some(cut.groups.clone()), None),
+        Valid::Slots(slots) => (None, Some(slots)),
     };
-    match &file.valid {
-        Valid::All => push(cut.groups.clone()),
-        Valid::Slots(slots) => {
-            let own = slots.iter().filter(|(slot, _)| *slot == cut.slot);
-            for part in own.flat_map(|(_, groups)| groups) {
-                push(part.start.max(cut.groups.start)..part.end.min(cut.groups.end));
-            }
-        }
-    }
+    let own = (slots.into_iter().flat_map(|slots| slots.iter()))
+        .filter(|(slot, _)| *slot == cut.slot)
+        .flat_map(|(_, groups)| groups)
+        .map(|part| part.start.max(cut.groups.start)..part.end.min(cut.groups.end));
+    (whole.into_iter().chain(own))
+        .filter(|groups| !groups.is_empty())
+        .map(move |groups| Cut {
+            groups,
+            at,
+            ..cut.clone()
+        })
 }
 
 /// The stamp of a cut that does not come from a file.
@@ -280,8 +277,7 @@ mod tests {
             cut_bytes: 0,
         };
         let clipped = |file: &FileEntry| {
-            let mut out = Vec::new();
-            clip(&cut, file, &mut out);
+            let out: Vec<_> = clip(&cut, file).collect();
             assert!(out.iter().all(|c| stamp(c)
                 == Stamp {
                     epoch: EpochId(7),
