@@ -4830,6 +4830,7 @@ pub fn krishiv_session::Session::new_session_as_with_profile(&self, krishiv_comm
 pub fn krishiv_session::Session::new_session_for(&self, &krishiv_session::auth::Authenticated, alloc::sync::Arc<dyn krishiv_plan::analyzer::catalog::AccessPolicy>, krishiv_functions::signature::SparkProfile) -> Self
 pub fn krishiv_session::Session::new_session_with_profile(&self, krishiv_functions::signature::SparkProfile) -> Self
 pub fn krishiv_session::Session::queued_queries(&self) -> usize
+pub fn krishiv_session::Session::rebind_sources(&self, &dyn core::any::Any)
 pub fn krishiv_session::Session::running_queries(&self) -> usize
 pub fn krishiv_session::Session::runtime(&self) -> &alloc::sync::Arc<krishiv_session::EngineRuntime>
 pub fn krishiv_session::Session::set_client_info(&self, krishiv_session::Transport, core::option::Option<&str>, core::option::Option<&str>, core::option::Option<&str>)
@@ -5145,12 +5146,16 @@ pub fn krishiv_session::resource_groups::ResourceGroups::admit<'a>(&'a self, &'a
 pub fn krishiv_session::resource_groups::ResourceGroups::queued_group(&self, &krishiv_session::QueryRequest) -> core::option::Option<alloc::string::String>
 pub fn krishiv_session::resource_groups::ResourceGroups::uses_estimate(&self) -> bool
 pub trait krishiv_session::PartitionedSource: core::marker::Send + core::marker::Sync
+pub fn krishiv_session::PartitionedSource::for_host(&self, &dyn core::any::Any) -> core::option::Option<alloc::sync::Arc<dyn krishiv_session::PartitionedSource>>
 pub fn krishiv_session::PartitionedSource::plan(&self) -> core::result::Result<alloc::sync::Arc<dyn krishiv_session::PlannedPartitions>, krishiv_common::error::KrishivError>
+pub fn krishiv_session::PartitionedSource::plan_async(&self) -> core::option::Option<futures_core::future::BoxFuture<'static, core::result::Result<alloc::sync::Arc<dyn krishiv_session::PlannedPartitions>, krishiv_common::error::KrishivError>>>
 pub trait krishiv_session::PlannedPartitions: core::marker::Send + core::marker::Sync
 pub fn krishiv_session::PlannedPartitions::count(&self) -> usize
+pub fn krishiv_session::PlannedPartitions::for_host(&self, &dyn core::any::Any) -> core::option::Option<alloc::sync::Arc<dyn krishiv_session::PlannedPartitions>>
 pub fn krishiv_session::PlannedPartitions::open(&self, usize) -> core::result::Result<krishiv_session::PartitionBatches, krishiv_common::error::KrishivError>
 pub fn krishiv_session::PlannedPartitions::open_stoppable(&self, usize) -> core::result::Result<(krishiv_session::PartitionBatches, core::option::Option<krishiv_session::ReadStop>), krishiv_common::error::KrishivError>
 pub trait krishiv_session::SourcePlanner: core::marker::Send + core::marker::Sync
+pub fn krishiv_session::SourcePlanner::for_host(&self, &dyn core::any::Any) -> core::option::Option<alloc::sync::Arc<dyn krishiv_session::SourcePlanner>>
 pub fn krishiv_session::SourcePlanner::plan(&self, &[krishiv_exec::operators::scan_decide::SourceFilter]) -> core::result::Result<krishiv_session::PlannedRead, krishiv_common::error::KrishivError>
 pub fn krishiv_session::capabilities() -> alloc::vec::Vec<[alloc::string::String; 4]>
 pub fn krishiv_session::dot_of_plan(&krishiv_exec::planner::explain::ExplainNode) -> alloc::string::String
@@ -5165,6 +5170,7 @@ pub fn krishiv_session::register_format(&str, &str, &str)
 pub fn krishiv_session::register_surface(&str, &str, &str)
 pub fn krishiv_session::run_python_source_call<T: core::marker::Send + 'static>(impl core::ops::function::FnOnce() -> core::result::Result<T, krishiv_common::error::KrishivError> + core::marker::Send + 'static) -> core::result::Result<T, krishiv_common::error::KrishivError>
 pub fn krishiv_session::trace_id_of(&str) -> core::option::Option<alloc::string::String>
+pub fn krishiv_session::wait_for_source_call<T>(futures_core::future::BoxFuture<'static, core::result::Result<T, krishiv_common::error::KrishivError>>) -> core::result::Result<T, krishiv_common::error::KrishivError>
 pub type krishiv_session::BatchSource = alloc::sync::Arc<(dyn core::ops::function::Fn() -> core::result::Result<alloc::vec::Vec<arrow_array::record_batch::RecordBatch>, krishiv_common::error::KrishivError> + core::marker::Send + core::marker::Sync)>
 pub type krishiv_session::PartitionBatches = alloc::boxed::Box<(dyn core::iter::traits::iterator::Iterator<Item = core::result::Result<arrow_array::record_batch::RecordBatch, krishiv_common::error::KrishivError>> + core::marker::Send)>
 pub type krishiv_session::ReadStop = alloc::boxed::Box<dyn core::marker::Send>
