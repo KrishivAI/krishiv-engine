@@ -237,7 +237,8 @@ impl DatumEncoder {
     pub fn encode(&self, array: &ArrayRef) -> FormatResult<Vec<Option<Vec<u8>>>> {
         (0..array.len())
             .map(|row| {
-                if array.is_null(row) {
+                // Arrow's `NullArray` does not count its rows as nulls.
+                if array.is_null(row) || *array.data_type() == DataType::Null {
                     return Ok(None);
                 }
                 let mut out = Vec::new();
@@ -377,5 +378,13 @@ mod tests {
     #[test]
     fn a_top_level_union_of_two_types_is_refused() {
         assert!(DatumDecoder::new(r#"["int","string"]"#, None, false).is_err());
+    }
+
+    #[test]
+    fn a_void_column_infers_null_and_every_datum_is_null() {
+        let e = DatumEncoder::infer(&Field::new("n", DataType::Null, true)).unwrap();
+        assert_eq!(e.schema_json(), r#""null""#);
+        let a: ArrayRef = Arc::new(arrow_array::NullArray::new(2));
+        assert_eq!(e.encode(&a).unwrap(), [None, None]);
     }
 }

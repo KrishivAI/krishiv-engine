@@ -3,7 +3,7 @@
 
 use krishiv_types::stream::SinkId;
 
-use super::token::{checkpoint_after, naming, refused_as, with_token};
+use super::token::{busy, checkpoint_after, checkpoints_above, naming, refused_as, with_token};
 use super::*;
 use crate::log_entry::EntryKind;
 use crate::recovery::{
@@ -119,6 +119,21 @@ async fn a_fence_over_a_broken_head_rebuilds_its_bounds() {
     let again = fence_damaged(&log, &over(2, 5, None)).await.unwrap();
     assert_eq!((again.slot, again.written, &again.header), (3, false, h));
     unchanged(&log, &[0, 1, 2, 3]).await;
+}
+
+/// The listings can miss a checkpoint that a live run wrote above the fence. Then the same action is refused: its fence
+/// is not the head.
+#[tokio::test]
+async fn a_repeated_fence_over_a_broken_head_sees_a_checkpoint_above_it() {
+    let (store, log) = ran_then_broken().await;
+    fence_damaged(&log, &over(2, 5, None)).await.unwrap();
+    for (path, bytes) in checkpoints_above(3, headers(&[1, 2])[2].clone(), 1) {
+        store.put(&path, bytes.into()).await.unwrap();
+    }
+    let (busy, log) = busy(store, [].into(), false, [vec![4], vec![4]]);
+    let again = fence_damaged(&log, &over(2, 5, None)).await;
+    refused_as(again, "CONCURRENT_STREAM_LOG_UPDATE");
+    assert!(busy.missed.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
