@@ -519,6 +519,8 @@ mod default_tests;
 #[cfg(all(test, any(feature = "unity-session", feature = "hive-session")))]
 mod delta_test_tables;
 #[cfg(test)]
+mod derived_access_tests;
+#[cfg(test)]
 mod dml_tests;
 #[cfg(test)]
 mod dml_v3_tests;

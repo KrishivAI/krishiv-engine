@@ -586,7 +586,6 @@ impl Session {
         let Some(meta) = catalog.load_table(&id, read.clone(), form).await? else {
             return Ok(None);
         };
-        refuse_version_target(&meta)?;
         if !catalog.base_tables(&id).is_empty() {
             let resolved = Securable::Table(meta.ident.clone());
             let allowed = authorize(
@@ -598,6 +597,8 @@ impl Session {
             .await;
             audit(self, krishiv_sql::StatementClass::Write, allowed)?;
         }
+        // After the check above: this refusal says what the table has.
+        refuse_version_target(&meta)?;
         Ok(Some(DeclaredTarget {
             parts: meta.ident.parts(),
             written: parts.to_vec(),

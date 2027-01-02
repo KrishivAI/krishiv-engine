@@ -52,18 +52,29 @@ impl QueryCatalog {
         self.system.catalogs.loads().opened(key)
     }
 
-    /// Opens every declared table `plan` scans (subqueries included) that is not open yet.
+    /// Opens every declared table `plan` scans (subqueries included) that is not open yet. `withheld`: a plan shown
+    /// without `Select`, for which only the options of a metadata table or of a table's changes are checked.
     ///
     /// # Errors
     /// The table's refusal or failure to open; `KRISHIV_INVALID_CONFIG_VALUE` for a confinement
     /// setting that does not parse (server mode).
-    pub(super) async fn open_declared(&self, plan: &LogicalPlan) -> Result<(), KrishivError> {
+    pub(super) async fn open_declared(
+        &self,
+        plan: &LogicalPlan,
+        withheld: bool,
+    ) -> Result<(), KrishivError> {
         let mut scans = Vec::new();
         collect_scans(plan, &mut scans);
         for scan in scans {
             if let ReadSource::Table { options, .. } = &scan.source
                 && let Some(key) = DeclaredKey::of_scan(scan)
             {
+                if withheld && key.is_derived() {
+                    if self.system.catalogs.loads().loaded(&key).is_some() {
+                        refuse_snapshot_options(key.name(), key.is_changes(), options)?;
+                    }
+                    continue;
+                }
                 self.open_declared_table(&key, options).await?;
             }
         }

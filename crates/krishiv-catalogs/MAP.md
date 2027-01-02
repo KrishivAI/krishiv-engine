@@ -164,7 +164,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   under the base table's name, so policies, masks and pins are the base table's; the choice of version and Iceberg's messages, by Spark version, are the connector's
   (`plan/version.rs`). A selector or clause that is not the current table never gives a writable table (`is_current`), except a branch asked for by a write (`TableRead::WriteBranch`,
   `is_writable`): `write_branch` turns the pin into the connector's `WriteBranch` (`Existing` for a branch the name gives, `OrNew` for one the `branch` option or
-  `spark.wap.branch` gives), and `table.rs` opens it with `open_branch`. Tests `declared/time_travel_tests.rs`, and `declared/branch_write_tests.rs` for writes to a branch
+  `spark.wap.branch` gives), and `table.rs` opens it with `open_branch`. Tests `declared/time_travel_tests.rs`, `declared/branch_write_tests.rs` for writes to a branch, and `declared/derived_access_tests.rs` for who may grant, make, write and explain such a name
   (I3: row-level statements, `INSERT`, the `branch` option, `spark.wap.branch` of writes and of reads (`TableRead::SessionBranch`), the refusals, privileges asked of the base table).
   `declared/overwrite_tests.rs`: every partial and dynamic overwrite against Spark's answers (`overwrite-spark-*.json`), six partition layouts.
 - `src/declared/sql.rs` (features `session` + `sqlite`; IF-2a PR 1) `IcebergSqlFactory`, the `sql` factory (`CatalogType::Sqlite`, also

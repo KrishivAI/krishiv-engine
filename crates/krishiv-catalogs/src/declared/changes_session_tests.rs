@@ -29,7 +29,7 @@ use super::IcebergRestFactory;
 use super::tests::path;
 use crate::iceberg_rest::test_server::{Reply, Seen, Server, serve};
 
-const TABLES: &str = "/v1/namespaces/db/tables";
+const NAMESPACES: &str = "/v1/namespaces/";
 
 /// A table of the fake catalog: its metadata, that file's location, and how many files were written.
 struct Kept {
@@ -111,7 +111,7 @@ fn created(root: &Path, request: &Value, number: usize) -> Kept {
 }
 
 /// A REST catalog that creates tables in `db` and applies their commits.
-fn catalog(root: &Path) -> Server {
+pub(super) fn catalog(root: &Path) -> Server {
     let root = root.to_owned();
     let tables: Mutex<BTreeMap<String, Kept>> = Mutex::default();
     serve(move |r: &Seen| {
@@ -120,18 +120,18 @@ fn catalog(root: &Path) -> Server {
             return Reply::Json(200, r#"{"defaults": {}, "overrides": {}}"#.into());
         }
         let mut tables = tables.lock().unwrap();
-        if r.method == "POST" && at == TABLES {
+        let in_namespace = at.strip_prefix(NAMESPACES);
+        if let Some(namespace) = in_namespace.and_then(|n| n.strip_suffix("/tables"))
+            && r.method == "POST"
+        {
             let request: Value = serde_json::from_str(&r.body).unwrap();
             let made = created(&root, &request, tables.len());
             let answer = made.answer();
-            tables.insert(request["name"].as_str().unwrap().to_owned(), made);
+            let name = request["name"].as_str().unwrap();
+            tables.insert(format!("{namespace}/tables/{name}"), made);
             return answer;
         }
-        let Some(table) = at
-            .strip_prefix(TABLES)
-            .and_then(|n| n.strip_prefix('/'))
-            .and_then(|n| tables.get_mut(n))
-        else {
+        let Some(table) = in_namespace.and_then(|n| tables.get_mut(n)) else {
             return refusal(404, "NoSuchTableException");
         };
         if r.method != "POST" {

@@ -84,6 +84,16 @@ pub struct StatementInfo {
     pub securables: Vec<SecurableUse>,
 }
 
+/// Whether `statement` writes only a table it makes: a `CREATE TABLE` that replaces none.
+fn makes_its_table(statement: &Statement) -> bool {
+    let c = match statement {
+        Statement::CreateTable(c) => c,
+        Statement::CreatePipelineDataset(c) => &c.table,
+        _ => return false,
+    };
+    !c.or_replace && !c.replace_only
+}
+
 impl Session {
     /// Classifies the SQL statement `sql` and lists the securables it uses
     /// (what it reads, writes, creates and drops), without running it. Reads are found by analysis, which asks the session's
@@ -617,7 +627,7 @@ impl Session {
             let own_view = self.targets_own_view(statement, target.object, env);
             for (i, securable) in securables.into_iter().enumerate() {
                 let securable = self
-                    .branch_write_securable(securable, target.privilege, env)
+                    .branch_write_securable(securable, target.privilege, statement, env)
                     .await
                     .map_err(denied)?;
                 if !self.names_session_view(statement, &securable, target.privilege, env) {
@@ -695,7 +705,8 @@ impl Session {
     /// The table a write of `securable` changes: for a name that selects a branch of a declared
     /// table (`t.branch_b`) the table itself, so the privilege is asked on `t`; `securable`
     /// otherwise. `t.branch_b` may also be a table of the namespace `t`, which only the catalog
-    /// knows: it is asked when the principal may write one of the two, never before.
+    /// knows: it is asked when the principal may write one of the two, never before. The table a
+    /// `CREATE TABLE` of `statement` makes is the one it names, whatever the name selects now.
     ///
     /// # Errors
     /// The catalog's failure, for a principal that may write the base table.
@@ -703,12 +714,13 @@ impl Session {
         &self,
         securable: Securable,
         privilege: Privilege,
+        statement: &Statement,
         env: &QueryEnv,
     ) -> Result<Securable, KrishivError> {
         let Securable::Table(ident) = &securable else {
             return Ok(securable);
         };
-        if privilege != Privilege::Modify {
+        if privilege != Privilege::Modify || makes_its_table(statement) {
             return Ok(securable);
         }
         let Some(catalog) = env.catalog.declared_catalog(&ident.catalog) else {
@@ -735,11 +747,10 @@ impl Session {
             qualified: true,
             temporary_only: false,
         };
-        let several = bases.len() > 1;
         let loaded = catalog.load_table(ident, TableRead::Current, form).await;
         // A table the principal may not write that an answer without a table tells about.
         let mut closed = None;
-        if loaded.is_err() || several && matches!(loaded, Ok(None)) {
+        if !matches!(loaded, Ok(Some(_))) {
             for base in told_of(&*catalog, bases, form).await {
                 let base = Securable::Table(base);
                 if closed.is_none() && !may(&base).await {
@@ -767,12 +778,13 @@ impl Session {
     pub(crate) async fn place_branch_writes(
         &self,
         used: Vec<SecurableUse>,
+        statement: &Statement,
         env: &QueryEnv,
     ) -> Result<Vec<SecurableUse>, KrishivError> {
         let mut out: Vec<SecurableUse> = Vec::with_capacity(used.len());
         for mut one in used {
             one.securable = self
-                .branch_write_securable(one.securable, one.privilege, env)
+                .branch_write_securable(one.securable, one.privilege, statement, env)
                 .await?;
             merge_reads(&mut out, std::slice::from_ref(&one));
         }

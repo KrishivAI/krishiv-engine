@@ -16,15 +16,15 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use krishiv_common::error::{
-    KrishivError, KrishivRoleAlreadyExists, KrishivRoleCycle, KrishivRoleNotFound,
+    ErrorClass, KrishivError, KrishivRoleAlreadyExists, KrishivRoleCycle, KrishivRoleNotFound,
     KrishivUnsupportedFeature,
 };
 use krishiv_plan::analyzer::access_control::{
     AccessCommand, GRANTABLE, GrantObject, GrantPrivileges, Grantee,
 };
 use krishiv_plan::analyzer::{
-    BoxFuture, Privilege, Securable, SparkProfile, TableIdent, authorize, insufficient_permissions,
-    namespace_parts, table_ident,
+    BoxFuture, Privilege, Securable, SparkProfile, TableIdent, TableMeta, authorize,
+    insufficient_permissions, namespace_parts, table_ident,
 };
 use krishiv_sql::ast::Statement;
 
@@ -34,6 +34,13 @@ use crate::session::QueryEnv;
 use krishiv_common::redact::RedactedSql;
 
 use crate::{DataFrame, Session};
+
+/// Whether `meta`, a catalog's answer for the name `asked`, is the table of that name, and not another one the name
+/// selects a version or a metadata table of (`t.branch_b`, `t.files`), which answers as `t`.
+fn is_table_named(meta: &TableMeta, asked: &TableIdent) -> bool {
+    meta.ident.namespace.len() == asked.namespace.len()
+        && matches!(meta.canonical, krishiv_plan::Canonical::Current)
+}
 
 /// A role as refusals and audit records name it.
 fn role_text(name: &str) -> String {
@@ -212,12 +219,17 @@ impl Session {
                     qualified: true,
                     temporary_only: false,
                 };
-                if catalog
+                let found = match catalog
                     .load_table(t, krishiv_plan::TableRead::Current, form)
                     .await
-                    .ok()?
-                    .is_some()
                 {
+                    Ok(found) => found,
+                    // `t.branch_b` without that branch: a catalog looks for a version of `t` only once it has no
+                    // table of the whole name.
+                    Err(e) if e.error_class() == ErrorClass::KrishivTimeTravelNotFound => None,
+                    Err(_) => return None,
+                };
+                if found.is_some_and(|meta| is_table_named(&meta, t)) {
                     return Some(true);
                 }
                 // A metric view of a declared catalog is not one of its tables.
@@ -269,7 +281,8 @@ impl Session {
 
     /// The securable `object` names, located as analysis locates a read, in the catalog's
     /// spelling (review M1, A2): an existing table or view as the catalog returns it (with its
-    /// columns), anything else as the catalog's create path would spell it (folded to lower case
+    /// columns), anything else, a name that only selects a version or a metadata table of
+    /// another table (`t.branch_b`, `t.files`) included, as the catalog's create path would spell it (folded to lower case
     /// unless `spark.sql.caseSensitive`).
     async fn grant_securable(
         &self,
@@ -305,6 +318,7 @@ impl Session {
                             .await
                             .ok()
                             .flatten()
+                            .filter(|meta| is_table_named(meta, &t))
                     }
                     None => None,
                 };

@@ -92,6 +92,11 @@ impl DeclaredKey {
         self.canonical.metadata_table() == Some(CHANGES)
     }
 
+    /// Whether the scan reads what is derived from the table (`t.files`, `t.changes`) and not its rows.
+    pub(crate) fn is_derived(&self) -> bool {
+        self.canonical.metadata_table().is_some()
+    }
+
     /// The range options of a scan of the table's changes.
     pub(crate) fn range(&self) -> &BTreeMap<String, String> {
         &self.range

@@ -142,7 +142,7 @@ impl QueryCatalog {
         plan: &LogicalPlan,
         hold: bool,
     ) -> Result<(), KrishivError> {
-        self.open_files_with(plan, true, hold).await
+        self.open_files_with(plan, true, hold, false).await
     }
 
     /// As [`Self::open_files`], taking no distinct-value samples: they read column values, which a
@@ -151,7 +151,14 @@ impl QueryCatalog {
         &self,
         plan: &LogicalPlan,
     ) -> Result<(), KrishivError> {
-        self.open_files_with(plan, false, false).await
+        self.open_files_with(plan, false, false, false).await
+    }
+
+    /// As [`Self::open_files_unsampled`], for a plan shown without `Select`: a declared table's metadata tables and
+    /// changes stay unopened, since opening one reads the table's manifests and may fail on what they hold
+    /// (`explain/withheld.rs` plans them by their schema).
+    pub(crate) async fn open_files_withheld(&self, plan: &LogicalPlan) -> Result<(), KrishivError> {
+        self.open_files_with(plan, false, false, true).await
     }
 
     async fn open_files_with(
@@ -159,6 +166,7 @@ impl QueryCatalog {
         plan: &LogicalPlan,
         sample: bool,
         hold: bool,
+        withheld: bool,
     ) -> Result<(), KrishivError> {
         self.check_reference_options(plan)?;
         let scans = self.file_scans(plan);
@@ -197,7 +205,7 @@ impl QueryCatalog {
                 .push((key.clone(), Arc::new(opened)));
         }
         // The declared catalogs' tables, on the I/O runtime (design P3-T067 PR-58b).
-        Box::pin(self.open_declared(plan)).await?;
+        Box::pin(self.open_declared(plan, withheld)).await?;
         // Boxed: the sample's future would otherwise nest inside every
         // caller's state machine (the MCP server's overflows the layout depth).
         if sample {

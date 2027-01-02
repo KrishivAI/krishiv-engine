@@ -493,10 +493,13 @@ impl Check {
             None => Vec::new(),
         };
         let used = std::mem::take(&mut parts.info.securables);
-        parts.info.securables = self.session.place_branch_writes(used, env).await?;
+        parts.info.securables = self
+            .session
+            .place_branch_writes(used, statement, env)
+            .await?;
         let targets = self
             .session
-            .place_branch_writes(targets.to_vec(), env)
+            .place_branch_writes(targets.to_vec(), statement, env)
             .await?;
         Ok((parts, named, targets, computed))
     }
