@@ -38,6 +38,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
+use krishiv_common::config::Config;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_common::secret::SecretString;
 use krishiv_exec::files::{LocatedPath, PathLocator};
@@ -47,6 +48,7 @@ use krishiv_store::{
     effective_skew, parse_object_url,
 };
 
+use super::table::S3_ENDPOINT_KEY;
 use crate::iceberg_rest::types::StorageCredential;
 use crate::iceberg_rest::vended::{
     VendedPrefix, answer_expires_at, covering, credential, keep_credentials, narrowed, table_token,
@@ -84,6 +86,10 @@ pub(crate) struct VendedAnswer {
     /// when a read opens the table, which may be after a `REFRESH TABLE`, and is then kept nowhere
     /// ([`VendedCache::put_if_newer`]). 0 for a refresh's answer, which [`VendedCache::publish`] checks instead.
     drops: u64,
+    /// The host of the S3-compatible storage the credentials are for, when the catalog names one that is not AWS
+    /// (`s3.endpoint`, or Unity Catalog 0.8.0's location settings); empty when it cannot be read. Never used as an
+    /// endpoint: without one in the server's settings the access is refused ([`VendedTable::check_endpoint`]).
+    store_endpoint: Option<String>,
 }
 
 impl std::fmt::Debug for VendedAnswer {
@@ -126,9 +132,18 @@ impl VendedAnswer {
         location: String,
         fetched: SystemTime,
     ) -> Self {
+        let store_endpoint = credentials
+            .iter()
+            .map(|c| &c.config)
+            .chain(std::iter::once(&config))
+            .filter_map(|c| c.get(S3_ENDPOINT_KEY))
+            .map(|v| v.expose_secret().trim())
+            .filter(|v| !v.is_empty())
+            .find_map(other_store);
         Self {
             table_token: None,
             drops: 0,
+            store_endpoint,
             credentials: credentials
                 .into_iter()
                 .map(|c| StorageCredential {
@@ -144,6 +159,21 @@ impl VendedAnswer {
                 NEXT.fetch_add(1, Ordering::Relaxed)
             },
         }
+    }
+
+    /// This answer, for storage at `endpoint` when the catalog names one. Storage Unity Catalog calls S3-compatible is
+    /// a store of its own whatever its host; a plain endpoint may be AWS's.
+    #[cfg(feature = "unity-session")]
+    pub(crate) fn on_store_endpoint(
+        mut self,
+        endpoint: Option<&crate::unity::UcStoreEndpoint>,
+    ) -> Self {
+        use crate::unity::UcStoreEndpoint::{Compatible, Named};
+        self.store_endpoint = endpoint.and_then(|e| match e {
+            Compatible(e) => Some(host_or_empty(e)),
+            Named(e) => other_store(e),
+        });
+        self
     }
 
     /// This answer as received after every other one (tests of a held answer that won a race).
@@ -186,6 +216,57 @@ impl VendedAnswer {
     pub(crate) fn is_empty(&self) -> bool {
         self.credentials.is_empty() && self.config.is_empty()
     }
+}
+
+/// The host of `endpoint` when it is not S3 of AWS, where a key goes with no endpoint set; empty when `endpoint` has
+/// no host, so that a store a catalog names badly still counts as named.
+fn other_store(endpoint: &str) -> Option<String> {
+    let host = host_or_empty(endpoint);
+    let aws = ["amazonaws.com", "amazonaws.com.cn", "api.aws"]
+        .iter()
+        .filter_map(|domain| {
+            host.trim_end_matches('.')
+                .strip_suffix(domain)?
+                .strip_suffix('.')
+        })
+        .any(is_s3_service);
+    (!aws).then_some(host)
+}
+
+/// The host of `endpoint`, empty when it has none.
+fn host_or_empty(endpoint: &str) -> String {
+    krishiv_store::egress::host_of(endpoint.trim()).unwrap_or_default()
+}
+
+/// Whether `labels`, a host without its AWS domain, is an S3 endpoint AWS lists
+/// (<https://docs.aws.amazon.com/general/latest/gr/s3.html> and the S3 endpoint rules of AWS's SDKs, which add S3
+/// Express zones, access points, Object Lambda and Outposts): a name of its own, then an optional `dualstack`, region
+/// and `vpce`, with anything in front of it (a bucket, a VPC endpoint). Anyone can run a store behind another name of
+/// AWS's domain (a load balancer, `s3-1.us-east-1.elb`, or an instance, `ec2-1-2-3-4.compute-1`), so the name is
+/// taken by its place, never looked for in the host.
+fn is_s3_service(labels: &str) -> bool {
+    let region = |l: &str| l.matches('-').count() > 1 && l.ends_with(|c: char| c.is_ascii_digit());
+    let mut labels = labels.rsplit('.').peekable();
+    let _ = labels.next_if_eq(&"vpce");
+    let _ = labels.next_if(|l| !l.starts_with("s3") && region(l));
+    let _ = labels.next_if_eq(&"dualstack");
+    labels.next().is_some_and(|name| {
+        matches!(
+            name,
+            "s3" | "s3-fips"
+                | "s3-accelerate"
+                | "s3-external-1"
+                | "s3-global"
+                | "s3-accesspoint"
+                | "s3-accesspoint-fips"
+                | "s3-object-lambda"
+                | "s3-object-lambda-fips"
+                | "s3-outposts"
+                | "s3tables"
+                | "s3tables-fips"
+        ) || name.starts_with("s3express-")
+            || name.strip_prefix("s3-").is_some_and(region)
+    })
 }
 
 /// One cached answer: the answer, the tick it was last used at, when it expires.
@@ -601,9 +682,38 @@ pub(crate) struct VendedTable {
     pub(crate) default_ttl: Duration,
     pub(crate) skew: Duration,
     pub(crate) refetch: Arc<dyn VendedFetch>,
+    /// The query's configuration: whether it sets an S3 endpoint.
+    pub(crate) config: Arc<Config>,
 }
 
 impl VendedTable {
+    /// Refuses `answer` for the files of `url` when its S3 keys are for a store of its own and the server has no S3
+    /// endpoint set: they would go to AWS. Every answer is checked before a key of it is used, a refreshed one as the
+    /// first. A file in Google or Azure storage uses no S3 key, whatever S3 endpoint the catalog names beside it.
+    fn check_endpoint(&self, answer: &VendedAnswer, url: &ParsedUrl) -> Result<(), KrishivError> {
+        let Some(host) = &answer.store_endpoint else {
+            return Ok(());
+        };
+        if url.scheme != ObjectScheme::S3 {
+            return Ok(());
+        }
+        if krishiv_store::s3_endpoint_is_set(&*self.config)? {
+            return Ok(());
+        }
+        tracing::warn!(
+            target: "krishiv::catalog",
+            catalog = self.refetch.catalog(),
+            table = self.refetch.relation(),
+            catalog_endpoint_host = host.as_str(),
+            "the catalog vends keys for S3-compatible storage; set its endpoint in fs.s3a.endpoint, Krishiv takes \
+             none from a catalog"
+        );
+        Err(refused_for(
+            &*self.refetch,
+            LocationRule::StoreEndpointNotSet,
+        ))
+    }
+
     /// The cached answer, else `own` (the `loadTable` answer of this query, used for it alone when the cache did
     /// not keep it: a `REFRESH TABLE` since its request, review 2ed68fa67 F1), else a new one (kept).
     pub(crate) async fn answer(
@@ -775,6 +885,10 @@ impl VendedSource {
             let before = matches!((&*served, &candidate), (Some(s), Some(c)) if Arc::ptr_eq(s, c));
             (before, candidate)
         };
+        // Also when it is not served below: a refresh's answer need not name the endpoint again.
+        if let Some(a) = &candidate {
+            t.check_endpoint(a, &self.url)?;
+        }
         if let Some(a) = &candidate
             && !served_before
             && let Some(c) = t.pick(a, &self.url)?
@@ -786,6 +900,7 @@ impl VendedSource {
         }
         // The answer replaced carries the table token.
         let fresh = t.refreshed(candidate.as_deref()).await?;
+        t.check_endpoint(&fresh, &self.url)?;
         let c = t.pick(&fresh, &self.url)?.ok_or_else(|| t.refused())?;
         self.serve(&fresh);
         Ok(c)
@@ -904,7 +1019,18 @@ impl VendedRead {
             skew: duration(&IO_CREDENTIALS_REFRESH_SKEW)
                 .unwrap_or(krishiv_store::DEFAULT_REFRESH_SKEW),
             refetch: Arc::clone(&self.refetch),
+            config: Arc::clone(config),
         };
+        // The load's own answer first, before a write key is asked for.
+        let load = own.clone();
+        if let Some(a) = &own {
+            let scopes = table
+                .scopes(a, metadata_location)
+                .unwrap_or_else(|_| vec![a.location().to_owned()]);
+            for url in scopes.iter().filter_map(|s| parse_object_url(s).ok()) {
+                table.check_endpoint(a, &url)?;
+            }
+        }
         // The answer the load gave, kept unless the cache holds a newer one for this identity or a `REFRESH TABLE`
         // came since its request; either way this query reads with it when the cache holds nothing.
         let (own, answer) = match own {
@@ -933,7 +1059,13 @@ impl VendedRead {
         for location in &scopes {
             let scope = CredentialScope::new(location)
                 .map_err(|_| refuse(LocationRule::NoVendedCredential))?;
-            let source: Arc<dyn CredentialSource> = Arc::new(table.source(location, own.clone())?);
+            let source = table.source(location, own.clone())?;
+            table.check_endpoint(&answer, &source.url)?;
+            // A key given after the load may come without the endpoint, and for a scope the load did not have.
+            if let Some(load) = &load {
+                table.check_endpoint(load, &source.url)?;
+            }
+            let source: Arc<dyn CredentialSource> = Arc::new(source);
             sources.push((scope, source));
             prefixes.push(
                 VendedPrefix::parse(location)

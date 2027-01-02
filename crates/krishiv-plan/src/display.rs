@@ -469,6 +469,11 @@ impl Display for NodeLine<'_> {
                 crate::ColumnNamesOp::Deduplicate { subset } => {
                     write!(f, "Deduplicate {}", Names(subset))
                 }
+                crate::ColumnNamesOp::DeduplicateAll => f.write_str("Deduplicate (every column)"),
+                crate::ColumnNamesOp::DeduplicateWithinWatermark { subset } => match subset {
+                    Some(names) => write!(f, "DeduplicateWithinWatermark {}", Names(names)),
+                    None => f.write_str("DeduplicateWithinWatermark (every column)"),
+                },
                 crate::ColumnNamesOp::DropNa {
                     subset,
                     min_non_nulls,
@@ -498,6 +503,25 @@ impl Display for NodeLine<'_> {
                 }
             },
             PlanNode::Repartition { exprs, .. } => write!(f, "Repartition ({})", List(exprs)),
+            PlanNode::StreamDeduplicate {
+                keys,
+                within_watermark,
+                ..
+            } => {
+                let within = if *within_watermark {
+                    "WithinWatermark"
+                } else {
+                    ""
+                };
+                write!(f, "StreamDeduplicate{within} ({})", List(keys))
+            }
+            PlanNode::EventTimeWatermark {
+                column, delay_ms, ..
+            } => write!(
+                f,
+                "EventTimeWatermark {}, delay {delay_ms} ms",
+                List(std::slice::from_ref(column))
+            ),
             PlanNode::CollectMetrics { name, metrics, .. } => {
                 write!(
                     f,

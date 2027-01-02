@@ -6089,6 +6089,7 @@ dependencies = [
  "krishiv-plan",
  "krishiv-plan-codec",
  "krishiv-scheduler",
+ "krishiv-session",
  "krishiv-shuffle",
  "krishiv-sql",
  "krishiv-state",
@@ -6143,6 +6144,7 @@ dependencies = [
  "futures",
  "krishiv-alloc",
  "krishiv-common",
+ "krishiv-io",
  "krishiv-kernels",
  "krishiv-memory",
  "krishiv-state",
@@ -6215,6 +6217,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -6360,7 +6363,6 @@ dependencies = [
  "bitflags 2.13.2",
  "block-buffer 0.12.1",
  "bumpalo",
- "bytemuck",
  "bytes",
  "cbc",
  "cc",
@@ -7839,7 +7841,7 @@ checksum = "87951d615e539b79093477ecd12fd25e8870d41a7f842dfb76bbda747f971117"
 [[package]]
 name = "paimon"
 version = "0.5.0"
-source = "git+https://github.com/KrishivAI/paimon-rust?rev=26ca52e8f36306832ee5fa0d7e27c4a937d7bce5#26ca52e8f36306832ee5fa0d7e27c4a937d7bce5"
+source = "git+https://github.com/KrishivAI/paimon-rust?rev=ac79746f0f16edcf752cb638e1637f5f6d0911be#ac79746f0f16edcf752cb638e1637f5f6d0911be"
 dependencies = [
  "apache-avro 0.21.0",
  "arrow-arith 59.3.3",

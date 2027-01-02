@@ -40,6 +40,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/ivm.rs`, `src/ivm/classify.rs`: `ivm::classify(&Plan) -> Classification`, a pure pre-order walk of a resolved plan by the IVM operator rule table
 - `src/ivm/rewrite.rs`: `ivm::incrementalize(&Plan, &IvmOptions) -> Result<Rewrite, _>` calls `classify` first, then builds ΔQ without recursion
 - `src/ivm/keys.rs`: `unique_keys(&LogicalPlan)` and `output_key`
+- `src/ivm/join_condition.rs`: `maintained_join_condition`, the null-safe keys and the residual of a maintained join
 - `src/ivm/temporal.rs`: `temporal_filter(predicate, zone_offset_us)`, the visibility bounds of a filter over the clock
 - `src/ivm/ordered.rs`: `total_order`, and which top-N shapes and as-of joins refresh incrementally
 - `src/ivm/scalar.rs`: `scalar_joins`, an uncorrelated scalar subquery that always gives one row as a cross join

@@ -9,8 +9,8 @@
   },
   "methods": {
    "pyspark": 287,
-   "python": 281,
-   "rust": 222,
+   "python": 283,
+   "rust": 224,
    "js": 139
   }
  },
@@ -900,7 +900,7 @@
  {"name":"DataFrame.distinct","kind":"method","python":"yes","rust":"yes","js":"yes"},
  {"name":"DataFrame.drop","kind":"method","python":"yes","rust":"yes","js":"no"},
  {"name":"DataFrame.dropDuplicates","kind":"method","python":"yes","rust":"yes","js":"no"},
- {"name":"DataFrame.dropDuplicatesWithinWatermark","kind":"method","python":"stub","rust":"no","js":"no"},
+ {"name":"DataFrame.dropDuplicatesWithinWatermark","kind":"method","python":"yes","rust":"yes","js":"no"},
  {"name":"DataFrame.drop_duplicates","kind":"method","python":"yes","rust":"yes","js":"no"},
  {"name":"DataFrame.dropna","kind":"method","python":"yes","rust":"yes","js":"no"},
  {"name":"DataFrame.dtypes","kind":"method","python":"yes","rust":"yes","js":"no"},
@@ -990,7 +990,7 @@
  {"name":"DataFrame.withColumns","kind":"method","python":"yes","rust":"yes","js":"yes"},
  {"name":"DataFrame.withColumnsRenamed","kind":"method","python":"yes","rust":"yes","js":"no"},
  {"name":"DataFrame.withMetadata","kind":"method","python":"yes","rust":"yes","js":"no"},
- {"name":"DataFrame.withWatermark","kind":"method","python":"stub","rust":"no","js":"no"},
+ {"name":"DataFrame.withWatermark","kind":"method","python":"yes","rust":"yes","js":"no"},
  {"name":"DataFrame.write","kind":"method","python":"yes","rust":"yes","js":"yes"},
  {"name":"DataFrame.writeStream","kind":"method","python":"yes","rust":"no","js":"no"},
  {"name":"DataFrame.writeTo","kind":"method","python":"yes","rust":"yes","js":"yes"},

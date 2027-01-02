@@ -10,7 +10,7 @@ merge; the library still reads and merges the others and writes the data files.
 
 ## Layout
 - `src/reads.rs` `PaimonFormat`: the `TableFormat` a session registers for reads and writes by path (ADR 0087)
-- `src/factory.rs` `PaimonFactory`: a declared `paimon` catalog over a warehouse folder; `tests/session.rs` runs both in a session
+- `src/factory.rs` `PaimonFactory`: a declared `paimon` catalog over a warehouse folder; `tests/paimon_session.rs` runs both in a session
 - `src/provider.rs` `PaimonFiles` (one per query): the library's `FileIOProvider`; splits paths as text, keeps one
   operator per store; `into_krishiv` turns a library error into ours
 - `src/store.rs` `PaimonStore`: an OpenDAL service over the query's `IoContext`
