@@ -309,6 +309,7 @@ fn an_aggregate_stage_says_what_it_computes() {
                 unique_keys: false,
                 sorted_key: None,
             },
+            time: None,
         });
         let worker = WorkerContext::new(Arc::new(NoTables::new()));
         let query = lower(&plan(root), &worker, OutputMode::Update, |_| {
@@ -439,6 +440,7 @@ fn an_aggregate_over_a_watermark_reads_it_and_ignores_the_delay_in_its_definitio
                 unique_keys: false,
                 sorted_key: None,
             },
+            time: None,
         });
         let worker = WorkerContext::new(Arc::new(NoTables::new()));
         lower(&plan(root), &worker, OutputMode::Update, |_| {
@@ -460,6 +462,51 @@ fn an_aggregate_over_a_watermark_reads_it_and_ignores_the_delay_in_its_definitio
         (stage.lineage, stage.detail)
     };
     assert_eq!(hashes(&short), hashes(&long));
+}
+
+/// The watermark closes the groups of an aggregate by event time, which is what append mode emits. The state of such
+/// an aggregate has a name of its own, the same in every mode.
+#[test]
+fn an_aggregate_by_event_time_runs_in_append_mode() {
+    let count = |time: Option<StreamDedupTime>, mode| {
+        let root = PhysNode::StreamIncAggregate(StreamAggregatePlan {
+            input: Box::new(watermark(0, leaf(), 5)),
+            operator_id: krishiv_exec::physical::OperatorId(7),
+            aggregate: AggregatePlan {
+                group_by: vec![0],
+                aggregates: vec![AggregateExpr::count_star("c")],
+                distinct: vec![false],
+                output: AggregateOutput::Final,
+                unsorted_map_keys_from: None,
+                unique_keys: false,
+                sorted_key: None,
+            },
+            time,
+        });
+        let worker = WorkerContext::new(Arc::new(NoTables::new()));
+        lower(&plan(root), &worker, mode, |_| {
+            Ok(SourceBinding {
+                source: typed(micros()),
+                columns: vec![0],
+            })
+        })
+    };
+    let states = |time, mode| {
+        let stage = count(time, mode).unwrap().stateful().remove(0);
+        stage.states.keys().cloned().collect::<Vec<_>>()
+    };
+    let time = Some(StreamDedupTime {
+        column: 0,
+        window: false,
+    });
+    let append = states(time, OutputMode::Append);
+    assert_eq!(append, ["wagg0.k1"]);
+    assert_eq!(states(time, OutputMode::Update), append);
+    assert_eq!(states(time, OutputMode::Complete), append);
+    assert_eq!(states(None, OutputMode::Update), ["agg.k1"]);
+
+    let error = count(None, OutputMode::Append).unwrap_err().to_string();
+    assert!(error.contains("without a watermark in append"), "{error}");
 }
 
 /// A deduplication is a stage with its own state: a watermark below it is read from its input, and
