@@ -203,6 +203,7 @@ registry! {
     (sort_merge_join, SortMergeJoin, POST_MIGRATION_READER_VERSION, Semantic, "The `SortMergeJoin` node: a join of its inputs sorted on the keys (a `MERGE` hint or `krishiv.exec.join.strategy`)."),
     (spark_dpp_filter, SparkDppFilter, POST_MIGRATION_READER_VERSION, Semantic, "A scan's runtime filter marked as Spark's dynamic partition pruning filter (`ScanRuntimeFilter.spark_dpp`, VS-1 note §4 item 2): under a read prefix that may raise, the scan skips the partitions it drops, as Spark never reads them; a reader without it would read them and could raise where Spark does not."),
     (spark_version, SparkVersion, POST_MIGRATION_READER_VERSION, Semantic, "The `spark_version` expression environment setting (the session's Spark profile when it is not 4.2, which every default 0.3 session sets as 4.3; absent is 4.2, what plans written before the feature ran, so a 0.2 writer's plan keeps its meaning on a 0.3 reader): the kernels and function bindings reproduce that release, e.g. a Spark 4.2 `from_json`/`from_csv`/`from_xml` `TIME(p)` read keeps six fraction digits whatever `p`, and Spark 4.3 cuts a string cast to `TIME(p)` to `p` digits."),
+    (stream_aggregate_time_v1, StreamAggregateTimeV1, POST_MIGRATION_READER_VERSION, Semantic, "The event time among the grouping keys of a `StreamIncAggregate` node (`StreamAggregateNode.time`): the watermark drops its late rows and closes its groups (0.4 S4). A reader without it would keep every group for ever and count late rows."),
     (stream_dedup_v1, StreamDedupV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamDedup` node: the first row of each key of an append-only stream, the keys kept in state (0.4 P4-T032)."),
     (stream_exchange, StreamExchange, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamExchange` and `StreamExchangeSource` nodes: a stream plan's exchange over a stream edge, routed by key group (0.4 S1)."),
     (stream_join_v1, StreamJoinV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamSymmetricJoin` node: the join of two append-only streams, each kept in state for the other (0.4 S13)."),
@@ -649,6 +650,11 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             PhysNode::PythonEval { .. } => Some(Feature::PythonUdf),
             PhysNode::Sample { .. } => Some(Feature::Sample),
             PhysNode::Tail { .. } => Some(Feature::Tail),
+            PhysNode::StreamIncAggregate(a) | PhysNode::StreamRecomputeGroups(a)
+                if a.time.is_some() =>
+            {
+                Some(Feature::StreamAggregateTimeV1)
+            }
             PhysNode::StreamDeltaScan(_)
             | PhysNode::StreamDeltaJoin(_)
             | PhysNode::StreamIncAggregate(_)

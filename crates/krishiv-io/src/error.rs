@@ -289,6 +289,28 @@ pub(crate) fn write_failed(path: &str, reason: &str) -> KrishivError {
     .with_cause(internal(reason))
 }
 
+/// [`write_failed`] for a write the store itself refused or failed. When it denied access (HTTP 401 or 403) the
+/// cause is `KRISHIV_OBJECT_STORE_ACCESS_DENIED`, which has no parameters, so a client learns that the
+/// write lacked a right; the path and the store's text are logged.
+pub(crate) fn store_write_failed(path: &str, error: &object_store::Error) -> KrishivError {
+    let reason = error.to_string();
+    if !matches!(
+        error,
+        object_store::Error::PermissionDenied { .. } | object_store::Error::Unauthenticated { .. }
+    ) {
+        return write_failed(path, &reason);
+    }
+    tracing::warn!(
+        path,
+        reason = &*krishiv_common::redact::redact(&reason),
+        "object store denied a write"
+    );
+    KrishivError::from(TaskWriteFailed {
+        path: path.to_owned(),
+    })
+    .with_cause(KrishivObjectStoreAccessDenied {}.into())
+}
+
 /// `KRISHIV_UNSUPPORTED_FEATURE`.
 pub(crate) fn unsupported(feature: impl Into<String>) -> KrishivError {
     KrishivUnsupportedFeature {

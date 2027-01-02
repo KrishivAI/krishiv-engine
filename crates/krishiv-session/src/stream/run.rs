@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
 
 use krishiv_common::config::{
-    Config, ConfigEntry, ConfigValue, STREAM_RECOVERY_MAX_ANCESTORS,
+    Config, ConfigEntry, ConfigValue, PIPELINES_REQUEST_ID, STREAM_RECOVERY_MAX_ANCESTORS,
     STREAM_RECOVERY_MAX_FAILED_STARTS, STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT,
-    STREAM_RECOVERY_VERIFY_STATE,
+    STREAM_RECOVERY_VERIFY_STATE, STREAM_STATE_FORMAT_UPGRADE, STREAM_WRITER_TOKEN,
 };
 use krishiv_common::error::KrishivError;
 use krishiv_exec::{ExecConfig, QueryContext, QueryId, WorkloadClass};
@@ -31,8 +31,8 @@ use krishiv_stream::metadata::{CheckpointMetadata, new_query_id};
 use krishiv_stream::plan_check::{Matching, OnDefinitionChange};
 use krishiv_stream::query::{QueryRun, Stateless, run_query};
 use krishiv_stream::recovery::{
-    CheckpointLocation, FallBackFacts, QueryState, StartConfig, StatePlan, StateStart, WriterClaim,
-    instance_budget,
+    CheckpointLocation, FallBackFacts, QueryState, StartConfig, StateFormatUpgrade, StatePlan,
+    StateStart, WriterClaim, instance_budget,
 };
 use krishiv_stream::source_ids::PlanSources;
 use krishiv_stream::trigger::StreamTrigger;
@@ -182,7 +182,30 @@ fn start_config(config: &Config, started_at_ms: i64) -> StartConfig {
         // The query has one source, and the API has no source names yet.
         sources: PlanSources::Unnamed(1),
         started_at_ms,
-        claim: WriterClaim::default(),
+        claim: writer_claim(config),
+    }
+}
+
+/// The writer the session's settings name for the query. Its scope belongs to a pipeline: a query
+/// has its checkpoint location.
+fn writer_claim(config: &Config) -> WriterClaim {
+    WriterClaim {
+        token: config
+            .get(&STREAM_WRITER_TOKEN)
+            .and_then(ConfigValue::as_int)
+            .and_then(|n| u64::try_from(n).ok()),
+        update_id: config
+            .get(&PIPELINES_REQUEST_ID)
+            .and_then(ConfigValue::as_str)
+            .map(ToOwned::to_owned),
+        state_format_upgrade: config
+            .get(&STREAM_STATE_FORMAT_UPGRADE)
+            .and_then(ConfigValue::as_str)
+            .map(|choice| match choice {
+                "allow" => StateFormatUpgrade::Allow,
+                _ => StateFormatUpgrade::Refuse,
+            }),
+        ..WriterClaim::default()
     }
 }
 
