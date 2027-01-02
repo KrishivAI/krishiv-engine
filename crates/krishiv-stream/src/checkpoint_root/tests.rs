@@ -43,9 +43,9 @@ struct Faults {
     unlisted: Option<&'static str>,
     /// After this many more listings another run writes [`WRITTEN`].
     write_after: Option<usize>,
-    /// The next listing that has a name ending so leaves out the files of these ends: they were written
-    /// while it ran, and it had passed their places.
-    passed: Option<(&'static str, Vec<&'static str>)>,
+    /// One after the other: the next listing that has a name ending so leaves out the files of these ends.
+    /// They were written while it ran, and it had passed their places.
+    passed: Vec<(&'static str, Vec<&'static str>)>,
     /// In each of so many more listings of `log/` another run adds the next entry after it.
     grows: usize,
 }
@@ -157,7 +157,11 @@ impl ObjectStore for FaultStore {
                 }
             }
         }
-        let passed = self.faults.lock().ok().and_then(|f| f.passed.clone());
+        let passed = self
+            .faults
+            .lock()
+            .ok()
+            .and_then(|f| f.passed.first().cloned());
         let Some((name, passed)) = passed else {
             return listed;
         };
@@ -172,7 +176,7 @@ impl ObjectStore for FaultStore {
             return stream::iter(all).boxed();
         }
         if let Ok(mut f) = self.faults.lock() {
-            f.passed = None;
+            f.passed.remove(0);
         }
         let left = all
             .into_iter()
@@ -508,8 +512,8 @@ impl SyncFound for Disk {
 /// them is found without those it speaks of, and those come first.
 #[tokio::test]
 async fn a_found_file_comes_after_those_it_speaks_of() {
-    // Each directory is listed twice.
-    for lists in 1..=2 * DIRS.len() {
+    // An empty directory is listed once, so the files come after each of the lists in turn.
+    for lists in 1..=DIRS.len() {
         let (store, root) = root();
         let root = root.with_sync(Arc::new(Disk::default()));
         let f = Faults {
@@ -584,7 +588,7 @@ async fn a_listing_that_passed_an_earlier_file_does_not_leave_it_out() {
                 other.create(rel, b"x".to_vec()).await.unwrap();
             }
             let f = Faults {
-                passed: Some((later, vec![earlier])),
+                passed: vec![(later, vec![earlier])],
                 ..Faults::default()
             };
             set(&store, f);
@@ -605,7 +609,7 @@ async fn a_file_that_comes_after_the_first_listing_is_left_for_the_next() {
         root.create(rel, b"x".to_vec()).await.unwrap();
     }
     let f = Faults {
-        passed: Some(("sources/0/9", vec!["sources/1/7", "sources/1/8"])),
+        passed: vec![("sources/0/9", vec!["sources/1/7", "sources/1/8"])],
         ..Faults::default()
     };
     set(&store, f);
@@ -616,5 +620,37 @@ async fn a_file_that_comes_after_the_first_listing_is_left_for_the_next() {
         let found = root.found().await.unwrap();
         let names: Vec<&str> = found.iter().map(|f| f.rel.as_str()).collect();
         assert_eq!(names, want);
+    }
+}
+
+/// Another run, slower than the first, writes two files while the second listing runs, which has the later
+/// one only. Its place is before a file of the first listing, but its own record is missing: the directory
+/// is listed once more, and both are found in their order.
+#[tokio::test]
+async fn a_slower_runs_file_is_not_found_without_the_one_before_it() {
+    for slow in [
+        ["generations/0", "generations/0.end"],
+        ["epochs/8.json", "epochs/8.cut.json"],
+    ] {
+        let [record, later] = slow;
+        let newest = if later.starts_with("epochs") {
+            "epochs/9.json"
+        } else {
+            "generations/1"
+        };
+        let (store, root) = root();
+        let root = root.with_sync(Arc::new(Disk::default()));
+        let other = CheckpointRoot::new(Arc::clone(&root.store), root.root.clone());
+        for rel in [newest, record, later] {
+            other.create(rel, b"x".to_vec()).await.unwrap();
+        }
+        let f = Faults {
+            passed: vec![(newest, vec![record, later]), (newest, vec![record])],
+            ..Faults::default()
+        };
+        set(&store, f);
+        let found = root.found().await.unwrap();
+        let names: Vec<&str> = found.iter().map(|f| f.rel.as_str()).collect();
+        assert_eq!(names, [record, later, newest]);
     }
 }

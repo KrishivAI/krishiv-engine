@@ -224,6 +224,21 @@ async fn generations_group_their_three_files() {
 }
 
 #[tokio::test]
+async fn only_a_generations_own_files_count_as_one() {
+    let (_, log) = log();
+    for name in ["4294967295.bak", "9.restore.old", "old", "8.END"] {
+        let rel = format!("generations/{name}");
+        log.root.create(&rel, b"x".to_vec()).await.unwrap();
+    }
+    assert_eq!(log.newest_generation().await.unwrap(), None);
+    assert!(log.create_start(1, &start(N)).await.is_ok());
+    assert!(log.create_restore(2, &restore()).await.is_ok());
+    assert_eq!(log.newest_generation().await.unwrap(), Some(2));
+    assert!(log.create_end(3, &end()).await.is_ok());
+    assert_eq!(log.newest_generation().await.unwrap(), Some(3));
+}
+
+#[tokio::test]
 async fn the_downgrade_check_reads_the_store() {
     let (_, log) = log();
     assert!(log.create_start(1, &start(N)).await.is_ok());

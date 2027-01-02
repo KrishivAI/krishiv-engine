@@ -20,7 +20,7 @@ use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt as _, PutMode, PutOptions};
 
 use crate::checkpoint_file::{concurrent_update, is_own_create};
-use crate::checkpoint_log::HINT_DIR;
+use crate::checkpoint_log::{HINT_DIR, MAX_LISTS, outrun};
 use crate::coordinator::store::{CheckpointStore, PutOutcome};
 use crate::log_entry::LOG_DIR;
 use crate::metadata::METADATA_PATH;
@@ -191,34 +191,43 @@ impl CheckpointRoot {
     }
 
     /// The files below `dir`, each after those of its own directory that it speaks of. One listing is
-    /// no picture of one moment: of two files written while it runs, it may have the later one only. So
-    /// it is made twice, and the second one has every file that was there before those of the first. A
-    /// file that only the second has, and that is not before one of the first, came later: it is left
-    /// out, since the second may lack what came before it.
+    /// no picture of one moment: of two files written while it runs, it may have the later one only. The
+    /// next one has every file that was there before those of the last, so the two are compared. A file
+    /// that is new and comes after all of the last list is left out, since what was written before it may
+    /// be missing. One that is new and comes before one of them may be what that one speaks of, or the
+    /// work of a slower run with a gap of its own: then the directory is listed again, until there is none.
     async fn found_below(&self, dir: &str) -> Result<Vec<FoundFile>, KrishivError> {
-        let first = self.list_below(dir).await?;
+        let mut last = self.list_below(dir).await?;
         // Nothing is synced of files that are all known to be durable.
         let synced = self.durable().is_some();
-        if first.is_empty() || (synced && !first.iter().any(|f| self.needs_sync(f))) {
-            return Ok(first);
+        if last.is_empty() || (synced && !last.iter().any(|f| self.needs_sync(f))) {
+            return Ok(last);
         }
-        let first: HashSet<FoundFile> = first.into_iter().collect();
-        let mut list = self.list_below(dir).await?;
-        list.sort_by(|a, b| place(&a.rel).cmp(&place(&b.rel)));
-        let mut within = None;
-        let mut found: Vec<FoundFile> = list
-            .into_iter()
-            .rev()
-            .filter(|f| {
+        for _ in 1..MAX_LISTS {
+            let known: HashSet<FoundFile> = last.into_iter().collect();
+            let mut list = self.list_below(dir).await?;
+            list.sort_by(|a, b| place(&a.rel).cmp(&place(&b.rel)));
+            let mut within = None;
+            let mut gap = false;
+            let mut found = Vec::with_capacity(list.len());
+            for f in list.iter().rev() {
                 let folder = place(&f.rel).0;
-                if first.contains(f) {
-                    within = Some(folder.to_owned());
+                if known.contains(f) {
+                    within = Some(folder);
+                } else if within == Some(folder) {
+                    gap = true;
+                } else {
+                    continue;
                 }
-                within.as_deref() == Some(folder)
-            })
-            .collect();
-        found.reverse();
-        Ok(found)
+                found.push(f.clone());
+            }
+            if !gap {
+                found.reverse();
+                return Ok(found);
+            }
+            last = list;
+        }
+        Err(outrun(None))
     }
 
     /// Makes durable what came before `rel`, a file that is not known to be: it may speak of any of
