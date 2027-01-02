@@ -27,6 +27,7 @@ use crate::plan_check::{Matching, OnDefinitionChange, OperatorDescriptor, Operat
 use crate::recovery::{FallBackFacts, QueryState, StatePlan, StateStart};
 use crate::released::ReleasedThrough;
 use crate::state_layout::open_state;
+use crate::ttl::StateBound;
 
 /// A sum of the rows seen so far, one output row at each barrier.
 struct RunningSum {
@@ -57,6 +58,7 @@ impl StreamStateOp for RunningSum {
                 backend,
                 layout,
                 restore,
+                ..
             } = &self.state;
             let handle = open_state(&**backend, ctx, *operator, layout, restore.as_ref()).await?;
             let key = key();
@@ -138,14 +140,14 @@ fn descriptor() -> OperatorDescriptor {
 }
 
 /// What outlives one run: the state backend and what a start reserves from.
-struct Process {
-    state: QueryState,
-    budget: Arc<InstanceBudget>,
-    pool: Arc<dyn MemoryPool>,
+pub(super) struct Process {
+    pub(super) state: QueryState,
+    pub(super) budget: Arc<InstanceBudget>,
+    pub(super) pool: Arc<dyn MemoryPool>,
 }
 
 impl Process {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::with(QueryState::memory(), 1)
     }
 
@@ -186,6 +188,7 @@ impl Process {
             partitions: 1,
             fall_back: FallBackFacts::default(),
             sources: Vec::new(),
+            ttl: None,
         };
         StateStart::new(
             self.state.clone(),
@@ -213,6 +216,8 @@ impl Process {
             StatefulStage {
                 name: "RunningSum",
                 descriptor: descriptor(),
+                bound: StateBound::Bounded,
+                event_time: false,
                 build: Arc::new(move |state| {
                     Ok(Arc::new(RunningSum {
                         state,
@@ -228,7 +233,7 @@ impl Process {
     }
 }
 
-async fn newest_manifest(query: &Query) -> Manifest {
+pub(super) async fn newest_manifest(query: &Query) -> Manifest {
     let log = CheckpointLog::new(query.root.clone(), WriterId::random());
     let view = log.view().await.unwrap();
     view.entries()

@@ -8,6 +8,8 @@ use krishiv_types::stream::{EpochId, QueryId};
 
 use super::*;
 
+mod ttl;
+
 fn g() -> KeyGroup {
     KeyGroup::new(1).unwrap_or_else(|| unreachable!("valid key group"))
 }

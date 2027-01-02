@@ -58,6 +58,8 @@ type Demand = (usize, Option<Attrs>);
 struct Graph {
     nodes: Vec<Arc<LogicalPlan>>,
     index: crate::expr::AddrMap<LogicalPlan, usize>,
+    /// Whether the plan has a watermark, as only one over a stream does.
+    watermarked: bool,
 }
 
 impl Graph {
@@ -65,6 +67,7 @@ impl Graph {
         let mut g = Self {
             nodes: Vec::new(),
             index: Default::default(),
+            watermarked: false,
         };
         let mut stack = vec![Arc::clone(root)];
         while let Some(p) = stack.pop() {
@@ -72,6 +75,7 @@ impl Graph {
                 continue;
             }
             g.index.insert(Arc::as_ptr(&p), g.nodes.len());
+            g.watermarked |= matches!(p.node, PlanNode::EventTimeWatermark { .. });
             p.for_each_child(&mut |c| stack.push(Arc::clone(c)));
             subqueries(&p, &mut |_, s| stack.push(Arc::clone(s)));
             g.nodes.push(p);
@@ -98,6 +102,9 @@ impl Graph {
             } => {
                 let mut need = refs(&keep(aggregates, req));
                 grouping_refs(p, &mut need);
+                if self.watermarked {
+                    event_time_need(p, input, &mut need);
+                }
                 child(input, Some(need));
             }
             PlanNode::Expand {
@@ -389,6 +396,9 @@ impl Rewrite<'_> {
                 };
                 let mut need = refs(&kept);
                 grouping_refs(&rebuilt, &mut need);
+                if self.graph.watermarked {
+                    event_time_need(&rebuilt, input, &mut need);
+                }
                 let aggregates = kept;
                 let node = PlanNode::Aggregate {
                     input: narrow(input, &need),
@@ -632,7 +642,8 @@ fn keep(exprs: &[Arc<Expr>], req: &Attrs) -> Vec<Arc<Expr>> {
 /// [`prune`] would keep them (a common-subexpression input aside): the walk goes from `p`
 /// through filters, projections and aggregates, each aggregate and projection narrowed to what
 /// the node above reads, and stops at any other node, which stays the same `Arc` (a scan read elsewhere stays
-/// shared). A node whose input did not change is returned as it is.
+/// shared). A node whose input did not change is returned as it is. An event time that [`event_time_need`] would keep
+/// is not: the plan stays right without it, and a state TTL on the event clock is refused at the start.
 pub(crate) fn narrow_aggregate_outputs(p: &Arc<LogicalPlan>, req: &Attrs) -> Arc<LogicalPlan> {
     match &p.node {
         PlanNode::Aggregate {
@@ -742,14 +753,38 @@ fn dedup_need(
     let mut need = req.clone();
     p.for_each_expr(&mut |e| references_into(e, &mut need));
     if within_watermark {
-        let times = EventTimes::of(input);
-        for c in input.resolved_output().into_iter().flatten() {
-            if times.delay_ms(input, c.id).is_some() {
-                need.insert(c.id);
-            }
-        }
+        watermarked_columns(&EventTimes::of(input), input, &mut need);
     }
     need
+}
+
+/// Adds the event time the aggregate `p` over `input` may measure a state TTL on (`krishiv.stream.stateTtl`), which
+/// nothing else in the plan reads. Groups with an event time in their key have it already, and the one group of an
+/// aggregate without keys does not expire.
+fn event_time_need(p: &LogicalPlan, input: &Arc<LogicalPlan>, need: &mut Attrs) {
+    let PlanNode::Aggregate {
+        grouping: Grouping::GroupBy(keys),
+        ..
+    } = &p.node
+    else {
+        return;
+    };
+    if keys.is_empty() {
+        return;
+    }
+    let times = EventTimes::of(input);
+    if !keys.iter().any(|key| times.marks_expr(input, key)) {
+        watermarked_columns(&times, input, need);
+    }
+}
+
+/// Adds the columns of `input` that carry a watermark.
+fn watermarked_columns(times: &EventTimes, input: &Arc<LogicalPlan>, need: &mut Attrs) {
+    for c in input.resolved_output().into_iter().flatten() {
+        if times.delay_ms(input, c.id).is_some() {
+            need.insert(c.id);
+        }
+    }
 }
 
 /// What a join reads of its inputs: what is read of it, and its condition.

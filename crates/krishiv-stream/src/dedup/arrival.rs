@@ -38,6 +38,7 @@ use crate::columns::key_column;
 use crate::context::StreamTaskContext;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 use crate::state_layout::{OperatorLayout, RestoreFrom};
+use crate::ttl::TtlStart;
 
 /// No row is late and nothing is evicted.
 const NO_WATERMARK: WatermarkView = WatermarkView {
@@ -142,6 +143,8 @@ impl ArrivalDedup {
                 backend: spec.backend,
                 layout: spec.layout,
                 restore: spec.restore,
+                // The arrival window bounds the state.
+                ttl: TtlStart::default(),
             })?,
         })
     }

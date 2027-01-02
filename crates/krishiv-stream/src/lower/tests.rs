@@ -128,10 +128,46 @@ pub(crate) fn lowered(
     source: Arc<dyn StreamSource>,
     columns: Vec<usize>,
 ) -> Result<LoweredQuery, KrishivError> {
+    lowered_in(OutputMode::Append, root, source, columns)
+}
+
+/// As [`lowered`], for a query in update mode.
+pub(crate) fn updating(
+    root: PhysNode,
+    source: Arc<dyn StreamSource>,
+    columns: Vec<usize>,
+) -> Result<LoweredQuery, KrishivError> {
+    lowered_in(OutputMode::Update, root, source, columns)
+}
+
+fn lowered_in(
+    mode: OutputMode,
+    root: PhysNode,
+    source: Arc<dyn StreamSource>,
+    columns: Vec<usize>,
+) -> Result<LoweredQuery, KrishivError> {
     let worker = WorkerContext::new(Arc::new(NoTables::new()));
-    lower(&plan(root), &worker, OutputMode::Append, |leaf| {
+    lower(&plan(root), &worker, mode, |leaf| {
         assert_eq!(leaf.output.len(), 1);
         Ok(SourceBinding { source, columns })
+    })
+}
+
+/// `SELECT k, count(*) GROUP BY k` over the first column of `input`.
+pub(crate) fn counted(input: PhysNode) -> PhysNode {
+    PhysNode::StreamIncAggregate(StreamAggregatePlan {
+        input: Box::new(input),
+        operator_id: krishiv_exec::physical::OperatorId(7),
+        aggregate: AggregatePlan {
+            group_by: vec![0],
+            aggregates: vec![AggregateExpr::count_star("c")],
+            distinct: vec![false],
+            output: AggregateOutput::Final,
+            unsorted_map_keys_from: None,
+            unique_keys: false,
+            sorted_key: None,
+        },
+        time: None,
     })
 }
 
@@ -427,30 +463,7 @@ fn two_watermarks_on_the_same_rows_are_read_by_two_stages() {
 /// a query, so it is not part of what the state was made by.
 #[test]
 fn an_aggregate_over_a_watermark_reads_it_and_ignores_the_delay_in_its_definition() {
-    let count = |input: PhysNode| {
-        let root = PhysNode::StreamIncAggregate(StreamAggregatePlan {
-            input: Box::new(input),
-            operator_id: krishiv_exec::physical::OperatorId(7),
-            aggregate: AggregatePlan {
-                group_by: vec![0],
-                aggregates: vec![AggregateExpr::count_star("c")],
-                distinct: vec![false],
-                output: AggregateOutput::Final,
-                unsorted_map_keys_from: None,
-                unique_keys: false,
-                sorted_key: None,
-            },
-            time: None,
-        });
-        let worker = WorkerContext::new(Arc::new(NoTables::new()));
-        lower(&plan(root), &worker, OutputMode::Update, |_| {
-            Ok(SourceBinding {
-                source: typed(micros()),
-                columns: vec![0],
-            })
-        })
-        .unwrap()
-    };
+    let count = |input: PhysNode| updating(counted(input), typed(micros()), vec![0]).unwrap();
     let (short, long) = (
         count(watermark(0, leaf(), 5)),
         count(watermark(0, leaf(), 9)),
@@ -462,6 +475,50 @@ fn an_aggregate_over_a_watermark_reads_it_and_ignores_the_delay_in_its_definitio
         (stage.lineage, stage.detail)
     };
     assert_eq!(hashes(&short), hashes(&long));
+    // Nothing but a state TTL removes its groups, and the event clock has a column to read.
+    let op = short.ttl_operators().remove(0);
+    assert_eq!((op.bound, op.event_time), (StateBound::Ttl, true));
+}
+
+/// The event time is followed to the aggregate's input through what is between it and the watermark.
+#[test]
+fn an_aggregate_finds_the_event_time_in_its_input() {
+    let column = |index| ProjectItemPlan::Column { index, name: None };
+    let flag = || ProjectItemPlan::Expr {
+        name: "flag".to_owned(),
+        expr: Arc::new(Expr::new(ExprNode::Literal(Literal::Boolean(true)))),
+    };
+    let project = |input: PhysNode, items: Vec<ProjectItemPlan>| PhysNode::Project {
+        input: Box::new(input),
+        layout: vec![AttrId(0)],
+        items,
+        nullable: None,
+        subqueries: Vec::new(),
+    };
+    let filter = |input: PhysNode| PhysNode::Filter {
+        input: Box::new(input),
+        layout: vec![AttrId(0)],
+        predicate: Arc::new(Expr::new(ExprNode::Literal(Literal::Boolean(true)))),
+        subqueries: Vec::new(),
+    };
+    let marked = || watermark(0, leaf(), 5);
+    let moved = || project(marked(), vec![flag(), column(0)]);
+
+    assert_eq!(event_time_column(&marked()), Some(0));
+    assert_eq!(event_time_column(&filter(marked())), Some(0));
+    assert_eq!(event_time_column(&moved()), Some(1));
+    assert_eq!(event_time_column(&filter(moved())), Some(1));
+    for without in [leaf(), filter(leaf()), project(marked(), vec![flag()])] {
+        assert_eq!(event_time_column(&without), None, "{without:?}");
+    }
+
+    let has_event_time = |input: PhysNode| {
+        let query = updating(counted(input), typed(micros()), vec![0]).unwrap();
+        query.ttl_operators()[0].event_time
+    };
+    assert!(has_event_time(moved()));
+    assert!(!has_event_time(project(marked(), vec![flag()])));
+    assert!(!has_event_time(leaf()));
 }
 
 /// The watermark closes the groups of an aggregate by event time, which is what append mode emits. The state of such
@@ -504,6 +561,13 @@ fn an_aggregate_by_event_time_runs_in_append_mode() {
     assert_eq!(states(time, OutputMode::Update), append);
     assert_eq!(states(time, OutputMode::Complete), append);
     assert_eq!(states(None, OutputMode::Update), ["agg.k1"]);
+
+    // A state TTL is for what no watermark closes: complete mode closes nothing.
+    let bound = |time, mode| count(time, mode).unwrap().ttl_operators().remove(0).bound;
+    assert_eq!(bound(time, OutputMode::Append), StateBound::Bounded);
+    assert_eq!(bound(time, OutputMode::Update), StateBound::Bounded);
+    assert_eq!(bound(time, OutputMode::Complete), StateBound::Ttl);
+    assert_eq!(bound(None, OutputMode::Update), StateBound::Ttl);
 
     let error = count(None, OutputMode::Append).unwrap_err().to_string();
     assert!(error.contains("without a watermark in append"), "{error}");
@@ -562,6 +626,9 @@ fn a_deduplication_is_a_stateful_stage_that_reads_the_watermark_below_it() {
     assert_ne!(stages[0].lineage, stages[1].lineage);
     let states: Vec<_> = stages.iter().map(|s| s.states.len()).collect();
     assert_eq!(states.iter().sum::<usize>(), 3);
+    // From the sink, as the descriptors: the one without a time has nothing but a TTL.
+    let bounds: Vec<_> = (chain.ttl_operators().iter().map(|op| op.bound)).collect();
+    assert_eq!(bounds, [StateBound::Ttl, StateBound::Bounded]);
 }
 
 /// `dropDuplicates([])`: a stage without state that lets the query start and fails its first batch.

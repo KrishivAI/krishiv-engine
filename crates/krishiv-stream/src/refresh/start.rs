@@ -84,6 +84,8 @@ pub fn state_plan(
         partitions,
         fall_back: FallBackFacts::default(),
         sources,
+        // A view's refresh applies no state TTL.
+        ttl: None,
     }
 }
 

@@ -688,3 +688,57 @@ fn a_memory_query_with_a_reserved_view_name_never_starts() {
         }
     });
 }
+
+/// The state TTL of this engine: what it cannot keep is refused before the checkpoint folder is used.
+#[test]
+fn a_state_ttl_the_query_cannot_apply_is_refused() {
+    const TTL: &str = "krishiv.stream.stateTtl";
+    const CLOCK: &str = "krishiv.stream.stateTtl.clock";
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().to_str().unwrap();
+    block_on(async {
+        let session = session().await.unwrap();
+        session.conf().set(TTL, "1h").unwrap();
+        let writer = |frame: DataFrame, mode: &str| {
+            (frame.write_stream().format("noop").output_mode(mode)).option("checkpointLocation", at)
+        };
+        let deduplicated = || rate(&session).drop_duplicates(["value"]);
+        // The default clock is the event clock.
+        assert_eq!(
+            refused(&session, writer(deduplicated(), "append"), "event clock").await,
+            "KRISHIV_STATE_TTL_NEEDS_WATERMARK"
+        );
+        let marked = || {
+            rate(&session)
+                .with_watermark("timestamp", "1 minute")
+                .unwrap()
+        };
+        let untimed = || marked().select_expr(["value"]).unwrap();
+        for (frame, mode) in [
+            (untimed().drop_duplicates(["value"]), "append"),
+            (untimed().group_by(["value"]).count(), "update"),
+        ] {
+            assert_eq!(
+                refused(&session, writer(frame, mode), "no event time").await,
+                "KRISHIV_UNSUPPORTED_FEATURE",
+                "{mode}"
+            );
+        }
+        let complete = marked().group_by(["value"]).count();
+        assert_eq!(
+            refused(&session, writer(complete, "complete"), "complete mode").await,
+            "KRISHIV_STATE_TTL_COMPLETE_MODE"
+        );
+        assert_eq!(std::fs::read_dir(at).unwrap().count(), 0);
+
+        let start = async |frame: DataFrame, mode: &str| {
+            let writer = frame.write_stream().format("noop").output_mode(mode);
+            writer.start().await.unwrap().stop().await.unwrap();
+        };
+        // Nothing but the TTL reads the event time of this one.
+        start(marked().group_by(["value"]).count(), "update").await;
+        session.conf().set(CLOCK, "processing").unwrap();
+        start(deduplicated(), "append").await;
+        start(rate(&session).group_by(["value"]).count(), "update").await;
+    });
+}

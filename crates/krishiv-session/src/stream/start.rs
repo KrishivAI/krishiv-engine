@@ -140,6 +140,7 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
             sink,
             guarantee: DeliveryGuarantee::AtLeastOnce,
             trigger: request.trigger,
+            complete_mode: matches!(request.mode, OutputMode::Complete),
             plan: plan.to_string(),
             checkpoint,
             rights,

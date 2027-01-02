@@ -10,6 +10,7 @@ use krishiv_state::{StateBackend, StateOperatorId};
 
 use super::{DedupKeyPart, DedupKind, DedupTime, StreamDedup, StreamDedupSpec, internal};
 use crate::state_layout::{OperatorLayout, RestoreFrom};
+use crate::ttl::TtlStart;
 
 fn kind_of(plan: &StreamDedupPlan) -> DedupKind {
     match plan.kind {
@@ -59,6 +60,7 @@ pub fn dedup_spec(
         backend,
         layout,
         restore,
+        ttl: TtlStart::default(),
     })
 }
 

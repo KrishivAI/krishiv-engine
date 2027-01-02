@@ -419,6 +419,7 @@ pub(crate) async fn run(dir: &DirPath, job: Job) {
         partitions: PARTITIONS,
         fall_back: FallBackFacts::default(),
         sources: Vec::new(),
+        ttl: None,
     };
     let checks = StateStart::new(state.clone(), plan, InstanceBudget::new(1024), pool, None);
     let started = start(&log, &start_config(&state), &checks).await.unwrap();

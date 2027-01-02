@@ -17,7 +17,13 @@
 //! watermark: append mode emits them, once, and nothing else; update mode emits what the epoch touched first and says
 //! nothing of the eviction. Complete mode drops and evicts nothing. A NULL time is never late and never leaves.
 //!
-//! Without an event time in the key, state grows with the number of groups.
+//! # State TTL
+//! Without an event time in the key and without a state TTL the state grows with the number of groups. With a TTL
+//! ([`StreamAggregateSpec::ttl`], update mode only) a group leaves when it expires, and a later row of its keys starts a
+//! fresh group. Its age counts from the newest event time of its rows, or from its last update. A group is never
+//! forgotten inside an epoch: the rows an epoch brings for it are one result, in however many batches they come and
+//! however old they are. The one group of an aggregate without grouping keys does not expire, and a TTL has no effect
+//! where a watermark closes the groups.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Bound, Range};
@@ -28,7 +34,8 @@ use arrow_schema::SchemaRef;
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use krishiv_common::error::{
-    CannotLoadStateStoreUncategorized, InternalError, KrishivError, KrishivUnsupportedFeature,
+    CannotLoadStateStoreUncategorized, InternalError, KrishivError, KrishivStateTtlCompleteMode,
+    KrishivStateTtlNeedsWatermark, KrishivUnsupportedFeature,
 };
 use krishiv_exec::aggregate::AggregateSpec;
 use krishiv_exec::aggregate::keyed_state::KeyedAggregate;
@@ -46,7 +53,7 @@ use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochId, NoDataEpoch, WatermarkView};
 
-use crate::columns::{key_column, times_of};
+use crate::columns::{event_times, key_column, times_of};
 use crate::context::StreamTaskContext;
 use crate::join::layout::{NULL_TIME, ROW_PREFIX_LEN};
 use crate::join::overlay::{Overlay, Span};
@@ -56,6 +63,8 @@ use crate::late_rows::LateRows;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 use crate::released::ReleasedThrough;
 use crate::state_layout::{OperatorLayout, RestoreFrom, StatePlace, open_state};
+use crate::ttl::buffered::{BufferedTtl, INDEX_KEY_BYTES, Write, entries_end};
+use crate::ttl::{TtlClock, TtlStart};
 
 pub mod incremental;
 pub mod lower;
@@ -120,6 +129,10 @@ pub struct StreamAggregateSpec {
     pub layout: OperatorLayout,
     /// The snapshots of the checkpoint the query starts from; empty for a new query.
     pub restore: Option<RestoreFrom>,
+    /// The input column with the event time; a TTL of the event clock needs it.
+    pub event_time: Option<usize>,
+    /// The state TTL. An aggregate without grouping keys does not use it.
+    pub ttl: TtlStart,
 }
 
 /// The streaming aggregate operator.
@@ -158,6 +171,10 @@ struct Task {
     unsplit_bytes: usize,
     /// The groups the epoch touched; their state rows are in `overlay`, which only a checkpoint empties.
     touched: BTreeSet<Bytes>,
+    ttl: BufferedTtl,
+    /// The TTL clock's time in this epoch, as the epoch's record has it.
+    now_us: i64,
+    expired_groups: u64,
     /// What is late and what is closed, as the epoch or the last watermark said.
     watermark: WatermarkView,
     /// Every group at or below this time is gone, `i64::MIN` before the first eviction of this run.
@@ -182,6 +199,17 @@ struct Cursor {
     bytes: usize,
     /// The committed state rows of the batch's groups that `overlay` does not hold.
     found: BTreeMap<Bytes, Option<Bytes>>,
+    /// The newest event time of each group's rows in the slice, under a TTL of the event clock.
+    newest_us: BTreeMap<Bytes, i64>,
+}
+
+/// What a batch is folded into.
+struct Groups<'a> {
+    owned: &'a Range<u32>,
+    overlay: &'a Overlay,
+    touched: &'a BTreeSet<Bytes>,
+    ttl: &'a BufferedTtl,
+    now_us: i64,
 }
 
 /// How far a barrier has emitted.
@@ -283,6 +311,8 @@ impl StreamAggregate {
     ///
     /// # Errors
     /// `INTERNAL_ERROR` when the spec contradicts itself, or a grouping key's type has no state key.
+    /// `KRISHIV_STATE_TTL_COMPLETE_MODE` and `KRISHIV_STATE_TTL_NEEDS_WATERMARK` for a TTL that complete mode or an input
+    /// without an event time cannot have.
     pub fn new(spec: StreamAggregateSpec) -> Result<Self> {
         if spec.key_types.len() != spec.aggregate.group_by.len() {
             return Err(internal(format!(
@@ -316,12 +346,44 @@ impl StreamAggregate {
         }
         let base = base_name(&spec.key_types, spec.time);
         let place = spec.layout.place(&encoder.state_name(&base))?;
-        Ok(Self {
+        let op = Self {
             spec,
             keyed,
             encoder,
             place,
-        })
+        };
+        match op.ttl_clock() {
+            Some(_) if op.spec.output == StreamAggregateOutput::Complete => {
+                Err(KrishivStateTtlCompleteMode {}.into())
+            }
+            Some(TtlClock::Event) if op.spec.event_time.is_none() => {
+                Err(KrishivStateTtlNeedsWatermark {}.into())
+            }
+            _ => Ok(op),
+        }
+    }
+
+    /// How many groups the task that owns `local` removed because their TTL ran out, counted at the checkpoint that
+    /// removes them.
+    ///
+    /// # Errors
+    /// An internal error when `local` is another operator's.
+    pub fn expired_groups(&self, local: &mut LocalState) -> Result<u64> {
+        Ok(task_of(local)?.expired_groups)
+    }
+
+    /// The TTLs that apply to the groups: none where a watermark closes them, nor to the one group without keys.
+    fn ttl_start(&self) -> TtlStart {
+        if self.spec.key_types.is_empty() || self.evicts().is_some() {
+            TtlStart::default()
+        } else {
+            self.spec.ttl
+        }
+    }
+
+    /// The clock of the TTL that applies to the groups.
+    fn ttl_clock(&self) -> Option<TtlClock> {
+        self.ttl_start().ttl.map(|ttl| ttl.clock)
     }
 
     /// The name of the aggregate's only state, grouped by keys of `key_types` of which `time` is the event time: in its
@@ -404,12 +466,19 @@ impl StreamAggregate {
     async fn start(&self, ctx: &StreamTaskContext) -> Result<Task> {
         let spec = &self.spec;
         let backend = spec.backend.as_ref();
-        let handle = open_state(
+        let mut handle = open_state(
             backend,
             ctx,
             spec.operator,
             &spec.layout,
             spec.restore.as_ref(),
+        )
+        .await?;
+        let ttl = BufferedTtl::open(
+            handle.as_mut(),
+            self.place,
+            &ctx.key_groups,
+            self.ttl_start(),
         )
         .await?;
         Ok(Task {
@@ -430,6 +499,9 @@ impl StreamAggregate {
             split_bytes: 0,
             unsplit_bytes: 0,
             touched: BTreeSet::new(),
+            ttl,
+            now_us: i64::MIN,
+            expired_groups: 0,
             watermark: WatermarkView {
                 for_late_events_us: i64::MIN,
                 for_eviction_us: i64::MIN,
@@ -452,6 +524,7 @@ impl StreamAggregate {
         let name = self.name();
         let norm = self.encoder.encode(columns, num_rows)?;
         let key_groups = self.encoder.key_groups(columns, num_rows)?;
+        let ttl_bytes = self.ttl_clock().map_or(0, |_| INDEX_KEY_BYTES);
         let times = match self.spec.time {
             None => None,
             Some(time) => {
@@ -480,7 +553,7 @@ impl StreamAggregate {
                         encode_window_key(key_group(group)?, self.place.slot, time, norm)
                     }
                 };
-                check_state_key_len(key.len(), self.spec.operator.0, &name)?;
+                check_state_key_len(key.len() + ttl_bytes, self.spec.operator.0, &name)?;
                 Ok(key)
             })
             .collect()
@@ -532,11 +605,25 @@ impl StreamAggregate {
         } else {
             PREFETCH_ROWS
         };
+        let times = match (self.ttl_clock(), self.spec.event_time) {
+            (Some(TtlClock::Event), Some(ordinal)) => event_times(data, ordinal, false)?,
+            _ => Vec::new(),
+        };
         let start = task.resume;
         let mut end = start;
+        let mut newest_us = BTreeMap::new();
         let mut found = BTreeMap::new();
         let mut bytes = 0;
         for rows in keys.get(start..).unwrap_or_default().chunks(chunk) {
+            for (key, &time) in rows.iter().zip(times.get(end..).unwrap_or_default()) {
+                let base_us = task.ttl.base_us(time, task.now_us);
+                if let Some(newest) = newest_us.get_mut(key) {
+                    *newest = base_us.max(*newest);
+                } else {
+                    bytes += key.len() + TOUCHED_BYTES;
+                    newest_us.insert(key.clone(), base_us);
+                }
+            }
             end += rows.len();
             let wanted: BTreeSet<Bytes> = (rows.iter())
                 .filter(|key| task.overlay.get(key).is_none() && !found.contains_key(*key))
@@ -565,6 +652,7 @@ impl StreamAggregate {
             end,
             bytes,
             found,
+            newest_us,
         });
         Ok(if end < num_rows {
             PrefetchStep::More
@@ -607,15 +695,21 @@ impl StreamAggregate {
             slice = Batch::new(batch.data().slice(cursor.start, length));
             &slice
         };
-        let folded = self.fold_rows(part, cursor, &task.overlay, &task.groups, &mut task.scratch);
-        let Some(rows) = folded? else {
+        let groups = Groups {
+            owned: &task.groups,
+            overlay: &task.overlay,
+            touched: &task.touched,
+            ttl: &task.ttl,
+            now_us: task.now_us,
+        };
+        let folded = self.fold_rows(part, cursor, &groups, &mut task.scratch);
+        let Some(writes) = folded? else {
             return Ok(OperatorOutput::NeedMemory {
                 bytes: task.scratch.refused,
             });
         };
-        let bytes = rows
-            .iter()
-            .map(|(key, value)| Overlay::entry_bytes(key, value) + TOUCHED_BYTES)
+        let bytes = (writes.iter())
+            .map(|write| write.bytes() + TOUCHED_BYTES)
             .sum();
         if task.memory.try_grow(bytes).is_err() {
             return Ok(OperatorOutput::NeedMemory { bytes });
@@ -628,40 +722,50 @@ impl StreamAggregate {
             task.split_bytes = 0;
         }
         (task.pinned).shrink(task.pinned.size().saturating_sub(task.split_bytes));
-        for (key, value) in rows {
-            task.touched.insert(key.clone());
-            task.overlay.put(key, value);
+        for write in writes {
+            task.touched.insert(write.key().clone());
+            task.ttl.apply(write, &mut task.overlay)?;
         }
         task.settle_memory();
         Ok(OperatorOutput::NeedMoreInput(None))
     }
 
-    /// The new state rows of the groups of `batch`; `None` when `scratch` was refused.
+    /// The writes of the groups of `batch`; `None` when `scratch` was refused.
     fn fold_rows(
         &self,
         batch: &Batch,
         cursor: &Cursor,
-        overlay: &Overlay,
-        groups: &Range<u32>,
+        groups: &Groups<'_>,
         scratch: &mut Scratch,
-    ) -> Result<Option<Vec<(Bytes, Bytes)>>> {
+    ) -> Result<Option<Vec<Write>>> {
         let Some(new) = (self.keyed).partial(batch, &mut |total| scratch.hold(total))? else {
             return Ok(None);
         };
         if new.num_rows() == 0 {
             return Ok(Some(Vec::new()));
         }
+        let (ttl, now_us) = (groups.ttl, groups.now_us);
         let columns = &new.columns()[..self.keyed.keys()];
-        let keys = self.state_keys(columns, new.num_rows(), groups)?;
+        let keys = self.state_keys(columns, new.num_rows(), groups.owned)?;
         let mut stored = Vec::new();
+        // The expiry of each group's entry as it is, live or not.
+        let mut expiries = Vec::with_capacity(keys.len());
         for key in &keys {
-            let value = match overlay.get(key) {
-                Some(value) => value,
+            let entry = match groups.overlay.get(key) {
+                Some(value) => value.map(|value| ttl.waiting(value)),
                 None => (cursor.found.get(key))
                     .ok_or_else(|| internal("a group of a stream aggregate was not looked up"))?
-                    .as_ref(),
+                    .as_ref()
+                    .map(|value| ttl.stored(value)),
             };
-            stored.extend(value.map(|value| (key, value)));
+            let entry = entry.transpose()?;
+            expiries.push(entry.and_then(|entry| entry.expires_at_us));
+            // What this epoch wrote is part of its result, expired or not.
+            stored.extend(
+                entry
+                    .filter(|entry| ttl.live(entry, now_us) || groups.touched.contains(key))
+                    .map(|entry| (key, entry.payload)),
+            );
         }
         let held = new.get_array_memory_size();
         let Some(stored) = self.decode(&stored, held, scratch)? else {
@@ -677,24 +781,28 @@ impl StreamAggregate {
             return Ok(None);
         }
         keys.into_iter()
+            .zip(expiries)
             .enumerate()
-            .map(|(row, key)| {
-                let mut value = Vec::from(self.place.start_value(0));
+            .map(|(row, (key, old))| {
+                let base_us = cursor.newest_us.get(&key).copied().unwrap_or(now_us);
+                let keep = ttl.stamp(base_us, old, now_us);
+                let mut value = Vec::from(ttl.start_value(keep, 0));
                 encode_row(merged.columns(), row, &mut value).map_err(|e| {
                     internal(format!(
                         "a row of stream aggregate state has no encoding: {e}"
                     ))
                 })?;
-                Ok((key, Bytes::from(value)))
+                Ok(ttl.write(key, Bytes::from(value), keep, old))
             })
             .collect::<Result<Vec<_>>>()
             .map(Some)
     }
 
-    /// The state rows of `entries`, over `held` bytes the step already holds; `None` when `scratch` was refused.
+    /// The state rows of `entries` (keys and payloads), over `held` bytes the step already holds; `None` when `scratch`
+    /// was refused.
     fn decode(
         &self,
-        entries: &[(&Bytes, &Bytes)],
+        entries: &[(&Bytes, &[u8])],
         held: usize,
         scratch: &mut Scratch,
     ) -> Result<Option<RecordBatch>> {
@@ -706,10 +814,7 @@ impl StreamAggregate {
         if !scratch.hold(held + bytes) {
             return Ok(None);
         }
-        let values = entries
-            .iter()
-            .map(|(_, value)| self.place.read_value(value))
-            .collect::<Result<Vec<_>>>()?;
+        let values: Vec<&[u8]> = entries.iter().map(|(_, value)| *value).collect();
         let columns = decode_rows(schema.fields(), &values).map_err(|e| {
             let group = key_group_of(first).map_or(0, KeyGroup::get);
             e.into_state_corrupt(self.spec.operator.0, &self.name(), group)
@@ -729,7 +834,7 @@ impl StreamAggregate {
     /// The results of `entries`; `None` when `scratch` was refused.
     fn results(
         &self,
-        entries: &[(&Bytes, &Bytes)],
+        entries: &[(&Bytes, &[u8])],
         held: usize,
         scratch: &mut Scratch,
     ) -> Result<Option<Batch>> {
@@ -765,6 +870,7 @@ impl StreamAggregate {
             end: 0,
             bytes: 0,
             found,
+            newest_us: BTreeMap::new(),
         });
         let folded = self.fold(&empty, task);
         let held = task.scratch.memory.size();
@@ -835,10 +941,15 @@ impl StreamAggregate {
             task.settle_memory();
             return Ok(EmitStep::Done(None));
         }
+        let overlay = &mut task.overlay;
+        let sweep = (task.ttl).sweep(task.handle.as_mut(), overlay, &task.groups, task.now_us);
+        task.expired_groups += sweep.await?;
+        // After the sweep: a group that came back after it expired is stored again.
         task.delete_evicted(self.place)?;
         task.overlay.drain_into(task.handle.as_mut());
         let commit = task.released.commit(task.handle.as_mut(), frame.epoch);
         let snapshot = commit.await?;
+        task.ttl.committed();
         task.settle_memory();
         Ok(EmitStep::Done(Some(vec![snapshot])))
     }
@@ -852,7 +963,7 @@ impl StreamAggregate {
             let value = (task.overlay.get(key).flatten())
                 .ok_or_else(|| internal("a touched group of a stream aggregate has no state"))?;
             bytes += value.len();
-            entries.push((key, value));
+            entries.push((key, task.ttl.waiting(value)?.payload));
             if entries.len() == OUTPUT_ROWS || bytes >= STEP_BYTES {
                 break;
             }
@@ -874,7 +985,13 @@ impl StreamAggregate {
     fn emitted_span(&self, group: KeyGroup, task: &Task) -> Result<(Bytes, Bytes, Bytes)> {
         if self.spec.output != StreamAggregateOutput::Append {
             let first = slot_start(group, self.place.slot);
-            return Ok((first.clone(), slot_end(group, self.place.slot), first));
+            // A TTL that was turned off leaves its note behind the groups; a key that starts with a time has no TTL, and
+            // may sort behind a note's.
+            let to = match self.spec.time {
+                None => entries_end(group, self.place.slot),
+                Some(_) => slot_end(group, self.place.slot),
+            };
+            return Ok((first.clone(), to, first));
         }
         let (first, to) = if task.evicted_us == i64::MIN {
             // No watermark yet: nothing is closed.
@@ -930,7 +1047,9 @@ impl StreamAggregate {
             task.emission = Some(Emission::Scan(group, from));
             return Ok(Some(EmitStep::Continue));
         }
-        let rows: Vec<_> = entries.iter().map(|(key, value)| (key, value)).collect();
+        let rows = (entries.iter())
+            .map(|(key, value)| Ok((key, task.ttl.waiting(value)?.payload)))
+            .collect::<Result<Vec<_>>>()?;
         let Some(batch) = self.results(&rows, bytes, &mut task.scratch)? else {
             return Ok(Some(EmitStep::NeedMemory {
                 bytes: task.scratch.refused,
@@ -952,7 +1071,7 @@ impl StreamStateOp for StreamAggregate {
         if self.evicts().is_some() {
             NoDataEpoch::OnWatermarkAdvance
         } else {
-            NoDataEpoch::Never
+            BufferedTtl::no_data_epoch(self.ttl_clock())
         }
     }
 
@@ -1003,6 +1122,7 @@ impl StreamStateOp for StreamAggregate {
             match trigger {
                 EmitTrigger::EpochStart(epoch) => {
                     task.epoch = Some(epoch.epoch);
+                    task.now_us = task.ttl.now_us(epoch);
                     task.watermark = epoch.watermark;
                 }
                 EmitTrigger::Barrier(frame) => return self.barrier(*frame, task).await,
@@ -1013,6 +1133,8 @@ impl StreamStateOp for StreamAggregate {
             Ok(EmitStep::Done(None))
         })
     }
+
+    /// Groups must expire in a stream without new rows too.
 
     /// Nothing: the writes since the last checkpoint must stay readable, and are written out by the next one.
     fn spill<'a>(

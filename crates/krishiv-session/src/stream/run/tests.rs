@@ -122,6 +122,7 @@ fn starting(
         }),
         guarantee: DeliveryGuarantee::AtLeastOnce,
         trigger,
+        complete_mode: false,
         plan: "the plan".to_owned(),
         checkpoint,
         rights: Arc::new(Gate::default()).rights(Duration::from_secs(3_600)),

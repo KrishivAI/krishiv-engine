@@ -26,10 +26,11 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   of a key passes, an entry leaves when its time (or expiry) is at or below the watermark, after the batch's rows; written at
   a checkpoint through the join's overlay. An empty key list is refused. `dedup/tests.rs`: against a reference model,
   restores, more tasks, fewer tasks refused, a full pool; `dedup/tests/goldens.rs` replays `tests/spark-golden/streaming/dedup/spark-4.2.0.json`.
-  `dedup/lower.rs`: `dedup_spec`, the plan node to a `StreamDedupSpec`. `lower.rs` `dedup_stage` makes the stage
-  and declares its states, the expiry index too (a restart restores declared states only);
-  `Definition::dedup` its hashes: the keys are the lineage, the form and the event time the detail, the delay neither
-  (a restart may change it).
+  `dedup/lower.rs`: `dedup_spec`, the plan node to a `StreamDedupSpec`. With a state TTL (`ttl/buffered.rs`) an untimed
+  key is forgotten after the TTL and its next row passes again; dropped duplicates do not extend it (`dedup/tests/ttl.rs`).
+  `lower.rs` `dedup_stage` makes the stage and declares its states, the expiry index too (a restart restores declared
+  states only); `Definition::dedup` its hashes: the keys are the lineage, the form and the event time the detail, the
+  delay neither (a restart may change it).
 - `aggregate.rs` (P4-T030, S12 part B): `StreamAggregate`, a plain `GROUP BY` in update mode (every group the epoch touched)
   or complete mode (the whole state every batch); a group's state is krishiv-exec's partial-aggregate row
   (`KeyedAggregate`), written at a checkpoint through the join's overlay. An aggregate without keys has its row on the
@@ -48,6 +49,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   takes no row until then.
   `aggregate/tests/windows.rs` replays the windowed cases with restarts and compares random runs with a model.
   `aggregate/lower.rs`: the plan node to a `StreamAggregateSpec`.
+  With a state TTL (update mode only, and no effect where a watermark closes the groups) a group not written for the
+  TTL is dropped and its next row starts a fresh one; a group is never dropped inside an epoch, so the output does not
+  depend on how rows are batched. The one group of an aggregate without keys never expires (`aggregate/tests/ttl.rs`).
 - `session/` (0.4 S4 part 2): `SessionAggregate`, a `GROUP BY` of keys and a session window, in append mode (the sessions
   that end at or below the eviction watermark, once) or complete mode (every session every batch). No plan node reaches it
   yet. Each row arrives with its own window `[t, t + gap)` in the session column; a NULL or empty window is dropped and not
@@ -197,6 +201,20 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   filter, sweep over a `StateHandle`); the manifest's operator entry holds the TTL, with the checkpoint-only plan
   feature `state-ttl` (`manifest::STATE_TTL_FEATURE`). `ttl/check.rs`: `TtlQuery` and `StateTtl::of_query`, the confs
   read at a query's start and the refusals there; `ttl/tests/model.rs`: the property test against a reference model.
+  `ttl/buffered.rs` (+ `ttl/buffered/tests.rs`): the same for the SQL operators, whose writes wait in an `Overlay`:
+  `BufferedTtl` keeps the expiry index and the notes of a TTL that was turned off in the operator's own slot, under the
+  first user-key bytes `0x02` and `0x03`, which its entry keys must not start with. Entries expire by the epoch's
+  recorded times only, and are removed at checkpoint barriers. Without a TTL the stored bytes do not change.
+  `ttl/key_first.rs`: `KeyFirstTtl` and the TTL of a `KeyFirstSide` without a watermark bound: every row has its expiry, and
+  the clock of it before the payload; an index with one entry per row is a state of its own, listed only while the TTL is
+  on, and written back from the rows when it is turned on again. Its tests are `join_key_first/tests/ttl.rs`.
+  `ttl/plan.rs` (+ `ttl/plan/tests.rs`): `QueryTtl`, which operators of a query get the TTL. An operator with unbounded
+  state that applies none is refused while the conf is set, and so is one whose checkpoint has a TTL that this plan
+  would not apply, and so is the event clock for an operator whose input lacks the event-time column. Not seen: an operator the watermark bounds now, whose TTL was turned off in an earlier start.
+  `add_ttl_feature` keeps `state-ttl` in every later manifest. The session calls `new` before the checkpoint
+  is opened (its `has_watermark` is the query's: a row without an event time counts from the epoch's watermark),
+  `StateStart` calls `starts` in its checks and in `assign`, `query.rs` calls `add_ttl_feature`. End to end:
+  `query/tests/ttl.rs`.
 - `sources.rs` + `sources/`: the built-in sources; `rate.rs` is `rate-micro-batch`, `rate_per_second.rs` is `rate` (offset: whole seconds and the creation time; `with_clock` for tests), `memory.rs` the in-process memory source, `socket.rs` is Spark's `socket` source (tests only), `file.rs` the file directory source (`FileSource` over a caller's `FileStore` and `FileDecoder`; `with_log` keeps its log durable and `open` reads it back at a start; without them it is in memory; an `AvailableNow` run cuts from the listing taken at its start and lists no more, so a file that vanishes fails its read), `source_log.rs` that log's entry format, `sources/<id>/<n>`, written before the cut returns and never rewritten, `cloud_files.rs` the options of the `cloudFiles` format (what is not supported is refused by name), `schema_evolution.rs` the `cloudFiles` evolution modes, `schemaHints` and the append-only merge of new columns, `schema_inference.rs` which files the first schema is inferred from, the all-strings default and the widest-type merge of Parquet, Avro and ORC file schemas, `schema_log.rs` the schema versions `_schemas/<k>` under `schemaLocation`, each owned by one query and source and stored before the query fails for a restart. `file/sink_log.rs` reads a directory through Spark's `_spark_metadata` sink log (not for `cloudFiles`), the `AvailableNow` listing included.
 - `sources/clean_policy.rs`, `clean_log.rs`, `cleaner.rs`, `path_glob.rs`: `cloudFiles.cleanSource` and the loose path
   patterns: the options and the move target; commit times and progress beside the source log; the deletes and moves
@@ -236,7 +254,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   (`of_trigger`, `kind`), `TriggeredKind`, `ContinuousParity`, `spark_time` (Spark `timeConf` text;
   a negative value is `None` there, but `check_at_start` accepts one as Spark does).
 - `lower.rs` (+ `lower/tests.rs`, DS-2b): `lower`, a physical plan of source, projections, filters, generators (`explode`, time windows; no Python UDTF) and at most one
-  streaming aggregate (update and complete mode, and append with a watermark on a grouping key, else refused; its descriptor has no lineage or
+  streaming aggregate (update and complete mode, and append with a watermark on a grouping key, else refused;
+  `event_time_column` follows the event time from the nearest watermark to its input, for a state TTL on the event clock; its descriptor has no lineage or
   detail hash yet, so a restart does not notice changed aggregate functions of the same state types) to a source and
   stateless operators (any other node is `KRISHIV_UNSUPPORTED_FEATURE` naming it); `LoweredQuery::then` puts a
   `StatefulStage` on top (its `StageFactory` builds the operator from a `StageState`); a `StreamWatermark` node becomes an event-time guard on the stage below it, or on a pass-through stage when that stage has one or there is none (`guards`, `delays_ms`; it is not part of the definition hashes, so a changed delay starts from the old checkpoint); `LoweredQuery::tasks` gives each guard the run's `FutureRowsPolicy`
@@ -434,6 +453,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   summary of the analyzed join condition; tested against every join plan of `tests/spark-golden/streaming/join/`).
 - `join_key_first.rs` (+ `join_key_first/tests.rs`): `KeyFirstSide`, `KeyFirstSnapshot` (design 0.4-S8, D7; a join side
   stored key first on `krishiv_state::wide`, read and evicted in chunks so a wide key does not grow the memory in use).
+  A side that no watermark bounds can have a state TTL: `set_ttl` at the start, `start_epoch` before every epoch's first
+  call, and `evict_step` at every epoch's end, which returns the unmatched rows of a preserved side as for a watermark. A
+  row that has expired as it arrives still joins within its epoch and leaves once the clock moves on.
 - `columns.rs`: what the stateful operators read from a batch: key columns (a window by its fields) and event times.
 - `dedup.rs` (P4-T032): `StreamDedup`, `dropDuplicates` and `dropDuplicatesWithinWatermark` (`DedupKind`): the first row
   of a key passes, an entry leaves when its time (or expiry) is at or below the watermark, after the batch's rows; written at

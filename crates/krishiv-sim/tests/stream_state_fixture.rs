@@ -75,6 +75,7 @@ use krishiv_stream::recovery::{
 use krishiv_stream::source_ids::PlanSources;
 use krishiv_stream::state_layout::{OperatorLayout, RestoreFrom};
 use krishiv_stream::task::SourceControl;
+use krishiv_stream::ttl::TtlStart;
 use krishiv_stream::{
     BarrierAck, CheckpointLog, EmitStep, EmitTrigger, EventTimeStats, Manifest, PrefetchStep,
     ReadLimit, ReadUnit, ReleasedThrough, StreamStateOp, StreamTaskContext, WriterId,
@@ -383,6 +384,8 @@ impl Partition {
             backend: Arc::clone(backend),
             layout: aggregate.clone(),
             restore: restore.cloned(),
+            event_time: None,
+            ttl: TtlStart::default(),
         };
         let aggregate = StreamAggregate::new(spec).unwrap();
         Self {
@@ -825,6 +828,7 @@ async fn run(dir: &DirPath, process: u8, until: u64, compare: bool) -> Report {
         partitions: PARTITIONS,
         fall_back: FallBackFacts::default(),
         sources: Vec::new(),
+        ttl: None,
     };
     let checks = StateStart::new(state.clone(), plan, InstanceBudget::new(1024), pool, None);
     let metadata = CheckpointMetadata {

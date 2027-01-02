@@ -12,13 +12,13 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use arrow_schema::SchemaRef;
+use arrow_schema::{SchemaRef, TimeUnit};
 use krishiv_common::error::{
     InternalError, KrishivError, KrishivStreamKeysEmpty, KrishivUnsupportedFeature,
 };
 use krishiv_exec::aggregate::keyed_state::KeyedAggregate;
 use krishiv_exec::physical::{
-    PhysNode, PhysicalPlan, StreamAggregatePlan, StreamDedupKind, StreamDedupPlan,
+    PhysNode, PhysicalPlan, ProjectItemPlan, StreamAggregatePlan, StreamDedupKind, StreamDedupPlan,
     StreamSourcePlan, StreamWatermarkPlan, WorkerContext, stream_aggregate_rules,
     stream_operators_over,
 };
@@ -49,6 +49,7 @@ use crate::sinks::memory::OutputMode;
 use crate::source::StreamSource;
 use crate::state_layout::{OperatorLayout, RestoreFrom};
 use crate::task::{EpochContexts, Stage};
+use crate::ttl::{StateBound, TtlOperator, TtlStart};
 
 /// The source a plan's leaf reads.
 #[derive(Debug, Clone)]
@@ -70,6 +71,8 @@ pub struct StageState {
     pub layout: OperatorLayout,
     /// The checkpoint it goes on from; `None` without one.
     pub restore: Option<RestoreFrom>,
+    /// How long its entries are kept.
+    pub ttl: TtlStart,
 }
 
 /// Makes a stage's operator, which opens its own state from what it is given.
@@ -83,6 +86,10 @@ pub struct StatefulStage {
     pub name: &'static str,
     /// Its kind and state schemas, which a restart checks against the checkpoint's.
     pub descriptor: OperatorDescriptor,
+    /// What removes old entries from its state.
+    pub bound: StateBound,
+    /// Whether the event time is a column of its input, which a state TTL on the event clock needs.
+    pub event_time: bool,
     /// Makes the operator, once per run.
     pub build: StageFactory,
 }
@@ -334,12 +341,31 @@ fn aggregate_stage(
     }
     let schema = Arc::clone(keyed.output_schema());
     let state_name = StreamAggregate::state_name(&key_types, time)?;
+    // The one group of an aggregate without keys never grows, and a watermark closes groups by event time except in
+    // complete mode, which refuses a TTL.
+    let closed = time.is_some() && output != StreamAggregateOutput::Complete;
+    let bound = if key_types.is_empty() || closed {
+        StateBound::Bounded
+    } else {
+        StateBound::Ttl
+    };
+    let event_time = event_time_column(&node.input).filter(|&at| {
+        // A window has an end and no time of its own.
+        (input.schema().fields().get(at)).is_some_and(|field| {
+            matches!(
+                field.data_type(),
+                arrow_schema::DataType::Timestamp(TimeUnit::Microsecond, _)
+            )
+        })
+    });
     let stage = StatefulStage {
         name: "StreamIncAggregate",
         descriptor: OperatorDescriptor::new(OperatorKind::StateStoreSave, key, value)
             .with_state_name(state_name)
             .with_lineage(hashes.lineage)
             .with_detail(hashes.detail),
+        bound,
+        event_time: event_time.is_some(),
         build: Arc::new(move |state: StageState| {
             let operator = StreamAggregate::new(StreamAggregateSpec {
                 operator: state.operator,
@@ -350,11 +376,33 @@ fn aggregate_stage(
                 backend: state.backend,
                 layout: state.layout,
                 restore: state.restore,
+                event_time,
+                ttl: state.ttl,
             })?;
             Ok(Arc::new(operator) as Arc<dyn StreamStateOp>)
         }),
     };
     Ok((stage, schema, definition))
+}
+
+/// The column of the rows of `node` that holds the event time of the nearest watermark below it; `None` without a
+/// watermark and when a projection left the column out.
+fn event_time_column(node: &PhysNode) -> Option<usize> {
+    match node {
+        PhysNode::StreamWatermark(watermark) => Some(watermark.column),
+        // The rows of these start with the columns of their input.
+        PhysNode::Filter { input, .. } | PhysNode::Generate { input, .. } => {
+            event_time_column(input)
+        }
+        PhysNode::StreamDedup(dedup) => event_time_column(&dedup.input),
+        PhysNode::Project { input, items, .. } => {
+            let below = event_time_column(input)?;
+            items.iter().position(
+                |item| matches!(item, ProjectItemPlan::Column { index, .. } if *index == below),
+            )
+        }
+        _ => None,
+    }
 }
 
 /// The stage of the deduplication `node` over `input`; its rows have the input's columns.
@@ -417,10 +465,13 @@ fn dedup_stage(
     let stage = StatefulStage {
         name: "StreamDedup",
         descriptor,
+        bound: StateBound::of_dedup(&node),
+        event_time: node.time.is_some(),
         build: Arc::new(move |state: StageState| {
             let schema = Arc::clone(&schema);
             let mut spec = dedup_spec(&node, schema, state.backend, state.layout, state.restore)?;
             spec.operator = state.operator;
+            spec.ttl = state.ttl;
             Ok(Arc::new(StreamDedup::new(spec)?) as Arc<dyn StreamStateOp>)
         }),
     };
@@ -542,6 +593,21 @@ impl LoweredQuery {
             .collect()
     }
 
+    /// The same operators in the same order, as [`QueryTtl::new`](crate::ttl::QueryTtl::new) takes them.
+    #[must_use]
+    pub fn ttl_operators(&self) -> Vec<TtlOperator> {
+        (self.stages.iter().rev())
+            .filter_map(|stage| match stage {
+                StagePlan::Stateless(_) => None,
+                StagePlan::Stateful(stage) => Some(TtlOperator {
+                    name: stage.name.to_owned(),
+                    bound: stage.bound,
+                    event_time: stage.event_time,
+                }),
+            })
+            .collect()
+    }
+
     /// The query's tasks: partitions `0..count` of fragment 0, whose stateful stages go on from what
     /// `state` gave them.
     ///
@@ -628,6 +694,7 @@ impl LoweredQuery {
                         backend: Arc::clone(backend),
                         layout: given.layout.clone(),
                         restore: given.restore.clone(),
+                        ttl: given.ttl,
                     })?)
                 }
             });
