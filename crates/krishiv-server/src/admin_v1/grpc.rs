@@ -15,22 +15,23 @@ use super::core::Core;
 use super::rest::{MAX_BODY, bearer, fresh_request_id, refusal_error};
 use super::{
     AdminError, AdminService, AdminServiceServer, Call, CancelQueriesByTagRequest,
-    CancelQueriesByTagResponse, CancelQueryRequest, CancelQueryResponse, DrainRequest,
-    DrainResponse, ErrorKind, GetCapabilitiesRequest, GetCapabilitiesResponse, GetConfigRequest,
-    GetConfigResponse, GetDiagnosticBundleRequest, GetDiagnosticBundleResponse,
-    GetDrainStatusRequest, GetDrainStatusResponse, GetLoadRequest, GetLoadResponse,
-    GetPipelineRequest, GetPipelineResponse, GetPipelineRunRequest, GetPipelineRunResponse,
-    GetReadinessRequest, GetReadinessResponse, GetResourceGroupConfigRequest,
-    GetResourceGroupConfigResponse, GetVersionRequest, GetVersionResponse, KillSessionRequest,
-    KillSessionResponse, LiftRevocationRequest, LiftRevocationResponse, ListPipelineRootsRequest,
-    ListPipelineRootsResponse, ListPipelineRunsRequest, ListPipelineRunsResponse,
-    ListPipelinesRequest, ListPipelinesResponse, ListQueriesRequest, ListQueriesResponse,
-    ListResourceGroupsRequest, ListResourceGroupsResponse, ListRevocationsRequest,
-    ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse, ListStreamsRequest,
-    ListStreamsResponse, PausePipelineRequest, PausePipelineResponse, RefreshPipelineRequest,
-    RefreshPipelineResponse, ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
-    ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResumePipelineRequest,
-    ResumePipelineResponse, ResumeServingRequest, ResumeServingResponse, RevokeCredentialsRequest,
+    CancelQueriesByTagResponse, CancelQueryRequest, CancelQueryResponse, CheckStatementRequest,
+    CheckStatementResponse, DrainRequest, DrainResponse, ErrorKind, GetCapabilitiesRequest,
+    GetCapabilitiesResponse, GetConfigRequest, GetConfigResponse, GetDiagnosticBundleRequest,
+    GetDiagnosticBundleResponse, GetDrainStatusRequest, GetDrainStatusResponse, GetLoadRequest,
+    GetLoadResponse, GetPipelineRequest, GetPipelineResponse, GetPipelineRunRequest,
+    GetPipelineRunResponse, GetReadinessRequest, GetReadinessResponse,
+    GetResourceGroupConfigRequest, GetResourceGroupConfigResponse, GetVersionRequest,
+    GetVersionResponse, KillSessionRequest, KillSessionResponse, LiftRevocationRequest,
+    LiftRevocationResponse, ListPipelineRootsRequest, ListPipelineRootsResponse,
+    ListPipelineRunsRequest, ListPipelineRunsResponse, ListPipelinesRequest, ListPipelinesResponse,
+    ListQueriesRequest, ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
+    ListRevocationsRequest, ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse,
+    ListStreamsRequest, ListStreamsResponse, PausePipelineRequest, PausePipelineResponse,
+    RefreshPipelineRequest, RefreshPipelineResponse, ReloadResourceGroupConfigRequest,
+    ReloadResourceGroupConfigResponse, ReplaceResourceGroupConfigRequest,
+    ReplaceResourceGroupConfigResponse, ResumePipelineRequest, ResumePipelineResponse,
+    ResumeServingRequest, ResumeServingResponse, RevokeCredentialsRequest,
     RevokeCredentialsResponse, RunPipelineRequest, RunPipelineResponse, SetConfigDefaultsRequest,
     SetConfigDefaultsResponse, SetLogLevelRequest, SetLogLevelResponse, StopPipelineRequest,
     StopPipelineResponse, TransferPipelineRequest, TransferPipelineResponse,
@@ -220,6 +221,13 @@ impl AdminService for Service {
         self.run("SetConfigDefaults", request).await
     }
 
+    async fn check_statement(
+        &self,
+        request: tonic::Request<CheckStatementRequest>,
+    ) -> Result<tonic::Response<CheckStatementResponse>, Status> {
+        self.run("CheckStatement", request).await
+    }
+
     async fn set_log_level(
         &self,
         request: tonic::Request<SetLogLevelRequest>,
@@ -354,7 +362,7 @@ fn code_of(kind: ErrorKind) -> Code {
         ErrorKind::NotFound => Code::NotFound,
         ErrorKind::FailedPrecondition => Code::FailedPrecondition,
         ErrorKind::AlreadyExists => Code::AlreadyExists,
-        ErrorKind::ResourceExhausted => Code::ResourceExhausted,
+        ErrorKind::ResourceExhausted | ErrorKind::TooManyCalls => Code::ResourceExhausted,
         ErrorKind::Unavailable => Code::Unavailable,
         ErrorKind::Internal => Code::Internal,
     }

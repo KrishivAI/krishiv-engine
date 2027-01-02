@@ -152,6 +152,131 @@
         }
       }
     },
+    "CheckStatementRequest": {
+      "fields": {
+        "catalog": {
+          "jsonName": "catalog",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "namespace": {
+          "jsonName": "namespace",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "settings": {
+          "jsonName": "settings",
+          "label": "repeated",
+          "number": 5,
+          "oneof": null,
+          "optional": false,
+          "type": "message:CheckStatementRequest.SettingsEntry"
+        },
+        "spark_profile": {
+          "jsonName": "sparkProfile",
+          "label": "singular",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "sql": {
+          "jsonName": "sql",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "CheckStatementRequest.SettingsEntry": {
+      "fields": {
+        "key": {
+          "jsonName": "key",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "value": {
+          "jsonName": "value",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      },
+      "mapEntry": true
+    },
+    "CheckStatementResponse": {
+      "fields": {
+        "complete": {
+          "jsonName": "complete",
+          "label": "singular",
+          "number": 5,
+          "oneof": null,
+          "optional": false,
+          "type": "bool"
+        },
+        "context": {
+          "jsonName": "context",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "message:StatementContext"
+        },
+        "incomplete_reasons": {
+          "jsonName": "incompleteReasons",
+          "label": "repeated",
+          "number": 6,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "objects": {
+          "jsonName": "objects",
+          "label": "repeated",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "message:StatementObject"
+        },
+        "statement_class": {
+          "jsonName": "statementClass",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "statement_sha256": {
+          "jsonName": "statementSha256",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "warnings": {
+          "jsonName": "warnings",
+          "label": "repeated",
+          "number": 7,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
     "ClassLoad": {
       "fields": {
         "cpu_seconds": {
@@ -1219,6 +1344,18 @@
           "oneof": null,
           "optional": false,
           "type": "double"
+        }
+      }
+    },
+    "ObjectName": {
+      "fields": {
+        "parts": {
+          "jsonName": "parts",
+          "label": "repeated",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
         }
       }
     },
@@ -2613,6 +2750,115 @@
         }
       }
     },
+    "StatementContext": {
+      "fields": {
+        "catalog": {
+          "jsonName": "catalog",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "namespace": {
+          "jsonName": "namespace",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "settings": {
+          "jsonName": "settings",
+          "label": "repeated",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "message:StatementContext.SettingsEntry"
+        },
+        "spark_profile": {
+          "jsonName": "sparkProfile",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "StatementContext.SettingsEntry": {
+      "fields": {
+        "key": {
+          "jsonName": "key",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "value": {
+          "jsonName": "value",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      },
+      "mapEntry": true
+    },
+    "StatementObject": {
+      "fields": {
+        "access": {
+          "jsonName": "access",
+          "label": "singular",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "definer": {
+          "jsonName": "definer",
+          "label": "singular",
+          "number": 6,
+          "oneof": null,
+          "optional": false,
+          "type": "bool"
+        },
+        "kind": {
+          "jsonName": "kind",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "name": {
+          "jsonName": "name",
+          "label": "repeated",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "privilege": {
+          "jsonName": "privilege",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "via": {
+          "jsonName": "via",
+          "label": "repeated",
+          "number": 5,
+          "oneof": null,
+          "optional": false,
+          "type": "message:ObjectName"
+        }
+      }
+    },
     "StopPipelineRequest": {
       "fields": {
         "pipeline_id": {
@@ -2911,6 +3157,17 @@
       "privilege": "authenticated",
       "request": "CancelQueryRequest",
       "response": "CancelQueryResponse",
+      "serverStreaming": false
+    },
+    "CheckStatement": {
+      "clientStreaming": false,
+      "http": {
+        "method": "POST",
+        "path": "/statements:check"
+      },
+      "privilege": "authenticated",
+      "request": "CheckStatementRequest",
+      "response": "CheckStatementResponse",
       "serverStreaming": false
     },
     "Drain": {
@@ -3289,5 +3546,5 @@
     }
   },
   "package": "krishiv.admin.v1",
-  "revision": 12
+  "revision": 13
 }

@@ -42,6 +42,7 @@ use krishiv_types::stream::EpochId;
 use super::FailedStarts;
 use super::background::BackgroundCheck;
 use super::entry::StartEntry;
+use super::operator::ROUNDS;
 use super::replay::{ConfSource, Replay, ReplayFiles, StoredRecord, plan_replay};
 use super::sinks::PlanSinks;
 use super::token::{FormatVersions, NamedOutcome, StartReport, WriterClaim};
@@ -283,7 +284,8 @@ struct Choice {
 /// `INTERNAL_ERROR` when the sources cannot get their ids (D9): the newest epoch record or
 /// `.restore` does not read, there are checkpoints or a record but no `.restore`, or the plan's
 /// sources do not match the checkpoint's. `CONCURRENT_STREAM_LOG_UPDATE` also when a later start may
-/// have given this one's new source ids too.
+/// have given this one's new source ids too, and when a running query's checkpoints came in between
+/// each time.
 pub async fn start<C: StartChecks + Sync>(
     log: &CheckpointLog,
     config: &StartConfig,
@@ -350,7 +352,8 @@ async fn attempt<C: StartChecks + Sync>(
     entry: &mut StartEntry,
 ) -> Result<Attempt, KrishivError> {
     let claim = &config.claim;
-    loop {
+    let mut taken = 0;
+    for _ in 0..ROUNDS {
         let look = match look(log, config, checks).await {
             Ok(look) => look,
             Err(Stop::Moved) => continue,
@@ -360,6 +363,7 @@ async fn attempt<C: StartChecks + Sync>(
                 return Ok(Attempt::AlreadyStarted { expected, token });
             }
         };
+        taken = look.slot;
         let body = EntryBody::Start(StartBody {
             update_id: claim.update_id.clone(),
             expected_checkpoint: claim.expected_checkpoint,
@@ -377,7 +381,10 @@ async fn attempt<C: StartChecks + Sync>(
             // Another start, a fence or a seal came after this one: it was replaced.
             Some(Above::Replaced { slot, token }) => return Err(claim.replaced(slot, token)),
             // The slot was one that retention had freed.
-            Some(Above::Other { .. }) => continue,
+            Some(Above::Other { slot }) => {
+                taken = slot;
+                continue;
+            }
         }
         let record = GenerationStart {
             started_at_ms: config.started_at_ms,
@@ -409,6 +416,7 @@ async fn attempt<C: StartChecks + Sync>(
             }
         };
     }
+    Err(concurrent_update(&entry_path(taken)))
 }
 
 /// Every check a start can make without writing: a start refused here leaves no trace, so the

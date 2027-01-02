@@ -313,3 +313,77 @@ fn names_in_another_case_are_appended_under_the_tables_names() {
         ["0", "1", "2", "7"]
     );
 }
+
+/// A spatial column's Arrow type is one for every kind and SRID, and a file calls each value the table's: both
+/// the plain append and the `mergeSchema` one refuse another kind or SRID, at any depth.
+#[test]
+fn a_geometry_of_another_srid_is_refused_before_any_file() {
+    use krishiv_types::{DataType as Spark, Srid};
+    let geometry = |srid| {
+        Spark::Geometry {
+            srid: Srid::Fixed(srid),
+        }
+        .to_arrow_field("g".to_owned(), true)
+    };
+    let geography = Spark::Geography {
+        srid: Srid::Fixed(4326),
+    }
+    .to_arrow_field("g".to_owned(), true);
+    let input = |g: &Field| {
+        Arc::new(Schema::new(vec![
+            g.clone(),
+            Field::new("s", A::Struct(vec![g.clone()].into()), true),
+        ]))
+    };
+    let nested = |g: &Field, s: &Field| {
+        Arc::new(Schema::new(vec![
+            g.clone(),
+            Field::new("s", A::Struct(vec![s.clone()].into()), true),
+        ]))
+    };
+    let env = env();
+    let schema: iceberg::spec::Schema = serde_json::from_value(serde_json::json!({
+        "type": "struct", "schema-id": 0, "fields": [
+            {"id": 1, "name": "g", "required": false, "type": "geometry(EPSG:3857)"},
+            {"id": 2, "name": "s", "required": false, "type": {"type": "struct", "fields": [
+                {"id": 3, "name": "g", "required": false, "type": "geometry(EPSG:3857)"}]}},
+        ]
+    }))
+    .unwrap();
+    let creation = iceberg::TableCreation::builder()
+        .name("t".to_owned())
+        .schema(schema)
+        .format_version(iceberg::spec::FormatVersion::V3)
+        .build();
+    let namespace = iceberg::NamespaceIdent::new("db".to_owned());
+    let t = env
+        .rt
+        .block_on(iceberg::Catalog::create_table(
+            &env.catalog,
+            &namespace,
+            creation,
+        ))
+        .unwrap();
+    let catalog = Catalog::new(&t);
+    let p = provider(&env, &catalog.location(), &catalog);
+    let plain = |s: &SchemaRef| WriteRequest::new(WriteMode::Append, "`db`.`t`", Arc::clone(s));
+    let table = geometry(3857);
+    for request in [merging, plain] {
+        p.writer(&request(&input(&table))).unwrap();
+        for (wrong, shown) in [
+            (input(&geometry(4326)), "GEOMETRY(4326)"),
+            (input(&geography), "GEOGRAPHY(4326)"),
+            (nested(&table, &geometry(4326)), "GEOMETRY(4326)"),
+        ] {
+            let e = p.writer(&request(&wrong)).err().unwrap();
+            assert_eq!(
+                e.error_class(),
+                ErrorClass::KrishivUnsupportedFeature,
+                "{e}"
+            );
+            let e = e.to_string();
+            assert!(e.contains(shown) && e.contains("GEOMETRY(3857)"), "{e}");
+        }
+    }
+    assert_eq!(parquet_files(&env, false), Vec::<String>::new());
+}

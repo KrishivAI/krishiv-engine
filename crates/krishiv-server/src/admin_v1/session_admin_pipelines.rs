@@ -199,11 +199,16 @@ impl SessionAdmin {
         let authenticated = identity.and_then(|i| i.downcast_ref::<Authenticated>());
         if let (Some(a), Some(open)) = (authenticated, self.sessions()) {
             let session = open(a).map_err(|e| admin_error(&e))?;
-            if let Some(admit) = self.admission()
-                && let Err(e) = admit(a, session.id()).await
-            {
-                session.close();
-                return Err(admin_error(&e));
+            if let Some(admit) = self.admission() {
+                match admit(a, session.id()).await {
+                    // Kept with the session, so the grant renews and an end of access ends it.
+                    Ok(Some(guard)) => session.attach_grant(guard),
+                    Ok(None) => {}
+                    Err(e) => {
+                        session.close();
+                        return Err(admin_error(&e));
+                    }
+                }
             }
             return Ok(session);
         }

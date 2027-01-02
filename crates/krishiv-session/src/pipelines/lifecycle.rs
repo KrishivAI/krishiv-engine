@@ -110,9 +110,9 @@ pub struct RunRecord {
     pub run_as: String,
     /// When it was queued or, once running, started, in milliseconds since the epoch.
     pub started_at: i64,
-    /// When it ended, in milliseconds since the epoch.
+    /// When the run was closed, in milliseconds since the epoch. A commit that began before may still finish after it.
     pub ended_at: Option<i64>,
-    /// Where it stands.
+    /// Where it stands. An end says that the run was closed: a commit that began before may still finish.
     pub status: RunStatus,
     /// The error class of a failed run.
     pub error_class: Option<String>,

@@ -415,22 +415,27 @@ fn describe_checked(
     )
     .map_err(footer_error)?;
     let descr = meta.file_metadata().schema_descr();
-    let int96_typed = options
-        .int96_as_timestamp
-        .then(|| {
-            super::intervals::retype_leaves(inferred.schema().fields(), descr, |t, physical| {
-                (physical == PhysicalType::INT96 && matches!(t, DataType::Timestamp(_, None)))
-                    .then(|| krishiv_types::DataType::Timestamp.to_arrow())
-            })
+    let int96_typed = options.int96_as_timestamp.then(|| {
+        super::intervals::retype_leaves(inferred.schema().fields(), descr, |t, column| {
+            (column.physical_type() == PhysicalType::INT96
+                && matches!(t, DataType::Timestamp(_, None)))
+            .then(|| krishiv_types::DataType::Timestamp.to_arrow())
         })
-        .flatten();
+    });
+    let hint: Vec<FieldRef> = int96_typed
+        .as_deref()
+        .unwrap_or(inferred.schema().fields())
+        .iter()
+        .map(|f| hint_field(f, &[f.name().as_str()], descr, options))
+        .collect();
+    // `binaryAsString` is for unannotated BINARY: a spatial value stays bytes, at any depth.
+    let spatial_kept = options.binary_as_string.then(|| {
+        super::intervals::retype_leaves(&hint, descr, |_, column| {
+            super::geo::is_spatial(column).then_some(DataType::BinaryView)
+        })
+    });
     let hint = Arc::new(Schema::new_with_metadata(
-        int96_typed
-            .as_deref()
-            .unwrap_or(inferred.schema().fields())
-            .iter()
-            .map(|f| hint_field(f, &[f.name().as_str()], descr, options))
-            .collect::<Vec<_>>(),
+        spatial_kept.unwrap_or(hint),
         inferred.schema().metadata().clone(),
     ));
     let hint = match super::collation::restore(&hint, key_values) {
@@ -450,7 +455,7 @@ fn describe_checked(
         key_values,
     );
     let typed = if options.nanos_as_long {
-        super::intervals::nanos_as_long(typed, descr)
+        super::intervals::nanos_as_long(&typed, descr)
     } else {
         typed
     };
@@ -615,17 +620,7 @@ fn hint_field(
     let dt = match field.data_type() {
         DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => DataType::Utf8View,
         DataType::Binary | DataType::LargeBinary | DataType::BinaryView => {
-            if o.binary_as_string
-                && !leaf().is_some_and(|c| {
-                    matches!(
-                        c.logical_type_ref(),
-                        Some(
-                            parquet::basic::LogicalType::Geometry { .. }
-                                | parquet::basic::LogicalType::Geography { .. }
-                        )
-                    )
-                })
-            {
+            if o.binary_as_string {
                 DataType::Utf8View
             } else {
                 DataType::BinaryView
@@ -1138,13 +1133,7 @@ mod tests {
     fn spatial_columns_weigh_their_names() {
         let mut geos = super::super::geo::Geos::default();
         assert_eq!(geos.heap_size(), 0);
-        geos.roots.insert(
-            "g".repeat(30),
-            super::super::geo::Spatial {
-                geography: false,
-                srid: 0,
-            },
-        );
+        geos.roots.insert("g".repeat(30));
         assert!(
             geos.heap_size() >= 30 + std::mem::size_of::<String>(),
             "{}",
