@@ -259,6 +259,30 @@ async fn a_table_that_was_replaced_fails_the_stream() {
     assert!(e.to_string().contains("replaced"), "{e}");
 }
 
+#[tokio::test]
+async fn a_unit_planned_before_its_table_was_replaced_is_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("t");
+    write(&folder, rows(0..1)).await;
+    let stream = source(&folder, LanceStreamOptions::default()).await;
+    let from = start(&stream).await;
+    let split = SplitId::new("0");
+    let starts = BTreeMap::from([(split.clone(), from.clone())]);
+    let to = stream.latest_offset(&starts, &ALL).await.unwrap()[&split].clone();
+    let units = stream.read_units(split, from, Some(to)).await.unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+    write(&folder, rows(5..6)).await;
+    let mut opened = 0;
+    for unit in units {
+        let Err(e) = stream.reader(unit).await else {
+            opened += 1;
+            continue;
+        };
+        assert!(e.to_string().contains("replaced"), "{e}");
+    }
+    assert_eq!(opened, 0);
+}
+
 fn sink(folder: &Path) -> LanceStreamSink {
     LanceStreamSink::new(
         location(folder),

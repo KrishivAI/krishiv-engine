@@ -19,14 +19,12 @@ use krishiv_connectors_lance::{
     ElsewhereCheck, LanceCaches, LanceLocation, LanceReadOptions, LanceRef, LanceTable,
     NewLanceTable,
 };
-#[cfg(feature = "streaming")]
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::analyzer::{
     AccessPolicy, AllowAll, Principal, Privilege, Securable, SessionZone, TableColumn, allowed,
     timestamp_micros,
 };
 use krishiv_plan::{ReadSource, TableVersionSpec, TimeTravel, TimeTravelOption};
-#[cfg(feature = "streaming")]
 use krishiv_types::{DataType, StructField};
 use url::Url;
 

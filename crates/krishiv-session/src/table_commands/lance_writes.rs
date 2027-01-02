@@ -14,7 +14,6 @@
 //! matched to the table's columns.
 
 use std::collections::BTreeMap;
-#[cfg(feature = "streaming")]
 use std::sync::Arc;
 
 use futures::StreamExt;
@@ -27,7 +26,6 @@ use krishiv_exec::physical::TableWriteRequest;
 use krishiv_exec::planner::{TableProvider, WriteMode, WriteRequest};
 use krishiv_io::SaveMode;
 use krishiv_plan::analyzer::{Privilege, TableColumn};
-#[cfg(feature = "streaming")]
 use krishiv_plan::{BoundColumn, ReadSource, Scan};
 use krishiv_sql::StatementClass;
 

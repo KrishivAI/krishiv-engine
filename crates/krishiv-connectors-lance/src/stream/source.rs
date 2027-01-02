@@ -14,6 +14,7 @@ use futures::future::{BoxFuture, ready};
 use futures::stream::BoxStream;
 use futures::{FutureExt, StreamExt, TryStreamExt};
 use krishiv_arrow_bridge::record_batch_59_to_60;
+use krishiv_common::error::KrishivError;
 use krishiv_exec::Result;
 use krishiv_memory::{ConsumerHandle, Reservation};
 use krishiv_stream::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
@@ -115,6 +116,8 @@ struct Unit {
     fragment: u64,
     start: u64,
     end: u64,
+    /// When the version of the fragment was written, as [`Offset::table`] keeps it.
+    written: u64,
 }
 
 impl Unit {
@@ -127,27 +130,35 @@ impl Unit {
             self.fragment,
             self.start,
             self.end,
+            self.written,
         ];
         to_bytes(&words).into()
     }
 
     fn decode(unit: &ReadUnit) -> Result<Self> {
         match words(&unit.descriptor) {
-            Some([snapshot @ 0..=1, version, fragments, fragment, start, end])
-                if unit.version == UNIT_VERSION =>
-            {
-                Ok(Self {
-                    from: Offset {
-                        snapshot: snapshot == 1,
-                        version,
-                        fragments,
-                        table: 0,
-                    },
+            Some(
+                [
+                    snapshot @ 0..=1,
+                    version,
+                    fragments,
                     fragment,
                     start,
                     end,
-                })
-            }
+                    written,
+                ],
+            ) if unit.version == UNIT_VERSION => Ok(Self {
+                from: Offset {
+                    snapshot: snapshot == 1,
+                    version,
+                    fragments,
+                    table: 0,
+                },
+                fragment,
+                start,
+                end,
+                written,
+            }),
             _ => Err(internal("not a Lance stream read unit")),
         }
     }
@@ -258,8 +269,9 @@ fn change(version: u64, operation: Option<&Operation>) -> Change {
 /// The columns of one version that make up the stream's, `None` for one it did not have yet.
 type Columns = Vec<Option<usize>>;
 
-/// What one version adds: the units of each fragment, in the order of their ids.
-type Added = (Offset, Vec<Vec<ScanUnit>>);
+/// What one version adds: when it was written, and the units of each fragment in the order of
+/// their ids.
+type Added = (Offset, u64, Vec<Vec<ScanUnit>>);
 
 struct Inner {
     location: LanceLocation,
@@ -365,7 +377,7 @@ impl Inner {
             .try_collect()
             .await
             .map_err(|e| from_lance(&e, name))?;
-        Ok((from, units))
+        Ok((from, written_at(&table), units))
     }
 
     /// What each version adds, from `from` through version `end`.
@@ -381,7 +393,7 @@ impl Inner {
     /// When `version` was written, as [`Offset::table`] keeps it.
     async fn written(&self, version: u64) -> Result<u64> {
         let table = open(&self.location, &LanceRef::Version(version)).await?;
-        Ok(u64::try_from(table.manifest().timestamp_nanos).unwrap_or(0))
+        Ok(written_at(&table))
     }
 
     /// [`Self::written`], or 0 (unknown) when cleaning up old versions removed `version`: a
@@ -398,25 +410,27 @@ impl Inner {
         }
     }
 
+    /// The error of a stream whose table was written again at the same location.
+    fn replaced(&self, version: u64, found: &str) -> KrishivError {
+        let operation = format!(
+            "streaming on from version {version}, as {found}: the table was replaced; start the \
+             query with a new checkpoint"
+        );
+        unsupported(&self.location.name, operation)
+    }
+
     /// The newest version, when the table at this location is still the one `at` was read from.
     async fn unreplaced(&self, at: Offset) -> Result<u64> {
         let table = open(&self.location, &LanceRef::Latest).await?;
         let latest = table.version_id();
         let read = at.read();
-        let replaced = |found: String| {
-            let operation = format!(
-                "streaming on from version {read}, as {found}: the table was replaced; start \
-                 the query with a new checkpoint"
-            );
-            unsupported(&self.location.name, operation)
-        };
         if latest < read {
-            return Err(replaced(format!("its newest version is {latest}")));
+            return Err(self.replaced(read, &format!("its newest version is {latest}")));
         }
         if at.table != 0 && read > 0 {
             let written = self.written_if_kept(read).await?;
             if written != 0 && written != at.table {
-                return Err(replaced("another table wrote that version".to_owned()));
+                return Err(self.replaced(read, "another table wrote that version"));
             }
         }
         Ok(latest)
@@ -427,7 +441,7 @@ impl Inner {
         let mut budget = Budget::new(limit);
         let mut at = from;
         let mut versions = self.walk(from, latest);
-        'versions: while let Some((offset, fragments)) = versions.try_next().await? {
+        'versions: while let Some((offset, _, fragments)) = versions.try_next().await? {
             at = offset;
             for units in fragments.iter().skip(index(offset.fragments)?) {
                 if !budget.admits(units) {
@@ -458,7 +472,7 @@ impl Inner {
         };
         let mut units = Vec::new();
         let mut versions = self.walk(from, end);
-        while let Some((offset, fragments)) = versions.try_next().await? {
+        while let Some((offset, written, fragments)) = versions.try_next().await? {
             let last = offset.version == to.version && offset.snapshot == to.snapshot;
             let until = if last {
                 index(to.fragments)?
@@ -482,6 +496,7 @@ impl Inner {
                         fragment: scan.fragment,
                         start: scan.rows.start,
                         end: scan.rows.end,
+                        written,
                     };
                     units.push(ReadUnit {
                         split: split.clone(),
@@ -493,6 +508,8 @@ impl Inner {
                 }
             }
         }
+        // The walk opens versions by number too: a table replaced during it is another one now.
+        self.unreplaced(to).await?;
         Ok(units)
     }
 
@@ -500,6 +517,9 @@ impl Inner {
         let name = &self.location.name;
         let lance = |e: lance_core::Error| from_lance(&e, name);
         let table = open(&self.location, &LanceRef::Version(unit.from.version)).await?;
+        if unit.written != 0 && written_at(&table) != unit.written {
+            return Err(self.replaced(unit.from.version, "another table wrote that version"));
+        }
         let schemas = ReadSchemas::new(table.schema(), None, name)?;
         let columns = self.columns(&table, &schemas)?;
         let fragment = table
@@ -527,6 +547,11 @@ impl Inner {
             source: self,
         })
     }
+}
+
+/// When the version `table` has open was written, as [`Offset::table`] keeps it.
+fn written_at(table: &Table) -> u64 {
+    u64::try_from(table.manifest().timestamp_nanos).unwrap_or(0)
 }
 
 fn index(n: u64) -> Result<usize> {
@@ -842,6 +867,7 @@ mod tests {
             fragment: 9,
             start: 10,
             end: 20,
+            written: 5,
         };
         let mut read = ReadUnit {
             split: SplitId::new("0"),
