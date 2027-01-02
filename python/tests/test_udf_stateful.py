@@ -240,8 +240,10 @@ class _Task:
                 )
             elif msg["t"] == "state":
                 changes += got.to_pylist()
+                self.send({"t": "next"})
             elif msg["t"] == "result":
                 rows += [dict(zip(OUTPUT.names, row.values(), strict=True)) for row in _flat(got)]
+                self.send({"t": "next"})
             else:
                 assert msg["t"] == "finished"
                 return rows, changes

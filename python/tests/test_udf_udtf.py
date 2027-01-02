@@ -660,6 +660,33 @@ def test_a_lateral_call_carries_its_input_row_of_any_type(values: list[Any], typ
     assert udtf._carry(pa.record_batch([pa.array([], pa.int64())], names=["r"]), cursor, 1).num_rows == 0
 
 
+@pytest.mark.parametrize(
+    ("value", "typ"),
+    [
+        ("x" * 1000, pa.string_view()),
+        (b"x" * 1000, pa.binary_view()),
+        ({"s": "x" * 1000, "n": 1}, pa.struct([("s", pa.string_view()), ("n", pa.int64())])),
+        (["x" * 1000, None], pa.list_(pa.string_view())),
+        (["x" * 1000], pa.large_list(pa.string_view())),
+        ([("k" * 1000, "v")], pa.map_(pa.string_view(), pa.string_view())),
+        ([{"b": [b"x" * 1000]}], pa.list_(pa.struct([("b", pa.list_(pa.binary_view()))]))),
+    ],
+)
+def test_a_carried_view_column_sends_the_row_s_own_value_only(value: Any, typ: Any) -> None:
+    # An Arrow stream writes every data buffer of a view column, whatever its slice covers.
+    column = pa.array([value, None] * 500, typ)
+    out = udtf._repeat_row(column, 2, 3)
+    assert (out.type, out.to_pylist()) == (typ, [value] * 3)
+    sink = pa.BufferOutputStream()
+    batch = pa.record_batch([out], names=["g"])
+    with pa.ipc.new_stream(sink, batch.schema) as writer:
+        writer.write_batch(batch)
+    assert sink.getvalue().size < 10_000
+    assert udtf._repeat_row(column, 1, 2).to_pylist() == [None, None]
+    none = udtf._repeat_row(column, 2, 0)
+    assert (none.type, len(none)) == (typ, 0)
+
+
 def lateral_call(return_type: StructType = AB) -> UdtfCall:
     """One argument (frame column 0); frame column 1 is the input column a LATERAL call carries."""
     return UdtfCall.of(

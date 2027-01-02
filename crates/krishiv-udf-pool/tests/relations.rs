@@ -344,6 +344,53 @@ fn map_in_pandas_and_map_in_arrow_see_each_batch_and_yield_any_batches() {
     assert_eq!(pool.live_workers(), 1, "one worker, reused");
 }
 
+/// A batch of output per input row, far more than a process may have descriptors in flight: each is sent once
+/// the one before was taken, so a slow reader holds the worker back and nothing is lost.
+#[test]
+fn map_in_arrow_may_yield_many_small_batches() {
+    let Some(py) = python() else { return };
+    let pool = pool(&py);
+    let udfs = udfs(&pool);
+    let arrow = command(
+        &py,
+        "import pyarrow as pa\ndef f(it):\n    for b in it:\n        \
+         out = pa.RecordBatch.from_arrays([b.column('s'), b.column('id')], ['s', 'v'])\n        \
+         for i in range(b.num_rows):\n            yield out.slice(i, 1)",
+        MAP_RESULT,
+        207,
+    );
+    let prepared = prepare(&udfs, arrow, &map_call(PythonEvalType::MapArrowIter)).expect("207");
+    let ids: Vec<i64> = (0..2_000).collect();
+    let input = || {
+        let columns = vec![("id", longs(&ids)), ("s", strings(&vec!["a"; ids.len()]))];
+        vec![batch(0, columns), Frame::End]
+    };
+    let expected: Vec<String> = ids.iter().map(|id| format!("a|{id}")).collect();
+    let out = run(prepared.as_ref(), input()).expect("mapInArrow");
+    assert_eq!(out.len(), ids.len());
+    assert_eq!(rows(&out), expected);
+
+    // A reader that stops for a while, twice: the worker waits at its next result.
+    let task = prepared.open(None).expect("open");
+    let send = async {
+        for frame in input() {
+            task.send(frame).await.expect("send");
+        }
+    };
+    let receive = async {
+        let mut out = Vec::new();
+        while let Some(b) = task.next().await.expect("next") {
+            if out.len() % 1_000 == 0 {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            out.push(b);
+        }
+        out
+    };
+    let ((), late) = block_on(futures::future::join(send, receive));
+    assert_eq!(rows(&late), expected);
+}
+
 /// A grouped task's frames: keys `k` lead (the key is also a data column), two groups, the first over two
 /// frames.
 fn grouped_frames() -> Vec<Frame> {

@@ -583,10 +583,37 @@ def _repeat_row(column: Any, row: int, n: int) -> Any:
     """``column``'s value at ``row``, ``n`` times, of ``column``'s type (any Arrow type)."""
     import pyarrow as pa
 
-    one = column.slice(row, 1)
     if n == 0:
-        return column.slice(row, 0)
-    return pa.concat_arrays([one] * n)
+        return pa.array([], type=column.type)
+    one = column.slice(row, 1)
+    plain = _without_views(column.type)
+    if plain == column.type:
+        return pa.concat_arrays([one] * n)
+    # A slice of a view column keeps every data buffer of the column, and an Arrow stream writes them all: the
+    # whole input batch's strings with each result. A cast copies the one value out.
+    return pa.concat_arrays([one.cast(plain)] * n).cast(column.type)
+
+
+def _without_views(t: Any) -> Any:
+    """``t`` with its ``string_view`` and ``binary_view`` types, nested ones too, as the large plain types."""
+    import pyarrow as pa
+
+    def field(f: Any) -> Any:
+        return f.with_type(_without_views(f.type))
+
+    if pa.types.is_string_view(t):
+        return pa.large_string()
+    if pa.types.is_binary_view(t):
+        return pa.large_binary()
+    if pa.types.is_struct(t):
+        return pa.struct([field(f) for f in t])
+    if pa.types.is_map(t):
+        return pa.map_(field(t.key_field), field(t.item_field), keys_sorted=t.keys_sorted)
+    if pa.types.is_list(t):
+        return pa.list_(field(t.value_field))
+    if pa.types.is_large_list(t):
+        return pa.large_list(field(t.value_field))
+    return t
 
 
 def _spark_batch(batch: Any, conf: RunnerConf) -> Any:
