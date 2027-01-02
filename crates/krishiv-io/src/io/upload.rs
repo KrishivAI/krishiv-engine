@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use super::pace::Direction;
 use super::{IoContext, Lane, ScheduledRequest, StoreId};
-use crate::error::{Result, write_failed};
+use crate::error::{Result, store_write_failed, write_failed};
 use bytes::Bytes;
 use futures::StreamExt;
 use futures::future::BoxFuture;
@@ -203,8 +203,7 @@ impl Upload {
         // like a read.
         let part = async move {
             let _permit = lane.admit(Direction::Write, &path).await?;
-            part.await
-                .map_err(|e| write_failed(&shown, &e.to_string()))?;
+            part.await.map_err(|e| store_write_failed(&shown, &e))?;
             // Bytes count once the store has taken the part.
             ctx.count_written(&lane, n);
             Ok(n)
@@ -308,7 +307,7 @@ impl Upload {
         let _permit = lane.admit(Direction::Write, &self.path).await?;
         mp.complete()
             .await
-            .map_err(|e| write_failed(&self.display, &e.to_string()))?;
+            .map_err(|e| store_write_failed(&self.display, &e))?;
         self.ctx.count(|c| &c.uploads_completed, 1);
         self.ctx.count(|c| &c.files_written, 1);
         self.multipart = None;

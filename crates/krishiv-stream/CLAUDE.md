@@ -32,7 +32,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `limit.rs` + `limit/` `StreamLimit`: the first `n` rows over the query's life
 - `topn.rs` + `topn/` `StreamTopN`: the rows of each partition ranked at most `n`
 - `window.rs` + `window/` `StreamWindow`: the window functions of a stream
-- `aggregate.rs` + `aggregate/` `StreamAggregate`: a plain `GROUP BY` in update or complete mode
+- `aggregate.rs` + `aggregate/` `StreamAggregate`: `GROUP BY`, also by event time or a time window; append, update and complete mode
 - `session/` `SessionAggregate`: `GROUP BY` keys and a session window, in append or complete mode
 - `distinct.rs` `StreamDistinct`: `SELECT DISTINCT` over a change stream
 - `task/lookup_join.rs` + `task/lookup_cache.rs` the processing-time lookup join and its cache
