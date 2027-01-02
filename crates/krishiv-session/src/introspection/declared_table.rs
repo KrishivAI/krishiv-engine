@@ -6,7 +6,7 @@
 
 use krishiv_common::error::{KrishivError, UnresolvedColumnWithoutSuggestion};
 use krishiv_common::names::{NameRule, quote_if_needed, quote_parts};
-use krishiv_common::secret::{REDACTED, path_has_credential};
+use krishiv_common::secret::{REDACTED, is_sensitive_key, path_has_credential};
 use krishiv_plan::TableRead;
 use krishiv_plan::analyzer::{
     NameForm, Privilege, Securable, TableColumn, TableIdent, TableMeta, allowed,
@@ -61,7 +61,13 @@ fn shown_location(location: &str) -> String {
 
 /// A property's value as the commands print it: hidden under a secret's name, a URL as
 /// [`shown_location`], and without the credentials found in any other text.
+///
+/// The classifier of secret keys knows more than the word list of the session's tables (an account
+/// key, a credential), and `s3.sse.key` holds the encryption key itself for SSE-C.
 fn shown_value(key: &str, value: &str) -> String {
+    if is_sensitive_key(key) || key.eq_ignore_ascii_case("s3.sse.key") {
+        return REDACTED.to_owned();
+    }
     let shown = redact(key, value);
     if is_url(shown) {
         shown_location(shown)

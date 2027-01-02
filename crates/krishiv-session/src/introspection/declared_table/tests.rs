@@ -238,6 +238,15 @@ fn a_location_is_shown_without_its_credentials() {
     for (key, given, shown) in [
         ("k", "v", "v"),
         ("api.token", "x", "*********(redacted)"),
+        (
+            "adls.auth.shared-key.account.key",
+            "x",
+            "*********(redacted)",
+        ),
+        ("gcs.credential", "x", "*********(redacted)"),
+        ("s3.access-key-id", "x", "*********(redacted)"),
+        ("s3.sse.key", "x", "*********(redacted)"),
+        ("s3.sse.type", "custom", "custom"),
         ("write.data.path", "s3://k:pw@b/d?sig=1", "s3://b/d"),
         ("n", "a,b = c", "a,b = c"),
     ] {
