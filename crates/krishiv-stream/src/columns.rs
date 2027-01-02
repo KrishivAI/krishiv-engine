@@ -46,7 +46,11 @@ pub(crate) fn event_times(
     ordinal: usize,
     window: bool,
 ) -> Result<Vec<Option<i64>>> {
-    let column = batch.column(ordinal);
+    times_of(batch.column(ordinal), window)
+}
+
+/// The event time in every row of `column`, or the end of the window it holds.
+pub(crate) fn times_of(column: &ArrayRef, window: bool) -> Result<Vec<Option<i64>>> {
     let wrong = || {
         internal(format!(
             "a stream operator's event time is a {}",

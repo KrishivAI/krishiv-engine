@@ -629,4 +629,5 @@ async fn the_start_report_has_a_flag_per_sink() {
     assert!(report.checkpoint_enforced && !report.is_enforced());
     assert_eq!(report.sinks, BTreeMap::from([(id(), false)]));
     assert!(fresh().report(&sinks(true)).is_enforced());
+    assert!(!fresh().report(&PlanSinks::new()).is_enforced());
 }

@@ -2,7 +2,7 @@
 //! The wire form of read and write options: plain text and secret references
 //! only (ADR 0038).
 
-use krishiv_common::secret::{OptionValue, SecretValue};
+use krishiv_common::secret::OptionValue;
 
 use crate::error::{CodecError, Result};
 use crate::proto as pb;
@@ -23,27 +23,4 @@ pub(crate) fn map_entry(key: &str, value: &str) -> Result<pb::MapLiteralEntry> {
             "the option `{key}` is a URL with credentials (use a secret reference)"
         ))),
     }
-}
-
-/// A plan carries plain text and `secret(scope, key)` references only.
-pub(crate) fn option(key: &str, value: &OptionValue) -> Result<pb::OptionValue> {
-    use pb::option_value::Kind;
-    let kind = match value {
-        OptionValue::Plain(s) => Kind::Plain(s.clone()),
-        OptionValue::Secret(SecretValue::Reference { scope, key }) => Kind::Secret(pb::SecretRef {
-            scope: scope.clone(),
-            key: key.clone(),
-        }),
-        OptionValue::Secret(SecretValue::Inline(_)) => {
-            return Err(CodecError::Unsupported(format!(
-                "the option `{key}` is an inline secret (use a secret reference)"
-            )));
-        }
-        OptionValue::Url(_) => {
-            return Err(CodecError::Unsupported(format!(
-                "the option `{key}` is a URL with credentials (use a secret reference)"
-            )));
-        }
-    };
-    Ok(pb::OptionValue { kind: Some(kind) })
 }

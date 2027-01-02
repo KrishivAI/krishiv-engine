@@ -190,6 +190,7 @@ fn scan_of_t() -> Scan {
         },
         output: Vec::new(),
         version: None,
+        identity: None,
     }
 }
 

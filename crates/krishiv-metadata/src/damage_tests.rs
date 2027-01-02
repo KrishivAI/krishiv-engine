@@ -201,7 +201,13 @@ fn a_log_of_two_starts_is_never_an_unfinished_first_start() {
     for at in 0..good.len() {
         let mut changed = good.clone();
         changed[at] ^= 0xFF;
-        refused_as_mark_lost(&with(&bare, &segment, changed), &format!("byte {at}"));
+        let (changed, what) = (with(&bare, &segment, changed), format!("byte {at}"));
+        // The four bytes of the version.
+        if (8..12).contains(&at) {
+            refused_as_newer(&changed, &what, "it has format version");
+        } else {
+            refused_as_mark_lost(&changed, &what);
+        }
     }
 }
 
@@ -466,6 +472,49 @@ fn a_newer_file_is_named() {
         "another file",
         "this release has no such file",
     );
+}
+
+/// The way out of a newer file is another one than that of a lost mark.
+#[test]
+fn a_newer_file_is_named_also_without_the_mark() {
+    let names = Disk::names();
+    let bare = without(&Disk::after(1, NO_ROLL), &[&names.mark()]);
+    let second_slot = usize::try_from(LAST_SLOTS[1]).unwrap();
+    for (path, at) in [
+        (names.volume_id(), 0),
+        (names.segment(0), 0),
+        (names.vote(), 0),
+        (names.last(), 0),
+        (names.last(), second_slot),
+    ] {
+        let mut newer = bytes(&bare, &path);
+        let slot = newer[..LAST_SLOT_LEN.min(newer.len())].to_vec();
+        if at > 0 {
+            newer.resize(at, 0);
+            newer.extend(slot);
+        }
+        newer[at + 8] = 2;
+        refused_as_newer(
+            &with(&bare, &path, newer),
+            &format!("{path:?} at {at}"),
+            "it has format version 2",
+        );
+    }
+}
+
+#[test]
+fn a_parent_that_cannot_be_synced_ends_the_first_start() {
+    let disk = Disk::new();
+    disk.above_fails.set(Some(std::io::ErrorKind::StorageFull));
+    let error = refused(&disk, "the parent fails");
+    assert!(
+        matches!(error, LogError::Io { action: "sync", .. }),
+        "{error}"
+    );
+    // A parent that this process may not open is not its concern.
+    disk.above_fails
+        .set(Some(std::io::ErrorKind::PermissionDenied));
+    assert!(disk.start(1, NO_ROLL).unwrap().first_start);
 }
 
 #[test]
