@@ -1517,8 +1517,9 @@ impl Session {
         })
     }
 
-    /// Whether `statement` changes a Delta table that it names by its path: its run asks `Modify` on the path
-    /// ([`Self::row_level_target`]), where its targets name a table.
+    /// Whether `statement` changes or creates a Delta table that it names by its path: its run asks `Modify`
+    /// ([`Self::row_level_target`]) or `Create` ([`Self::delta_path_target`]) on the path, where its targets name
+    /// a table or a schema.
     ///
     /// # Errors
     /// The checks of a target's name.
@@ -1527,6 +1528,11 @@ impl Session {
         statement: &krishiv_sql::ast::Statement,
         env: &QueryEnv,
     ) -> Result<bool, KrishivError> {
+        #[cfg(feature = "delta")]
+        if let krishiv_sql::ast::Statement::CreateTable(t) = statement {
+            return Ok(self.declared_write_parts(&t.name, env)?.is_none()
+                && self.delta_path_target(t, env)?.is_some());
+        }
         #[cfg(feature = "delta")]
         for target in krishiv_sql::statement_targets(statement) {
             if let krishiv_sql::TargetObject::Table(written) = target.object

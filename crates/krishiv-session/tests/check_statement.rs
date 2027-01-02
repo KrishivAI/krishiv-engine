@@ -692,6 +692,19 @@ fn a_variable_of_the_environment_that_a_run_reads_is_incomplete() {
     // A run of this session leaves the reference as written too.
     let a = asked(&off, "SELECT '${env:PATH}' FROM t", "true");
     assert!(a.complete(), "{:?}", codes(&a));
+    // So does a run where a secret scope holds the variable, for that variable only.
+    let rt = EngineRuntime::builder()
+        .config("krishiv.secrets.path.provider", "env")
+        .config("krishiv.secrets.path.prefix", "PATH")
+        .build()
+        .unwrap();
+    let scoped = made(Session::builder().runtime(rt).build().unwrap());
+    for reference in ["${env:PATH}", "${system:PATH}"] {
+        let a = asked(&scoped, &format!("SELECT '{reference}' FROM t"), "true");
+        assert!(a.complete(), "{reference}: {:?}", codes(&a));
+    }
+    let a = asked(&scoped, "SELECT '${env:HOME}' FROM t", "true");
+    assert_eq!(codes(&a), ["DYNAMIC_SQL"]);
 }
 
 /// A statement that changes a Delta table named by its path asks for the path when it runs, whatever it reads.
@@ -701,6 +714,7 @@ fn a_variable_of_the_environment_that_a_run_reads_is_incomplete() {
 fn a_change_of_a_delta_table_by_path_is_incomplete() {
     let dir = tempfile::tempdir().unwrap();
     let at = sql_path(&dir.path().join("d"));
+    let new = sql_path(&dir.path().join("new"));
     let policy = Arc::new(Asked::default());
     let s = session(Arc::<Asked>::clone(&policy));
     for sql in [
@@ -723,6 +737,7 @@ fn a_change_of_a_delta_table_by_path_is_incomplete() {
         format!("UPDATE delta.`{at}` SET a = 2"),
         format!("DELETE FROM delta.`{at}` WHERE a = 7"),
         format!("INSERT INTO delta.`{at}` SELECT a FROM src"),
+        format!("CREATE TABLE delta.`{new}` (a INT) USING delta"),
     ] {
         policy.take();
         let a = check(&s, &sql).unwrap_or_else(|e| panic!("{sql}: {e:?}"));
@@ -732,9 +747,14 @@ fn a_change_of_a_delta_table_by_path_is_incomplete() {
         let path = |(_, o): &(String, Securable)| matches!(o, Securable::Path(_));
         assert!(policy.take().iter().any(path), "{sql}");
     }
-    let sql = "MERGE INTO d USING src AS s ON d.a = s.a WHEN MATCHED THEN DELETE";
-    let a = check(&s, sql).unwrap();
-    assert!(a.complete(), "{:?}", codes(&a));
+    for sql in [
+        "MERGE INTO d USING src AS s ON d.a = s.a WHEN MATCHED THEN DELETE",
+        "CREATE TABLE plain (a INT)",
+        "CREATE TABLE plain (a INT) USING delta",
+    ] {
+        let a = check(&s, sql).unwrap();
+        assert!(a.complete(), "{sql}: {:?}", codes(&a));
+    }
 }
 
 /// Design section 1: the check sees no object of the session it starts from, so a temporary view is not found, and

@@ -82,7 +82,7 @@ directories: the storage directory of a table or namespace in the list, and a se
 
 | `incomplete_reasons` | The statement |
 |---|---|
-| `PATH_READ` | reads files by path, or changes a Delta table that it names by its path |
+| `PATH_READ` | reads files by path, or creates or changes a Delta table that it names by its path |
 | `USER_CODE_AT_ANALYSIS` | needs user code, such as a Python table function, to be analyzed |
 | `DYNAMIC_SQL` | has SQL text that is only known when it runs, such as `EXECUTE IMMEDIATE` of a computed text or a `${env:..}` reference that its run replaces |
 | `SCRIPT` | is a SQL script or uses session variables |

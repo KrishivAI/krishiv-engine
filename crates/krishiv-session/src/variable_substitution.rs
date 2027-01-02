@@ -118,13 +118,16 @@ impl crate::Session {
                         }
                     },
                     environment: &|name| {
+                        // A run leaves such a reference as written, so a check has nothing to note.
+                        if self.runtime().secrets.holds_variable(name) {
+                            return false;
+                        }
                         if let Some(check) = &self.state.check
                             && self.run_reads_environment(config)
                         {
                             check.note_environment();
                         }
                         self.reads_environment(config)
-                            && !self.runtime().secrets.holds_variable(name)
                     },
                 },
             )
