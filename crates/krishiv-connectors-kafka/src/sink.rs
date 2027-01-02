@@ -108,6 +108,13 @@ impl Shared {
         self.plain
             .get_or_try_init(|| async {
                 let hidden = &self.options.hidden;
+                // Spark allows it too.
+                if self.options.unacknowledged {
+                    tracing::warn!(
+                        "the Kafka sink writes with kafka.acks=0: a broker does not say whether it \
+                         stored a record, so records can be lost and the sink is not at least once"
+                    );
+                }
                 self.client()
                     .await?
                     .producer()

@@ -53,9 +53,12 @@ pub(crate) enum Target {
     ForeachBatch(BatchFunction),
     /// `to_table`, resolved when the query starts.
     Table(String),
-    /// `format("postgresql")`, until the start checked it and made it a [`Self::Connector`].
+    /// `format("postgresql")`, until the start checked it and made it a [`Self::CheckedPostgres`].
     #[cfg(feature = "jdbc")]
     Postgres,
+    /// The sink of `format("postgresql")`. Not a [`Self::Connector`]: it stores the run's writer token.
+    #[cfg(feature = "jdbc")]
+    CheckedPostgres(Arc<crate::jdbc_stream::PostgresStream>),
     /// The sink of a registered connector.
     Connector(Arc<dyn StreamSinkFactory>),
 }
@@ -75,7 +78,7 @@ impl Target {
             Self::ForeachBatch(_) => "foreachBatch",
             Self::Table(_) => "table",
             #[cfg(feature = "jdbc")]
-            Self::Postgres => crate::jdbc_stream::POSTGRESQL,
+            Self::Postgres | Self::CheckedPostgres(_) => crate::jdbc_stream::POSTGRESQL,
             Self::Connector(factory) => factory.name(),
         }
     }
@@ -179,11 +182,18 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     };
     let guarantee = resolve(requested, &effective([source_facts], delivery))
         .map_err(|unmet| unmet.into_error(asked_by))?;
-    let plan_identity = match &request.target {
-        // A replay writes the same rows only from the same plan.
-        Target::Connector(_) => krishiv_plan_codec::identity(&plan)
-            .map_err(|e| crate::partitions::internal(e.to_string()))?,
-        _ => Vec::new(),
+    // A replay writes the same rows only from the same plan.
+    let replays = match &request.target {
+        Target::Connector(_) => true,
+        #[cfg(feature = "jdbc")]
+        Target::CheckedPostgres(_) => true,
+        _ => false,
+    };
+    let plan_identity = if replays {
+        krishiv_plan_codec::identity(&plan)
+            .map_err(|e| crate::partitions::internal(e.to_string()))?
+    } else {
+        Vec::new()
     };
     let query = run::start(
         &session.state,
@@ -487,7 +497,7 @@ fn described_sink(target: &Target) -> (&str, bool) {
         Target::ForeachBatch(_) => ("ForeachBatchSink", false),
         Target::Table { .. } => ("Table", true),
         #[cfg(feature = "jdbc")]
-        Target::Postgres => (target.name(), true),
+        Target::Postgres | Target::CheckedPostgres(_) => (target.name(), true),
         Target::Connector(factory) => (factory.description(), true),
     }
 }
@@ -556,6 +566,14 @@ fn sink(
             return Err(crate::partitions::internal(
                 "the postgresql sink was not checked before it was made".into(),
             ));
+        }
+        #[cfg(feature = "jdbc")]
+        Target::CheckedPostgres(sink) => {
+            delivery = sink.delivery();
+            Box::new(move |_, run| {
+                sink.fence(run.token, run.scope)?;
+                Ok(sink as Arc<dyn StreamSink>)
+            })
         }
         Target::Connector(factory) => {
             let mut options = request.options.clone();

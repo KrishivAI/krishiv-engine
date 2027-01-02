@@ -203,7 +203,13 @@ impl StreamSink for IcebergStreamSink {
             partition: ctx.task.partition,
             staged: Staged {
                 generation: ctx.generation,
-                epoch: ctx.released.get().map_or(0, |e| e.0.saturating_add(1)),
+                // No epoch up to the restored one is written again, also when none is released
+                // yet: a lower number would make a later start keep the file as a committed one's.
+                epoch: ctx
+                    .released
+                    .get()
+                    .map_or(0, |e| e.0.saturating_add(1))
+                    .max(ctx.first_epoch.0),
                 writer: ctx.writer.hex(),
             },
             exec: Arc::clone(&ctx.exec),
@@ -218,10 +224,7 @@ impl StreamSink for IcebergStreamSink {
     ) -> BoxFuture<'_, Result<StreamCommitOutcome, KrishivError>> {
         async move {
             self.own(key.query_id, &key.sink_id)?;
-            let payloads = txns
-                .iter()
-                .map(Payload::of)
-                .collect::<Result<Vec<_>, _>>()?;
+            let payloads = Payload::all(&txns)?;
             let group = Group {
                 epoch: key.c.0,
                 committed_through: key.committed_through.map(|e| e.0),

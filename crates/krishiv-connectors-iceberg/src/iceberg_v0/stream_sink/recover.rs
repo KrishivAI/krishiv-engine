@@ -114,11 +114,7 @@ pub(super) async fn sweep(
     committer: &Committer,
     cleanup: StagedCleanup<'_>,
 ) -> Result<LeftStaged, KrishivError> {
-    let kept = cleanup
-        .keep
-        .iter()
-        .map(Payload::of)
-        .collect::<Result<Vec<_>, _>>()?;
+    let kept = Payload::all(cleanup.keep)?;
     let base = committer.table.load(true).await?;
     let mut left = LeftStaged::default();
     // Another table under the same name: its files are not this query's.
@@ -190,10 +186,7 @@ pub(super) async fn discard(
     committer: &Committer,
     txns: &[PreparedTxn],
 ) -> Result<(), KrishivError> {
-    let payloads = txns
-        .iter()
-        .map(Payload::of)
-        .collect::<Result<Vec<_>, _>>()?;
+    let payloads = Payload::all(txns)?;
     let files: BTreeSet<&str> = payloads
         .iter()
         .flat_map(|p| p.files.files.iter().map(StagedFile::location))

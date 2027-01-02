@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
-use iceberg::spec::{NestedField, PrimitiveType, TableMetadata, Type};
+use iceberg::spec::{NestedField, NestedFieldRef, PrimitiveType, StructType, TableMetadata, Type};
 use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::ErrorClass;
 use krishiv_exec::testing::standalone_task_context;
@@ -232,6 +232,7 @@ fn context(generation: u32) -> StreamTaskContext {
         conf: Arc::default(),
         key_groups: 0..1,
         released: ReleasedThrough::default(),
+        first_epoch: krishiv_types::stream::EpochId(0),
         writer: WRITER,
         exec: standalone_task_context().unwrap(),
     }
@@ -1176,8 +1177,13 @@ fn a_recovered_file_that_the_sink_did_not_stage_is_refused() {
 /// `base` after an `ALTER TABLE` that added `field`.
 fn with_field(base: &TableMetadata, field: NestedField) -> TableMetadata {
     let fields = base.current_schema().as_struct().fields().iter().cloned();
+    with_fields(base, fields.chain([Arc::new(field)]).collect())
+}
+
+/// `base` after `ALTER TABLE` statements that left it with `fields`.
+fn with_fields(base: &TableMetadata, fields: Vec<NestedFieldRef>) -> TableMetadata {
     let schema = iceberg::spec::Schema::builder()
-        .with_fields(fields.chain([Arc::new(field)]))
+        .with_fields(fields)
         .build()
         .unwrap();
     base.clone()
@@ -1233,4 +1239,119 @@ fn a_changed_schema_takes_the_files_only_when_they_still_fit() {
     let required = with(NestedField::required(99, "extra", int));
     let reason = compat::incompatible(&required, schema_id, spec_id).unwrap();
     assert!(reason.contains("extra"), "{reason}");
+}
+
+/// The table's columns with `name` (field 3) replaced by `instead`.
+fn without_name(base: &TableMetadata, instead: Vec<NestedField>) -> TableMetadata {
+    let fields = base.current_schema().as_struct().fields().iter();
+    let kept = fields.filter(|f| f.id != 3).cloned();
+    with_fields(
+        base,
+        kept.chain(instead.into_iter().map(Arc::new)).collect(),
+    )
+}
+
+fn text(id: i32, name: &str) -> NestedField {
+    NestedField::optional(id, name, Type::Primitive(PrimitiveType::String))
+}
+
+/// The files hold the values of field 3. Under a new column of that name they would read as NULL.
+#[test]
+fn a_name_that_became_another_column_does_not_take_the_files() {
+    let base = Fixture::new(false).catalog.metadata();
+    let schema_id = base.current_schema_id();
+    let spec_id = base.default_partition_spec_id();
+    let said = |instead| compat::incompatible(&without_name(&base, instead), schema_id, spec_id);
+    for instead in [
+        // Dropped and added again.
+        vec![text(99, "name")],
+        vec![text(99, "NAME")],
+        // Renamed, and a new column under the old name.
+        vec![text(3, "old_name"), text(99, "name")],
+    ] {
+        let reason = said(instead.clone()).unwrap_or_default();
+        assert!(reason.contains("another one"), "{instead:?}: {reason}");
+    }
+    assert_eq!(said(vec![text(3, "label")]), None, "renamed");
+    assert_eq!(said(vec![]), None, "dropped");
+    assert_eq!(said(vec![text(3, "name"), text(99, "NAME")]), None, "kept");
+
+    let nested = |id| {
+        let inner = Arc::new(text(id, "a"));
+        NestedField::optional(50, "s", Type::Struct(StructType::new(vec![inner])))
+    };
+    let before = with_field(&base, nested(51));
+    let after = without_s(&before, nested(52));
+    let reason = compat::incompatible(&after, before.current_schema_id(), spec_id).unwrap();
+    assert!(reason.contains("another one"), "{reason}");
+}
+
+/// `base` with its column 50 replaced by `instead`.
+fn without_s(base: &TableMetadata, instead: NestedField) -> TableMetadata {
+    let fields = base.current_schema().as_struct().fields().iter();
+    let kept = fields.filter(|f| f.id != 50).cloned();
+    with_fields(base, kept.chain([Arc::new(instead)]).collect())
+}
+
+/// A column is dropped and added again between the checkpoint and the restart.
+#[test]
+fn a_restart_names_the_option_that_leaves_replaced_columns_out() {
+    let f = Fixture::new(false);
+    let first = f.sink(options());
+    let txn = f.prepare(&first, 1, 0, (0, 10));
+    let (metadata, location) = f.catalog.state();
+    f.catalog
+        .restore((without_name(&metadata, vec![text(99, "name")]), location));
+
+    let second = f.restarted();
+    f.recover(&second, 2, None, std::slice::from_ref(&txn));
+    let error = f
+        .commit(&second, 0, true, std::slice::from_ref(&txn))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("another one"), "{error}");
+    assert!(error.contains("onIncompatibleGroup"), "{error}");
+    assert_eq!(f.snapshots(), 0);
+
+    let skipping = f.sink(StreamSinkOptions {
+        skip_incompatible: true,
+        ..options()
+    });
+    let done = f.commit(&skipping, 0, true, &[txn]).unwrap();
+    assert_eq!(done, StreamCommitOutcome::Committed);
+    let metadata = f.catalog.metadata();
+    let summary = &metadata
+        .current_snapshot()
+        .unwrap()
+        .summary()
+        .additional_properties;
+    assert_eq!(summary.get("added-data-files"), None, "{summary:?}");
+}
+
+/// A run that recovered knows its first epoch before any checkpoint of its own is released, so a
+/// crash in that epoch leaves no file behind.
+#[test]
+fn a_crash_in_the_first_epoch_after_a_restart_leaves_no_files() {
+    let f = Fixture::new(false);
+    let first = f.sink(options());
+    let done = f.prepare(&first, 1, 0, (0, 10));
+    f.commit(&first, 0, false, &[done]).unwrap();
+
+    let second = f.sink(options());
+    assert_eq!(f.recover(&second, 2, Some(0), &[]), LeftStaged::default());
+    let ctx = StreamTaskContext {
+        first_epoch: EpochId(1),
+        ..context(2)
+    };
+    let mut writer = second.writer(&ctx).unwrap();
+    f.env.rt.block_on(async {
+        writer.write(&Batch::new(range(10, 20))).await.unwrap();
+        writer.prepare(EpochId(1)).await.unwrap()
+    });
+    assert_eq!(f.files(), 2);
+
+    let third = f.sink(options());
+    assert_eq!(f.recover(&third, 3, Some(0), &[]), LeftStaged::default());
+    assert_eq!(f.files(), 1);
+    assert_eq!(f.rows(), expected(0..10));
 }

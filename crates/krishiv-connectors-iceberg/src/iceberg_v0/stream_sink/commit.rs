@@ -261,7 +261,13 @@ impl Committer {
         let files = match self.refusal(base, &files) {
             None => files,
             Some(_) if self.on_incompatible == OnIncompatible::Skip => Vec::new(),
-            Some(reason) => return Err(self.conflict(base, reason, &files)),
+            Some(reason) => {
+                let message = format!(
+                    "{reason}. To go on without the rows of these files, set the sink option \
+                     onIncompatibleGroup to skip."
+                );
+                return Err(self.conflict(base, message, &files));
+            }
         };
         if group.recovered {
             self.check_owned(base, &files)?;

@@ -43,8 +43,16 @@ So each commit is in the table exactly once, and readers see all of it or none. 
 
 - The sink needs no prepared transactions and keeps no state in the database session.
 - A large first commit is one long transaction. It holds its row locks, and holds back vacuum, until it ends.
-- The mark row also keeps two runs of one query apart: the older run fails with `KRISHIV_SINK_WRITER_CONFLICT`, or with
-  `CONCURRENT_STREAM_LOG_UPDATE` when it meets the newer run in the checkpoint first, and commits nothing more.
+- The mark row also keeps two runs of one query apart: the older run fails because another run commits to the table, or with
+  `CONCURRENT_STREAM_LOG_UPDATE` when it meets the newer run in the checkpoint first, and commits nothing more. If the older run was still
+  writing its checkpoint when the newer one started, the newer one can stop with `CONCURRENT_STREAM_LOG_UPDATE` too. Start it again; no row is
+  lost or stored twice.
+- Two deployments with *different* checkpoint folders, as after a full refresh, are kept apart only if both set the same
+  `krishiv.stream.writerScope`, and the newer one a higher `krishiv.stream.writerToken`. The older one then ends with
+  `STREAM_FAILED`, which names both tokens. With a scope the mark row belongs to the scope and the target table, so several queries of one scope can write
+  different tables. Two queries of one scope that write one table replace each other.
+- Setting, changing or removing the scope of a query, or renaming the target of a query with a scope, starts a new mark row. Stop the query when it has
+  nothing left to commit before you do that.
 
 ## Options
 
@@ -143,9 +151,9 @@ table's owner to run. One mark table serves any number of queries.
 |---|---|
 | Connection lost, server restarting, too many connections, deadlock, serialization failure, lock timeout | The commit is tried again, up to `maxRetries` times. |
 | No answer to `COMMIT` | The mark row is read, and the commit is applied only if it is not there. |
-| A restart with another `url` server, port or database, another target table, another `markTable` (or one that was dropped and created again) or another sink, while the checkpoint holds rows that may not be committed yet | The query does not start: `KRISHIV_STREAM_SINK_CHANGED`. Start it once with the old sink, which commits them, then change it. If the old address is gone but the database is the same (a failover), `onLostCommitMark=commit` accepts the new one; it needs `upsertKey`. |
+| A restart with another `url` server, port or database, another target table, another `markTable` (or one that was dropped and created again), another `upsertKey`, a `deleteColumn` that was added or removed, another `krishiv.stream.writerScope` or another sink, while the checkpoint holds rows that may not be committed yet | The query does not start: `KRISHIV_STREAM_SINK_CHANGED`. Start it once with the old sink, which commits them, then change it. If the old address is gone but the database is the same (a failover), `onLostCommitMark=commit` accepts the new one; it needs `upsertKey`. |
 | The mark table is dropped and created again while the query runs | The query fails at its next commit and writes nothing. |
-| A restart after an upgrade, where the checkpoint holds rows that an older Krishiv staged, and the mark row does not hold their commit | The older format does not say which mark table the rows are for, so the query does not start: `KRISHIV_STREAM_SINK_CHANGED`. Start it once with the older version, which commits them, or with `onLostCommitMark=commit`, which needs `upsertKey`; `skip` leaves them out. |
+| A restart after an upgrade, where the checkpoint holds rows that an older Krishiv staged, and the mark row does not hold their commit | The older format does not say which mark table the rows are for, so the query does not start: `KRISHIV_STREAM_SINK_CHANGED`. Start it once with the older version, which commits them, or with `onLostCommitMark=commit`, which needs `upsertKey`; `skip` leaves them out. With a `deleteColumn`, or a boolean column written last, `commit` is refused too, because the older format does not say which of the two it was: start it once with the older version. |
 | Constraint, data, permission, syntax or sign-in error | The query fails. The error names the table and the server's error code, never the values of a row. |
 
 The sink waits at most 90 seconds for a lock, and asks the server to end its transaction after 60 seconds without a statement. It closes its connection

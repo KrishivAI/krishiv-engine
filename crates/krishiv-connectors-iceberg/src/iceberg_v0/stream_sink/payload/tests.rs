@@ -86,7 +86,7 @@ fn the_stored_form_of_version_1() {
 fn a_newer_version_is_refused_before_its_content_is_read() {
     let mut txn = txn(vec![file("a")]);
     txn.format_version = 2;
-    txn.payload = TxnPayload::Inline(Arc::from(&b"another shape"[..]));
+    txn.payload = TxnPayload::Inline(Arc::from(&br#"{"another":"shape"}"#[..]));
     let error = Payload::of(&txn).unwrap_err();
     assert_eq!(
         error.error_class(),
@@ -115,6 +115,26 @@ fn a_transaction_that_contradicts_its_content_is_refused() {
     assert!(refused(&bad).contains("file flag disagree"));
 
     let mut bad = good;
-    bad.payload = TxnPayload::Inline(Arc::from(&b"{}"[..]));
+    bad.payload = TxnPayload::Inline(Arc::from(&br#"{"table":"t"}"#[..]));
     assert!(refused(&bad).contains("missing field"));
+}
+
+/// The PostgreSQL sink counts its own versions, so the form decides and not the number.
+#[test]
+fn the_rows_of_another_sink_are_a_changed_sink_and_its_empty_epochs_nothing() {
+    for version in [1, 2, 3] {
+        let mut other = txn(vec![file("a")]);
+        other.format_version = version;
+        other.payload = TxnPayload::Inline(Arc::from(&[7, 0, 0, 0, 9, 0, 0, 0][..]));
+        for error in [
+            Payload::of(&other).unwrap_err(),
+            Payload::all(&[other.clone()]).unwrap_err(),
+        ] {
+            let class = ErrorClass::KrishivStreamSinkChanged;
+            assert_eq!(error.error_class(), class, "{error}");
+        }
+        other.has_file_actions = false;
+        let own = txn(Vec::new());
+        assert_eq!(Payload::all(&[other, own]).unwrap(), [payload(Vec::new())]);
+    }
 }

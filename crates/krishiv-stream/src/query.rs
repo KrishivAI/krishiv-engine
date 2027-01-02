@@ -343,8 +343,8 @@ async fn run_generation(
         ));
     }
     let named = restored.map_or_else(Vec::new, |m| staged_txns(m, &run.sink_id));
-    let keep = if staged { named.as_slice() } else { &[] };
-    let start = local_start(restored, &run.sink_id, keep, stored.committed);
+    let counted = if staged { named.as_slice() } else { &[] };
+    let start = local_start(restored, &run.sink_id, counted, stored.committed);
     if !staged {
         // `start` counts no staged group here, and the marker may know more than the manifest.
         refuse_dropped_rows(&named, start.committed_through.max(stored.committed))?;
@@ -362,7 +362,9 @@ async fn run_generation(
                 writer: log.writer(),
                 committed_through: start.committed_through,
                 floor: None,
-                keep,
+                // Not the closed groups: they wait for nothing, and after a change of the sink this
+                // one cannot read them.
+                keep: &start.open,
                 writers: &writers,
             },
         )
@@ -394,6 +396,9 @@ async fn run_generation(
             query: Arc::clone(&run.query),
             executor: Arc::clone(&run.executor),
             released: released.clone(),
+            first_epoch: start
+                .restored
+                .map_or(EpochId(0), |e| EpochId(e.0.saturating_add(1))),
         },
         parallelism,
     );

@@ -10,9 +10,9 @@
 //! carries the lowest epoch it can belong to. Both forms hold Arrow IPC streams of the written columns
 //! in the target's order, the delete column last when there is one.
 //!
-//! Format version 2 of a prepared transaction starts with where its rows are to go
-//! (`stream/destination.rs`); version 1 has only what follows, and is still read. Then, integers in little-endian order: fragment `u32`,
-//! partition `u32`, number of chunks `u32`, then per chunk its form `u8` (0 inline, 1 file), its rows
+//! Format version 3 of a prepared transaction starts with where its rows are to go and what they mean
+//! (`stream/destination.rs`), version 2 with where they go, and version 1 has only what follows; both are
+//! still read. Then, integers in little-endian order: fragment `u32`, partition `u32`, number of chunks `u32`, then per chunk its form `u8` (0 inline, 1 file), its rows
 //! `u64`, the length of its stream `u64`, and the stream itself or the file's path (length `u16`).
 
 use std::collections::BTreeSet;
@@ -39,8 +39,8 @@ use crate::clock::{Clock, SparkLine};
 use crate::write::transaction::MAX_INSERT_BYTES;
 
 /// The format version this module writes.
-pub const FORMAT: u8 = 2;
-/// The oldest version it reads: rows alone, without their destination.
+pub const FORMAT: u8 = 3;
+/// The oldest version it reads: rows alone, without their destination and meaning.
 pub const OLDEST: u8 = 1;
 /// Up to this many bytes a task's rows travel in its prepared transaction.
 pub const INLINE_BYTES: usize = 64 << 10;

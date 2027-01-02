@@ -31,7 +31,7 @@ transactions (design `P4-kafka-transactions`).
 - `src/sink.rs` `KafkaSink`: the at-least-once task writer, and which writer an epoch gets.
 - `src/sink/marks.rs` exactly-once: progress topic, fencing, reading of the marks, transactional task writer. The mark is the last
   record before the commit; a failed send or commit fails the attempt and is never sent again blindly.
-- `src/sink_options.rs` the sink's options; `src/sink_rows.rs` rows to records (Spark's `key`/`value`/`topic`/`headers`/`partition`).
+- `src/sink_options.rs` the sink's options (rows never go to the progress topic: refused here, in `target` for the default name, in the task for a `topic` column); `src/sink_rows.rs` rows to records (Spark's `key`/`value`/`topic`/`headers`/`partition`).
 - `src/factory.rs` (feature `session`) `KafkaSinkFactory` and `KafkaSourceFactory`: schema, build, the `KafkaV2[..]` description and read limit.
   Refuses a secret reference outside `kafka.*`, a user schema, an enforced egress policy (krafka dials the brokers
   itself) and, on a server, options that name local files. Tests in `src/factory/tests.rs`.

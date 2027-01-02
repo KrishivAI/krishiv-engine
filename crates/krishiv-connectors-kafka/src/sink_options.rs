@@ -27,6 +27,10 @@ const PROGRESS_MIN_ISR: &str = "krishiv.progressTopic.minInsyncReplicas";
 /// The sink option that bounds the wait for open transactions at a start.
 pub(crate) const PROGRESS_READ_TIMEOUT: &str = "krishiv.progressReadTimeoutMs";
 
+/// Why rows and progress marks never share a topic.
+pub(crate) const SAME_TOPIC: &str = "the rows and the progress marks need two topics: a row in the \
+     progress topic reads as a damaged mark, and the query could not start again";
+
 /// The client options that change which partition a record goes to.
 const PARTITIONING: [&str; 2] = ["partitioner.rack.aware", "partitioner.ignore.keys"];
 
@@ -35,6 +39,8 @@ const PARTITIONING: [&str; 2] = ["partitioner.rack.aware", "partitioner.ignore.k
 pub(crate) struct SinkOptions {
     /// `topic`: every row's topic; without it the `topic` column names it.
     pub topic: Option<String>,
+    /// `kafka.acks` is 0: nothing says whether a record was stored. Never so exactly once.
+    pub unacknowledged: bool,
     /// `kafka.*` without the prefix, and without the transactions' timeout.
     pub client: Properties,
     /// The timeout of the transactions.
@@ -75,6 +81,15 @@ impl SinkOptions {
                 &format!("it is above {PROGRESS_REPLICATION} ({replication})"),
             ));
         }
+        let topic = get("topic").map(|t| t.trim().to_owned());
+        let progress_topic = get(PROGRESS_TOPIC).map(|t| t.trim().to_owned());
+        if exactly_once
+            && let Some(name) = progress_topic
+                .as_ref()
+                .filter(|p| topic.as_ref() == Some(*p))
+        {
+            return Err(invalid(PROGRESS_TOPIC, name, SAME_TOPIC));
+        }
         let (mut hidden, mut client) = (BTreeSet::new(), Properties::new());
         let mut partitioning = BTreeMap::new();
         for (key, value) in options {
@@ -90,11 +105,12 @@ impl SinkOptions {
             }
         }
         Ok(Self {
-            topic: get("topic").map(|t| t.trim().to_owned()),
+            topic,
+            unacknowledged: get("kafka.acks").is_some_and(|v| v.trim() == "0"),
             client,
             transaction_timeout: millis(&get, TRANSACTION_TIMEOUT)?
                 .unwrap_or(DEFAULT_TRANSACTION_TIMEOUT),
-            progress_topic: get(PROGRESS_TOPIC).map(|t| t.trim().to_owned()),
+            progress_topic,
             progress_replication: replication,
             progress_min_isr: min_isr,
             progress_read_timeout: millis(&get, PROGRESS_READ_TIMEOUT)?

@@ -2,8 +2,10 @@
 //! Whether files that were staged under an older schema or spec may still be committed (commit
 //! protocol §7.2, "Metadata changed while a group waits").
 //!
-//! Fields are matched by id, so a rename, a move and a changed comment are no change here. Whatever
-//! is not known to be safe is refused.
+//! Fields are matched by id, so a rename to a new name, a move and a changed comment are no change
+//! here. A name that now belongs to another field is one: the query writes its columns by name, so the
+//! files' values would not be where the query's next rows go. Whatever is not known to be safe is
+//! refused.
 
 use iceberg::spec::{NestedFieldRef, PrimitiveType, TableMetadata, Type};
 
@@ -30,6 +32,18 @@ pub(super) fn incompatible(
 /// The first change from `written` to `current` that the files do not survive.
 fn fields(written: &[NestedFieldRef], current: &[NestedFieldRef]) -> Option<String> {
     current.iter().find_map(|now| {
+        let same_name = |f: &NestedFieldRef| f.name.eq_ignore_ascii_case(&now.name);
+        // A field that keeps its name is the same one, also beside a name in another case.
+        let kept = |f: &NestedFieldRef, others: &[NestedFieldRef]| {
+            others.iter().any(|o| o.id == f.id && o.name == f.name)
+        };
+        let replaced = |f: &NestedFieldRef| f.id != now.id && same_name(f) && !kept(f, current);
+        if !kept(now, written) && written.iter().any(replaced) {
+            return Some(format!(
+                "the column {} is another one than when the files were written",
+                now.name
+            ));
+        }
         let Some(then) = written.iter().find(|f| f.id == now.id) else {
             // The files read as the initial default, or as NULL without one.
             return (now.required && now.initial_default.is_none())
