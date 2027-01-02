@@ -40,7 +40,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/profile_history.rs` the persisted query history
 - `src/records/` the in-memory record store behind `system.query_history` and `system.usage`, fed by the event bus
 - `src/sessions.rs` the runtime's session registry
-- `src/streams.rs` the runtime's streaming query registry behind `system.streams`
+- `src/streams.rs` the runtime's streaming query registry behind `system.streams` (S16: metrics, `freshness_ms`, `backfill_ratio`, `state_hint` from `streams/advisor.rs`) and `register_gauges`, the aggregate `krishiv.stream.*` scrape gauges
 - `src/ingest_streams.rs` the runtime's push ingest calls behind `system.ingest_streams`
 - `src/stream/mod.rs` (feature `streaming`) `StreamingQuery`, its status and progress, `Session::streams`
 - `src/stream/registry.rs` the process's active streaming queries: admission, the query's thread, how a run ends

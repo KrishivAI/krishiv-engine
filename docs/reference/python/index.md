@@ -15,6 +15,7 @@ description: "Every public module of the krishiv Python package: classes, functi
 | [`krishiv.ml`](krishiv.ml.md) | Feed a query over Parquet files to a PyTorch training loop, in a fixed order that can be resumed. |
 | [`krishiv.pandas`](krishiv.pandas.md) | Not supported: importing this raises `KRISHIV_UNSUPPORTED_FEATURE` naming what to use instead. |
 | [`krishiv.pipelines`](krishiv.pipelines.md) | Declarative pipelines: `pyspark.pipelines`'s decorators, and the calls that run a pipeline in this process. |
+| [`krishiv.rerun`](krishiv.rerun.md) | Write a result to a `Rerun <https://rerun.io>`_ recording (`.rrd`), to look at robot data in the viewer. |
 | [`krishiv.spark_connect`](krishiv.spark_connect.md) | A PySpark Connect channel builder that takes its token from a file. |
 | [`krishiv.sql`](krishiv.sql.md) | The PySpark-shaped API: `from krishiv.sql import functions as F`. |
 | [`krishiv.sql.catalog`](krishiv.sql.catalog.md) | The records `spark.catalog` returns, as `pyspark.sql.catalog` defines them (named tuples). |
