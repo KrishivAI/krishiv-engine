@@ -659,6 +659,8 @@ jobs:
           tool: cargo-nextest@0.9.148
       - name: Unity Catalog client against the OSS server
         run: tests/scripts/unity_catalog_fixture.sh
+      - name: Unity Catalog 0.8 tables on an S3-compatible store, with vended keys
+        run: tests/scripts/unity_catalog_s3_fixture.sh
 
   # The MQTT connector against Mosquitto in Docker: restarts, a lost session, receivers, QoS 0. The tests are
   # `#[ignore]`d, so the PR gate never needs Docker.

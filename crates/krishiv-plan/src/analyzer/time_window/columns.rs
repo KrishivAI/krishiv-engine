@@ -7,7 +7,7 @@ use std::sync::Arc;
 use krishiv_types::equals_ignore_case;
 
 use super::{OUTER, WINDOW, call_of, output_names};
-use crate::{Expr, ExprNode, LogicalPlan, PlanNode};
+use crate::{ColumnNamesOp, Expr, ExprNode, LogicalPlan, PlanNode};
 
 /// The input of a node whose output has its input's columns, with the same names, in the same places.
 pub(super) fn kept_columns_input(node: &PlanNode) -> Option<&Arc<LogicalPlan>> {
@@ -18,6 +18,10 @@ pub(super) fn kept_columns_input(node: &PlanNode) -> Option<&Arc<LogicalPlan>> {
         | PlanNode::Offset { input, .. }
         | PlanNode::Tail { input, .. }
         | PlanNode::Distinct { input }
+        | PlanNode::ColumnNames {
+            input,
+            op: ColumnNamesOp::DeduplicateAll,
+        }
         | PlanNode::Hint { input, .. }
         | PlanNode::JoinHint { input, .. }
         | PlanNode::Repartition { input, .. }

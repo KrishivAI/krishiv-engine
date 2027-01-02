@@ -62,6 +62,10 @@ enum Mode {
     NoApp,
     /// The answer names another app.
     OtherApp,
+    /// Allowed, without a grant and without saying for whom.
+    Nobody,
+    /// Allowed, without a grant and for another actor.
+    OtherActor,
 }
 
 #[derive(Debug)]
@@ -130,7 +134,7 @@ impl Platform {
             Mode::Issues | Mode::SomeoneElse | Mode::NoDelegator | Mode::NoApp | Mode::OtherApp => {
                 Some(self.issue(session))
             }
-            Mode::NoGrant => None,
+            Mode::NoGrant | Mode::Nobody | Mode::OtherActor => None,
             Mode::Slow(wait) => {
                 sleep(wait).await;
                 Some(self.issue(session))
@@ -151,14 +155,17 @@ impl Platform {
             _ => (subject.name.clone(), subject.delegated_by.clone()),
         };
         Ok(AccessCheckAnswer::Allowed {
-            principal: Some(AnsweredPrincipal {
+            principal: (mode != Mode::Nobody).then(|| AnsweredPrincipal {
                 name,
                 // The platform's own; not compared with the subject's.
                 tenant: Some("platform".to_owned()),
                 groups: Vec::new(),
                 role: "user".to_owned(),
             }),
-            actor: request.actor.clone(),
+            actor: match mode {
+                Mode::OtherActor => Some("agent-8".to_owned()),
+                _ => request.actor.clone(),
+            },
             delegated_by,
             acting_app: match mode {
                 Mode::NoApp => None,
@@ -183,7 +190,7 @@ impl Platform {
             Mode::Silent => return std::future::pending().await,
             Mode::Unknown => return Err(GrantError::Denied(GrantDenial::Unknown)),
             Mode::Denies => return Err(GrantError::Denied(GrantDenial::NotAllowed)),
-            Mode::Issues | Mode::NoGrant => {}
+            Mode::Issues | Mode::NoGrant | Mode::Nobody | Mode::OtherActor => {}
         }
         let known = self
             .state()
@@ -381,6 +388,22 @@ async fn a_person_deactivated_while_the_session_has_no_grant_loses_it_at_the_nex
     sleep(HOUR).await;
     assert!(guard.slot().has_ended());
     assert_eq!(platform.state().opens.len(), 2, "one probe was enough");
+}
+
+/// What would not admit a program does not keep its session: it ends a day after the last answer that did.
+#[tokio::test(start_paused = true)]
+async fn a_probe_answered_for_nobody_or_another_actor_does_not_keep_a_program_session() {
+    for mode in [Mode::Nobody, Mode::OtherActor] {
+        let platform = Platform::new(Mode::NoGrant);
+        let gate = gate(&platform);
+        let guard = open(&gate, &program()).await;
+        sleep(25 * HOUR).await;
+        assert!(!guard.slot().has_ended(), "allowed without a grant");
+        platform.set(mode);
+        assert!(gate.admit(&program(), CLIENT_ID).await.is_err());
+        sleep(25 * HOUR).await;
+        assert!(guard.slot().has_ended(), "{mode:?}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
