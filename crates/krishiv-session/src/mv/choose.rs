@@ -6,7 +6,7 @@ use krishiv_plan::ivm::reason::{IncrementalMode, ModeAction, RefreshReason, Refr
 
 use crate::mv::refresh::{SinkState, quoted};
 use crate::mv::refresher::RefreshMode;
-use crate::mv::store::{MvDefinition, MvEntry, MvState};
+use crate::mv::store::{MvDefinition, MvEntry};
 use crate::mv::upkeep::planning_failed;
 
 /// What a refresh does.
@@ -69,7 +69,8 @@ pub(super) fn choose(
     if reasons.is_empty() && state.root.is_none() {
         reasons.push(RefreshReason::MissingOperatorState);
     }
-    // A name in the query is another table now: its changes are not those of the table the state was built from.
+    // A name in the query is another table now, or may be: its changes are not those of the table the state was built
+    // from.
     if reasons.is_empty() && recorded.is_some_and(|p| !same_plan(p, found.plan_fp)) {
         reasons.push(RefreshReason::ExpiredSourceSnapshot);
     }
@@ -97,28 +98,10 @@ fn plan_part(fingerprint: &str) -> &str {
     fingerprint.split_once(PLACES).map_or(fingerprint, |p| p.0)
 }
 
-fn places_part(fingerprint: &str) -> Option<&str> {
-    fingerprint.split_once(PLACES).map(|p| p.1)
-}
-
-/// Whether two recorded fingerprints are of one plan over the same tables. One without the tables, as releases before
-/// this part wrote it, says nothing about them.
+/// Whether two fingerprints are of one plan over the same tables. One with the tables is not that of one without them:
+/// nothing tells whether the names of an entry that does not record its tables meant the same ones.
 pub(super) fn same_plan(a: &str, b: &str) -> bool {
-    plan_part(a) == plan_part(b)
-        && match (places_part(a), places_part(b)) {
-            (Some(a), Some(b)) => a == b,
-            _ => true,
-        }
-}
-
-/// Adds the tables to a fingerprint of the same plan that was recorded without them.
-pub(super) fn record_places(state: &mut MvState, plan_fp: &str) {
-    if let Some(recorded) = &mut state.plan_fp
-        && places_part(recorded).is_none()
-        && plan_part(recorded) == plan_part(plan_fp)
-    {
-        plan_fp.clone_into(recorded);
-    }
+    a == b
 }
 
 /// The reasons that hold whatever the refresh finds: a first refresh, and one asked for with `FULL`.

@@ -18,8 +18,9 @@ use super::file_tables::is_pinned;
 use super::scans::collect_scans;
 use crate::catalog_registry::DeclaredKey;
 
-/// A table as a view's state records it: where it is, and `<table id>@<version>`.
-type Recorded = (String, String);
+/// A table as a view's state records it: where it is, and `<table id>@<version>`, or `None` when it has no version
+/// that says whether what the query reads of it changed.
+type Recorded = (String, Option<String>);
 
 /// The read options and the configuration under which a scan passes over files it cannot read.
 const IGNORE_OPTIONS: [&str; 2] = ["ignoreMissingFiles", "ignoreCorruptFiles"];
@@ -27,32 +28,34 @@ const IGNORE_OPTIONS: [&str; 2] = ["ignoreMissingFiles", "ignoreCorruptFiles"];
 /// What a query reads.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct SourcesRead {
-    /// `<table id>@<version>` by where the table is.
-    pub(crate) versions: BTreeMap<String, String>,
-    /// Which table each name in the query is: the name's parts, and where the table is.
-    places: BTreeSet<(Vec<String>, String)>,
+    /// `<table id>@<version>` by where the table is; `None` when one of the sources has no such version.
+    pub(crate) versions: Option<BTreeMap<String, String>>,
+    /// Which table each name in the query is: the name's parts, and where the table is. `None` when one of the
+    /// sources is not a table whose place is known.
+    places: Option<BTreeSet<(Vec<String>, String)>>,
 }
 
 impl SourcesRead {
-    /// A hash of which table each name is.
-    pub(crate) fn places_hash(&self) -> u128 {
+    /// A hash of which table each name is, when that is known of every one.
+    pub(crate) fn places_hash(&self) -> Option<u128> {
         // Every part with its length, so that two different lists never give the same bytes.
         let mut bytes = Vec::new();
-        for (name, place) in &self.places {
+        for (name, place) in self.places.as_ref()? {
             bytes.extend((name.len() as u64).to_le_bytes());
             for part in name.iter().chain([place]) {
                 bytes.extend((part.len() as u64).to_le_bytes());
                 bytes.extend(part.as_bytes());
             }
         }
-        XxHash3_128::oneshot(&bytes)
+        Some(XxHash3_128::oneshot(&bytes))
     }
 }
 
 impl QueryCatalog {
-    /// The version this query reads of every table `plan` scans, by where the table is; `None` when one of
-    /// them has no version that says whether it changed: another kind of source, time travel, an Iceberg table
-    /// without a snapshot, or a read that passes over files that are missing or corrupt. Opens the declared tables that are not open yet.
+    /// The version this query reads of every table `plan` scans, by where the table is, and which table each name
+    /// is. There are no versions when one of the scans has none that says whether it changed: another kind of
+    /// source, time travel, an Iceberg table without a snapshot, or a read that passes over files that are missing
+    /// or corrupt. Only the first of these has no place either. Opens the declared tables that are not open yet.
     ///
     /// # Errors
     /// As opening the tables.
@@ -60,25 +63,29 @@ impl QueryCatalog {
         &self,
         plan: &LogicalPlan,
         config: &Config,
-    ) -> Result<Option<SourcesRead>, KrishivError> {
+    ) -> Result<SourcesRead, KrishivError> {
         Box::pin(self.open_declared(plan)).await?;
         let mut scans = Vec::new();
         collect_scans(plan, &mut scans);
-        let mut read = SourcesRead::default();
+        let mut versions = Some(BTreeMap::new());
+        let mut places = BTreeSet::new();
         for scan in scans {
-            let Some((table, at)) = self.scan_version(scan, config).await? else {
-                return Ok(None);
+            let Some((table, at)) = self.scan_read(scan, config).await? else {
+                return Ok(SourcesRead::default());
             };
             if let ReadSource::Table { name, .. } = &scan.source {
-                read.places.insert((name.clone(), table.clone()));
+                places.insert((name.clone(), table.clone()));
             }
             // Two names of one table can have been opened at two versions: one record cannot hold both.
-            let before = read.versions.insert(table, at.clone());
-            if before.is_some_and(|v| v != at) {
-                return Ok(None);
-            }
+            versions = versions.zip(at).and_then(|(mut versions, at)| {
+                let before = versions.insert(table, at.clone());
+                before.is_none_or(|v| v == at).then_some(versions)
+            });
         }
-        Ok(Some(read))
+        Ok(SourcesRead {
+            versions,
+            places: Some(places),
+        })
     }
 
     /// Checks that every declared table `plan` reads under a name in `pins` is the table pinned under it. The tables
@@ -105,30 +112,34 @@ impl QueryCatalog {
         Ok(())
     }
 
-    async fn scan_version(
+    /// The table `scan` reads; `None` for another kind of source.
+    async fn scan_read(
         &self,
         scan: &Scan,
         config: &Config,
     ) -> Result<Option<Recorded>, KrishivError> {
         // What such a scan reads depends on the files that are there, which no version says.
         let session = ScanOptions::from_config(config);
-        if session.ignore_missing_files || session.ignore_corrupt_files || ignores(&scan.source) {
-            return Ok(None);
-        }
-        if is_pinned(scan) {
-            return Ok(None);
-        }
+        let unversioned = session.ignore_missing_files
+            || session.ignore_corrupt_files
+            || ignores(&scan.source)
+            || is_pinned(scan);
         if let Some(identity) = self.declared_identity(scan) {
-            return Ok(iceberg_version(&identity));
+            let read = iceberg_read(&identity);
+            return Ok(read.map(|(table, at)| (table, at.filter(|_| !unversioned))));
         }
         let Some((key, source, ..)) = self.file_scan(scan) else {
             return Ok(None);
         };
-        if !crate::delta::is_delta(&source) || ignores(&source) {
+        if !crate::delta::is_delta(&source) {
             return Ok(None);
         }
+        if unversioned || ignores(&source) {
+            return Ok(Some((self.delta.recorded_root(&source)?, None)));
+        }
         let name = self.delta_name(&key);
-        Ok(Some(self.delta.root_version(&source, name).await?))
+        let (table, at) = self.delta.root_version(&source, name).await?;
+        Ok(Some((table, Some(at))))
     }
 
     /// Every table `plan` reads at its latest version: where it is, and when that version was committed;
@@ -180,18 +191,19 @@ fn ignores(source: &ReadSource) -> bool {
 
 /// How the state records an Iceberg table. A branch or tag is a table of its own there: it has its own newest
 /// snapshot.
-fn iceberg_version(identity: &TableIdentity) -> Option<Recorded> {
+fn iceberg_read(identity: &TableIdentity) -> Option<Recorded> {
     if identity.format.as_deref() != Some("iceberg") {
         return None;
     }
-    let (location, id) = (identity.location.as_ref()?, identity.table_uuid.as_ref()?);
+    let location = identity.location.as_ref()?;
     // The state keeps versions as `u64`; a negative id, which the format does not forbid, has no place there.
-    let snapshot: u64 = identity.snapshot_id.as_ref()?.parse().ok()?;
+    let snapshot = (identity.snapshot_id.as_ref()).and_then(|id| id.parse::<u64>().ok());
+    let version = (identity.table_uuid.as_ref().zip(snapshot)).map(|(id, at)| format!("{id}@{at}"));
     let table = match identity.reference.as_deref() {
         None | Some("main") => location.clone(),
         Some(reference) => format!("{location}#{reference}"),
     };
-    Some((table, format!("{id}@{snapshot}")))
+    Some((table, version))
 }
 
 #[cfg(test)]
@@ -208,33 +220,34 @@ mod tests {
     }
 
     fn recorded(at: &str, version: &str) -> Option<Recorded> {
-        Some((at.to_owned(), version.to_owned()))
+        Some((at.to_owned(), Some(version.to_owned())))
     }
 
     #[test]
     fn an_iceberg_table_is_recorded_by_its_id_and_snapshot() {
         let largest = i64::MAX.to_string();
         assert_eq!(
-            iceberg_version(&table(Some(&largest), None)),
+            iceberg_read(&table(Some(&largest), None)),
             recorded("file:///t", &format!("u-1@{largest}"))
         );
         assert_eq!(
-            iceberg_version(&table(Some("7"), Some("main"))),
+            iceberg_read(&table(Some("7"), Some("main"))),
             recorded("file:///t", "u-1@7")
         );
         assert_eq!(
-            iceberg_version(&table(Some("7"), Some("audit"))),
+            iceberg_read(&table(Some("7"), Some("audit"))),
             recorded("file:///t#audit", "u-1@7")
         );
     }
 
     #[test]
     fn a_table_without_a_usable_snapshot_has_no_version() {
-        assert_eq!(iceberg_version(&table(None, None)), None);
-        assert_eq!(iceberg_version(&table(Some("-7"), None)), None);
+        let unversioned = Some(("file:///t".to_owned(), None));
+        assert_eq!(iceberg_read(&table(None, None)), unversioned);
+        assert_eq!(iceberg_read(&table(Some("-7"), None)), unversioned);
         let mut other = table(Some("7"), None);
         other.format = Some("delta".to_owned());
-        assert_eq!(iceberg_version(&other), None);
+        assert_eq!(iceberg_read(&other), None);
     }
 
     #[test]
@@ -257,7 +270,7 @@ mod tests {
             let of = |(name, place): &(&str, &str)| (vec![(*name).to_owned()], (*place).to_owned());
             let places = places.iter().map(of).collect();
             SourcesRead {
-                places,
+                places: Some(places),
                 ..SourcesRead::default()
             }
             .places_hash()

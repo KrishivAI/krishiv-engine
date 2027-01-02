@@ -184,27 +184,10 @@ fn a_name_that_is_another_table_now_recomputes_the_view() {
         ..found(&entry)
     };
     assert_eq!(full(&with(&other), &[]), ["expired_source_snapshot"]);
-    for same in [&*one, "p"] {
-        let choice = choose(&with(same), || Ok(Vec::new())).unwrap();
-        assert_eq!(choice, Choice::Incremental, "{same}");
-    }
+    // Nothing tells which tables the names were, or are.
+    assert_eq!(full(&with("p"), &[]), ["expired_source_snapshot"]);
+    let same = choose(&with(&one), || Ok(Vec::new())).unwrap();
+    assert_eq!(same, Choice::Incremental);
     let another_plan = with_places("q".to_owned(), Some(1));
     assert_eq!(full(&with(&another_plan), &[]), ["definition_changed"]);
-}
-
-#[test]
-fn the_tables_are_added_to_an_entry_of_the_same_plan_without_them() {
-    for (recorded, expected) in [
-        (Some("p"), Some(of(2))),
-        (Some("q"), Some("q".to_owned())),
-        (Some(&*of(1)), Some(of(1))),
-        (None, None),
-    ] {
-        let mut state = MvState {
-            plan_fp: recorded.map(str::to_owned),
-            ..MvState::default()
-        };
-        record_places(&mut state, &of(2));
-        assert_eq!(state.plan_fp, expected);
-    }
 }

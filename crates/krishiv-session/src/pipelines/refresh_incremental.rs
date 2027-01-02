@@ -91,7 +91,7 @@ async fn refresh_from_changes(job: RefreshJob<'_>) -> Result<MemberRefresh, Kris
         // it is why the view is computed again. The folder is remembered, so that the cleanup finds it.
         stored.entry.state.abandon_pending(started_us);
     }
-    let pins = pins(job.upstream, prepared.case_sensitive);
+    let pins = pins(job.upstream);
     let query = EntryQuery::of_member(df, analysis, started_us, &pins);
     let mode = match job.kind {
         RefreshKind::Full => RefreshMode::Full,

@@ -31,7 +31,7 @@ use krishiv_sql::ast::Statement;
 use crate::catalog::SourcesRead;
 use crate::catalog::declared_pins::{self, Pins};
 use crate::dataframe::{Analysis, DataFrame};
-use crate::mv::choose::{Choice, Found, choose, mode_of, record_places, same_plan, with_places};
+use crate::mv::choose::{Choice, Found, choose, mode_of, same_plan, with_places};
 use crate::mv::data_time::{Before, now_us};
 use crate::mv::home::{
     EntryQuery, MvHome, StoreHome, Told, newest, recorded_version, table_version,
@@ -341,9 +341,6 @@ impl Session {
             }
             Ok(plan.reasons)
         })?;
-        if !matches!(choice, Choice::Full(_)) {
-            record_places(&mut entry.state, &inputs.plan_fp);
-        }
         told.reasons = match choice {
             Choice::Skip => {
                 // Nothing new is also news: the view is now known to be complete up to a later time.
@@ -702,7 +699,7 @@ async fn inputs_of(analysis: &Analysis) -> Result<Inputs, KrishivError> {
     let plan = &analysis.analyzed.plan;
     let found = survey(plan.root());
     let read = if found.nondeterministic || found.session_udf || found.observed {
-        None
+        SourcesRead::default()
     } else {
         env.catalog
             .source_versions(plan.root(), &env.config)
@@ -716,9 +713,9 @@ async fn inputs_of(analysis: &Analysis) -> Result<Inputs, KrishivError> {
                 "{FINGERPRINT_VERSION}:{:032x}",
                 plan_fingerprint(plan, env.analysis.profile, &env.analysis.conf).as_u128()
             ),
-            read.as_ref().map(SourcesRead::places_hash),
+            read.places_hash(),
         ),
-        source_versions: read.map(|read| read.versions),
+        source_versions: read.versions,
         sources: env.catalog.source_times(plan.root()).await?,
     })
 }

@@ -267,13 +267,13 @@ fn every_take_over_notes_the_versions_it_reads_once() {
     assert_eq!(later, [12, 15]);
 }
 
-/// The root was built from other tables under the same names; one recorded without them is of this plan.
+/// The root was built from other tables under the same names, or nothing tells from which.
 #[tokio::test]
 async fn a_root_of_names_that_changed_tables_is_given_up() {
     for (began, expected) in [
         ("p/1", Pending::TakeOver),
         ("p/2", Pending::Abandon),
-        ("p", Pending::TakeOver),
+        ("p", Pending::Abandon),
     ] {
         let mut state = crashed();
         state.pending_root.as_mut().unwrap().def_fp = began.to_owned();

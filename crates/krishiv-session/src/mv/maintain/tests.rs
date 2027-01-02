@@ -464,59 +464,92 @@ fn a_file_that_was_missing_is_read_when_it_is_back() {
     }
 }
 
+/// What the entry and the session say when two tables change names.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Swapped {
+    Recorded,
+    /// The entry is of a release that did not record which table each name is.
+    NotRecorded,
+    /// No version of a source says what was read of it.
+    MissingFilesIgnored,
+}
+
 /// Each table keeps its id and its versions, but the query means the other one by each name.
 #[test]
 fn a_view_over_two_tables_that_changed_names_is_recomputed() {
-    for new_row in [false, true] {
-        for join in ["JOIN", "LEFT JOIN"] {
-            let w = World::new();
-            w.ok(NO_COST_RULE);
-            let named = |name: &str, folder: &str, columns: &str, properties: &str| {
-                let at = w.dir.path().join(folder);
-                let at = at.to_str().unwrap();
-                w.ok(&format!(
-                    "CREATE TABLE {name} {columns} USING delta LOCATION '{at}' {properties}"
-                ));
-            };
-            named("a", "x", "(k INT, v INT)", FEED);
-            named("b", "y", "(k INT, v INT)", FEED);
-            w.ok("INSERT INTO a VALUES (1, 10), (2, 20)");
-            w.ok("INSERT INTO b VALUES (1, 100), (3, 300)");
-            let query = format!("SELECT a.k, a.v, b.v AS w FROM a {join} b ON a.k = b.k");
-            w.create("INCREMENTAL AUTO", &query);
-            w.assert_holds(&query);
-            w.ok("DROP TABLE a");
-            w.ok("DROP TABLE b");
-            named("a", "y", "", "");
-            named("b", "x", "", "");
-            if new_row {
-                w.ok("INSERT INTO a VALUES (2, 200)");
-            }
-            let reasons = w.refresh(&query);
-            assert!(
-                !reasons.is_empty() && !reasons.contains(&"no_source_change".to_owned()),
-                "{join}: {reasons:?}"
-            );
+    for (how, new_row, join) in [
+        (Swapped::Recorded, false, "JOIN"),
+        (Swapped::Recorded, false, "LEFT JOIN"),
+        (Swapped::Recorded, true, "JOIN"),
+        (Swapped::Recorded, true, "LEFT JOIN"),
+        (Swapped::NotRecorded, false, "LEFT JOIN"),
+        (Swapped::NotRecorded, true, "LEFT JOIN"),
+        (Swapped::MissingFilesIgnored, false, "LEFT JOIN"),
+        (Swapped::MissingFilesIgnored, true, "LEFT JOIN"),
+    ] {
+        let w = World::new();
+        w.ok(NO_COST_RULE);
+        if how == Swapped::MissingFilesIgnored {
+            w.ok("SET spark.sql.files.ignoreMissingFiles = true");
         }
+        let named = |name: &str, folder: &str, columns: &str, properties: &str| {
+            let at = w.dir.path().join(folder);
+            let at = at.to_str().unwrap();
+            w.ok(&format!(
+                "CREATE TABLE {name} {columns} USING delta LOCATION '{at}' {properties}"
+            ));
+        };
+        named("a", "x", "(k INT, v INT)", FEED);
+        named("b", "y", "(k INT, v INT)", FEED);
+        w.ok("INSERT INTO a VALUES (1, 10), (2, 20)");
+        w.ok("INSERT INTO b VALUES (1, 100), (3, 300)");
+        let query = format!("SELECT a.k, a.v, b.v AS w FROM a {join} b ON a.k = b.k");
+        w.create("INCREMENTAL AUTO", &query);
+        w.assert_holds(&query);
+        if how == Swapped::NotRecorded {
+            forget_places(&w);
+        }
+        w.ok("DROP TABLE a");
+        w.ok("DROP TABLE b");
+        named("a", "y", "", "");
+        named("b", "x", "", "");
+        if new_row {
+            w.ok("INSERT INTO a VALUES (2, 200)");
+        }
+        let before = w.state().plan_fp.unwrap();
+        // A view that is read past missing files keeps no state to go on from.
+        let expected = match how {
+            Swapped::MissingFilesIgnored => "missing_operator_state",
+            _ => "expired_source_snapshot",
+        };
+        assert_eq!(w.refresh(&query), [expected], "{how:?} {join} {new_row}");
+        // A full refresh that a crash left is taken over only under the same fingerprint.
+        let after = w.state().plan_fp.unwrap();
+        assert!(after.contains('/') && after != before, "{how:?}: {after}");
     }
 }
 
-/// An entry of a release that did not record which table each name is.
+/// Makes the view's entry one of a release that did not record which table each name is.
+fn forget_places(w: &World) {
+    w.edit(|entry| {
+        let recorded = entry.state.plan_fp.take().unwrap();
+        let (plan, _) = recorded.split_once('/').expect("the places are recorded");
+        entry.state.plan_fp = Some(plan.to_owned());
+    });
+}
+
+/// It loads, and is computed again once.
 #[test]
-fn an_entry_without_the_tables_of_its_names_goes_on() {
+fn an_entry_without_the_tables_of_its_names_is_recomputed_once() {
     let w = World::new();
     w.create("INCREMENTAL AUTO", GROUPED);
     let full = w.state().plan_fp.unwrap();
-    let (plan, _) = full.split_once('/').expect("the places are recorded");
-    for changed in [false, true] {
-        w.edit(|entry| entry.state.plan_fp = Some(plan.to_owned()));
-        if changed {
-            w.ok("INSERT INTO s VALUES (2, 21)");
-        }
-        let expected: &[&str] = if changed { &[] } else { &["no_source_change"] };
-        assert_eq!(w.refresh(GROUPED), expected);
-        assert_eq!(w.state().plan_fp.as_ref(), Some(&full));
-    }
+    forget_places(&w);
+    assert_eq!(w.refresh(GROUPED), ["expired_source_snapshot"]);
+    assert_eq!(w.state().plan_fp, Some(full));
+    assert_eq!(w.refresh(GROUPED), ["no_source_change"]);
+    w.ok("INSERT INTO s VALUES (2, 21)");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
 }
 
 /// The process ended after an incremental commit.

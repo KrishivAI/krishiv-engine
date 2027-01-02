@@ -38,6 +38,11 @@ type Refresh = (RefreshKind, Vec<String>);
 impl World {
     /// The pipeline of `views`, each a table name and a query, deployed.
     fn new(views: &[(&str, &str)]) -> Self {
+        Self::with(views, &[])
+    }
+
+    /// [`World::new`] with more runtime settings.
+    fn with(views: &[(&str, &str)], more: &[(&str, &str)]) -> Self {
         let tables = [(); 3].map(|()| tempfile::tempdir().unwrap());
         let [src, t, u] = [0, 1, 2].map(|i| {
             let mut table = optional_table(tables[i].path());
@@ -51,11 +56,12 @@ impl World {
         let (server, lakes) = catalog_of(&[("src", &src), ("t", &t), ("u", &u)]);
         let warehouse = tempfile::tempdir().unwrap();
         // The tables are so small that the cost rule would compute every change again.
-        let always = [
+        let mut config = vec![
             ("krishiv.ivm.recomputeThreshold.mixedPercent", "100000"),
             ("krishiv.ivm.recomputeThreshold.dimensionPercent", "100000"),
         ];
-        let session = session_with(&server, warehouse.path(), "true", &always);
+        config.extend_from_slice(more);
+        let session = session_with(&server, warehouse.path(), "true", &config);
         let world = Self {
             session,
             server,
@@ -124,8 +130,12 @@ impl World {
     }
 }
 
+/// The name of `table`, which can also be given whole.
 fn name(table: &str) -> Vec<String> {
-    ["lake", "db", table].map(str::to_owned).to_vec()
+    match table.split_once('.') {
+        Some(_) => table.split('.').map(str::to_owned).collect(),
+        None => ["lake", "db", table].map(str::to_owned).to_vec(),
+    }
 }
 
 fn incremental() -> Refresh {
@@ -441,6 +451,32 @@ fn a_table_made_again_between_two_views_of_a_run_is_refused() {
         if !first_run {
             w.run("u");
             w.sql("INSERT INTO lake.db.src VALUES (4, 'd')");
+        }
+        let before = head(&w.u);
+        w.t.lock().unwrap().then(&[Fault::FollowedByRecreation]);
+        let refused = w.try_run("u", false).unwrap_err().to_string();
+        assert!(refused.contains("run the pipeline again"), "{refused}");
+        assert_eq!(head(&w.u), before, "nothing was committed to u");
+        w.run("u");
+        w.check("t", QUERY);
+        w.check("u", second);
+    }
+}
+
+/// A catalog's own name is found in any case, also in a session that tells names apart by it.
+#[test]
+fn a_table_made_again_is_refused_under_a_name_in_other_case() {
+    let second = "SELECT id, concat(name, '!') AS name FROM lake.db.t WHERE id > 1";
+    for first_run in [true, false] {
+        let w = World::with(
+            &[("LAKE.db.t", QUERY), ("u", second)],
+            &[("spark.sql.caseSensitive", "true")],
+        );
+        if !first_run {
+            w.run("u");
+            w.sql("INSERT INTO lake.db.src VALUES (4, 'd')");
+            assert_eq!(w.run("u"), incremental());
+            w.sql("INSERT INTO lake.db.src VALUES (5, 'e')");
         }
         let before = head(&w.u);
         w.t.lock().unwrap().then(&[Fault::FollowedByRecreation]);

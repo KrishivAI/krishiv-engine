@@ -194,8 +194,8 @@ fn only_snapshots_of_this_run_are_pinned() {
         ref_name: "main".to_owned(),
         snapshot_id,
     };
-    let one = |version| pins(&BTreeMap::from([(name("c.s.a"), version)]), false);
-    let mut expected = Pins::new(false);
+    let one = |version| pins(&BTreeMap::from([(name("c.s.a"), version)]));
+    let mut expected = Pins::default();
     expected.pin(&name("c.s.a"), "t", -4);
     assert_eq!(one(iceberg(Some(-4))), expected);
     assert!(one(iceberg(None)).is_empty());

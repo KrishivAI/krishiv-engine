@@ -170,8 +170,8 @@ pub(super) async fn checked_analysis(
 }
 
 /// The snapshot that an earlier member of the run committed to each table.
-pub(super) fn pins(upstream: &BTreeMap<DatasetName, TableVersion>, case_sensitive: bool) -> Pins {
-    let mut pins = Pins::new(case_sensitive);
+pub(super) fn pins(upstream: &BTreeMap<DatasetName, TableVersion>) -> Pins {
+    let mut pins = Pins::default();
     for (name, version) in upstream {
         if let TableVersion::Iceberg {
             table_uuid,
@@ -213,7 +213,7 @@ pub(super) async fn refresh(
         &session.state.memory,
     );
     let (schema, rows, _reservation) =
-        declared_pins::scope(Arc::new(pins(job.upstream, prepared.case_sensitive)), rows).await?;
+        declared_pins::scope(Arc::new(pins(job.upstream)), rows).await?;
     let commit = MvCommit::new(mark, epoch, BTreeMap::new());
     let sink = target.sink.as_ref();
     let done = commit_overwrite(sink, &commit, &target.table_id, schema, rows).await;

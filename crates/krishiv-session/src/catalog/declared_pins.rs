@@ -6,7 +6,7 @@
 //! The pins are a task-local, as in `delta/pins.rs`; a query's run on the session's executor gets them through
 //! [`carried`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::Arc;
 
@@ -17,27 +17,23 @@ use super::declared::relation_id;
 use crate::pipelines::folded;
 
 /// The tables that a pipeline run committed.
+///
+/// Names are compared without letter case, whatever the session's setting is: a catalog's own name is always found in
+/// any case, and only the server knows whether it tells `T` from `t`. So on a server that does, a run that committed
+/// `T` refuses to read `t`, a table it did not commit, rather than read a table made again under the pinned name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Pins {
     /// The snapshot id of each, by the table's own id.
     by_id: BTreeMap<String, i64>,
-    /// The id of each, by its folded name.
-    by_name: BTreeMap<Vec<String>, String>,
-    case_sensitive: bool,
+    /// The ids of those with one folded name.
+    by_name: BTreeMap<Vec<String>, BTreeSet<String>>,
 }
 
 impl Pins {
-    /// No pins, for names that compare as `case_sensitive` says.
-    pub(crate) fn new(case_sensitive: bool) -> Self {
-        Self {
-            case_sensitive,
-            ..Self::default()
-        }
-    }
-
     /// Pins the table `name`, whose own id is `table_id`, to `snapshot`.
     pub(crate) fn pin(&mut self, name: &[String], table_id: &str, snapshot: i64) {
-        self.by_name.insert(self.fold(name), table_id.to_owned());
+        let ids = self.by_name.entry(fold(name)).or_default();
+        ids.insert(table_id.to_owned());
         self.by_id.insert(table_id.to_owned(), snapshot);
     }
 
@@ -72,8 +68,10 @@ impl Pins {
         name: &[String],
     ) -> Result<(), KrishivError> {
         let opened = identity.and_then(|found| found.table_uuid.as_ref());
-        match self.by_name.get(&self.fold(name)) {
-            Some(committed) if opened != Some(committed) => Err(moved_on(name)),
+        match self.by_name.get(&fold(name)) {
+            Some(committed) if !opened.is_some_and(|id| committed.contains(id)) => {
+                Err(moved_on(name))
+            }
             _ => Ok(()),
         }
     }
@@ -90,12 +88,10 @@ impl Pins {
         }
         Err(moved_on(name))
     }
+}
 
-    fn fold(&self, name: &[String]) -> Vec<String> {
-        name.iter()
-            .map(|part| folded(part, self.case_sensitive))
-            .collect()
-    }
+fn fold(name: &[String]) -> Vec<String> {
+    name.iter().map(|part| folded(part, false)).collect()
 }
 
 fn moved_on(name: &[String]) -> KrishivError {
@@ -156,15 +152,15 @@ mod tests {
     }
 
     /// `c.T`, whose id is `a`, at snapshot -4.
-    fn pinned(case_sensitive: bool) -> Arc<Pins> {
-        let mut pins = Pins::new(case_sensitive);
+    fn pinned() -> Arc<Pins> {
+        let mut pins = Pins::default();
         pins.pin(&parts("T"), "a", -4);
         Arc::new(pins)
     }
 
     #[test]
     fn a_pinned_table_opens_at_its_snapshot_only() {
-        block_on(scope(pinned(false), async {
+        block_on(scope(pinned(), async {
             // By its id, whatever it is called.
             for name in ["t", "other"] {
                 read(name, "a", Some("-4")).unwrap();
@@ -183,22 +179,27 @@ mod tests {
 
     #[test]
     fn a_pinned_name_opens_the_table_that_was_committed_only() {
-        block_on(scope(pinned(false), async {
+        block_on(scope(pinned(), async {
             let refused = read("t", "b", Some("-4")).unwrap_err().to_string();
             assert!(refused.contains("run the pipeline again"), "{refused}");
             check(None, &parts("t")).unwrap_err();
             check(Some(&TableIdentity::default()), &parts("T")).unwrap_err();
         }));
-        block_on(scope(pinned(true), async {
-            read("T", "b", Some("-4")).unwrap_err();
-            read("t", "b", Some("-4")).unwrap();
+        // On a server that tells them apart, one run can commit both.
+        let mut both = Pins::default();
+        both.pin(&parts("T"), "a", -4);
+        both.pin(&parts("t"), "b", 5);
+        block_on(scope(Arc::new(both), async {
+            read("T", "a", Some("-4")).unwrap();
+            read("t", "b", Some("5")).unwrap();
+            read("t", "c", Some("5")).unwrap_err();
         }));
     }
 
     #[cfg(feature = "delta")]
     #[test]
     fn versions_hold_when_every_pinned_table_is_at_its_pin() {
-        let mut pins = Pins::new(false);
+        let mut pins = Pins::default();
         pins.pin(&parts("t"), "a", 4);
         let hold = |read: &[&str]| {
             let versions = read.iter().map(|at| ((*at).to_owned(), (*at).to_owned()));
