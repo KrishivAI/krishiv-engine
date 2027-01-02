@@ -42,6 +42,7 @@ fn entry(id: &str, name: &[&str]) -> MvEntry {
         table_id: None,
         state: MvState {
             source_versions: BTreeMap::new(),
+            source_tables: BTreeMap::new(),
             table_version: None,
             refreshed_def: None,
             epoch: 0,
