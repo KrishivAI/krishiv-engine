@@ -289,10 +289,12 @@ impl EpochAligner {
                         b.epoch.0
                     )));
                 }
-                self.check_barrier(input, b)?;
+                // One reading: a barrier that waits for no other input has an empty span.
+                let now = self.now();
+                self.check_barrier(input, b, now)?;
                 self.inputs[input].aligned = true;
                 self.inputs[input].open = false;
-                self.try_align(input);
+                self.try_align(input, now);
                 return Ok(Step::Block);
             }
             StreamFrame::End => {
@@ -301,7 +303,9 @@ impl EpochAligner {
                 if self.emitted_wm.is_some() && !all_ended {
                     self.merge_watermark(input);
                 }
-                self.try_align(input);
+                if self.pending.is_some() {
+                    self.try_align(input, self.now());
+                }
                 if all_ended {
                     self.out.push_back((input, StreamFrame::End));
                     self.finished = true;
@@ -313,7 +317,7 @@ impl EpochAligner {
 
     /// Checks `b` against the barrier being aligned (same epoch, same kind) or, when none is,
     /// against the last aligned one (a later epoch), and makes it the one being aligned.
-    fn check_barrier(&mut self, input: usize, b: BarrierFrame) -> Result<()> {
+    fn check_barrier(&mut self, input: usize, b: BarrierFrame, now: Option<Instant>) -> Result<()> {
         let what = self.what;
         if let Some(p) = &self.pending {
             if p.epoch != b.epoch {
@@ -339,12 +343,16 @@ impl EpochAligner {
             )));
         }
         self.pending = Some(b);
-        self.aligning_since = self.clock.as_ref().map(|clock| clock.now());
+        self.aligning_since = now;
         Ok(())
     }
 
-    /// Queues the pending barrier once every input that has not ended has delivered it.
-    fn try_align(&mut self, input: usize) {
+    fn now(&self) -> Option<Instant> {
+        self.clock.as_ref().map(|clock| clock.now())
+    }
+
+    /// Queues the pending barrier once every input that has not ended has delivered it, at `now`.
+    fn try_align(&mut self, input: usize, now: Option<Instant>) {
         let Some(b) = self.pending else { return };
         if self.inputs.iter().all(|v| v.ended || v.aligned) && !self.inputs.iter().all(|v| v.ended)
         {
@@ -352,13 +360,8 @@ impl EpochAligner {
             self.last_barrier = Some(b.epoch);
             self.release_pending = true;
             self.out_open = false;
-            self.aligned_span = match (self.aligning_since.take(), &self.clock) {
-                (Some(start), Some(clock)) => Some(AlignmentSpan {
-                    start,
-                    end: clock.now(),
-                }),
-                _ => None,
-            };
+            self.aligned_span = (self.aligning_since.take().zip(now))
+                .map(|(start, end)| AlignmentSpan { start, end });
             self.out.push_back((input, StreamFrame::Barrier(b)));
         }
     }

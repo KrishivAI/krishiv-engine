@@ -452,6 +452,41 @@ fn an_input_that_ends_completes_the_timed_alignment() {
     assert_eq!(span.end - span.start, Duration::from_millis(7));
 }
 
+/// A clock that moves at every reading.
+#[derive(Debug)]
+struct TickingClock(Arc<HandClock>);
+
+impl Clock for TickingClock {
+    fn now(&self) -> Instant {
+        self.0.advance(1);
+        self.0.now()
+    }
+
+    fn sleep_until(
+        &self,
+        deadline: Instant,
+    ) -> Result<futures::future::BoxFuture<'static, ()>, krishiv_memory::MemoryError> {
+        self.0.sleep_until(deadline)
+    }
+}
+
+/// A barrier that waits for no other input has an empty span, however long its handling takes:
+/// the only input's, and the last open one's after the others ended.
+#[test]
+fn a_barrier_that_waits_for_no_input_has_an_empty_span() {
+    for inputs in [1, 2] {
+        let mut a = EpochAligner::new("test", inputs).unwrap();
+        a.set_clock(Arc::new(TickingClock(HandClock::new())));
+        for i in 1..inputs {
+            a.accept(i, StreamFrame::End).unwrap();
+        }
+        a.accept(0, start(0)).unwrap();
+        a.accept(0, barrier(0, BarrierKind::EpochOnly)).unwrap();
+        let span = a.take_alignment().unwrap();
+        assert_eq!(span.end, span.start, "{inputs} inputs");
+    }
+}
+
 /// Without a clock nothing is timed.
 #[test]
 fn an_aligner_without_a_clock_times_nothing() {

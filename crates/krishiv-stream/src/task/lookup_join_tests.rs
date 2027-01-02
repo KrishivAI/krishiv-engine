@@ -12,7 +12,7 @@ use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use futures::future::BoxFuture;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connector_sdk::{ConnectorError, LookupAnswer, LookupSource};
-use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind, StreamFrame};
+use krishiv_exec::exchange::stream::{AlignmentSpan, BarrierFrame, BarrierKind, StreamFrame};
 use krishiv_memory::{Clock, MemoryError, Reservation};
 use krishiv_types::batch::{Batch, Weights};
 use krishiv_types::stream::{EpochId, SourceId, SourceSplit, SplitId};
@@ -171,7 +171,12 @@ struct ListInput {
     frames: VecDeque<StreamFrame>,
     reads: Arc<AtomicUsize>,
     cut: Option<SourceCut>,
+    /// Given by `set_clock`; each barrier read then has an alignment of [`ALIGNED`].
+    clock: Option<Arc<dyn Clock>>,
+    span: Option<AlignmentSpan>,
 }
+
+const ALIGNED: Duration = Duration::from_millis(30);
 
 impl ListInput {
     fn new(frames: Vec<StreamFrame>) -> (Self, Arc<AtomicUsize>) {
@@ -180,6 +185,8 @@ impl ListInput {
             frames: frames.into(),
             reads: Arc::clone(&reads),
             cut: None,
+            clock: None,
+            span: None,
         };
         (input, reads)
     }
@@ -205,11 +212,26 @@ impl FrameInput for ListInput {
             Some(StreamFrame::End) => Some(cut_for(u64::MAX)),
             _ => None,
         };
+        if let (Some(StreamFrame::Barrier(_)), Some(clock)) = (&frame, &self.clock) {
+            let start = clock.now();
+            self.span = Some(AlignmentSpan {
+                start,
+                end: start + ALIGNED,
+            });
+        }
         Box::pin(async move { Ok(frame.map(|f| (0, f))) })
     }
 
     fn barrier_cut(&mut self) -> SourceCut {
         self.cut.take().unwrap_or_default()
+    }
+
+    fn set_clock(&mut self, clock: &Arc<dyn Clock>) {
+        self.clock = Some(Arc::clone(clock));
+    }
+
+    fn take_alignment(&mut self) -> Option<AlignmentSpan> {
+        self.span.take()
     }
 }
 
@@ -960,4 +982,25 @@ async fn a_key_with_many_matches_leaves_in_bounded_batches() {
     expected.extend(vec!["13:a".to_owned(); 9_000]);
     expected.push("B1".to_owned());
     assert_eq!(rows, expected);
+}
+
+/// The wrapped input's alignment is the join's: its clock is passed on, and the span of a barrier
+/// is there once the barrier is out, after the calls before it.
+#[tokio::test(start_paused = true)]
+async fn the_alignment_of_the_wrapped_input_is_passed_on() {
+    let config = config(LookupJoinType::Inner, LookupOutputMode::Ordered);
+    let frames = vec![left(&[10], &[Some(1)]), barrier(0), StreamFrame::End];
+    let (mut join, _reads) = join(frames, Arc::new(Fake::new(table())), config);
+    let clock: Arc<dyn Clock> = Arc::new(TokioClock);
+    join.set_clock(&clock);
+    let mut barriers = 0;
+    while let Some((_, frame)) = join.next().await.unwrap() {
+        if matches!(frame, StreamFrame::Barrier(_)) {
+            let span = join.take_alignment().unwrap();
+            assert_eq!(span.end - span.start, ALIGNED);
+            assert_eq!(join.take_alignment(), None, "taken once");
+            barriers += 1;
+        }
+    }
+    assert_eq!(barriers, 1);
 }

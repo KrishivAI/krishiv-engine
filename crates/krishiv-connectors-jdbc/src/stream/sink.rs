@@ -386,6 +386,17 @@ impl Shared {
                 writer: self.owner.writer.clone(),
             }
             .into(),
+            // A class of its own, so that the engine does not repeat the commit.
+            Failure::Refused(Refusal::Token { stored }) => KrishivSinkWriterConflict {
+                table: self.owner.target_name.clone(),
+                sink: self.owner.sink_id.clone(),
+                stored: format!("a run with the writer token {stored}"),
+                writer: match self.owner.token {
+                    Some(token) => format!("{} with the writer token {token}", self.owner.writer),
+                    None => format!("{} without a writer token", self.owner.writer),
+                },
+            }
+            .into(),
             Failure::Server { error, .. } if error.state().is_none() => {
                 not_connected(&self.place, error.to_string())
             }

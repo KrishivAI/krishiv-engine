@@ -1596,6 +1596,8 @@ async fn a_stop_with_a_held_back_barrier_commits_the_pending_checkpoint() {
     let _marker = index_of(&log, &format!("put {}", marker_path(EpochId(1))));
     let later = log[released..].iter().filter(|l| l.starts_with("request"));
     assert_eq!(later.count(), 0, "{log:?}");
+    // Held at 4 s; the tick at 5 s comes after the stop, which starts no barrier anyway.
+    assert_eq!(lp.held_ticks(), 1);
 }
 
 /// A stop with every checkpoint committed commits nothing again.

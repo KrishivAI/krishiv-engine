@@ -53,7 +53,7 @@ async fn a_failed_commit_is_repeated_while_epochs_go_on() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_first_failure_after_the_limit_ends_the_query() {
+async fn no_attempt_starts_after_the_limit() {
     let log = Log::default();
     let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
     away(&io, 100);
@@ -72,8 +72,8 @@ async fn the_first_failure_after_the_limit_ends_the_query() {
     );
     let _start = started(&mut lp, &io).await;
     let error = lp.run().await.unwrap_err().to_string();
-    assert!(error.contains("away 5;"), "{error}");
-    assert_eq!(count(&log, "commit start"), 5);
+    assert!(error.contains("away 4;"), "{error}");
+    assert_eq!(count(&log, "commit start"), 4);
     assert_eq!(count(&log, "put commits/"), 0);
 }
 

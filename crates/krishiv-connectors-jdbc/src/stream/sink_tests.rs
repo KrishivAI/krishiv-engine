@@ -24,6 +24,7 @@ struct Row {
     oid: String,
     epoch: Option<String>,
     writer: Option<String>,
+    token: Option<String>,
 }
 
 #[derive(Default)]
@@ -35,6 +36,8 @@ struct Database {
     opened: usize,
     /// The next sessions that cannot be opened.
     refuse: usize,
+    /// The next `COMMIT` gets no answer and is not stored; this row is there afterwards.
+    taken_over: Option<Row>,
 }
 
 #[derive(Clone, Default)]
@@ -104,6 +107,7 @@ impl Transactions for Connection {
                 oid: value(5).unwrap(),
                 epoch: None,
                 writer: value(7),
+                token: None,
             });
             Ok(Vec::new())
         } else if text.starts_with("SELECT format::text") {
@@ -114,7 +118,7 @@ impl Transactions for Connection {
                 Some(row.oid),
                 row.epoch,
                 row.writer,
-                None,
+                row.token,
             ]])
         } else if text.starts_with("UPDATE") {
             let row = self.mark.as_mut().unwrap();
@@ -160,11 +164,26 @@ impl Transactions for Connection {
 
     fn commit(&mut self) -> BoxFuture<'_, Result<(), CommitError>> {
         let (mark, applied) = (self.mark.take(), std::mem::take(&mut self.applied));
-        self.server.with(|database| {
+        let lost = self.server.with(|database| {
+            if let Some(other) = database.taken_over.take() {
+                database.mark = Some(other);
+                return true;
+            }
             database.mark = mark;
             database.applied.extend(applied);
+            false
         });
-        Box::pin(async { Ok(()) })
+        Box::pin(async move {
+            if lost {
+                return Err(CommitError::Unknown(ServerError::new(
+                    "the connection was closed".into(),
+                    None,
+                    None,
+                    "closed",
+                )));
+            }
+            Ok(())
+        })
     }
 
     fn rollback(&mut self) -> BoxFuture<'_, Result<(), ServerError>> {
@@ -424,6 +443,7 @@ async fn another_run_s_mark_is_a_writer_conflict() {
             oid: "100".into(),
             epoch: Some("9".into()),
             writer: Some("second".into()),
+            token: None,
         });
     });
     let txn = stage(&sink, 10, Some(rows(&[(1, None, None)]))).await;
@@ -437,6 +457,65 @@ async fn another_run_s_mark_is_a_writer_conflict() {
         told(&error)
     );
     assert!(server.with(|database| database.applied.is_empty()));
+}
+
+/// The mark row after a commit of the run `second` with the writer token 9.
+fn newer_token() -> Row {
+    Row {
+        query: QUERY.to_string(),
+        oid: "100".into(),
+        epoch: Some("9".into()),
+        writer: Some("second".into()),
+        token: Some("9".into()),
+    }
+}
+
+#[tokio::test]
+async fn a_newer_writer_token_is_a_writer_conflict() {
+    for (token, ours) in [
+        (Some(5), "first with the writer token 5"),
+        (None, "first without a writer token"),
+    ] {
+        let server = Server::new();
+        let mut asked = start(&server, &KEYED);
+        asked.token = token;
+        let sink = PostgresSink::start(asked).await.unwrap();
+        server.with(|database| database.mark = Some(newer_token()));
+        let txn = stage(&sink, 10, Some(rows(&[(1, None, None)]))).await;
+        let error = sink
+            .commit(group(10, Some(9)), vec![txn])
+            .await
+            .unwrap_err();
+        let told = told(&error);
+        assert!(told.contains("KRISHIV_SINK_WRITER_CONFLICT"), "{told}");
+        assert!(told.contains("a run with the writer token 9"), "{told}");
+        assert!(told.contains(ours), "{told}");
+        assert!(server.with(|database| database.applied.is_empty()));
+    }
+}
+
+/// The error stays "not known", because the lost `COMMIT` may have been stored; the engine reads
+/// the conflict from its cause and does not repeat the commit.
+#[tokio::test]
+async fn a_takeover_after_a_lost_answer_is_the_cause_of_the_unknown_commit() {
+    let other_run = Row {
+        token: None,
+        ..newer_token()
+    };
+    for row in [other_run, newer_token()] {
+        let server = Server::new();
+        let sink = PostgresSink::start(start(&server, &KEYED)).await.unwrap();
+        server.with(|database| database.taken_over = Some(row));
+        let txn = stage(&sink, 10, Some(rows(&[(1, None, None)]))).await;
+        let error = sink
+            .commit(group(10, Some(9)), vec![txn])
+            .await
+            .unwrap_err();
+        assert!(told(&error).contains("is not known"), "{}", told(&error));
+        let cause = error.cause().map(told).unwrap_or_default();
+        assert!(cause.contains("KRISHIV_SINK_WRITER_CONFLICT"), "{cause}");
+        assert!(server.with(|database| database.applied.is_empty()));
+    }
 }
 
 #[tokio::test]

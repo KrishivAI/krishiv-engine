@@ -22,7 +22,8 @@ So each commit is in the table exactly once, and readers see all of it or none. 
 
 - The sink needs no prepared transactions and keeps no state in the database session.
 - A large first commit is one long transaction. It holds its row locks, and holds back vacuum, until it ends.
-- The mark row also keeps two runs of one query apart: the older run fails with `KRISHIV_SINK_WRITER_CONFLICT` and commits nothing more.
+- The mark row also keeps two runs of one query apart: the older run fails with `KRISHIV_SINK_WRITER_CONFLICT` and commits nothing more. The same error refuses a run whose writer token is lower than the one in the mark row, or that has none.
+  If the older run had just sent a `COMMIT` that got no answer, it fails with `FAILED_JDBC.UNCLASSIFIED` ("whether the group was committed is not known"), and this error is the cause.
 
 ## Options
 

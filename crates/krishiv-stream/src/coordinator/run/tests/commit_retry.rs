@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::checkpoint_file::concurrent_update;
+use krishiv_common::error::KrishivSinkWriterConflict;
 
 /// A store that is away for `n` commits; the errors count up from `away 1`.
 fn away(io: &FakeIo, n: usize) {
@@ -18,6 +19,25 @@ fn away(io: &FakeIo, n: usize) {
             })
             .collect();
     }
+}
+
+/// What a sink returns when a later run of the query wrote its table.
+fn sink_taken_over() -> KrishivError {
+    KrishivSinkWriterConflict {
+        table: "t".to_owned(),
+        sink: "sink".to_owned(),
+        stored: "run b".to_owned(),
+        writer: "run a".to_owned(),
+    }
+    .into()
+}
+
+/// What a sink returns when the answer to a commit was lost and a later run then wrote its table.
+fn taken_over_after_a_lost_answer() -> KrishivError {
+    KrishivError::from(InternalError {
+        message: "whether the group was committed is not known".to_owned(),
+    })
+    .with_cause(sink_taken_over())
 }
 
 fn limited(limit: Duration) -> LoopConfig {
@@ -59,15 +79,18 @@ async fn a_failed_commit_is_repeated_and_the_query_goes_on() {
     assert!(has_marker(&store));
 }
 
-/// Attempts at 0, 0.1, 0.3, 0.7 and 1.5 s: the last is the first one to fail after the limit.
+/// Attempts at 0, 0.1, 0.3 and 0.7 s; the next one would start at 1.5 s, past the limit, and is
+/// not made, though it would succeed.
 #[tokio::test(start_paused = true)]
-async fn the_first_failure_after_the_limit_ends_the_query() {
+async fn no_attempt_starts_after_the_limit() {
     let (io, store) = (FakeIo::new(5), MemoryCheckpointStore::new());
-    away(&io, 100);
+    away(&io, 4);
     let mut run = new_loop_with(&io, &store, limited(Duration::from_secs(1)));
+    let begin = tokio::time::Instant::now();
     let error = run.run_epoch(10, &[]).await.unwrap_err();
-    assert!(message(&error).contains("away 5;"), "{error}");
-    assert_eq!(commits(&io), 5);
+    assert!(message(&error).contains("away 4;"), "{error}");
+    assert_eq!(begin.elapsed().as_millis() / 100, 10, "at the limit");
+    assert_eq!(commits(&io), 4);
     assert!(!has_marker(&store));
 }
 
@@ -85,6 +108,8 @@ async fn a_commit_that_lost_the_query_to_another_writer_is_not_repeated() {
     for error in [
         concurrent_update("log/3.json"),
         crate::recovery::token::replaced(Some(4), 3, Some(5)),
+        sink_taken_over(),
+        taken_over_after_a_lost_answer(),
     ] {
         let (io, store) = (FakeIo::new(5), MemoryCheckpointStore::new());
         let class = error.error_class();

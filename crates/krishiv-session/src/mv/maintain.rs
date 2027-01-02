@@ -45,7 +45,7 @@ use object_store::local::LocalFileSystem;
 
 use super::STATE_DIR;
 use super::pending::REMEMBER_US;
-use super::refresh::internal;
+use super::refresh::{ViewWritten, internal};
 use super::store::{MvState, SourceMark};
 use crate::dataframe::Analysis;
 use crate::session::Session;
@@ -261,11 +261,12 @@ impl Session {
         analysis: &Analysis,
         maintained: &Maintained,
         job: Job<'_>,
+        written: ViewWritten,
     ) -> Result<Ran, Stopped> {
         let reads = Arc::new(Mutex::new(None));
         let run = self.refresh_run(analysis, maintained, job, Arc::clone(&reads))?;
         let query = Arc::clone(&run.query);
-        let end = run_to_end(run).await;
+        let end = run_to_end(run, written).await;
         query.cancel();
         let end = end?;
         // A refresh that found nothing new stands at the versions it was asked for.
@@ -469,17 +470,20 @@ impl Drop for StopOnDrop {
     }
 }
 
-/// Runs the refresh on the executor's I/O runtime, until it ends or its statement is cancelled.
-async fn run_to_end(run: RefreshRun) -> Result<RefreshEnd, Stopped> {
+/// Runs the refresh on the executor's I/O runtime, until it ends or its statement is cancelled. `written` goes with the
+/// run, which can commit after this future is dropped.
+async fn run_to_end(run: RefreshRun, written: ViewWritten) -> Result<RefreshEnd, Stopped> {
     let cancel = Arc::new(Mutex::new(None));
     let started = Arc::clone(&cancel);
     let io = run.executor.io_handle().clone();
-    let mut task = io.spawn(async move {
+    // Called on the statement's task, for what that registered.
+    let work = written.after(async move {
         run_refresh(run, &Surroundings, move |handle| {
             *lock(&started) = Some(handle);
         })
         .await
     });
+    let mut task = io.spawn(work);
     let stop = StopOnDrop {
         cancel,
         task: task.abort_handle(),

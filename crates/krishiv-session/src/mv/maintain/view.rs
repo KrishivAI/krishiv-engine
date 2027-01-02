@@ -83,7 +83,7 @@ impl Session {
                     row_sum: None,
                 };
                 // The commit can have landed after the refresh that made it was gone.
-                self.view_written(&entry.name);
+                ViewWritten::new(self, &entry.name).now();
                 entry.state.adopt_pending(finished, now_us())?;
                 *revision = self.save(entry.clone(), *revision)?;
             }
@@ -249,10 +249,8 @@ impl Session {
             table_id,
             checked,
         };
-        let ran = {
-            let _written = ViewWritten::new(self, &entry.name);
-            self.maintain(view.analysis, view.maintained, job).await?
-        };
+        let written = ViewWritten::new(self, &entry.name);
+        let ran = (self.maintain(view.analysis, view.maintained, job, written)).await?;
         let newest = newest(&table, query_id).await?;
         let committed = newest.as_ref().map(version_of).transpose()?;
 
