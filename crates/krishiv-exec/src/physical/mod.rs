@@ -940,7 +940,7 @@ pub struct ScanNode {
     /// Whether the output ends in the row id (file, then position) that a
     /// [`PhysNode::LateFetch`] above reads.
     pub row_id: bool,
-    /// The scan's decision, when it decides once (a Python data source): the plan holds the id of the
+    /// The scan's decision, when it decides once (a Python data source, a table its catalog plans): the plan holds the id of the
     /// bound scan in the query's resolver, never the scan.
     pub decided: Option<Box<crate::operators::DecidedScan>>,
 }
@@ -1585,8 +1585,8 @@ impl PhysicalPlan {
     }
 
     /// Whether a scan in any tree of the plan other than an SDK connector's decided once (a Python
-    /// data source): such a plan holds a bound scan of its query's resolver and cannot leave the
-    /// process. A connector's decision goes to the tasks with its splits
+    /// data source, a table its catalog plans): such a plan holds a bound scan of its query's resolver
+    /// and cannot leave the process. A connector's decision goes to the tasks with its splits
     /// ([`PlannedConnectorScan`]), so its scan may.
     pub fn has_decided_scan(&self) -> bool {
         fn any(n: &PhysNode) -> bool {

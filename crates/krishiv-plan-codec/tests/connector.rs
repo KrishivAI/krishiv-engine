@@ -268,6 +268,28 @@ fn secrets_travel_beside_the_plan_only() {
     }
 }
 
+/// A `secret(scope, key)` reference is no task secret: the plan itself holds it, and the run side
+/// resolves it.
+#[test]
+fn a_secret_reference_of_a_connector_stays_in_the_plan() {
+    let reference = OptionValue::reference("prod-scope", "db-password-key");
+    let source = connector_source(BTreeMap::from([("password".to_owned(), reference)]));
+    for root in [
+        PhysNode::Scan(connector_scan(source.clone())),
+        connector_write(source),
+    ] {
+        let plan = plan_of(root);
+        let (bytes, secrets) = encode_with_secrets(&plan).unwrap();
+        assert_eq!(secrets.len(), 0);
+        for needle in [&b"prod-scope"[..], b"db-password-key"] {
+            assert!(bytes.windows(needle.len()).any(|w| w == needle));
+        }
+        // Without secrets beside it: nothing is missing.
+        assert!(read(&parsed(&bytes), &none()).unwrap() == plan);
+        assert!(encode(&plan).unwrap() == bytes);
+    }
+}
+
 #[test]
 fn the_bytes_do_not_depend_on_the_secrets() {
     let bytes = |mark: &str| {

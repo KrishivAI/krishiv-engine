@@ -167,7 +167,204 @@ fn path_option(paths: &[String]) -> BTreeMap<String, OptionValue> {
 
 #[cfg(test)]
 mod tests {
-    use super::{open_arguments, path_option};
+    use std::borrow::Cow;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use arrow_array::RecordBatch;
+    use arrow_schema::{DataType, Field, Schema, SchemaRef};
+    use krishiv_common::secret::{OptionValue, SecretString};
+    use krishiv_connector_sdk::{
+        BoxFuture, BoxStream, CommitError, CommitMessage, CommitSemantics, Connector,
+        ConnectorError, ConnectorVersion, OpenRequest, PlanContext, ReadContext, ReadTask,
+        ScanPlan, ScanRequest, Table, TaskWriter, Write, WriteCapabilities, WriteContext,
+        WriteHandle, WriteRequest,
+    };
+    use krishiv_io::SaveMode;
+
+    use super::{SDK_KEY, open_arguments, path_option};
+    use crate::secrets::{SecretProvider, SecretProviderFactory, SecretReadError};
+    use crate::{EngineRuntime, Session};
+
+    const VALUE: &str = "canary-write-51c8";
+
+    #[derive(Debug)]
+    struct Vault;
+
+    impl SecretProviderFactory for Vault {
+        fn name(&self) -> &str {
+            "vault"
+        }
+        fn build(
+            &self,
+            _: &str,
+            _: &BTreeMap<String, String>,
+        ) -> Result<Arc<dyn SecretProvider>, krishiv_common::error::KrishivError> {
+            Ok(Arc::new(Vault))
+        }
+    }
+
+    impl SecretProvider for Vault {
+        fn read<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<SecretString, SecretReadError>> {
+            Box::pin(async { Ok(SecretString::new(VALUE)) })
+        }
+    }
+
+    /// Opens with the value of the reference only, and counts the rows of a committed write.
+    #[derive(Clone, Debug, Default)]
+    struct Guarded {
+        written: Arc<AtomicUsize>,
+        committed: Arc<AtomicUsize>,
+    }
+
+    impl Connector for Guarded {
+        fn name(&self) -> Cow<'_, str> {
+            Cow::Borrowed("guarded")
+        }
+        fn version(&self) -> ConnectorVersion {
+            ConnectorVersion::new(0, 1)
+        }
+        fn open<'a>(
+            &'a self,
+            req: &'a OpenRequest,
+        ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>> {
+            let known = req
+                .options
+                .secret("password")
+                .is_some_and(|s| s.expose() == VALUE);
+            Box::pin(async move {
+                if known {
+                    Ok(Arc::new(self.clone()) as Arc<dyn Table>)
+                } else {
+                    Err(ConnectorError::io("the wrong password"))
+                }
+            })
+        }
+    }
+
+    impl Table for Guarded {
+        fn schema(&self) -> SchemaRef {
+            Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]))
+        }
+        fn plan_scan<'a>(
+            &'a self,
+            _: &'a ScanRequest,
+            _: PlanContext,
+        ) -> BoxFuture<'a, Result<ScanPlan, ConnectorError>> {
+            Box::pin(async { Err(ConnectorError::unsupported("write-only")) })
+        }
+        fn read<'a>(
+            &'a self,
+            _: ReadTask<'a>,
+            _: ReadContext,
+        ) -> BoxFuture<
+            'a,
+            Result<BoxStream<'static, Result<RecordBatch, ConnectorError>>, ConnectorError>,
+        > {
+            Box::pin(async { Err(ConnectorError::unsupported("write-only")) })
+        }
+        fn capabilities(&self) -> WriteCapabilities {
+            let mut c = WriteCapabilities::NONE;
+            c.append = true;
+            c
+        }
+        fn begin_write<'a>(
+            &'a self,
+            _: &'a WriteRequest,
+            _: WriteContext,
+        ) -> BoxFuture<'a, Result<(Box<dyn Write>, WriteHandle), ConnectorError>> {
+            Box::pin(async {
+                Ok((
+                    Box::new(self.clone()) as Box<dyn Write>,
+                    WriteHandle::default(),
+                ))
+            })
+        }
+        fn task_writer<'a>(
+            &'a self,
+            _: &'a WriteHandle,
+            _: u32,
+            _: u32,
+            _: WriteContext,
+        ) -> BoxFuture<'a, Result<Box<dyn TaskWriter>, ConnectorError>> {
+            Box::pin(async { Ok(Box::new(self.clone()) as Box<dyn TaskWriter>) })
+        }
+    }
+
+    impl Write for Guarded {
+        fn commit_semantics(&self) -> CommitSemantics {
+            CommitSemantics::Atomic
+        }
+        fn commit<'a>(
+            &'a self,
+            _: &'a str,
+            _: Vec<Option<CommitMessage>>,
+        ) -> BoxFuture<'a, Result<(), CommitError>> {
+            self.committed.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async { Ok(()) })
+        }
+        fn abort<'a>(
+            &'a self,
+            _: &'a str,
+            _: Vec<Option<CommitMessage>>,
+        ) -> BoxFuture<'a, Result<(), ConnectorError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn abort_task<'a>(&'a self, _: CommitMessage) -> BoxFuture<'a, Result<(), ConnectorError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    impl TaskWriter for Guarded {
+        fn write<'a>(&'a mut self, b: RecordBatch) -> BoxFuture<'a, Result<(), ConnectorError>> {
+            self.written.fetch_add(b.num_rows(), Ordering::Relaxed);
+            Box::pin(async { Ok(()) })
+        }
+        fn finish(self: Box<Self>) -> BoxFuture<'static, Result<CommitMessage, ConnectorError>> {
+            Box::pin(async { Ok(CommitMessage::default()) })
+        }
+        fn abort(self: Box<Self>) -> BoxFuture<'static, Result<(), ConnectorError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    /// The plan of the write is encoded and decoded before it runs. No writer takes a reference yet
+    /// (`option_secret` is the reader's), so the test calls what `save` calls.
+    #[test]
+    fn a_decoded_write_opens_its_target_with_the_value_of_a_secret_reference() {
+        let runtime = EngineRuntime::builder()
+            .secret_provider(Arc::new(Vault))
+            .config("krishiv.secrets.prod.provider", "vault")
+            .build()
+            .unwrap();
+        let s = Session::builder().runtime(runtime).build().unwrap();
+        let sink = Guarded::default();
+        s.with_connector(sink.clone()).unwrap();
+        s.conf().set(SDK_KEY, "true").unwrap();
+        s.conf()
+            .set("krishiv.exec.debug.planRoundTrip", "true")
+            .unwrap();
+        let write = |value: OptionValue| {
+            let options = BTreeMap::from([("password".to_owned(), value)]);
+            futures::executor::block_on(async {
+                let df = s.sql("SELECT id FROM range(10)").await?;
+                s.write_connector(&df, "guarded", SaveMode::Append, &options, Vec::new())
+                    .await
+            })
+        };
+        write(OptionValue::reference("prod", "password")).unwrap();
+        let counts = || {
+            (
+                sink.written.load(Ordering::Relaxed),
+                sink.committed.load(Ordering::Relaxed),
+            )
+        };
+        assert_eq!(counts(), (10, 1));
+        // The connector does look at the value.
+        write(OptionValue::from_user("password", "another")).unwrap_err();
+        assert_eq!(counts(), (10, 1));
+    }
 
     #[test]
     fn the_targets_options_give_a_worker_the_paths_of_save() {

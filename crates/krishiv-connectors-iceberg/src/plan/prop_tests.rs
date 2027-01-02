@@ -41,7 +41,7 @@ pub(crate) struct Row {
 }
 
 impl Row {
-    fn get(&self, c: &str) -> Option<ScalarValue> {
+    pub(crate) fn get(&self, c: &str) -> Option<ScalarValue> {
         match c {
             "a" => self.a.map(ScalarValue::Int64),
             "s" => self.s.clone().map(ScalarValue::Utf8),

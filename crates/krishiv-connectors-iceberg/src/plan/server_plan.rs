@@ -9,13 +9,19 @@
 //! tuple that does not fit its spec, a delete reference outside its answer, a
 //! data file named twice, a deletion vector that is incomplete or named by two
 //! data files, a delete file described in two ways, an encrypted file, a
-//! residual filter that is not `true`. An answer that says less than a manifest is
-//! taken for what it says: there are no sequence numbers and no snapshot id of
-//! a file, and column bounds that could be read two ways are dropped.
+//! residual filter that asks for more than the filter sent. An answer that says
+//! less than a manifest is taken for what it says: there are no sequence
+//! numbers and no snapshot id of a file, and column bounds that could be read two ways are dropped.
 //!
-//! No filter is sent with a plan, so no rows of a file can be left to filter. A
-//! residual filter other than `true` names rows the catalog wants removed;
-//! Krishiv does not read such expressions, so the task is refused.
+//! The residual filter of a task is what is left of the filter sent for that
+//! file. One that does not follow from it names rows the catalog wants removed,
+//! so the task is refused (`residual.rs`); with no filter sent, nothing but
+//! `true` can be left. A task whose residual filter is `false` is not read.
+//!
+//! Partition values and bounds are read with the types of the snapshot's own
+//! schema, and keep their width: a `float` column the read knows as `double`
+//! says `0.1` for 0.10000000149011612, and as a `double` that would be a lower
+//! value than the file holds.
 //!
 //! Two forms are read where the spec and Java's client library differ: a
 //! partition tuple as an array in spec order or an object keyed by partition
@@ -32,9 +38,11 @@ use super::entry::{
     ContentFile, ContentKind, DataFileEntry, DeleteFileEntry, DeleteKind, EntryStatus,
     FileFormatKind, FileScanTask, PartitionValue, ScanPlan,
 };
+use super::residual::{SentFilter, still_read};
+use super::rest_filter::{Atom, Tree};
 use super::single_value::{bound, partition_value};
 use super::snapshot::TableSnapshot;
-use super::types::{IcebergType, PartitionSpecs};
+use super::types::{IcebergType, PartitionFieldInfo, PartitionSpecs, SchemaField};
 
 /// `ScanTasks`: what a completed plan, a finished poll and a `tasks` answer hold.
 #[derive(Debug, Default, Deserialize)]
@@ -61,20 +69,6 @@ pub(crate) struct WireTask {
 
 fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(d).map(Some)
-}
-
-/// Whether `filter` is `true` in one of its forms: the bare literal, the
-/// deprecated `{"type": "true"}`, or Java's `{"type": "literal", "value": true}`.
-fn always_true(filter: &Value) -> bool {
-    let of_type = |name: &str| {
-        filter
-            .get("type")
-            .and_then(Value::as_str)
-            .is_some_and(|t| t.eq_ignore_ascii_case(name))
-    };
-    *filter == Value::Bool(true)
-        || of_type("true")
-        || (of_type("literal") && filter.get("value") == Some(&Value::Bool(true)))
 }
 
 /// `DataFile`, `PositionDeleteFile` and `EqualityDeleteFile`.
@@ -131,22 +125,33 @@ type DeleteKey = (String, Option<i64>);
 pub(crate) struct PlanBuilder {
     snapshot_id: Option<i64>,
     specs: PartitionSpecs,
+    /// The columns' types in the schema the catalog answers in.
     types: HashMap<i32, IcebergType>,
     tasks: Vec<FileScanTask>,
     by_path: HashMap<String, Arc<TaskDeletes>>,
     deletes: HashMap<DeleteKey, Arc<DeleteFileEntry>>,
     equality: bool,
+    /// The filter of the request.
+    sent: Option<SentFilter>,
 }
 
 impl PlanBuilder {
-    /// A builder for a scan of `snapshot`.
-    pub(crate) fn new(snapshot: &TableSnapshot) -> Self {
+    /// A builder for a scan of `snapshot`; `sent` is the filter of the request and `recorded` the
+    /// columns of the schema recorded with the snapshot. One that is not there has the type it is
+    /// read with.
+    pub(crate) fn new(
+        snapshot: &TableSnapshot,
+        recorded: &[SchemaField],
+        sent: Option<Tree<Atom>>,
+    ) -> Self {
         Self {
+            sent: sent.map(|tree| SentFilter::new(tree, &snapshot.fields)),
             snapshot_id: snapshot.snapshot_id,
             specs: snapshot.partition_specs.clone(),
             types: snapshot
                 .fields
                 .iter()
+                .chain(recorded)
                 .map(|f| (f.id, f.ty.clone()))
                 .collect(),
             tasks: Vec::new(),
@@ -174,12 +179,9 @@ impl PlanBuilder {
                     file_name(&file.path)
                 ));
             }
-            if task.residual_filter.is_some_and(|f| !always_true(&f)) {
-                return Err(format!(
-                    "the scan task of {} has a residual filter, and no filter was sent",
-                    file_name(&file.path)
-                ));
-            }
+            let residual = task.residual_filter.as_ref();
+            let read = still_read(residual, self.sent.as_ref(), &file, &self.specs)
+                .map_err(|e| format!("the scan task of {} has {e}", file_name(&file.path)))?;
             let assigned = self.assign(
                 &file.path,
                 task.delete_file_references.as_deref().unwrap_or_default(),
@@ -196,11 +198,13 @@ impl PlanBuilder {
                     file_name(&file.path)
                 ));
             }
-            self.tasks.push(FileScanTask {
-                file: Arc::new(self.entry(file)),
-                residual: None,
-                deletes: assigned,
-            });
+            if read {
+                self.tasks.push(FileScanTask {
+                    file: Arc::new(self.entry(file)),
+                    residual: None,
+                    deletes: assigned,
+                });
+            }
         }
         Ok(())
     }
@@ -448,7 +452,7 @@ impl PlanBuilder {
             .iter()
             .zip(&spec.fields)
             .map(|(v, f)| {
-                partition_value(v, f.result_type.as_ref()).ok_or_else(|| {
+                self.partition_value(v, f).ok_or_else(|| {
                     format!(
                         "the partition value of {} of the file {path} is not of its type",
                         f.name
@@ -456,6 +460,23 @@ impl PlanBuilder {
                 })
             })
             .collect()
+    }
+
+    /// The value `v` of the partition field `f`, in the type its source column has in the snapshot's
+    /// schema, or else in the one it is read with. A number that is no sure `float` is not taken as
+    /// the `double` the column was promoted to: the file holds the float it was rounded to.
+    fn partition_value(&self, v: &Value, f: &PartitionFieldInfo) -> Option<PartitionValue> {
+        let recorded = self.types.get(&f.source_id).and_then(|ty| {
+            let (name, ty) = (f.name.clone(), Some(ty.clone()));
+            PartitionFieldInfo::new(f.field_id, f.source_id, name, f.transform, ty).result_type
+        });
+        let value = recorded
+            .as_ref()
+            .and_then(|ty| partition_value(v, Some(ty)));
+        if value.is_some() || recorded == Some(IcebergType::Float) {
+            return value;
+        }
+        partition_value(v, f.result_type.as_ref())
     }
 
     /// The bounds of the columns the snapshot's schema has.

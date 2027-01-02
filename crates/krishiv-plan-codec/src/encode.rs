@@ -917,7 +917,7 @@ impl Encoder {
                 krishiv_plan::ReadSource::Connector { .. } => {
                     "a connector scan's pushdown decision without its splits"
                 }
-                _ => "a Python data source in a distributed plan",
+                _ => "a Python data source, or a table its catalog plans, in a distributed plan",
             };
             return Err(CodecError::Unsupported(what.to_owned()));
         }
