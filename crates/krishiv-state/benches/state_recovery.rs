@@ -4,7 +4,8 @@
 //!
 //! `cargo bench -p krishiv-state --bench state_recovery -- --out DIR [--gb GB] [--instances N] [--runs R]
 //! [--epochs E] [--rate UPDATES] [--value-bytes B] [--model SCALE] [--seed N] [--backend slatedb|native] [--cache-mb MB]
-//! [--read-secs S] [--read-rate CALLS_PER_S] [--first N]`. Without `--out` it prints this and stops. `native` needs that feature.
+//! [--read-secs S] [--read-rate CALLS_PER_S] [--first N]
+//! [--verify structure|full]`. Without `--out` it prints this and stops. `native` needs that feature.
 //!
 //! A child process loads the state (no latency model), commits `E` epochs of `UPDATES` updates, one a second, and aborts
 //! inside the next epoch. Then `R` times: a new child verifies every snapshot as a start of a query does, opens every
@@ -17,6 +18,8 @@
 //! 32 calls under way instead, which shows how many a second the store can do.
 //! `--first N` goes on in the `DIR` of an older run with child `N`, up to `R`, so that two stores can take turns:
 //! `--runs 0` only loads, then `--first 1 --runs 1`, and so on. The sizes and the seed have to be the same.
+//! `--verify full` reads every block before the open, as the start after a crash does; `structure`, the default, reads
+//! sizes, footers and indexes, as the start after a planned stop does. The files may still be in the page cache.
 //! `DIR` gets `data/` (the object store), `snapshots`, `runs.csv` and `summary.md`.
 
 #![expect(clippy::panic, reason = "a bench whose setup fails stops loudly")]
@@ -103,6 +106,8 @@ struct Args {
     cache_mb: Option<u64>,
     read_secs: u64,
     read_rate: u64,
+    /// Check every block before a recovery, as a start after a crash does, not the structure alone.
+    full: bool,
     /// The first child to run; 0, the load, needs an empty directory.
     first: u32,
     /// A child's part: 0 loads, `n` is the `n`th recovery. The parent has none.
@@ -132,6 +137,7 @@ fn args() -> Option<Args> {
         cache_mb: None,
         read_secs: 0,
         read_rate: 0,
+        full: false,
         first: 0,
         child: None,
     };
@@ -156,6 +162,13 @@ fn args() -> Option<Args> {
             "--cache-mb" => a.cache_mb = Some(value.parse().ok()?),
             "--read-secs" => a.read_secs = value.parse().ok()?,
             "--read-rate" => a.read_rate = value.parse().ok()?,
+            "--verify" => {
+                a.full = match value.as_str() {
+                    "structure" => false,
+                    "full" => true,
+                    _ => return None,
+                }
+            }
             "--first" => a.first = value.parse().ok()?,
             "--child" => a.child = Some(value.parse().ok()?),
             _ => return None,
@@ -597,11 +610,17 @@ async fn child(args: &Args, part: u32, began: Instant) -> Res<()> {
             let from = Restore::for_tests(std::slice::from_ref(snap));
             backend.open(&ns, part + 1, snap.groups.clone(), &slots, from)
         });
+        let depth = if args.full {
+            VerifyDepth::Full
+        } else {
+            VerifyDepth::Structure
+        };
+        let verifying = Instant::now();
         // One after the other, as `krishiv_stream`'s start checks them.
         for snapshot in &snapshots {
-            (backend.verify(snapshot, VerifyDepth::Structure).await)
-                .map_err(|e| format!("verify: {e:?}"))?;
+            (backend.verify(snapshot, depth).await).map_err(|e| format!("verify: {e:?}"))?;
         }
+        let verify = verifying.elapsed();
         let handles = try_join_all(opens).await.map_err(text)?;
         let restore = began.elapsed();
         let (handles, done) = epoch(args, handles, at + 1, at + 1, usize::MAX).await?;
@@ -623,10 +642,11 @@ async fn child(args: &Args, part: u32, began: Instant) -> Res<()> {
         };
         writeln!(
             runs,
-            "{part},{kill},{at},{:.3},{:.3},{:.1}",
+            "{part},{kill},{at},{:.3},{:.3},{:.1},{depth:?},{:.3}",
             restore.as_secs_f64(),
             recover.as_secs_f64(),
-            checking.elapsed().as_secs_f64()
+            checking.elapsed().as_secs_f64(),
+            verify.as_secs_f64()
         )
         .map_err(text)?;
         args.save(at + 1, &snapshots)?;
@@ -665,7 +685,11 @@ fn parent(args: &Args) -> Res<()> {
         if args.out.join("snapshots").exists() {
             return Err(format!("{} holds an older run", args.out.display()));
         }
-        fs::write(&runs, "run,kill,epoch,restore_s,recover_s,check_s\n").map_err(text)?;
+        fs::write(
+            &runs,
+            "run,kill,epoch,restore_s,recover_s,check_s,verify,verify_s\n",
+        )
+        .map_err(text)?;
         let head = "rate,calls,calls_per_s,p50_ms,p99_ms,max_ms\n";
         fs::write(&reads, head).map_err(text)?;
     } else {
@@ -739,7 +763,7 @@ fn main() {
         println!(
             "state_recovery --out DIR [--gb GB] [--instances N] [--runs R] [--epochs E] [--rate UPDATES] \
              [--value-bytes B] [--model SCALE] [--seed N] [--backend slatedb|native] [--cache-mb MB] [--read-secs S] \
-             [--read-rate CALLS_PER_S] [--first N]"
+             [--read-rate CALLS_PER_S] [--first N] [--verify structure|full]"
         );
         return;
     };
