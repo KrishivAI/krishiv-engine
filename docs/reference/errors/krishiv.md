@@ -1740,6 +1740,22 @@ SQLSTATE `0A000`.
 The table has no data column other than the corrupt record column. If the schema was inferred, no line of the files is a JSON record: check that the files are JSON and not another format, such as CSV.
 ~~~
 
+## KRISHIV_SECRET_NOT_FOUND
+
+SQLSTATE `42704`.
+
+~~~text
+No secret `<key>` can be read in the secret scope `<scope>`: the scope is not declared for this principal, or it has no such key. Check the names, and ask an administrator which scopes the server declares (`krishiv.secrets.NAME.provider`).
+~~~
+
+## KRISHIV_SECRET_UNAVAILABLE
+
+SQLSTATE `08000`.
+
+~~~text
+The secret scope `<scope>` (provider `<provider>`) could not be read. The server log has the reason.
+~~~
+
 ## KRISHIV_SERVER_DRAINING
 
 SQLSTATE `08004`.

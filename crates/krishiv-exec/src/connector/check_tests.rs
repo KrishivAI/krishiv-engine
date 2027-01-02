@@ -217,7 +217,7 @@ fn discovery_stops_at_the_limit_and_hides_sensitive_values() {
 #[test]
 fn a_url_password_with_a_slash_is_a_secret_part() {
     let parts = super::url_secret_parts("https://user:pa/ss@host/data");
-    assert!(parts.iter().any(|p| p == "pa/ss"), "{parts:?}");
+    assert!(parts.iter().any(|p| p.expose() == "pa/ss"), "{parts:?}");
 }
 
 #[test]

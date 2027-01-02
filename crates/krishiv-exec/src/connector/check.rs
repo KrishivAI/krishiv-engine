@@ -10,7 +10,7 @@ use krishiv_common::error::{KrishivConnectorInvalidOption, KrishivConnectorIo, K
 use krishiv_connector_sdk::{
     CheckOutcome, CheckRequest, CheckResult, Connector, ConnectorError, ContextHost,
     DiscoverRequest, DiscoveredObject, Lease, OpenRequest, OptionKind, OptionValue as SdkValue,
-    Options, PlanContext, Secret,
+    Options, PlanContext,
 };
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -153,7 +153,7 @@ fn redactions(connector: &dyn Connector, request: &CheckRequest) -> Options {
     let parts = request.paths.iter().flat_map(|path| url_secret_parts(path));
     for (i, part) in parts.enumerate() {
         // A key no option can have: options are named by the user in SQL or the API.
-        out.insert(&format!("\0path{i}"), SdkValue::Secret(Secret::new(part)));
+        out.insert(&format!("\0path{i}"), SdkValue::Secret(part));
     }
     out
 }
