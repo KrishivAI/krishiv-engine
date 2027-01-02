@@ -27,7 +27,7 @@ Paths are relative to this crate.
 - `src/worker/stateful.rs` the worker's side of a stateful streaming task (G19): `start_stateful` (the `stateful`
   message with two descriptors: the spec, sealed, then the state socket), `send_call`, `send_states` and
   `stateful_event`. The host writes only after the worker's `want` or `want_state`; an event out of turn is
-  `KRISHIV_PYTHON_WORKER_EXITED`. Results are checked as a relation task's are; `change_schema` is that of the 208
+  `KRISHIV_PYTHON_WORKER_EXITED`. Results are checked and, with the state changes, answered with `next` as a relation task's are; `change_schema` is that of the 208
   state changes
 - `src/wire.rs` control messages (JSON, `SCM_RIGHTS`), memfds (`sealed_memfd`, `read_untrusted`)
 - `src/runtime.rs` `SessionUdfs`: a session's payload store keyed by `(name, version)` as a `UdfRuntime`; its runner conf read at each `prepare` and `prepare_relation` from a `ConfSource` (`with_conf_source`, the session's live conf) or set with `set_runner_conf`; a call of another kind than the payload's eval type (the store finds payloads by name and version only) is `KRISHIV_PYTHON_UDF_EVAL_TYPE_MISMATCH` before any worker starts (`check_eval_type`; a scalar call takes any scalar payload, `runs_as_scalar`: 100 or a `PythonEvalType::is_scalar` code, pinned to `worker.py`'s wrappers by a test, and the worker runs the payload's own eval type on purpose, since Connect registers a plain `@udf` as 100 and plans it as 101; a relation call needs its exact code, but for a grouped aggregate over a window, 202 as 203 and 252 as 253, `relation.rs` `runs_as`); each call
@@ -41,7 +41,9 @@ Paths are relative to this crate.
   cloudpickled class alone): `prepare_relation` checks the payload's eval type (the task
   message carries the kind it runs as), `open` starts one task per
   driver on a call thread that holds one worker for the task (wire `task`: frames on the worker's `want`, results
-  as they come, `done`); `send`/`next` are two bounded channels (`send` resolves once the thread took the frame);
+  as they come, each answered with `next` once the operator took it, `done`). So a worker has one result's
+  descriptor in flight: the kernel refuses more than the open file limit (256) per user (`ETOOMANYREFS`). The
+  worker joins an aggregate's and a UDTF's batches up to `max_rows`, 16 MiB and 10,000 batches, each copied as it arrives (`pool_worker.py` `_Results`); `send`/`next` are two bounded channels (`send` resolves once the thread took the frame);
   dropping the task cancels it; a thread that ends without `done` or a failure (a panic, a job dropped unrun) is
   `INTERNAL_ERROR` (`Ending`), never a clean end; a `want` after `end` is a protocol break. `PoolSlots`: the
   session's relation slots, the call sites' capacity hint (design P3-T085 §3.3a)
@@ -169,7 +171,7 @@ Paths are relative to this crate.
 - `tests/relations.rs` each relation kind through the pool with real workers (same interpreter rule as below)
 - `tests/stateful.rs` a `StatefulOperator` over the pool with real workers: state, timers and timeouts over epochs, a
   user error, no free worker (same interpreter rule as below; `transformWithState` needs a client of Spark 4.1+)
-- `tests/udtf.rs` the UDTFs through the pool: `eval`/`terminate` per kind, a partitioned `TABLE` argument, the
+- `tests/udtf.rs` the UDTFs through the pool: `eval`/`terminate` per kind, 100,000 rows, a partitioned `TABLE` argument, the
   `UDTF_*` errors, `analyze` and its result reaching `__init__`, large and oversize `analyze` data, constants of
   each type; `python/krishiv/_udf/udtf.py` is the Python side (a port of pyspark 4.2.0's `read_udtf` and
   `analyze_udtf.py`)

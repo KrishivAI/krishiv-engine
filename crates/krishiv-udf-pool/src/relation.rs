@@ -454,6 +454,8 @@ fn drive(
                     worker.abandon();
                     return Err(OperationCanceled {}.into());
                 }
+                // Only now: a slow operator holds the worker back at its next result.
+                worker.send_next()?;
             }
             TaskEvent::Rpc { .. } => return Err(worker.broke("a call from a relation")),
             TaskEvent::Done => return Ok(()),

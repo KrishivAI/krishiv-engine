@@ -7,7 +7,7 @@ never by the PyO3 module (`krishiv-python` keeps the in-process runtime, and the
 ## Purpose
 The isolated Python UDF worker pool of server mode (P3-T014, PR-26b; design `design/P3-T014-connect-udfs-sandbox.md`
 §3 in krishiv-internal). Workers are separate Python processes, one principal and one session each, started through
-the sandbox trampoline, talking wire `krishiv.udf.wire.v2` over a `SOCK_SEQPACKET` socket with data in memfds.
+the sandbox trampoline, talking wire `krishiv.udf.wire.v3` over a `SOCK_SEQPACKET` socket with data in memfds.
 
 **Before you change a file, read its full entry in `MAP.md`** (`grep -n '<file name>' crates/krishiv-udf-pool/MAP.md`):
 the entries hold rules and limits that the lines here leave out. Add or change an entry there, and its line here.

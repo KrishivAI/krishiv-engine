@@ -5,7 +5,7 @@
 //! In server mode, Python UDFs run in **worker processes**, never in the server: each worker serves one
 //! principal and one session, runs inside the OS sandbox of `krishiv-udf-sandbox` (started through the
 //! server binary's hidden [`WORKER_SUBCOMMAND`]), and exchanges data with the server through memfds (wire
-//! `krishiv.udf.wire.v2`, [`wire`]). The worker program is Python code embedded in this crate
+//! `krishiv.udf.wire.v3`, [`wire`]). The worker program is Python code embedded in this crate
 //! (`python/krishiv/_udf`), so worker interpreters need `pyspark-client`, `pyarrow` and `pandas` but not the
 //! `krishiv` wheel.
 //!

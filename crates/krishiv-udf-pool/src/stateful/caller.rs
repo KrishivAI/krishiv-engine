@@ -790,8 +790,14 @@ fn drive(worker: &mut Worker, job: &mut Job, state: OwnedFd) -> Result<()> {
                 };
                 worker.send_states(&states)?;
             }
-            StatefulEvent::Changes(changes) => job.report(worker, Event::Changes(changes))?,
-            StatefulEvent::Result(rows) => job.report(worker, Event::Output(rows))?,
+            StatefulEvent::Changes(changes) => {
+                job.report(worker, Event::Changes(changes))?;
+                worker.send_next()?;
+            }
+            StatefulEvent::Result(rows) => {
+                job.report(worker, Event::Output(rows))?;
+                worker.send_next()?;
+            }
             StatefulEvent::Finished => {
                 call = None;
                 job.report(worker, Event::Finished)?;

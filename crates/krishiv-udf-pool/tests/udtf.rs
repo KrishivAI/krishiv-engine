@@ -131,8 +131,7 @@ fn register(udfs: &SessionUdfs, payload: PythonPayload) -> String {
     name
 }
 
-/// The call site of UDTF `name` of `eval_type` over frame columns `inputs`, declared to return the `BIGINT`
-/// columns `output`.
+/// Prepares [`call_spec`]'s call.
 fn prepare(
     udfs: &SessionUdfs,
     name: &str,
@@ -141,13 +140,25 @@ fn prepare(
     output: &[&str],
     call: UdtfCall,
 ) -> Result<Arc<dyn PreparedRelationUdf>, KrishivError> {
+    udfs.prepare_relation(&call_spec(name, eval_type, inputs, output, call))
+}
+
+/// The call site of UDTF `name` of `eval_type` over frame columns `inputs`, declared to return the `BIGINT`
+/// columns `output`.
+fn call_spec(
+    name: &str,
+    eval_type: PythonEvalType,
+    inputs: &[(&str, DataType)],
+    output: &[&str],
+    call: UdtfCall,
+) -> RelationCallSpec {
     let output_arrow: SchemaRef = Arc::new(Schema::new(
         output
             .iter()
             .map(|n| Field::new(*n, ArrowType::Int64, true))
             .collect::<Vec<_>>(),
     ));
-    let spec = RelationCallSpec {
+    RelationCallSpec {
         name: name.to_owned(),
         version: 1,
         eval_type,
@@ -165,8 +176,7 @@ fn prepare(
             ..RunnerConf::default()
         },
         udtf: Some(call),
-    };
-    udfs.prepare_relation(&spec)
+    }
 }
 
 fn positional(n: usize) -> UdtfCall {
@@ -393,6 +403,14 @@ fn a_table_argument_partitioned_terminates_each_partition() {
     .expect("prepare");
     let out = run(prepared.as_ref(), frames()).expect("300");
     assert_eq!(rows(&out), ["3|0", "7|0"]);
+    // More partitions than a process may have descriptors in flight.
+    let many: Vec<i64> = (0..3_000).collect();
+    let sums = run(
+        prepared.as_ref(),
+        vec![frame(vec![("_0", table(&many, &many))]), Frame::End],
+    )
+    .expect("300, many partitions");
+    assert_eq!(column(&sums, 0), many);
     let arrow_body = "import pyarrow as pa\nclass F:\n    def __init__(self):\n        self.s = 0\n    \
                       def eval(self, batch):\n        assert batch.schema.names == ['v'], batch.schema\n        \
                       self.s += sum(batch.column(0).to_pylist())\n        return iter(())\n    \
@@ -409,6 +427,117 @@ fn a_table_argument_partitioned_terminates_each_partition() {
     .expect("prepare");
     let out = run(prepared.as_ref(), frames()).expect("302");
     assert_eq!(rows(&out), ["3|0", "7|0"]);
+}
+
+/// `total` rows of `x` (0, 1, ...) in batches of 10,000, and `g`, its text, when `carried`; then the end.
+fn many_frames(total: i64, carried: bool) -> Vec<Frame> {
+    let mut frames: Vec<Frame> = (0..total)
+        .step_by(10_000)
+        .map(|start| {
+            let x: Vec<i64> = (start..total.min(start + 10_000)).collect();
+            let mut columns = vec![("_0", longs(&x))];
+            if carried {
+                let text = x.iter().map(|v| Some(format!("carried text {v}")));
+                let text: ArrayRef = Arc::new(text.collect::<StringViewArray>());
+                columns.push(("g", text));
+            }
+            frame(columns)
+        })
+        .collect();
+    frames.push(Frame::End);
+    frames
+}
+
+/// The values of `BIGINT` column `i` of `batches`.
+fn column(batches: &[RecordBatch], i: usize) -> Vec<i64> {
+    let values = |b: &RecordBatch| {
+        let a = b.column(i).as_any().downcast_ref::<Int64Array>();
+        a.expect("BIGINT").values().to_vec()
+    };
+    batches.iter().flat_map(values).collect()
+}
+
+/// A call gives a result per input row (302: per yielded table), far more than a process may have descriptors
+/// in flight (UAT-RW-6, "Too many references: cannot splice"): they come joined, in order, from several
+/// workers at once too.
+#[test]
+fn a_hundred_thousand_rows_come_back_joined_and_in_order() {
+    let Some(py) = python() else { return };
+    let (_pool, udfs) = udfs(&py);
+    let body = "class F:\n    def eval(self, x):\n        yield x, x * 2";
+    let arrow = "import pyarrow as pa\nclass F:\n    def eval(self, x):\n        \
+                 t = pa.table({'a': x, 'b': x})\n        \
+                 for i in range(0, len(t), 10):\n            yield t.slice(i, 10)";
+    let cases = [
+        (300, PythonEvalType::TableUdf, body),
+        (301, PythonEvalType::ArrowTableUdf, body),
+        (302, PythonEvalType::ArrowUdtf, arrow),
+    ];
+    let expected: Vec<i64> = (0..100_000).collect();
+    std::thread::scope(|scope| {
+        for (code, eval_type, body) in cases {
+            let (udfs, py, expected) = (&udfs, &py, &expected);
+            scope.spawn(move || {
+                let name = register(udfs, udtf_command(py, body, code));
+                let prepared = prepare(
+                    udfs,
+                    &name,
+                    eval_type,
+                    &[("_0", DataType::Long)],
+                    &["a", "b"],
+                    positional(1),
+                )
+                .expect("prepare");
+                let out = run(prepared.as_ref(), many_frames(100_000, false))
+                    .unwrap_or_else(|e| panic!("{code}: {e}"));
+                assert_eq!(&column(&out, 0), expected, "{code}");
+                assert!(out.len() <= 20, "{code}: {} results", out.len());
+            });
+        }
+    });
+}
+
+/// As above for a `LATERAL` call, whose results carry a string of their input row.
+#[test]
+fn a_lateral_call_over_a_hundred_thousand_rows_carries_each_row() {
+    let Some(py) = python() else { return };
+    let (_pool, udfs) = udfs(&py);
+    let body = "class F:\n    def eval(self, x):\n        yield x,";
+    for (code, eval_type) in [
+        (300, PythonEvalType::TableUdf),
+        (301, PythonEvalType::ArrowTableUdf),
+    ] {
+        let name = register(&udfs, udtf_command(&py, body, code));
+        let text = Field::new("g", ArrowType::Utf8View, true);
+        let output_arrow = Schema::new(vec![text, Field::new("r", ArrowType::Int64, true)]);
+        let spec = RelationCallSpec {
+            output_types: vec![DataType::String, DataType::Long],
+            output_arrow: Arc::new(output_arrow),
+            ..call_spec(
+                &name,
+                eval_type,
+                &[("_0", DataType::Long), ("g", DataType::String)],
+                &["g", "r"],
+                UdtfCall {
+                    passthrough: vec![1],
+                    ..positional(1)
+                },
+            )
+        };
+        let prepared = udfs.prepare_relation(&spec).expect("prepare");
+        let out = run(prepared.as_ref(), many_frames(100_000, true))
+            .unwrap_or_else(|e| panic!("{code}: {e}"));
+        let numbers = column(&out, 1);
+        assert_eq!(numbers, (0..100_000).collect::<Vec<i64>>(), "{code}");
+        let texts = out.iter().flat_map(|b| {
+            let g = b.column(0).as_any().downcast_ref::<StringViewArray>();
+            g.expect("STRING").iter().flatten().collect::<Vec<_>>()
+        });
+        let same = texts
+            .zip(&numbers)
+            .filter(|(g, r)| *g == format!("carried text {r}"));
+        assert_eq!(same.count(), 100_000, "{code}");
+    }
 }
 
 /// `read_udtf`'s errors reach the user as `PYTHON_EXCEPTION` carrying the PySpark error class.

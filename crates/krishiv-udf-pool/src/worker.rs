@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! One worker process: its start, its handshake, and the `udf` and `batch` exchanges of wire v2.
+//! One worker process: its start, its handshake, and the `udf` and `batch` exchanges of wire v3.
 //!
 //! A [`Worker`] is used by one call at a time (the pool hands it out exclusively). Every method blocks on the
 //! worker, so it runs only on the pool's own threads, never on a compute worker.
@@ -340,8 +340,8 @@ impl Worker {
 
     /// Starts a relation task over loaded payload `id` (wire `task`) run as `eval_type` (the payload's own, or
     /// the window kind of a grouped-aggregate payload): `key_count` key columns lead each frame, `arity` data
-    /// columns follow (an aggregate's arguments); `max_rows` bounds the rows of the results an aggregate keeps
-    /// before it sends them; `udtf` is a UDTF call's part of the message (`relation.rs` `udtf_message`), passed
+    /// columns follow (an aggregate's arguments); `max_rows` bounds the rows of a result the
+    /// worker joins from an aggregate's or a UDTF's batches; `udtf` is a UDTF call's part of the message (`relation.rs` `udtf_message`), passed
     /// in a sealed memfd (`udtf_len` its length).
     #[expect(
         clippy::too_many_arguments,
@@ -618,7 +618,8 @@ impl Worker {
         }
     }
 
-    /// Asks for the batch after the one [`Self::source_batch`] gave.
+    /// Answers a result: the batch [`Self::source_batch`], [`Self::task_event`] or [`Self::stateful_event`] gave was
+    /// taken. The worker sends no other before it.
     pub(crate) fn send_next(&mut self) -> Result<(), KrishivError> {
         self.send_message(&json!({"t": "next"}), &[])
     }
