@@ -335,8 +335,9 @@ jobs:
     runs-on: macos-15
     needs: notices
     # The dist-profile build alone takes 47 to 54 minutes on the macOS runner (since the Delta feature went into
-    # every wheel); 60 cancelled the abi3 job in the 2026-11-28 nightly and in #1082.
-    timeout-minutes: 100
+    # every wheel); 60 cancelled the abi3 job in the 2026-11-28 nightly and in #1082. The build then took 67 minutes on
+    # 2026-12-31 and 86 to 99 on 01-01 and 01-02, and 100 cancelled the abi3 job before or in its tests both days.
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:

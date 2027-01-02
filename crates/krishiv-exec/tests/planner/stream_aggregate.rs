@@ -46,7 +46,7 @@ pub(crate) fn as_stream(query: &Plan) -> Arc<LogicalPlan> {
 }
 
 /// The streaming aggregates under `node`, the top one first.
-fn aggregates(node: &PhysNode) -> Vec<StreamAggregatePlan> {
+pub(crate) fn aggregates(node: &PhysNode) -> Vec<StreamAggregatePlan> {
     let mut found = Vec::new();
     let mut pending = vec![node];
     while let Some(node) = pending.pop() {

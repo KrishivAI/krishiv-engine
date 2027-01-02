@@ -87,6 +87,7 @@ mod tests {
             token_endpoint: None,
             scope: None,
             actor: None,
+            client: None,
             limits: crate::auth::delegated::DelegationLimits {
                 max_exchanges_per_minute: 1,
                 max_distinct_exchanges_per_minute: 1,

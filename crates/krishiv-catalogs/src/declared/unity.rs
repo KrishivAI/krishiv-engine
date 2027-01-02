@@ -165,7 +165,7 @@ impl UnityDeclared {
     ) -> Option<VendedRead> {
         (self.storage == CatalogStorage::Vended).then(|| {
             // Per caller on a delegated catalog, per catalog otherwise (as Iceberg REST's, §3.5).
-            let identity = cache_identity(&caller.identity, &self.name, self.delegated);
+            let identity = cache_identity(caller, &self.name, self.delegated);
             VendedRead {
                 cache: Arc::clone(&self.vended),
                 key: (
