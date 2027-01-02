@@ -2942,6 +2942,8 @@ pub fn krishiv_session::pipeline_graph::PipelineStart::forced(self, bool) -> Sel
 pub fn krishiv_session::pipeline_graph::PipelineStart::named(self, core::option::Option<alloc::string::String>) -> Self
 pub fn krishiv_session::pipeline_graph::PipelineStart::new(&krishiv_session::pipeline_graph::RegisteredGraph, alloc::string::String, krishiv_session::pipeline_graph::RunSelection, bool) -> core::result::Result<Self, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::pipeline_graph::PipelineStart::run(self, &krishiv_session::Session, &mut (dyn core::ops::function::FnMut(krishiv_session::pipelines::RunEvent) + core::marker::Send)) -> core::result::Result<(krishiv_session::pipelines::DeployPlan, core::option::Option<krishiv_session::pipelines::PipelineRun>), krishiv_common::error::KrishivError>
+pub fn krishiv_session::pipeline_graph::PipelineStart::sent_again(self, &krishiv_session::pipelines::FirstSent) -> Self
+pub fn krishiv_session::pipeline_graph::PipelineStart::written_by(self, core::option::Option<krishiv_session::pipelines::RunWriter>) -> Self
 impl core::fmt::Debug for krishiv_session::pipeline_graph::PipelineStart
 pub fn krishiv_session::pipeline_graph::PipelineStart::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct krishiv_session::pipeline_graph::RegisteredGraph
@@ -3262,6 +3264,13 @@ impl core::clone::Clone for krishiv_session::pipelines::DeployRequest
 pub fn krishiv_session::pipelines::DeployRequest::clone(&self) -> krishiv_session::pipelines::DeployRequest
 impl core::fmt::Debug for krishiv_session::pipelines::DeployRequest
 pub fn krishiv_session::pipelines::DeployRequest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct krishiv_session::pipelines::FirstSent(_)
+impl core::clone::Clone for krishiv_session::pipelines::FirstSent
+pub fn krishiv_session::pipelines::FirstSent::clone(&self) -> krishiv_session::pipelines::FirstSent
+impl core::default::Default for krishiv_session::pipelines::FirstSent
+pub fn krishiv_session::pipelines::FirstSent::default() -> krishiv_session::pipelines::FirstSent
+impl core::fmt::Debug for krishiv_session::pipelines::FirstSent
+pub fn krishiv_session::pipelines::FirstSent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub struct krishiv_session::pipelines::FlowSpec
 pub krishiv_session::pipelines::FlowSpec::analysis: core::option::Option<krishiv_session::pipelines::AnalysisInputs>
 pub krishiv_session::pipelines::FlowSpec::location: core::option::Option<krishiv_session::pipelines::SourceLocation>
@@ -3449,12 +3458,32 @@ pub krishiv_session::pipelines::RunRequest::full_refresh_selection: alloc::vec::
 pub krishiv_session::pipelines::RunRequest::key: krishiv_session::pipelines::PipelineKey
 pub krishiv_session::pipelines::RunRequest::refresh_selection: alloc::vec::Vec<krishiv_session::pipelines::DatasetName>
 pub krishiv_session::pipelines::RunRequest::trigger: krishiv_session::pipelines::RunTrigger
+pub krishiv_session::pipelines::RunRequest::writer: core::option::Option<krishiv_session::pipelines::RunWriter>
 impl krishiv_session::pipelines::RunRequest
 pub fn krishiv_session::pipelines::RunRequest::new(krishiv_session::pipelines::PipelineKey, krishiv_session::pipelines::RunTrigger) -> Self
 impl core::clone::Clone for krishiv_session::pipelines::RunRequest
 pub fn krishiv_session::pipelines::RunRequest::clone(&self) -> krishiv_session::pipelines::RunRequest
 impl core::fmt::Debug for krishiv_session::pipelines::RunRequest
 pub fn krishiv_session::pipelines::RunRequest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+#[non_exhaustive] pub struct krishiv_session::pipelines::RunWriter
+pub krishiv_session::pipelines::RunWriter::request_id: alloc::string::String
+pub krishiv_session::pipelines::RunWriter::scope: alloc::string::String
+pub krishiv_session::pipelines::RunWriter::token: u64
+impl krishiv_session::pipelines::RunWriter
+pub fn krishiv_session::pipelines::RunWriter::from_parts(core::option::Option<u64>, core::option::Option<alloc::string::String>, core::option::Option<alloc::string::String>) -> core::result::Result<core::option::Option<Self>, krishiv_common::error::KrishivError>
+pub fn krishiv_session::pipelines::RunWriter::of_session(&krishiv_session::Session) -> core::result::Result<core::option::Option<Self>, krishiv_common::error::KrishivError>
+impl core::clone::Clone for krishiv_session::pipelines::RunWriter
+pub fn krishiv_session::pipelines::RunWriter::clone(&self) -> krishiv_session::pipelines::RunWriter
+impl core::cmp::Eq for krishiv_session::pipelines::RunWriter
+impl core::cmp::PartialEq for krishiv_session::pipelines::RunWriter
+pub fn krishiv_session::pipelines::RunWriter::eq(&self, &krishiv_session::pipelines::RunWriter) -> bool
+impl core::fmt::Debug for krishiv_session::pipelines::RunWriter
+pub fn krishiv_session::pipelines::RunWriter::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::RunWriter
+impl serde_core::ser::Serialize for krishiv_session::pipelines::RunWriter
+pub fn krishiv_session::pipelines::RunWriter::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for krishiv_session::pipelines::RunWriter
+pub fn krishiv_session::pipelines::RunWriter::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 #[non_exhaustive] pub struct krishiv_session::pipelines::SourceLocation
 pub krishiv_session::pipelines::SourceLocation::file: core::option::Option<alloc::string::String>
 pub krishiv_session::pipelines::SourceLocation::line: core::option::Option<u32>

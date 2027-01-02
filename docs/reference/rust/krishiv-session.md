@@ -12647,6 +12647,7 @@ pub struct DeployRequest {
     pub dry_run: bool,
     pub force: bool,
     pub adopt: bool,
+    // Some fields omitted
 }
 ```
 
@@ -12664,6 +12665,7 @@ pub struct DeployRequest {
 | `dry_run` | `bool` | Return the plan and write nothing. |
 | `force` | `bool` | Allow a full refresh that can lose data. |
 | `adopt` | `bool` | Adopt a storage location that already holds Krishiv content. |
+| *private fields* | ... | *Some fields have been omitted* |
 
 ##### Implementations
 
@@ -13085,7 +13087,7 @@ pub struct MemberPlan {
 | `downstream` | `bool` | Whether the run refreshes it only because it reads a selected dataset, directly or not.<br>Always false without a selection. |
 | `user_code` | `bool` | Whether it runs code a user wrote: a Python, native or WebAssembly function, or a Python<br>data source, directly or in a view it reads. For a removed member, whether client code was<br>deployed with it. |
 | `auto_cdc` | `bool` | Whether an AUTO CDC flow writes it. |
-| `check_actions` | `Vec<String>` | The actions of the checks its table properties declare (`krishiv.check.<name>.action`),<br>each once, in lower case. A run applies them to the rows it<br>writes ([`checks`]). |
+| `check_actions` | `Vec<String>` | The actions of the checks its table properties declare (`krishiv.check.<name>.action`),<br>each once, in lower case. A run applies them to the rows it writes<br>([`checks`]), but not yet those of a streaming table, which a lint says. |
 | `connections` | `Vec<String>` | What it uses outside the catalog, each name once: the format of a source read by path or of<br>a sink, in lower case, and the scope of each secret the options of a read refer to. Never<br>the value of a secret. For a removed member, the format of its sink. |
 
 ##### Implementations
@@ -13473,6 +13475,8 @@ pub struct RunRequest {
     pub full_refresh_selection: Vec<DatasetName>,
     pub full_refresh_all: bool,
     pub trigger: RunTrigger,
+    pub writer: Option<RunWriter>,
+    // Some fields omitted
 }
 ```
 
@@ -13485,6 +13489,8 @@ pub struct RunRequest {
 | `full_refresh_selection` | `Vec<DatasetName>` | Members to fully refresh. |
 | `full_refresh_all` | `bool` | Fully refresh every member. |
 | `trigger` | `RunTrigger` | What started the run. Recorded with it; the run itself executes as the pipeline's owner. |
+| `writer` | `Option<RunWriter>` | The writer the run is started for, or `None` for a start that names none. |
+| *private fields* | ... | *Some fields have been omitted* |
 
 ##### Implementations
 
@@ -14123,6 +14129,18 @@ pub use lifecycle::RunRecord;
 
 ```rust
 pub use run::RefreshKind;
+```
+
+#### Re-export `FirstSent`
+
+```rust
+pub use writer::FirstSent;
+```
+
+#### Re-export `RunWriter`
+
+```rust
+pub use writer::RunWriter;
 ```
 
 ## Module `resource_groups`

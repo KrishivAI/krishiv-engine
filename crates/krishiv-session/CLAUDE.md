@@ -17,7 +17,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Paths are relative to this crate
 - `src/lib.rs` public entry and re-exports; `public-api.txt` the reviewed public surface
 - `src/session.rs` `Session` and the query pipeline entry
-- `src/pipelines.rs` declarative pipelines: `Session::pipelines`, `deploy`, `run` (`pipelines/run.rs`, the refresher `pipelines/refresh.rs`) and the lifecycle calls (`pipelines/lifecycle.rs`)
+- `src/pipelines.rs` declarative pipelines: `Session::pipelines`, `deploy`, `run` (`pipelines/run.rs`, the refresher `pipelines/refresh.rs`) and the lifecycle calls (`pipelines/lifecycle.rs`); `pipelines/writer.rs` `RunWriter`, the token, scope and request id of a run an orchestrator starts; `pipelines/marker.rs` the marker at a pipeline's storage
 - `src/pipelines/checks.rs` pipeline checks: `warn`, `drop`, `fail`, `quarantine` over a dataset's rows
 - `src/pipeline_graph.rs` the dataflow graph a Pipelines client defines before it runs: `PipelineGraphBuilder`
 - `src/mv.rs` materialized views (design `0.4-M3-lake-mvs.md`): `mv/store.rs` `MvStore`, `MemoryMvStore`; `mv/refresher.rs` `MvRefresher`, the only way a view is refreshed; `mv/choose.rs` skip, incremental or full, and why; `mv/pending.rs` the root of a full refresh, and one a crash left; `mv/maintain.rs` refreshes from the sources' changes, on saved state; `mv/create.rs` `CREATE MATERIALIZED VIEW`; `mv/refresh.rs` full refresh into Delta; `mv/data_time.rs` up to when a view is complete; `mv/refresh/drift.rs` the drift check and repair; `mv/checks.rs` `system.materialized_view_checks`

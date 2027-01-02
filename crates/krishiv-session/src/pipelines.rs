@@ -31,6 +31,7 @@ pub(crate) use run_record::{MemberOutcome, RunRecord as StoredRun};
 
 pub use lifecycle::{LifecycleState, MemberRun, PipelineStatus, RunRecord};
 pub use run::RefreshKind;
+pub use writer::{FirstSent, RunWriter};
 
 mod analysis;
 mod assemble;
@@ -39,6 +40,7 @@ mod deploy;
 mod diff;
 mod json;
 mod lifecycle;
+mod marker;
 mod names;
 mod plan_fields;
 mod plans;
@@ -53,6 +55,7 @@ pub(crate) use analysis::{case_sensitivity, folded};
 pub(crate) use storage::managed_root;
 pub(crate) mod store;
 mod system_tests;
+mod writer;
 
 pub mod checks;
 
@@ -381,6 +384,10 @@ pub struct DeployRequest {
     pub force: bool,
     /// Adopt a storage location that already holds Krishiv content.
     pub adopt: bool,
+    /// The writer of the run this deploy is made for: its scope is the pipeline's id, which a first deploy takes.
+    pub(crate) writer: Option<RunWriter>,
+    /// When the start this deploy is made for was first sent, for a caller that may send it again.
+    pub(crate) first_sent: Option<FirstSent>,
 }
 
 impl DeployRequest {
@@ -398,6 +405,8 @@ impl DeployRequest {
             dry_run: false,
             force: false,
             adopt: false,
+            writer: None,
+            first_sent: None,
         }
     }
 }
@@ -469,8 +478,8 @@ pub struct MemberPlan {
     /// Whether an AUTO CDC flow writes it.
     pub auto_cdc: bool,
     /// The actions of the checks its table properties declare (`krishiv.check.<name>.action`),
-    /// each once, in lower case. A run applies them to the rows it
-    /// writes ([`checks`]).
+    /// each once, in lower case. A run applies them to the rows it writes
+    /// ([`checks`]), but not yet those of a streaming table, which a lint says.
     pub check_actions: Vec<String>,
     /// What it uses outside the catalog, each name once: the format of a source read by path or of
     /// a sink, in lower case, and the scope of each secret the options of a read refer to. Never
@@ -530,6 +539,10 @@ pub struct RunRequest {
     pub full_refresh_all: bool,
     /// What started the run. Recorded with it; the run itself executes as the pipeline's owner.
     pub trigger: RunTrigger,
+    /// The writer the run is started for, or `None` for a start that names none.
+    pub writer: Option<RunWriter>,
+    /// When the start was first sent, for a caller that may send it again.
+    pub(crate) first_sent: Option<FirstSent>,
 }
 
 impl RunRequest {
@@ -542,6 +555,8 @@ impl RunRequest {
             full_refresh_selection: Vec::new(),
             full_refresh_all: false,
             trigger,
+            writer: None,
+            first_sent: None,
         }
     }
 }
@@ -701,6 +716,15 @@ impl Pipelines<'_> {
         events: &mut (dyn FnMut(RunEvent) + Send),
     ) -> Result<run::Ran, KrishivError> {
         run::start_to_end(self.session, request, events).await
+    }
+
+    /// For a request whose writer started a run before: the deployment of that run, with no member
+    /// changed. `None` when the request is new or has no writer.
+    pub(crate) async fn repeated(
+        &self,
+        request: &RunRequest,
+    ) -> Result<Option<DeployPlan>, KrishivError> {
+        run::repeated(self.session, request).await
     }
 
     /// Stops a pipeline: no run starts, and one at work ends before its next member.

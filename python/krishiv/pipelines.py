@@ -611,7 +611,7 @@ class MemberPlan:
     user_code: bool
     #: An AUTO CDC flow writes it.
     auto_cdc: bool
-    #: The actions of the checks its table properties declare. A run applies them to the rows it writes.
+    #: The actions of its declared checks. A run applies them, but not yet those of a streaming table.
     check_actions: list[str]
     #: What it uses outside the catalog: formats read by path, the format of a sink, scopes of secrets.
     connections: list[str]

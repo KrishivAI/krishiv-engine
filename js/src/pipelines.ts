@@ -67,7 +67,7 @@ export interface MemberPlan {
   userCode: boolean;
   /** Whether an AUTO CDC flow writes it. */
   autoCdc: boolean;
-  /** The actions of the checks its table properties declare. A run applies them to the rows it writes. */
+  /** The actions of its declared checks. A run applies them, but not yet those of a streaming table. */
   checkActions: string[];
   /** What it uses outside the catalog: formats read by path, the format of a sink, scopes of secrets. */
   connections: string[];
