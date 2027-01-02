@@ -121,6 +121,8 @@ pub struct Session {
     pub(crate) query_start: Option<i64>,
     /// The statement is work accepted before a drain ([`crate::QueryOptions::admitted_before_drain`]).
     pub(crate) drain_exempt: bool,
+    /// The statement's system reads are not listed ([`crate::QueryOptions::unlisted_system_read`]).
+    pub(crate) unlisted: bool,
     /// Analysis on this handle never stores an evolved view schema: set for a deploy that writes
     /// nothing (a dry run).
     pub(crate) keep_stored_views: bool,
