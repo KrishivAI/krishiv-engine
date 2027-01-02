@@ -178,6 +178,10 @@ fn the_header_lists_exactly_the_features_in_use() {
         message("stream_static_join").features,
         ["stream_static_join_v1"]
     );
+    assert_eq!(
+        message("stream_static_join_single").features,
+        ["join_single_match", "stream_static_join_v1"]
+    );
     assert_eq!(message("stream_dedup_within").features, ["stream_dedup_v1"]);
     assert_eq!(message("stream_limit").features, ["stream_limit_v1"]);
     assert_eq!(
@@ -926,6 +930,10 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
         ("stream_exchange_source", &["stream_exchange"][..]),
         ("stream_join_window", &["stream_join_v1"][..]),
         ("stream_static_join", &["stream_static_join_v1"][..]),
+        (
+            "stream_static_join_single",
+            &["join_single_match", "stream_static_join_v1"][..],
+        ),
         ("stream_dedup_window", &["stream_dedup_v1"][..]),
         ("stream_limit", &["stream_limit_v1"][..]),
         ("stream_watermark", &["stream_watermark_v1"][..]),

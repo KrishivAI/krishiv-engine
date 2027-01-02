@@ -253,7 +253,7 @@ fn a_key_that_is_not_the_event_time_of_both_sides_bounds_nothing() {
     }
     refused(&plan, words);
     plan.right.time = None;
-    refused(&plan, "an event time a side does not have");
+    refused(&plan, words);
 }
 
 #[test]

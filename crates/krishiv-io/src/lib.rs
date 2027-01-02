@@ -79,7 +79,7 @@ pub mod xml_format;
 pub use avro::{AvroFormat, IcebergAvroCodec, iceberg_avro_encoder};
 pub use commit::{DirectoryWrite, SUCCESS_MARKER, SaveMode};
 pub use csv::CsvFormat;
-pub use error::{FormatError, FormatResult, Result, check_declared_schema};
+pub use error::{FormatError, FormatResult, Result, check_declared_schema, file_not_exist};
 pub use excel::ExcelFormat;
 pub use format::{
     AsyncDecoder, Capabilities, Decoder, Encoder, FileFormat, FileMetadata, Granularity,

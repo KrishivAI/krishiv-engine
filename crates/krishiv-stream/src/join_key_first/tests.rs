@@ -369,3 +369,35 @@ fn steps_count_their_rows_and_skip_matched_ones() -> Test {
     }
     Ok(())
 }
+
+/// A spill between two steps of an eviction forgets no key the next step goes on with.
+#[test]
+fn an_eviction_goes_on_after_a_spill() -> Test {
+    for preserved in [false, true] {
+        let mut s = side(&MemoryBackend::default(), Some(0), preserved, 4096, None)?;
+        store(&mut s, b"a", &[1, 50])?;
+        store(&mut s, b"b", &[2, 60])?;
+        // One key whose rows take several steps when they are returned.
+        let mut wide = side(&MemoryBackend::default(), Some(0), preserved, 0, None)?;
+        store(&mut wide, b"w", &(0..60).collect::<Vec<_>>())?;
+        for (task, most) in [(&mut s, 1), (&mut wide, 64)] {
+            let (mut steps, mut returned) = (0, 0);
+            while let Some(step) = block_on(task.evict_step(40, 2, most))? {
+                returned += step.rows.len();
+                steps += 1;
+                block_on(task.spill())?;
+            }
+            // One step removes all of a key's rows unless they are returned.
+            let least = if most == 1 || preserved { 2 } else { 1 };
+            assert!(steps >= least, "{steps} steps, preserved {preserved}");
+            let expired = if most == 1 { 2 } else { 41 };
+            assert_eq!(returned, if preserved { expired } else { 0 });
+        }
+        block_on(s.load(&[(g(), b"a"), (g(), b"b")]))?;
+        block_on(wide.load(&[(g(), b"w")]))?;
+        assert_eq!(all(&s, b"a")?, ["50"]);
+        assert_eq!(all(&s, b"b")?, ["60"]);
+        assert_eq!(all(&wide, b"w")?.len(), 19, "preserved {preserved}");
+    }
+    Ok(())
+}

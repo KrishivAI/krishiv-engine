@@ -315,14 +315,22 @@ impl KeyFirstSide {
     }
 
     /// With an [`OverlaySpill`], moves the epoch's writes to disk and forgets the loaded headers: a key must be loaded
-    /// again before another call names it. Call it, and flush the handle, when the task is over its budget.
+    /// again before another call names it, except for the keys of an eviction under way. Call it, and flush the handle,
+    /// when the task is over its budget.
     pub async fn spill(&mut self, handle: &mut dyn StateHandle) -> Result<()> {
         self.unload_headers(handle);
         self.rows.spill().await?;
-        match &mut self.expiry {
-            Some(e) => e.index.spill().await,
-            None => Ok(()),
+        if let Some(e) = &mut self.expiry {
+            e.index.spill().await?;
         }
+        if let Some(eviction) = &self.eviction {
+            // The next step goes on with these keys.
+            let keys: Vec<_> = (eviction.keys.iter())
+                .map(|e| (e.group, e.rest.as_ref()))
+                .collect();
+            self.rows.load_headers(handle, &keys).await?;
+        }
+        Ok(())
     }
 
     /// Writes what the epoch still holds to `handle`, which the task then commits; [`Self::committed`] comes after

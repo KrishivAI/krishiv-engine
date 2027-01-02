@@ -45,7 +45,8 @@ impl HashJoin {
     /// # Errors
     /// The input's error; `UNABLE_TO_ACQUIRE_MEMORY` or `KRISHIV_QUERY_ABORTED_OUT_OF_MEMORY` when the table does not
     /// fit (the refused task's error, or that of another task of the query the refusal aborted); `INTERNAL_ERROR` for a
-    /// join that can spill, publishes runtime filters or returns rows of its build side by their matches.
+    /// join that can spill, publishes runtime filters, selects or projects its probe rows, or returns rows of its build
+    /// side by their matches.
     pub async fn keep_build(
         &self,
         input: Arc<dyn ExecNode>,
@@ -53,7 +54,11 @@ impl HashJoin {
         query: &Arc<QueryContext>,
     ) -> Result<KeptBuild> {
         let s = &self.0;
-        if s.spill.is_some() || !s.runtime.is_empty() || s.join_type.builds_preserved() {
+        if s.spill.is_some()
+            || !s.runtime.is_empty()
+            || s.join_type.builds_preserved()
+            || s.select.is_some()
+        {
             return Err(internal(format!(
                 "the build of a {:?} join cannot be kept as it is planned",
                 s.join_type

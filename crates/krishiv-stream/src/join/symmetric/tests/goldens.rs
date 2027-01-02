@@ -12,13 +12,7 @@ const GOLDEN: &str =
     include_str!("../../../../../../tests/spark-golden/streaming/join/spark-4.2.0.json");
 
 /// Conditions whose state is laid out key first: they bound at most one end of a side, or not both sides.
-const KEY_FIRST: [&str; 5] = [
-    "equi_only",
-    "interval_cast_long",
-    "lower_only",
-    "non_time_residual",
-    "upper_only",
-];
+const KEY_FIRST: [&str; 4] = ["equi_only", "lower_only", "non_time_residual", "upper_only"];
 
 /// Key, event time in microseconds (the end, for a window), value.
 type Text = (Option<String>, Option<i64>, Option<String>);
@@ -206,7 +200,8 @@ fn spec(golden: &Value, bucket_us: Option<i64>) -> SymmetricJoinSpec {
             })));
             return bounded(spec, SideBound::None, SideBound::None);
         }
-        // Spark finds a bound for the left side alone in this one.
+        // The planner's bounds: a second wider than the condition, which is checked per pair. Spark finds a bound for
+        // the left side alone in this one.
         "interval_cast_long" => {
             spec.residual = Some(Arc::new(FnPredicate(|b: &RecordBatch| {
                 let time = |at: usize| {
@@ -219,10 +214,7 @@ fn spec(golden: &Value, bucket_us: Option<i64>) -> SymmetricJoinSpec {
                 };
                 Ok(pairs.map(near).collect())
             })));
-            let left = SideBound::LowerOnly {
-                lower: TimeEnd::inclusive(-5 * S),
-            };
-            return bounded(spec, left, SideBound::None);
+            (-6, 16, true)
         }
         "lower_only" => {
             let left = SideBound::LowerOnly {
@@ -337,6 +329,9 @@ async fn replay(golden: &Value, how: Replay) {
     run.budget = how.budget;
     let preserved = preserved(run.op.spec.join_type);
     let semi = run.op.spec.join_type == StreamJoinType::LeftSemi;
+    // Known difference (README item 8): Spark keeps every right row of this join, and here they expire too.
+    let right_expires = condition == "interval_cast_long";
+    let mut expired_right = 0;
     let (mut before, mut held) = (0, [0, 0]);
     for step in list(&golden["observed"]["steps"]) {
         for (nth, batch) in list(&step["batches"]).iter().enumerate() {
@@ -407,18 +402,22 @@ async fn replay(golden: &Value, how: Replay) {
             if how.bucket_us == Some(S) || KEY_FIRST.contains(&condition) {
                 // Every time is a whole second, so no bucket holds rows on both sides of a bound. Rows stored by key
                 // go one by one.
-                assert_eq!(total[0] + total[1], expected, "{at}: state");
+                let removed = [0, 1].map(|side| held[side] + stored[side] - total[side]);
+                if right_expires {
+                    expired_right += removed[1];
+                }
+                assert_eq!(total[0] + total[1] + expired_right, expected, "{at}: state");
                 // Spark leaves the rows of a preserved side out of its count.
                 let removed: u64 = [0, 1]
                     .into_iter()
-                    .filter(|&side| !preserved[side])
-                    .map(|side| held[side] + stored[side] - total[side])
+                    .filter(|&side| !preserved[side] && !(right_expires && side == 1))
+                    .map(|side| removed[side])
                     .sum();
                 if !semi || how.right_first {
                     let spark = number(&spark["numRowsRemoved"]);
                     assert_eq!(removed, spark, "{at}: evicted");
                 }
-            } else {
+            } else if !right_expires {
                 assert!(
                     total[0] + total[1] >= expected,
                     "{at}: {total:?} rows of {expected} held"
@@ -427,6 +426,10 @@ async fn replay(golden: &Value, how: Replay) {
             held = total;
         }
     }
+    assert!(
+        !right_expires || how.bucket_us != Some(S) || expired_right > 0,
+        "{id}: no right row expired"
+    );
 }
 
 /// Replays every run that Spark ran, the inner ones or the others, and checks how many there are and how many of them
@@ -448,7 +451,7 @@ async fn replay_all(inner: bool, how: Replay, runs: [usize; 2]) {
 }
 
 async fn replay_inner(how: Replay) {
-    replay_all(true, how, [23, 9]).await;
+    replay_all(true, how, [24, 8]).await;
 }
 
 async fn replay_unmatched(how: Replay) {
@@ -536,5 +539,30 @@ async fn outer_and_semi_joins_match_spark_with_wide_buckets() {
             ..EXACT
         })
         .await;
+    }
+}
+
+/// A stored key holds one byte more for each zero byte of the join key, so a key of them passes the limit at half the
+/// length of another.
+#[tokio::test]
+async fn a_join_key_of_zero_bytes_is_measured_as_it_is_stored() {
+    let golden: Value = serde_json::from_str(GOLDEN).expect("the golden file");
+    let golden = (list(&golden["runs"]).iter())
+        .find(|r| r["cond"] == "equi_only" && r["how"] == "inner")
+        .expect("a run");
+    for (byte, fits) in [("x", true), ("\0", false)] {
+        let mut run = Run::new(spec(golden, None)).await;
+        run.begin(0).await;
+        let row = (Some(byte.repeat(40_000)), Some(S), None);
+        let batch = to_batch(&[row], false);
+        let input = Left.input();
+        let read = run.op.prefetch(input, &batch, usize::MAX, &mut run.local);
+        assert_eq!(read.await.expect("prefetch"), PrefetchStep::Ready);
+        let answer = run.op.process(input, &batch, &mut run.local);
+        assert_eq!(answer.is_ok(), fits, "{byte:?}");
+        if let Err(error) = answer {
+            let class = error.error_class();
+            assert_eq!(class.name(), "KRISHIV_IVM_STATE_KEY_TOO_LARGE");
+        }
     }
 }

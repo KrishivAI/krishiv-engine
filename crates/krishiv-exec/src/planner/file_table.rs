@@ -424,6 +424,12 @@ impl FileTable {
         self.scan.files()
     }
 
+    /// Whether its reads skip a file that is gone (`ignoreMissingFiles`).
+    #[must_use]
+    pub fn ignores_missing_files(&self) -> bool {
+        self.scan_options.ignore_missing_files
+    }
+
     /// The format the files are read with.
     #[must_use]
     pub fn format(&self) -> Arc<dyn FileFormat> {

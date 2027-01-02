@@ -10,7 +10,9 @@ use arrow_schema::SchemaRef;
 use krishiv_common::error::{KrishivError, LegacyErrorTemp1299};
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::physical::StreamSourcePlan;
-use krishiv_plan::analyzer::{OutputMode, Privilege, Securable, SecurableUse, authorize};
+use krishiv_plan::analyzer::{
+    OutputMode, Principal, Privilege, Securable, SecurableUse, authorize,
+};
 use krishiv_plan::event_time::EventTimes;
 use krishiv_plan::{Grouping, LogicalPlan, PlanNode, ReadSource};
 use krishiv_stream::checkpoint_log::CheckpointLog;
@@ -89,7 +91,7 @@ pub(crate) struct Request {
 /// Starts the query of `df`. Runs on the session's executor.
 pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQuery, KrishivError> {
     let session = df.session.clone();
-    let reads: Arc<OnceLock<Vec<SecurableUse>>> = Arc::default();
+    let reads: Arc<OnceLock<Vec<Asked>>> = Arc::default();
     // The policy version is recorded before the analysis asks the policy, so a change in between is seen.
     let rights = Rights::of(&session.state, recheck(&df, &reads));
     let analysis = df.analysis().await?;
@@ -147,8 +149,30 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
         }
         None => Checkpoint::Temporary,
     };
+    let invoker = &session.state.principal;
+    let mut asked = vec![Asked {
+        principal: Arc::clone(invoker),
+        uses,
+    }];
+    for view in &analysis.analyzed.views {
+        if let Some(owner) = &view.owner {
+            asked.push(Asked {
+                principal: Arc::new(Principal::definer(owner.clone(), invoker.name.clone())),
+                uses: view.owner_reads.clone(),
+            });
+        }
+    }
     // Set once: `reads` was made above and nothing else fills it.
-    let _ = reads.set(uses);
+    let _ = reads.set(asked);
+    // As a batch query's profile: the plan shows what a view's owner reads only to a reader who may read that too.
+    let shown_plan = if session
+        .may_see_definer_reads(&analysis.analyzed.views)
+        .await
+    {
+        plan.to_string()
+    } else {
+        WITHHELD_PLAN.to_owned()
+    };
     let (sink_name, sink_counts) = described_sink(&request.target);
     let reported = Reported::new(described, sink_name.to_owned(), sink_counts);
     let sink = sink(&session, &request, &schema, restoring)?;
@@ -162,7 +186,7 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
             sink,
             guarantee: DeliveryGuarantee::AtLeastOnce,
             trigger: request.trigger,
-            plan: plan.to_string(),
+            plan: shown_plan,
             checkpoint,
             rights,
             reported,
@@ -264,26 +288,44 @@ fn location_uses(location: &str) -> [SecurableUse; 2] {
         securable: Securable::Path(OptionValue::from_user("path", location)),
         privilege,
         columns: BTreeSet::new(),
+        whole: true,
     })
 }
 
-/// Asks the policy again for what the query's analysis read and for its checkpoint folder. The query is not analyzed again: that would follow a
-/// temporary view replaced since the start. Holds no session, and keeps what the frame must keep alive.
-fn recheck(df: &DataFrame, reads: &Arc<OnceLock<Vec<SecurableUse>>>) -> Recheck {
+/// What the plan of a query says to a reader who may not see what the views it reads are made of.
+const WITHHELD_PLAN: &str = "(not shown: the query reads a view with its owner's rights, and you may not read all that the view reads)";
+
+/// What one principal needs the right to for as long as the query runs: the caller, or the owner of a view that reads
+/// with its owner's rights.
+struct Asked {
+    principal: Arc<Principal>,
+    uses: Vec<SecurableUse>,
+}
+
+/// Asks the policy again for what the query's analysis read, each part as the principal it was read for, and for its
+/// checkpoint folder. The query is not analyzed again: that would follow a temporary view replaced since the start.
+/// Holds no session, and keeps what the frame must keep alive.
+fn recheck(df: &DataFrame, reads: &Arc<OnceLock<Vec<Asked>>>) -> Recheck {
     let policy = Arc::clone(&df.session.state.policy);
-    let principal = Arc::clone(&df.session.state.principal);
     let reads = Arc::clone(reads);
     let keep = df.keep.clone();
     Box::new(move || {
         let _alive = &keep;
-        let (policy, principal, reads) = (
-            Arc::clone(&policy),
-            Arc::clone(&principal),
-            Arc::clone(&reads),
-        );
+        let (policy, reads) = (Arc::clone(&policy), Arc::clone(&reads));
         Box::pin(async move {
-            for read in reads.get().into_iter().flatten() {
-                authorize(&*policy, &principal, &read.securable, read.privilege).await?;
+            let by_column = policy.column_level();
+            for Asked { principal, uses } in reads.get().into_iter().flatten() {
+                for read in uses {
+                    for securable in read.asked(by_column) {
+                        let answer =
+                            authorize(&*policy, principal, &securable, read.privilege).await;
+                        // The caller learns of a view's owner only that the owner was refused, as at the start.
+                        answer.map_err(|e| match principal.definer_for {
+                            Some(_) => e.redacted().without_pending_site(),
+                            None => e,
+                        })?;
+                    }
+                }
             }
             Ok(())
         })

@@ -4,8 +4,11 @@
 
 use std::sync::Arc;
 
+use arrow_array::{BooleanArray, RecordBatch};
 use krishiv_common::error::ErrorClass;
-use krishiv_exec::{ExecConfig, HashJoin, JoinType, KeptBuild, KeptProbe, OperatorOutput, Result};
+use krishiv_exec::{
+    ExecConfig, FnPredicate, HashJoin, JoinType, KeptBuild, KeptProbe, OperatorOutput, Result,
+};
 use krishiv_memory::{ConsumerHandle, MemoryPool, TreePool};
 use krishiv_types::batch::Batch;
 
@@ -134,4 +137,18 @@ async fn a_join_that_returns_its_build_rows_is_refused() {
         assert_eq!(error.error_class(), ErrorClass::InternalError, "{error}");
         assert_released(&root);
     }
+}
+
+/// A probe of a kept build would leave out the filter the join was fused with.
+#[tokio::test]
+async fn a_join_that_selects_its_probe_rows_is_refused() {
+    let root = root(256 * MIB);
+    let case = case(JoinType::Inner, 1, false, false);
+    let all = |b: &RecordBatch| Ok(BooleanArray::from(vec![true; b.num_rows()]));
+    let join = HashJoin::try_new(case.spec(None)).unwrap();
+    let join = join.with_probe_filter(Arc::new(FnPredicate(all))).unwrap();
+    let q = query(&root, 1, ExecConfig::default());
+    let input = scan(&schema(), batches(&data(&build_rows()), 64));
+    let error = join.keep_build(input, &runner(2), &q).await.unwrap_err();
+    assert_eq!(error.error_class(), ErrorClass::InternalError, "{error}");
 }

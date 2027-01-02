@@ -3,7 +3,8 @@
 //! catalog of a later epoch once their files changed.
 //!
 //! The files of a table are those of its listing when the query started, as in Spark: a file added later is not read,
-//! one rewritten in place is read with its new content, and one that is gone fails the query.
+//! one rewritten in place is read with its new content, and one that is gone fails the query, unless the table's reads skip such files
+//! (`ignoreMissingFiles`).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -73,7 +74,8 @@ impl QueryCatalog {
     /// This catalog with the tables opened again whose files are not what they were; `None` when all are.
     ///
     /// # Errors
-    /// Those of asking the store about a file and of reading its footer. A file that is gone fails as its read does.
+    /// Those of asking the store about a file and of reading its footer. A file that is gone fails as its read would,
+    /// if the table's reads do not skip it.
     pub(crate) async fn reopened(&self) -> Result<Option<Self>, KrishivError> {
         let mut opened = self.opened_tables();
         let mut changed = false;
@@ -94,19 +96,20 @@ impl QueryCatalog {
 
     /// The files of `table` as they are now, if one of them is another than when it was opened.
     async fn changed_files(&self, table: &FileTable) -> Result<Option<Vec<FileRef>>, KrishivError> {
-        async fn now(io: &IoContext, file: FileRef) -> Result<FileRef, KrishivError> {
-            let meta = io.head(&file.store, &file.path).await?;
-            // A file that is gone stays as it was: whoever reads it reports it.
-            Ok(meta.map_or_else(
-                || file.clone(),
-                |meta| FileRef::from_meta(file.store.clone(), &meta),
-            ))
+        async fn now(io: &IoContext, file: FileRef, skips: bool) -> Result<FileRef, KrishivError> {
+            match io.head(&file.store, &file.path).await? {
+                Some(meta) => Ok(FileRef::from_meta(file.store.clone(), &meta)),
+                // The read skips it then, and sees it again if it comes back.
+                None if skips => Ok(file),
+                None => Err(krishiv_io::file_not_exist(&file)),
+            }
         }
+        let skips = table.ignores_missing_files();
         let (io, files) = (self.scans.io.clone(), table.files().to_vec());
         run_on(&self.scans.runtime, async move {
             let asked = futures::stream::iter(files.clone());
             let found: Vec<FileRef> = asked
-                .map(|file| now(&io, file))
+                .map(|file| now(&io, file, skips))
                 .buffered(HEADS)
                 .try_collect()
                 .await?;

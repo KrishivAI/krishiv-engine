@@ -213,6 +213,7 @@ impl Session {
                     securable,
                     privilege: target.privilege,
                     columns: std::collections::BTreeSet::new(),
+                    whole: true,
                 });
             }
         }

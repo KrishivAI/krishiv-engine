@@ -47,7 +47,7 @@ const LOAD_ROWS: usize = 256;
 const HEADER_BYTES: usize = 4096;
 /// The memory of a stored row beyond its key and its columns, and of a mark or delete beyond its key: about.
 const ENTRY_BYTES: usize = 192;
-/// The bytes of a stored row's key beyond the join key: key group, slot, tag, time, `seq` and the marker's tag.
+/// The bytes of a stored row's key beyond the escaped join key: key group, slot, tag, time, `seq` and the marker's tag.
 const ROW_KEY_BYTES: usize = 22;
 /// The writes that make a spill run. The unit tests hold little, and are to read it back from runs.
 const RUN_BYTES: usize = if cfg!(test) { 256 } else { 1 << 20 };
@@ -103,6 +103,12 @@ fn keys(rows: &[InputRow]) -> Vec<(KeyGroup, &[u8])> {
     rows.iter()
         .map(|row| (row.group, row.key.as_slice()))
         .collect()
+}
+
+/// The bytes `key` takes in a stored row's key, as [`push_escaped`](krishiv_state::wide::encode::push_escaped) writes it: one
+/// more for each zero byte, and two behind it.
+fn escaped_len(key: &[u8]) -> usize {
+    key.len() + key.iter().filter(|&&byte| byte == 0).count() + 2
 }
 
 /// What tells a stored row from every other one: its key group, join key, time and `seq`.
@@ -455,7 +461,7 @@ impl SymmetricJoin {
             {
                 continue;
             }
-            let key_len = row.key.len() + ROW_KEY_BYTES;
+            let key_len = escaped_len(&row.key) + ROW_KEY_BYTES;
             check_state_key_len(key_len, self.spec.operator.0, &name)?;
             let mut value = vec![ROW_VALUE_V1];
             put_schema_id(self.rows[index(pairs.side)].value_schema, &mut value);

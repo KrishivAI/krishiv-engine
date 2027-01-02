@@ -344,6 +344,8 @@ pub enum Construct<'a> {
     Generator(krishiv_plan::GeneratorKind),
     /// A hash join's probe selection (`HashJoinPlan.select`).
     ProbeSelect,
+    /// The single-match flag of a join inside another node.
+    SingleMatch,
     /// A hash join's runtime filter collected as a bound from a build
     /// column (`JoinFilterPlan::column`, a one-sided range).
     JoinFilterBound,
@@ -764,6 +766,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         Construct::TableWriteConflict => Some(Feature::TableWriteConflict),
         Construct::LocalRelationSource => Some(Feature::LocalRelationSource),
         Construct::ProbeSelect => Some(Feature::FusedProbe),
+        Construct::SingleMatch => Some(Feature::JoinSingleMatch),
         Construct::JoinFilterBound => Some(Feature::JoinFilterBound),
         Construct::DistinctMapOrder => Some(Feature::DistinctMapOrder),
         Construct::SparkDppFilter => Some(Feature::SparkDppFilter),
@@ -1007,7 +1010,12 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
                 .iter()
                 .for_each(|a| aggregate_constructs(a, f));
         }
-        PhysNode::StreamStaticJoin(j) => f(Construct::Join(j.join.join_type)),
+        PhysNode::StreamStaticJoin(j) => {
+            f(Construct::Join(j.join.join_type));
+            if j.join.single_match {
+                f(Construct::SingleMatch);
+            }
+        }
         PhysNode::HashJoin(j) => {
             f(Construct::Join(j.join_type));
             if j.select.is_some() {

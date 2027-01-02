@@ -1487,6 +1487,7 @@ impl Session {
                 Ok(owner_reads) => {
                     if let Some(v) = inlined.get_mut(d.view) {
                         v.owner_reads = owner_reads;
+                        v.owner = Some(d.definer.clone());
                     }
                 }
                 Err(e) => return Err(self.definer_failure(env, e)),
