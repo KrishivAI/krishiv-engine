@@ -106,6 +106,19 @@ fn query_text_never_holds_the_canary() {
     );
 }
 
+/// A connection string holds an account key or a signature, and is not a URL.
+#[test]
+fn a_connection_string_is_hidden() {
+    let hidden = "SELECT * FROM t WITH ('cloudFiles.connectionString' = *********(redacted))";
+    for value in [
+        "AccountName=acct;AccountKey=Canary7f3a9c",
+        "QueueEndpoint=https://acct.queue.core.windows.net;SharedAccessSignature=sv=1&sig=Canary7f3a9c",
+    ] {
+        let sql = format!("SELECT * FROM t WITH ('cloudFiles.connectionString' = '{value}')");
+        assert_eq!(redact_sql(&sql).as_str(), hidden);
+    }
+}
+
 /// The key stays and the value (to the end of the text, by design) is hidden:
 /// a later statement's `=` does not move the boundary of a `SET key value`.
 #[test]
