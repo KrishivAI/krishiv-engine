@@ -128,6 +128,9 @@ fn a_procedure_on_a_table_needs_a_privilege_on_it() {
         "CALL lake.system.set_current_snapshot('db.missing', 1)",
         "CALL lake.system.rollback_to_snapshot('db.missing', 1)",
         "CALL lake.system.rollback_to_timestamp('db.missing', TIMESTAMP '2026-01-01 00:00:00')",
+        "CALL lake.system.remove_orphan_files('db.missing')",
+        "CALL lake.system.remove_orphan_files(table => 'db.missing', dry_run => true)",
+        "CALL LAKE.system.expire_snapshots('db.missing')",
     ] {
         let e = call(&no_writes, sql);
         assert_eq!(

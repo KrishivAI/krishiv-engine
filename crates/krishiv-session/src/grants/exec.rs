@@ -361,7 +361,11 @@ impl Session {
         };
         let table = |parts: &[String]| table_ident(catalogs, parts).ok_or_else(empty);
         Ok(match object {
-            GrantObject::Catalog(c) => Securable::Namespace(vec![c.clone()]),
+            GrantObject::Catalog(c) => Securable::Namespace(vec![
+                catalogs
+                    .catalog(c)
+                    .map_or_else(|| c.clone(), |named| named.name().to_owned()),
+            ]),
             GrantObject::Namespace(n) => Securable::Namespace(namespace_parts(catalogs, n)),
             GrantObject::Table(t) => Securable::Table(table(t)?),
             GrantObject::View(v) => Securable::View(table(v)?),

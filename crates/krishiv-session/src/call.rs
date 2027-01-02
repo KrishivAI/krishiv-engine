@@ -71,6 +71,8 @@ impl Session {
         };
         let (built, caller) = built?;
         let shown = quote_all(&[catalog.clone(), namespace.clone(), procedure.clone()]);
+        // From here on the catalog goes by its declared name; `shown` keeps the call's letter case.
+        let catalog = view.canonical(&catalog).unwrap_or(catalog);
         // One configuration snapshot for the whole call: the procedure's inputs and the name
         // binding below read the same one, whatever `conf().set` does meanwhile.
         let inputs = self.procedure_inputs();
@@ -153,16 +155,21 @@ impl Session {
         // the read privilege, asked before it opens the table. One that creates its table needs
         // the create privilege on the namespace, as `CREATE TABLE` does, and on a location it is given.
         if let (Some(id), Some(privilege)) = (&named, privilege) {
+            // The name as written, then folded: some catalogs fold the names they look up, whatever
+            // `spark.sql.caseSensitive` says.
+            let folded = crate::access::folded(id);
+            for id in std::iter::once(id).chain((folded != *id).then_some(&folded)) {
+                let securable = if loaded.creates_table() {
+                    let mut parts = vec![id.catalog.clone()];
+                    parts.extend(id.namespace.iter().cloned());
+                    krishiv_plan::analyzer::Securable::Namespace(parts)
+                } else {
+                    krishiv_plan::analyzer::Securable::Table(id.clone())
+                };
+                self.authorize_privilege(&securable, privilege, krishiv_sql::StatementClass::Admin)
+                    .await?;
+            }
             let table = krishiv_plan::analyzer::Securable::Table(id.clone());
-            let securable = if loaded.creates_table() {
-                let mut parts = vec![id.catalog.clone()];
-                parts.extend(id.namespace.iter().cloned());
-                krishiv_plan::analyzer::Securable::Namespace(parts)
-            } else {
-                table.clone()
-            };
-            self.authorize_privilege(&securable, privilege, krishiv_sql::StatementClass::Admin)
-                .await?;
             // The statement's own targets name the cluster only. With the table among its writes,
             // each query a maintenance procedure runs reports the version it committed.
             if privilege == krishiv_plan::analyzer::Privilege::Modify

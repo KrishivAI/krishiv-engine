@@ -274,3 +274,36 @@ fn an_argument_that_names_no_file_is_left_to_the_procedure() {
     assert!(s.paths().is_empty(), "{:?}", s.paths());
     assert_eq!(s.calls.load(Ordering::SeqCst), 2);
 }
+
+/// The privileges are asked under the catalog's declared name, for the namespace as written and then folded.
+#[test]
+fn a_call_asks_under_the_declared_catalog_name() {
+    for (sql, namespaces) in [
+        (
+            "CALL LAKE.system.register('db.t', '/open/v1.metadata.json')",
+            &["db"][..],
+        ),
+        (
+            "CALL lake.system.register('LAKE.db.t', '/open/v1.metadata.json')",
+            &["db"],
+        ),
+        (
+            "CALL Lake.system.register('DB.T', '/open/v1.metadata.json')",
+            &["DB", "db"],
+        ),
+    ] {
+        let s = setup(&[]);
+        block_on(async { s.session.sql(sql).await?.collect().await }).unwrap();
+        let log = s.log.lock().unwrap().clone();
+        let created: Vec<String> = log
+            .iter()
+            .filter(|(p, _)| *p == Privilege::Create)
+            .map(|(_, on)| on.clone())
+            .collect();
+        let expected: Vec<String> = namespaces
+            .iter()
+            .map(|n| format!("namespace `lake`.`{n}`"))
+            .collect();
+        assert_eq!(created, expected, "{sql}: {log:?}");
+    }
+}

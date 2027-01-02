@@ -257,8 +257,8 @@ pub trait Procedure: fmt::Debug + Send + Sync {
         self.parameters().iter().map(|p| p.name).collect()
     }
 
-    /// Whether it changes the table it names, so the session drops what it cached of it
-    /// (Spark's `modifyIcebergTable`, against `withIcebergTable`).
+    /// Whether it changes the table it names or removes files under it: the call needs the
+    /// modify privilege on the table, and the session drops what it cached of it.
     fn modifies_table(&self) -> bool;
 
     /// Whether it creates the table it names (`register_table`, `snapshot`), so the session asks for

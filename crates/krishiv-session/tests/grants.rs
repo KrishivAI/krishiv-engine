@@ -140,6 +140,22 @@ fn a_namespace_grant_covers_present_and_future_tables() {
 }
 
 #[test]
+fn a_grant_is_kept_under_the_catalogs_own_name() {
+    for on in ["CATALOG SPARK_CATALOG", "TABLE SPARK_CATALOG.default.t"] {
+        let w = World::new();
+        let root = w.admin();
+        table(&w, "default.t");
+        let bob = w.user("bob");
+        denied(&bob, "SELECT * FROM spark_catalog.default.t");
+        ok(&root, &format!("GRANT SELECT ON {on} TO user:bob"));
+        ok(&bob, "SELECT * FROM spark_catalog.default.t");
+        ok(&bob, "SELECT * FROM SPARK_CATALOG.default.t");
+        ok(&root, &format!("REVOKE SELECT ON {on} FROM user:bob"));
+        denied(&bob, "SELECT * FROM spark_catalog.default.t");
+    }
+}
+
+#[test]
 fn column_grants_allow_only_their_columns() {
     let w = World::new();
     table(&w, "t");
