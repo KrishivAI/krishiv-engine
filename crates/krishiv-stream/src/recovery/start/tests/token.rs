@@ -652,6 +652,29 @@ async fn a_hint_left_without_its_entry_is_not_above() {
     assert_eq!(above, Some(Above::Other { slot: slot + 2 }));
 }
 
+/// A higher hint that a copied root has without its entry does not hide the running query's own hints: neither the
+/// checkpoint of one, nor a new one when that checkpoint is gone.
+#[tokio::test]
+async fn a_copied_hint_does_not_hide_the_running_querys_hints() {
+    let (store, log, slot, head) = fenced_log().await;
+    log.create_hint(slot + 100).await.unwrap();
+    assert_eq!(log.above(slot, None).await.unwrap(), None);
+    // Written at the listing of the hints and at the look at the first one's entry.
+    let hint = |slot| (Path::from(format!("q/log-hints/{slot:020}")), Vec::new());
+    let next = [hint(slot + 20), hint(slot + 21)].into();
+    let (_, moving) = busy(Arc::clone(&store), next, false, []);
+    let above = moving.above(slot, None).await.unwrap();
+    assert_eq!(above, Some(Above::Other { slot: slot + 21 }));
+
+    for (path, bytes) in checkpoints_above(slot + 20, head, 1) {
+        store.put(&path, bytes.into()).await.unwrap();
+    }
+    let (busy, log) = busy(store, VecDeque::new(), false, []);
+    busy.blind.store(true, Ordering::Relaxed);
+    let above = log.above(slot, None).await.unwrap();
+    assert_eq!(above, Some(Above::Other { slot: slot + 21 }));
+}
+
 /// A fence whose every look at the log misses the checkpoint above it ends in an error, not in an endless loop.
 #[tokio::test]
 async fn a_fence_that_never_sees_the_newest_checkpoint_gives_up() {

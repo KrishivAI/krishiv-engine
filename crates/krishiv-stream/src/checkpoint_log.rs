@@ -38,7 +38,7 @@ const LISTINGS: usize = 16;
 /// How many slots [`CheckpointLog::slots`] looks up by name at most; over a wider gap it lists again.
 const LOOKED_UP: u64 = 64;
 
-/// How many slots [`CheckpointLog::above`] looks up by name when no listing shows an entry.
+/// How many slots in a row [`CheckpointLog::above`] looks up by name when no listing shows an entry.
 const NAMED: u64 = 8;
 
 pub(crate) fn hint_path(slot: u64) -> String {
@@ -236,7 +236,7 @@ impl CheckpointLog {
     /// entries that came after it. An entry that is gone again still stood above the start.
     ///
     /// A query that retains one checkpoint may replace it during each listing, so that none shows
-    /// it. When both show nothing, [`NAMED`] slots are looked up by name
+    /// it. When both show nothing, the slots of the hints and [`NAMED`] more are looked up by name
     /// ([`above_by_name`](Self::above_by_name)).
     ///
     /// # Errors
@@ -272,31 +272,35 @@ impl CheckpointLog {
         Ok(other)
     }
 
-    /// The first entry above `slot` that is found by name, and its bytes when it was read.
+    /// An entry above `slot` that is found by name, and its bytes when it was read.
     ///
-    /// Retention deletes an entry only once a hint to a newer one is there. So when `slot` was free because
-    /// its entry was deleted, a higher hint exists before this is called, and the entry of the newest hint
-    /// is there until a still newer hint is: the look-up at the newest hint finds it, or the second listing
-    /// of the hints shows the newer one. The newest two hints are kept, so a listing misses them only when
-    /// the query writes two checkpoints while it runs; a query that does so during both listings, and
-    /// whose entries the look-ups by name miss too, stays unseen. Those go up from the newest hint, or from
-    /// right above `slot` when no hint is higher. Where no query writes, all of them find nothing, also
-    /// above a hint that a copied root has without its entry: that usual case costs two listings of the
-    /// hints and [`NAMED`] reads.
+    /// Retention deletes an entry only once a hint to a newer one is there. So when `slot` was free because its
+    /// entry was deleted, the running query has a hint above `slot` before this is called, and the entry of its
+    /// newest hint is there until a still newer hint is. Every hint above `slot` is looked up, as a copied root can
+    /// have a higher one without its entry. The lowest goes first: when the query moves on from it, the next one is
+    /// either in the list, and is looked up later, or only the second listing of the hints shows it.
+    ///
+    /// The newest two hints are kept, so a listing misses them only when the query writes two checkpoints while
+    /// it runs; a query that does so during both listings stays unseen, unless one of the [`NAMED`] slots from the
+    /// lowest hint on, or from right above `slot`, has its entry. Those also find a query of an older version, which
+    /// deletes entries without a hint. Where no query writes, all of them find nothing: that usual case costs two
+    /// listings of the hints and [`NAMED`] reads, and one more for each hint above `slot`.
     async fn above_by_name(&self, slot: u64) -> Result<Option<(u64, Option<Bytes>)>, KrishivError> {
-        let hint = self.hint().await?.filter(|hint| *hint > slot);
-        let from = hint.unwrap_or(slot.saturating_add(1));
-        for at in from..from.saturating_add(NAMED) {
+        let hints = self.hints_above(slot).await?;
+        let from = hints.first().copied().unwrap_or(slot.saturating_add(1));
+        for at in (hints.iter().copied()).chain(from..from.saturating_add(NAMED)) {
             if let Some(bytes) = self.root.get(&entry_path(at)).await? {
                 return Ok(Some((at, Some(bytes))));
             }
         }
         // The query may be further ahead than that.
-        let newer = self
-            .hint()
-            .await?
-            .filter(|newer| *newer > hint.unwrap_or(slot));
-        Ok(newer.map(|slot| (slot, None)))
+        let now = self.hints_above(slot).await?;
+        Ok(now.difference(&hints).last().map(|slot| (*slot, None)))
+    }
+
+    async fn hints_above(&self, slot: u64) -> Result<BTreeSet<u64>, KrishivError> {
+        let hints = self.hints().await?;
+        Ok(hints.into_iter().filter(|hint| *hint > slot).collect())
     }
 
     /// The writers that have a `start` entry in this root. Those entries are never deleted and a
