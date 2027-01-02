@@ -90,6 +90,16 @@ jobs:
         if: matrix.target == 'connect_decode'
         with:
           toolchain: 1.99.1
+      # The runner was shut down about 23 minutes into this build on most targets of the nightly, with no compile
+      # error: most likely out of memory. Same swap as the fuzz build of ci.yml.
+      - name: Add swap for the fuzz build
+        run: |
+          sudo fallocate -l 8G /swap-fuzz
+          sudo chmod 600 /swap-fuzz
+          sudo mkswap /swap-fuzz
+          sudo swapon /swap-fuzz
+          free -h
+          df -h /
       - name: Replay the regression inputs
         run: python3 tests/scripts/fuzz_triage.py replay "$TARGET" --toolchain "$NIGHTLY"
       - name: Restore the corpus
