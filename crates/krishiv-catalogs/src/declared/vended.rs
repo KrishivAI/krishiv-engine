@@ -2,10 +2,10 @@
 //! Reads of a declared Iceberg REST table with `storage = vended` (design P3-T067 §4.1, §4.3, §4.4).
 //!
 //! - **Answers.** The vended part of a `loadTable` answer (its `storage-credentials`, the credential keys of its
-//!   `config`, the table location, when it was fetched) is kept in [`VendedCache`] per identity key and table: the
-//!   caller's on a `delegated` catalog (with the token the catalog answered), the catalog's otherwise. The cache is one
-//!   per process, bounded by `krishiv.catalog.vended.maxEntries` (least recently used out first); an entry is dropped
-//!   at its answer's expiry (the earliest credential expiry, else fetched plus `krishiv.catalog.vendedDefaultTtl`),
+//!   `config`, the table location, when it was fetched) is kept in [`VendedCache`] per cache identity and table: the
+//!   caller's and its token on a `delegated` catalog, the catalog's otherwise ([`cache_identity`]), never shared
+//!   across them. The cache is one per process, bounded by `krishiv.catalog.vended.maxEntries` (least recently used out
+//!   first); an entry is dropped at its answer's expiry (the earliest credential expiry, else fetched plus `krishiv.catalog.vendedDefaultTtl`),
 //!   on `REFRESH TABLE`, when its catalog is dropped, or on eviction. Not when the last session of its identity
 //!   ends: the expiry bounds it (design §4.3 as amended in unit 3).
 //! - **Table token.** A `token` in the `loadTable` answer's `config` is kept with the answer and sent as the bearer
@@ -38,15 +38,18 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
+use krishiv_common::config::Config;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_common::secret::SecretString;
 use krishiv_exec::files::{LocatedPath, PathLocator};
-use krishiv_session::catalog_registry::{IdentityKey, ScanInputs};
+use krishiv_session::auth::CredentialKind;
+use krishiv_session::catalog_registry::{CatalogCaller, IdentityKey, ScanInputs};
 use krishiv_store::{
     CacheScope, CredentialScope, CredentialSource, ObjectScheme, ParsedUrl, ScopedCredential,
     effective_skew, parse_object_url,
 };
 
+use super::table::S3_ENDPOINT_KEY;
 use crate::iceberg_rest::types::StorageCredential;
 use crate::iceberg_rest::vended::{
     VendedPrefix, answer_expires_at, covering, credential, keep_credentials, narrowed, table_token,
@@ -66,8 +69,8 @@ pub(crate) enum VendedOp {
 }
 
 /// A vended-answer cache key: the catalog instance (two runtimes declaring a catalog of one name against different
-/// servers never share an answer), the identity and its token, the namespace, the table as asked and the operation.
-pub(crate) type Key = (u64, CacheUser, Vec<String>, String, VendedOp);
+/// servers never share an answer), the cache identity, the namespace, the table as asked and the operation.
+pub(crate) type Key = (u64, CacheIdentity, Vec<String>, String, VendedOp);
 
 /// The vended part of one catalog answer (module docs). Holds secrets: its `Debug` shows none.
 pub(crate) struct VendedAnswer {
@@ -84,6 +87,10 @@ pub(crate) struct VendedAnswer {
     /// when a read opens the table, which may be after a `REFRESH TABLE`, and is then kept nowhere
     /// ([`VendedCache::put_if_newer`]). 0 for a refresh's answer, which [`VendedCache::publish`] checks instead.
     drops: u64,
+    /// The host of the S3-compatible storage the credentials are for, when the catalog names one that is not AWS
+    /// (`s3.endpoint`, or Unity Catalog 0.8.0's location settings); empty when it cannot be read. Never used as an
+    /// endpoint: without one in the server's settings the access is refused ([`VendedTable::check_endpoint`]).
+    store_endpoint: Option<String>,
 }
 
 impl std::fmt::Debug for VendedAnswer {
@@ -126,9 +133,18 @@ impl VendedAnswer {
         location: String,
         fetched: SystemTime,
     ) -> Self {
+        let store_endpoint = credentials
+            .iter()
+            .map(|c| &c.config)
+            .chain(std::iter::once(&config))
+            .filter_map(|c| c.get(S3_ENDPOINT_KEY))
+            .map(|v| v.expose_secret().trim())
+            .filter(|v| !v.is_empty())
+            .find_map(other_store);
         Self {
             table_token: None,
             drops: 0,
+            store_endpoint,
             credentials: credentials
                 .into_iter()
                 .map(|c| StorageCredential {
@@ -144,6 +160,21 @@ impl VendedAnswer {
                 NEXT.fetch_add(1, Ordering::Relaxed)
             },
         }
+    }
+
+    /// This answer, for storage at `endpoint` when the catalog names one. Storage Unity Catalog calls S3-compatible is
+    /// a store of its own whatever its host; a plain endpoint may be AWS's.
+    #[cfg(feature = "unity-session")]
+    pub(crate) fn on_store_endpoint(
+        mut self,
+        endpoint: Option<&crate::unity::UcStoreEndpoint>,
+    ) -> Self {
+        use crate::unity::UcStoreEndpoint::{Compatible, Named};
+        self.store_endpoint = endpoint.and_then(|e| match e {
+            Compatible(e) => Some(host_or_empty(e)),
+            Named(e) => other_store(e),
+        });
+        self
     }
 
     /// This answer as received after every other one (tests of a held answer that won a race).
@@ -186,6 +217,57 @@ impl VendedAnswer {
     pub(crate) fn is_empty(&self) -> bool {
         self.credentials.is_empty() && self.config.is_empty()
     }
+}
+
+/// The host of `endpoint` when it is not S3 of AWS, where a key goes with no endpoint set; empty when `endpoint` has
+/// no host, so that a store a catalog names badly still counts as named.
+fn other_store(endpoint: &str) -> Option<String> {
+    let host = host_or_empty(endpoint);
+    let aws = ["amazonaws.com", "amazonaws.com.cn", "api.aws"]
+        .iter()
+        .filter_map(|domain| {
+            host.trim_end_matches('.')
+                .strip_suffix(domain)?
+                .strip_suffix('.')
+        })
+        .any(is_s3_service);
+    (!aws).then_some(host)
+}
+
+/// The host of `endpoint`, empty when it has none.
+fn host_or_empty(endpoint: &str) -> String {
+    krishiv_store::egress::host_of(endpoint.trim()).unwrap_or_default()
+}
+
+/// Whether `labels`, a host without its AWS domain, is an S3 endpoint AWS lists
+/// (<https://docs.aws.amazon.com/general/latest/gr/s3.html> and the S3 endpoint rules of AWS's SDKs, which add S3
+/// Express zones, access points, Object Lambda and Outposts): a name of its own, then an optional `dualstack`, region
+/// and `vpce`, with anything in front of it (a bucket, a VPC endpoint). Anyone can run a store behind another name of
+/// AWS's domain (a load balancer, `s3-1.us-east-1.elb`, or an instance, `ec2-1-2-3-4.compute-1`), so the name is
+/// taken by its place, never looked for in the host.
+fn is_s3_service(labels: &str) -> bool {
+    let region = |l: &str| l.matches('-').count() > 1 && l.ends_with(|c: char| c.is_ascii_digit());
+    let mut labels = labels.rsplit('.').peekable();
+    let _ = labels.next_if_eq(&"vpce");
+    let _ = labels.next_if(|l| !l.starts_with("s3") && region(l));
+    let _ = labels.next_if_eq(&"dualstack");
+    labels.next().is_some_and(|name| {
+        matches!(
+            name,
+            "s3" | "s3-fips"
+                | "s3-accelerate"
+                | "s3-external-1"
+                | "s3-global"
+                | "s3-accesspoint"
+                | "s3-accesspoint-fips"
+                | "s3-object-lambda"
+                | "s3-object-lambda-fips"
+                | "s3-outposts"
+                | "s3tables"
+                | "s3tables-fips"
+        ) || name.starts_with("s3express-")
+            || name.strip_prefix("s3-").is_some_and(region)
+    })
 }
 
 /// One cached answer: the answer, the tick it was last used at, when it expires.
@@ -601,9 +683,38 @@ pub(crate) struct VendedTable {
     pub(crate) default_ttl: Duration,
     pub(crate) skew: Duration,
     pub(crate) refetch: Arc<dyn VendedFetch>,
+    /// The query's configuration: whether it sets an S3 endpoint.
+    pub(crate) config: Arc<Config>,
 }
 
 impl VendedTable {
+    /// Refuses `answer` for the files of `url` when its S3 keys are for a store of its own and the server has no S3
+    /// endpoint set: they would go to AWS. Every answer is checked before a key of it is used, a refreshed one as the
+    /// first. A file in Google or Azure storage uses no S3 key, whatever S3 endpoint the catalog names beside it.
+    fn check_endpoint(&self, answer: &VendedAnswer, url: &ParsedUrl) -> Result<(), KrishivError> {
+        let Some(host) = &answer.store_endpoint else {
+            return Ok(());
+        };
+        if url.scheme != ObjectScheme::S3 {
+            return Ok(());
+        }
+        if krishiv_store::s3_endpoint_is_set(&*self.config)? {
+            return Ok(());
+        }
+        tracing::warn!(
+            target: "krishiv::catalog",
+            catalog = self.refetch.catalog(),
+            table = self.refetch.relation(),
+            catalog_endpoint_host = host.as_str(),
+            "the catalog vends keys for S3-compatible storage; set its endpoint in fs.s3a.endpoint, Krishiv takes \
+             none from a catalog"
+        );
+        Err(refused_for(
+            &*self.refetch,
+            LocationRule::StoreEndpointNotSet,
+        ))
+    }
+
     /// The cached answer, else `own` (the `loadTable` answer of this query, used for it alone when the cache did
     /// not keep it: a `REFRESH TABLE` since its request, review 2ed68fa67 F1), else a new one (kept).
     pub(crate) async fn answer(
@@ -775,6 +886,10 @@ impl VendedSource {
             let before = matches!((&*served, &candidate), (Some(s), Some(c)) if Arc::ptr_eq(s, c));
             (before, candidate)
         };
+        // Also when it is not served below: a refresh's answer need not name the endpoint again.
+        if let Some(a) = &candidate {
+            t.check_endpoint(a, &self.url)?;
+        }
         if let Some(a) = &candidate
             && !served_before
             && let Some(c) = t.pick(a, &self.url)?
@@ -786,6 +901,7 @@ impl VendedSource {
         }
         // The answer replaced carries the table token.
         let fresh = t.refreshed(candidate.as_deref()).await?;
+        t.check_endpoint(&fresh, &self.url)?;
         let c = t.pick(&fresh, &self.url)?.ok_or_else(|| t.refused())?;
         self.serve(&fresh);
         Ok(c)
@@ -803,39 +919,48 @@ impl CredentialSource for VendedSource {
     }
 }
 
-/// Whose entry a declared catalog's table and credential caches use: the caller's own on a
-/// `delegated` catalog, the server's otherwise (§3.5). The actor is left out: two agents of one
-/// person read as that person, so they share the entry. That is sound only while the platform never
-/// gives an actor fewer rights than its person; if it starts to, the actor belongs in this key.
-/// `credential` is the client's `answers_for`.
-pub(crate) fn cache_identity(
-    identity: &IdentityKey,
-    catalog: &str,
-    delegated: bool,
-    credential: Option<[u8; 16]>,
-) -> CacheUser {
-    if !delegated {
-        return CacheUser {
-            identity: IdentityKey::server(catalog),
-            credential: None,
-        };
-    }
-    let mut identity = identity.clone();
-    identity.actor = None;
-    CacheUser {
-        identity,
-        credential,
-    }
+/// Whose entry a declared catalog's table and credential caches use (`cache_identity`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct CacheIdentity {
+    pub(crate) identity: IdentityKey,
+    /// The kind and claims fingerprint of the token the answer was asked with; `None` for the server's own entry
+    /// and for a caller without a token (`option.actAsUser`).
+    pub(crate) claims: Option<(CredentialKind, [u8; 16])>,
+    /// The client's `answers_for`: a fingerprint of the token itself when the catalog gets it as it is, else of the
+    /// claims it is exchanged by. Never the token.
+    pub(crate) token: Option<[u8; 16]>,
 }
 
-/// Whose answers an entry holds: the identity, and which of its tokens the catalog answered. One
-/// person's tokens may differ in what they allow (their scope), and the catalog may restrict a
-/// table's rows and columns, or its credentials, by the token.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct CacheUser {
-    pub(crate) identity: IdentityKey,
-    /// `RestClient::answers_for`: a fingerprint, never the token.
-    pub(crate) credential: Option<[u8; 16]>,
+/// The cache identity of `caller`: on a `delegated` catalog the caller's own identity and its token, the server's
+/// otherwise (§3.5). The catalog answers the token, not only the person: one person's tokens may differ in audience
+/// or scope, and the catalog may restrict a table's rows, columns or credentials by the token. An exchanged token is
+/// told by its claims, so a refreshed one with the same claims keeps its entry; a forwarded one by itself (`token`).
+/// The actor is left out: two agents of one person read as that person, so they share the entry. That is sound
+/// only while the platform never gives an actor fewer rights than its person; if it starts to, the actor belongs in
+/// this key.
+pub(crate) fn cache_identity(
+    caller: &CatalogCaller,
+    catalog: &str,
+    delegated: bool,
+    token: Option<[u8; 16]>,
+) -> CacheIdentity {
+    if !delegated {
+        return CacheIdentity {
+            identity: IdentityKey::server(catalog),
+            claims: None,
+            token: None,
+        };
+    }
+    let mut identity = caller.identity.clone();
+    identity.actor = None;
+    CacheIdentity {
+        identity,
+        claims: caller
+            .credential
+            .as_ref()
+            .map(|c| (c.kind(), c.claims_fingerprint())),
+        token,
+    }
 }
 
 /// The block-cache scope of a vended read (§4.4): every part length-prefixed, an absent part `-`.
@@ -922,7 +1047,18 @@ impl VendedRead {
             skew: duration(&IO_CREDENTIALS_REFRESH_SKEW)
                 .unwrap_or(krishiv_store::DEFAULT_REFRESH_SKEW),
             refetch: Arc::clone(&self.refetch),
+            config: Arc::clone(config),
         };
+        // The load's own answer first, before a write key is asked for.
+        let load = own.clone();
+        if let Some(a) = &own {
+            let scopes = table
+                .scopes(a, metadata_location)
+                .unwrap_or_else(|_| vec![a.location().to_owned()]);
+            for url in scopes.iter().filter_map(|s| parse_object_url(s).ok()) {
+                table.check_endpoint(a, &url)?;
+            }
+        }
         // The answer the load gave, kept unless the cache holds a newer one for this identity or a `REFRESH TABLE`
         // came since its request; either way this query reads with it when the cache holds nothing.
         let (own, answer) = match own {
@@ -951,7 +1087,13 @@ impl VendedRead {
         for location in &scopes {
             let scope = CredentialScope::new(location)
                 .map_err(|_| refuse(LocationRule::NoVendedCredential))?;
-            let source: Arc<dyn CredentialSource> = Arc::new(table.source(location, own.clone())?);
+            let source = table.source(location, own.clone())?;
+            table.check_endpoint(&answer, &source.url)?;
+            // A key given after the load may come without the endpoint, and for a scope the load did not have.
+            if let Some(load) = &load {
+                table.check_endpoint(load, &source.url)?;
+            }
+            let source: Arc<dyn CredentialSource> = Arc::new(source);
             sources.push((scope, source));
             prefixes.push(
                 VendedPrefix::parse(location)

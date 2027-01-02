@@ -552,10 +552,17 @@ impl RestClient {
                 url.query_pairs_mut().append_pair("warehouse", w);
             }
             let value = self
-                .get(caller, &url, &[], deadline, &[])?
-                .ok_or(RestError::Status {
-                    status: 404,
-                    kind: Some("NoSuchWarehouseException".to_owned()),
+                .get(caller, &url, &[], deadline, &[])
+                .map_err(|e| match e {
+                    RestError::Status {
+                        status: 404,
+                        kind,
+                        message,
+                    } => RestError::NoConfig { kind, message },
+                    e => e,
+                })?
+                .ok_or(RestError::NoConfig {
+                    kind: None,
                     message: None,
                 })?;
             #[cfg(feature = "session")]

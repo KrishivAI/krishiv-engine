@@ -60,6 +60,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 ## Key files
 One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 
+- `src/change_source.rs` a table's changes between two versions, which `TableProvider::change_source` returns
 - `src/mv_table.rs` the MV table contract the lake connectors implement; `src/mv_table/writer.rs` the writer in a sink's mark
 - `src/mv_table/lost_mark.rs` what a sink does with a group commit when its mark is lost
 - `src/profile/scans.rs` `profile_scans`: the named tables a plan scans and the columns its filters compare with values by `=`/`IN`
@@ -73,8 +74,11 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `exchange/stream/` the stream exchange: `route.rs`, `align.rs` `EpochAligner` (the one alignment state machine), `reader.rs`, `writer.rs`
 - `src/physical/mod.rs` `PhysNode` and `PhysicalPlan` as serializable data
 - `src/physical/stream.rs` the incremental-view stream nodes and the streaming source as plan data
-- `src/physical/instantiate/stream_ops.rs` a streaming plan's filters and projections as operators, compiled again per epoch
+- `src/physical/instantiate/stream_ops.rs` a streaming plan's filters, projections and generators as operators, compiled again per epoch
+- `src/planner/incremental.rs` `plan_incremental`: a view's change plan to the incremental physical nodes
 - `src/physical/instantiate/stream_join.rs` `stream_join_predicates`: the compiled one-sided conditions and residual of a `StreamSymmetricJoinPlan` (S13); `delta_join_residual`: the compiled residual of a delta join (0.4 M1)
+- `src/planner/event_time.rs` `withWatermark` as `PhysNode::StreamWatermark`: numbers a query's watermarks
+- `src/planner/stream_dedup.rs` a stream's deduplication as `PhysNode::StreamDedup`
 - `src/physical/stream.rs` `StreamDedupPlan`: a stream's `dropDuplicates` / `dropDuplicatesWithinWatermark` as plan data (P4-T032)
 - `src/physical/stream.rs` `StreamLimitPlan`, `StreamTopNPlan`, `StreamWindowPlan`: a stream's LIMIT, per-partition top-N and window functions as plan data (P4-T034)
 - `src/planner/mod.rs` physical planner; `src/planner/runtime_filter.rs` runtime-filter sites
@@ -128,7 +132,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Physical plans are serializable data: plan types in `physical/` hold no `Arc<dyn …>`, locks, atomics or cells
   (`PlanData`, `cargo xtask source-guard`); scan sources, spill scopes, runtime-filter and subquery cells are
   created at instantiation. Review question for every change: does this assume one process?
-- Security barriers (E14): `planner/barrier.rs` plans a barrier's input with no node of its own, adds its scans to the planner's guarded set and clears its runtime-filter sites (no join's build filters a scan inside it; a barrier's own rows may still filter another scan); probe fusion skips a guarded scan; a scan that decides once (a Python data source) is not asked to decide under a barrier (`Planner::barriers`): it reads with nothing pushed and the whole policy `Filter` stays above it, so no user code takes a policy conjunct out of the plan; `PhysicalPlan::guarded` carries the set (coordinator-side, not in the codec: `without_guarded` for a round-trip comparison; `into_write`/`into_table_write` keep it), and `profile_scans` lists no compared column for a table any guarded scan reads. A pass that reads the set runs on the coordinator; one elsewhere needs a codec mark first (P5). Tests `tests/planner/barrier.rs` and `tests/planner/decided_scan.rs` (the deciding scan).
+- Security barriers (E14): `planner/barrier.rs` plans a barrier's input with no node of its own, adds its scans to the planner's guarded set and clears its runtime-filter sites (no join's build filters a scan inside it; a barrier's own rows may still filter another scan); probe fusion skips a guarded scan; a scan that decides once (a Python data source) is not asked to decide under a barrier (`Planner::barriers`): it reads with nothing pushed and the whole policy `Filter` stays above it, so no user code takes a policy conjunct out of the plan; one that can only read through its decision (`decides_without_filter`: a table its catalog plans) is asked with nothing offered; `PhysicalPlan::guarded` carries the set (coordinator-side, not in the codec: `without_guarded` for a round-trip comparison; `into_write`/`into_table_write` keep it), and `profile_scans` lists no compared column for a table any guarded scan reads. A pass that reads the set runs on the coordinator; one elsewhere needs a codec mark first (P5). Tests `tests/planner/barrier.rs` and `tests/planner/decided_scan.rs` (the deciding scan).
 - `#![forbid(unsafe_code)]`.
 - No `unwrap`/`expect`/`panic` in library code; errors carry a Spark error class + SQLSTATE.
 

@@ -714,6 +714,10 @@ impl Session {
             }
             Statement::Analyze(a) => Box::pin(self.exec_analyze(&a, query)).await,
             Statement::AnalyzeTables(a) => Box::pin(self.exec_analyze_tables(&a)).await,
+            #[cfg(feature = "delta")]
+            Statement::CreatePipelineDataset(c) if crate::mv::create::runs(&c) => {
+                Box::pin(self.exec_create_materialized_view(&c, query, &env, redacted)).await
+            }
             Statement::CreatePipelineDataset(c) => {
                 Box::pin(self.exec_create_pipeline_dataset(&c, &env, redacted)).await
             }

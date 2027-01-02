@@ -26,7 +26,7 @@ use krishiv_exec::physical::{
     StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
     StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
     StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
-    StreamWindowOutput, StreamWindowPlan,
+    StreamWatermarkPlan, StreamWindowOutput, StreamWindowPlan,
 };
 use krishiv_exec::planner::{
     ExplainNode, Isolation, ReadContext, ReadFiles, RowLevelOperation, RowLevelWrite, TableBase,
@@ -1162,6 +1162,16 @@ pub(crate) fn stream_limit() -> StreamLimitPlan {
     }
 }
 
+/// A stream's watermark, the second of its query.
+pub(crate) fn stream_watermark() -> StreamWatermarkPlan {
+    StreamWatermarkPlan {
+        id: krishiv_types::stream::WatermarkId(1),
+        input: boxed(scan()),
+        column: 2,
+        delay_us: 10_000_000,
+    }
+}
+
 /// A stream top-N by `rank` over changes, per long column and window, whose end closes the partition.
 pub(crate) fn stream_topn() -> StreamTopNPlan {
     let dedup = stream_dedup();
@@ -1299,6 +1309,7 @@ pub(crate) fn stream_aggregate(operator_id: OperatorId) -> StreamAggregatePlan {
             sorted_key: None,
             unsorted_map_keys_from: None,
         },
+        time: None,
     }
 }
 
@@ -1918,6 +1929,10 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             PhysNode::StreamDedup(stream_dedup_unbounded()),
         ),
         ("stream_limit", PhysNode::StreamLimit(stream_limit())),
+        (
+            "stream_watermark",
+            PhysNode::StreamWatermark(stream_watermark()),
+        ),
         ("stream_topn_changes", PhysNode::StreamTopN(stream_topn())),
         (
             "stream_topn_append",
@@ -1952,6 +1967,16 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
         (
             "ivm_inc_aggregate",
             PhysNode::StreamIncAggregate(stream_aggregate(OperatorId(2))),
+        ),
+        (
+            "stream_aggregate_time",
+            PhysNode::StreamIncAggregate(StreamAggregatePlan {
+                time: Some(StreamDedupTime {
+                    column: 2,
+                    window: true,
+                }),
+                ..stream_aggregate(OperatorId(2))
+            }),
         ),
         (
             "ivm_recompute_groups",

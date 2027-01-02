@@ -1,0 +1,1361 @@
+{
+ "cases": {
+  "above_aggregate": {
+   "columns": [
+    [
+     "window",
+     2000
+    ],
+    [
+     "count",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "alias_df": {
+   "columns": [
+    [
+     "ts",
+     10000
+    ]
+   ],
+   "kind": "ok"
+  },
+  "ambiguous": {
+   "condition": "AMBIGUOUS_REFERENCE",
+   "kind": "error",
+   "message": "[AMBIGUOUS_REFERENCE] Reference `ts` is ambiguous, could be: [`ts`, `ts`]. SQLSTATE: 42704",
+   "parameters": {
+    "name": "`ts`",
+    "referenceNames": "[`ts`, `ts`]"
+   },
+   "python_type": "AnalysisException",
+   "sqlstate": "42704"
+  },
+  "backquoted": {
+   "columns": [
+    [
+     "k",
+     null
+    ],
+    [
+     "ts",
+     10000
+    ],
+    [
+     "other",
+     null
+    ],
+    [
+     "ntz",
+     null
+    ],
+    [
+     "day",
+     null
+    ],
+    [
+     "n",
+     null
+    ],
+    [
+     "s",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "bad_delay_and_unknown_column": {
+   "condition": "CANNOT_PARSE_INTERVAL",
+   "kind": "error",
+   "message": "[CANNOT_PARSE_INTERVAL] Unable to parse 'abc'. Please ensure that the value provided is in a valid format for defining an interval. You can reference the documentation for the correct format. If the issue persists, please double check that the input value is not null or empty and try again. SQLSTATE: 22006",
+   "parameters": {
+    "intervalString": "'abc'"
+   },
+   "python_type": "AnalysisException",
+   "sqlstate": "22006"
+  },
+  "batch": {
+   "columns": [
+    [
+     "k",
+     null
+    ],
+    [
+     "ts",
+     null
+    ],
+    [
+     "other",
+     null
+    ],
+    [
+     "ntz",
+     null
+    ],
+    [
+     "day",
+     null
+    ],
+    [
+     "n",
+     null
+    ],
+    [
+     "s",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "batch_bad_delay": {
+   "condition": "CANNOT_PARSE_INTERVAL",
+   "kind": "error",
+   "message": "[CANNOT_PARSE_INTERVAL] Unable to parse 'abc'. Please ensure that the value provided is in a valid format for defining an interval. You can reference the documentation for the correct format. If the issue persists, please double check that the input value is not null or empty and try again. SQLSTATE: 22006",
+   "parameters": {
+    "intervalString": "'abc'"
+   },
+   "python_type": "AnalysisException",
+   "sqlstate": "22006"
+  },
+  "batch_negative_delay": {
+   "condition": null,
+   "kind": "error",
+   "message": "requirement failed: delay threshold (-1 seconds) should not be negative.",
+   "parameters": null,
+   "python_type": "IllegalArgumentException",
+   "sqlstate": null
+  },
+  "batch_string": {
+   "columns": [
+    [
+     "k",
+     null
+    ],
+    [
+     "ts",
+     null
+    ],
+    [
+     "other",
+     null
+    ],
+    [
+     "ntz",
+     null
+    ],
+    [
+     "day",
+     null
+    ],
+    [
+     "n",
+     null
+    ],
+    [
+     "s",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "batch_unknown_column": {
+   "columns": [
+    [
+     "k",
+     null
+    ],
+    [
+     "ts",
+     null
+    ],
+    [
+     "other",
+     null
+    ],
+    [
+     "ntz",
+     null
+    ],
+    [
+     "day",
+     null
+    ],
+    [
+     "n",
+     null
+    ],
+    [
+     "s",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "below_a_millisecond": {
+   "columns": [
+    [
+     "k",
+     null
+    ],
+    [
+     "ts",
+     1
+    ],
+    [
+     "other",
+     null
+    ],
+    [
+     "ntz",
+     null
+    ],
+    [
+     "day",
+     null
+    ],
+    [
+     "n",
+     null
+    ],
+    [
+     "s",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "bigint": {
+   "condition": "EVENT_TIME_IS_NOT_ON_TIMESTAMP_TYPE",
+   "kind": "error",
+   "message": "[EVENT_TIME_IS_NOT_ON_TIMESTAMP_TYPE] The event time `n` has the invalid type \"BIGINT\", but expected \"TIMESTAMP\". SQLSTATE: 42K09;",
+   "parameters": {
+    "eventName": "`n`",
+    "eventType": "\"BIGINT\""
+   },
+   "python_type": "AnalysisException",
+   "sqlstate": "42K09"
+  },
+  "date": {
+   "condition": "EVENT_TIME_IS_NOT_ON_TIMESTAMP_TYPE",
+   "kind": "error",
+   "message": "[EVENT_TIME_IS_NOT_ON_TIMESTAMP_TYPE] The event time `day` has the invalid type \"DATE\", but expected \"TIMESTAMP\". SQLSTATE: 42K09;",
+   "parameters": {
+    "eventName": "`day`",
+    "eventType": "\"DATE\""
+   },
+   "python_type": "AnalysisException",
+   "sqlstate": "42K09"
+  },
+  "distinct": {
+   "columns": [
+    [
+     "ts",
+     10000
+    ]
+   ],
+   "kind": "ok"
+  },
+  "drop": {
+   "columns": [
+    [
+     "k",
+     null
+    ],
+    [
+     "other",
+     null
+    ],
+    [
+     "ntz",
+     null
+    ],
+    [
+     "day",
+     null
+    ],
+    [
+     "n",
+     null
+    ],
+    [
+     "s",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "drop_duplicates_other": {
+   "columns": [
+    [
+     "k",
+     null
+    ],
+    [
+     "ts",
+     10000
+    ],
+    [
+     "other",
+     null
+    ],
+    [
+     "ntz",
+     null
+    ],
+    [
+     "day",
+     null
+    ],
+    [
+     "n",
+     null
+    ],
+    [
+     "s",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "empty_delay": {
+   "condition": "NOT_EXPECTED_TYPE",
+   "kind": "error",
+   "message": "[NOT_EXPECTED_TYPE] Argument `delayThreshold` should be str, got str.",
+   "parameters": {
+    "arg_name": "delayThreshold",
+    "arg_type": "str",
+    "expected_type": "str"
+   },
+   "python_type": "PySparkTypeError",
+   "sqlstate": "42K09"
+  },
+  "error_below": {
+   "condition": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "kind": "error",
+   "message": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `nope` cannot be resolved. Did you mean one of the following? [`k`, `n`, `ntz`, `s`, `ts`]. SQLSTATE: 42703;",
+   "parameters": {
+    "objectName": "`nope`",
+    "proposal": "`k`, `n`, `ntz`, `s`, `ts`"
+   },
+   "python_type": "AnalysisException",
+   "sqlstate": "42703"
+  },
+  "explode": {
+   "columns": [
+    [
+     "ts",
+     10000
+    ],
+    [
+     "x",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "explode_of_ts": {
+   "columns": [
+    [
+     "x",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "fillna": {
+   "columns": [
+    [
+     "k",
+     null
+    ],
+    [
+     "ts",
+     10000
+    ],
+    [
+     "other",
+     null
+    ],
+    [
+     "ntz",
+     null
+    ],
+    [
+     "day",
+     null
+    ],
+    [
+     "n",
+     null
+    ],
+    [
+     "s",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "filter": {
+   "columns": [
+    [
+     "k",
+     null
+    ],
+    [
+     "ts",
+     10000
+    ],
+    [
+     "other",
+     null
+    ],
+    [
+     "ntz",
+     null
+    ],
+    [
+     "day",
+     null
+    ],
+    [
+     "n",
+     null
+    ],
+    [
+     "s",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "first_ts": {
+   "columns": [
+    [
+     "k",
+     null
+    ],
+    [
+     "m",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "full_join_using_ts": {
+   "columns": [
+    [
+     "ts",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "join_batch": {
+   "columns": [
+    [
+     "ts",
+     10000
+    ],
+    [
+     "bo",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "join_both": {
+   "columns": [
+    [
+     "ts",
+     10000
+    ],
+    [
+     "ao",
+     null
+    ],
+    [
+     "bt",
+     null
+    ],
+    [
+     "bo",
+     3000
+    ]
+   ],
+   "kind": "ok"
+  },
+  "join_using_ts": {
+   "columns": [
+    [
+     "ts",
+     10000
+    ]
+   ],
+   "kind": "ok"
+  },
+  "join_using_ts_right_marked": {
+   "columns": [
+    [
+     "ts",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "limit": {
+   "columns": [
+    [
+     "k",
+     null
+    ],
+    [
+     "ts",
+     10000
+    ],
+    [
+     "other",
+     null
+    ],
+    [
+     "ntz",
+     null
+    ],
+    [
+     "day",
+     null
+    ],
+    [
+     "n",
+     null
+    ],
+    [
+     "s",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "max_ts": {
+   "columns": [
+    [
+     "k",
+     null
+    ],
+    [
+     "m",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "minus_one_microsecond": {
+   "condition": null,
+   "kind": "error",
+   "message": "requirement failed: delay threshold (-1 microsecond) should not be negative.",
+   "parameters": null,
+   "python_type": "IllegalArgumentException",
+   "sqlstate": null
+  },
+  "month_day_time": {
+   "columns": [
+    [
+     "k",
+     null
+    ],
+    [
+     "ts",
+     2851203000
+    ],
+    [
+     "other",
+     null
+    ],
+    [
+     "ntz",
+     null
+    ],
+    [
+     "day",
+     null
+    ],
+    [
+     "n",
+     null
+    ],
+    [
+     "s",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "name_in_other_case": {
+   "columns": [
+    [
+     "k",
+     null
+    ],
+    [
+     "ts",
+     10000
+    ],
+    [
+     "other",
+     null
+    ],
+    [
+     "ntz",
+     null
+    ],
+    [
+     "day",
+     null
+    ],
+    [
+     "n",
+     null
+    ],
+    [
+     "s",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "negative_delay_and_unknown_column": {
+   "condition": null,
+   "kind": "error",
+   "message": "requirement failed: delay threshold (-1 seconds) should not be negative.",
+   "parameters": null,
+   "python_type": "IllegalArgumentException",
+   "sqlstate": null
+  },
+  "negative_month_positive_sum": {
+   "columns": [
+    [
+     "k",
+     null
+    ],
+    [
+     "ts",
+     777600000
+    ],
+    [
+     "other",
+     null
+    ],
+    [
+     "ntz",
+     null
+    ],
+    [
+     "day",
+     null
+    ],
+    [
+     "n",
+     null
+    ],
+    [
+     "s",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "nested_field": {
+   "condition": "EVENT_TIME_MUST_BE_TOP_LEVEL_COLUMN",
+   "kind": "error",
+   "message": "[EVENT_TIME_MUST_BE_TOP_LEVEL_COLUMN] The event time in withWatermark must be a top-level column, but 's.ts' is a nested field. To use it, alias it to a top-level column in a select before withWatermark. SQLSTATE: 42K09",
+   "parameters": {
+    "eventExpr": "s.ts"
+   },
+   "python_type": "AnalysisException",
+   "sqlstate": "42K09"
+  },
+  "ntz": {
+   "condition": "EVENT_TIME_IS_NOT_ON_TIMESTAMP_TYPE",
+   "kind": "error",
+   "message": "[EVENT_TIME_IS_NOT_ON_TIMESTAMP_TYPE] The event time `ntz` has the invalid type \"TIMESTAMP_NTZ\", but expected \"TIMESTAMP\". SQLSTATE: 42K09;",
+   "parameters": {
+    "eventName": "`ntz`",
+    "eventType": "\"TIMESTAMP_NTZ\""
+   },
+   "python_type": "AnalysisException",
+   "sqlstate": "42K09"
+  },
+  "number_delay": {
+   "condition": "CANNOT_PARSE_INTERVAL",
+   "kind": "error",
+   "message": "[CANNOT_PARSE_INTERVAL] Unable to parse '10'. Please ensure that the value provided is in a valid format for defining an interval. You can reference the documentation for the correct format. If the issue persists, please double check that the input value is not null or empty and try again. SQLSTATE: 22006",
+   "parameters": {
+    "intervalString": "'10'"
+   },
+   "python_type": "AnalysisException",
+   "sqlstate": "22006"
+  },
+  "one_month": {
+   "columns": [
+    [
+     "k",
+     null
+    ],
+    [
+     "ts",
+     2678400000
+    ],
+    [
+     "other",
+     null
+    ],
+    [
+     "ntz",
+     null
+    ],
+    [
+     "day",
+     null
+    ],
+    [
+     "n",
+     null
+    ],
+    [
+     "s",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "plain": {
+   "columns": [
+    [
+     "k",
+     null
+    ],
+    [
+     "ts",
+     10000
+    ],
+    [
+     "other",
+     null
+    ],
+    [
+     "ntz",
+     null
+    ],
+    [
+     "day",
+     null
+    ],
+    [
+     "n",
+     null
+    ],
+    [
+     "s",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "same_column_again": {
+   "columns": [
+    [
+     "k",
+     null
+    ],
+    [
+     "ts",
+     5000
+    ],
+    [
+     "other",
+     null
+    ],
+    [
+     "ntz",
+     null
+    ],
+    [
+     "day",
+     null
+    ],
+    [
+     "n",
+     null
+    ],
+    [
+     "s",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "second_column_replaces": {
+   "columns": [
+    [
+     "k",
+     null
+    ],
+    [
+     "ts",
+     null
+    ],
+    [
+     "other",
+     5000
+    ],
+    [
+     "ntz",
+     null
+    ],
+    [
+     "day",
+     null
+    ],
+    [
+     "n",
+     null
+    ],
+    [
+     "s",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "select": {
+   "columns": [
+    [
+     "ts",
+     10000
+    ],
+    [
+     "k",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "select_alias": {
+   "columns": [
+    [
+     "t2",
+     10000
+    ]
+   ],
+   "kind": "ok"
+  },
+  "select_cast_same_type": {
+   "columns": [
+    [
+     "t2",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "select_cast_string": {
+   "columns": [
+    [
+     "t2",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "select_coalesce": {
+   "columns": [
+    [
+     "t2",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "select_field_of_struct": {
+   "columns": [
+    [
+     "t2",
+     10000
+    ]
+   ],
+   "kind": "ok"
+  },
+  "select_in_struct": {
+   "columns": [
+    [
+     "st",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "select_plus_interval": {
+   "columns": [
+    [
+     "t2",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "select_twice": {
+   "columns": [
+    [
+     "ts",
+     10000
+    ],
+    [
+     "t2",
+     10000
+    ]
+   ],
+   "kind": "ok"
+  },
+  "self_join": {
+   "columns": [
+    [
+     "ts",
+     10000
+    ],
+    [
+     "bt",
+     10000
+    ]
+   ],
+   "kind": "ok"
+  },
+  "session_window_group": {
+   "columns": [
+    [
+     "session_window",
+     10000
+    ],
+    [
+     "k",
+     null
+    ],
+    [
+     "count",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "struct": {
+   "condition": "EVENT_TIME_IS_NOT_ON_TIMESTAMP_TYPE",
+   "kind": "error",
+   "message": "[EVENT_TIME_IS_NOT_ON_TIMESTAMP_TYPE] The event time `s` has the invalid type \"STRUCT<ts: TIMESTAMP>\", but expected \"TIMESTAMP\". SQLSTATE: 42K09;",
+   "parameters": {
+    "eventName": "`s`",
+    "eventType": "\"STRUCT<ts: TIMESTAMP>\""
+   },
+   "python_type": "AnalysisException",
+   "sqlstate": "42K09"
+  },
+  "temp_view": {
+   "columns": [
+    [
+     "t",
+     10000
+    ],
+    [
+     "u",
+     10000
+    ]
+   ],
+   "kind": "ok"
+  },
+  "to_df": {
+   "columns": [
+    [
+     "a",
+     null
+    ],
+    [
+     "b",
+     10000
+    ]
+   ],
+   "kind": "ok"
+  },
+  "ts_group": {
+   "columns": [
+    [
+     "ts",
+     10000
+    ],
+    [
+     "count",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "ts_group_alias": {
+   "columns": [
+    [
+     "t2",
+     10000
+    ],
+    [
+     "count",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "union_both": {
+   "columns": [
+    [
+     "ts",
+     10000
+    ]
+   ],
+   "kind": "ok"
+  },
+  "union_by_name": {
+   "columns": [
+    [
+     "k",
+     null
+    ],
+    [
+     "ts",
+     10000
+    ]
+   ],
+   "kind": "ok"
+  },
+  "union_first_only": {
+   "columns": [
+    [
+     "ts",
+     10000
+    ]
+   ],
+   "kind": "ok"
+  },
+  "union_second_only": {
+   "columns": [
+    [
+     "ts",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "union_second_other_column": {
+   "columns": [
+    [
+     "ts",
+     10000
+    ],
+    [
+     "other",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "union_two_delays": {
+   "columns": [
+    [
+     "ts",
+     10000
+    ]
+   ],
+   "kind": "ok"
+  },
+  "unknown_column": {
+   "condition": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "kind": "error",
+   "message": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `nope` cannot be resolved. Did you mean one of the following? [`k`, `n`, `ntz`, `s`, `ts`]. SQLSTATE: 42703;",
+   "parameters": {
+    "objectName": "`nope`",
+    "proposal": "`k`, `n`, `ntz`, `s`, `ts`"
+   },
+   "python_type": "AnalysisException",
+   "sqlstate": "42703"
+  },
+  "window": {
+   "columns": [
+    [
+     "window",
+     10000
+    ]
+   ],
+   "kind": "ok"
+  },
+  "window_alias": {
+   "columns": [
+    [
+     "w",
+     10000
+    ]
+   ],
+   "kind": "ok"
+  },
+  "window_column": {
+   "columns": [
+    [
+     "window",
+     1000
+    ]
+   ],
+   "kind": "ok"
+  },
+  "window_fields": {
+   "columns": [
+    [
+     "start",
+     null
+    ],
+    [
+     "end",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "window_group": {
+   "columns": [
+    [
+     "window",
+     10000
+    ],
+    [
+     "k",
+     null
+    ],
+    [
+     "count",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "window_group_alias": {
+   "columns": [
+    [
+     "w",
+     10000
+    ],
+    [
+     "count",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "window_of_expression": {
+   "columns": [
+    [
+     "window",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "window_of_unmarked": {
+   "columns": [
+    [
+     "window",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "window_of_window": {
+   "columns": [
+    [
+     "window",
+     10000
+    ],
+    [
+     "count",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "window_sliding": {
+   "columns": [
+    [
+     "window",
+     10000
+    ]
+   ],
+   "kind": "ok"
+  },
+  "window_time": {
+   "columns": [
+    [
+     "window_time(window)",
+     10000
+    ]
+   ],
+   "kind": "ok"
+  },
+  "with_column_other": {
+   "columns": [
+    [
+     "k",
+     null
+    ],
+    [
+     "ts",
+     10000
+    ],
+    [
+     "other",
+     null
+    ],
+    [
+     "ntz",
+     null
+    ],
+    [
+     "day",
+     null
+    ],
+    [
+     "n",
+     null
+    ],
+    [
+     "s",
+     null
+    ],
+    [
+     "x",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "with_column_renamed": {
+   "columns": [
+    [
+     "k",
+     null
+    ],
+    [
+     "t2",
+     10000
+    ],
+    [
+     "other",
+     null
+    ],
+    [
+     "ntz",
+     null
+    ],
+    [
+     "day",
+     null
+    ],
+    [
+     "n",
+     null
+    ],
+    [
+     "s",
+     null
+    ]
+   ],
+   "kind": "ok"
+  },
+  "with_column_replaces": {
+   "columns": [
+    [
+     "k",
+     null
+    ],
+    [
+     "ts",
+     null
+    ],
+    [
+     "other",
+     null
+    ],
+    [
+     "ntz",
+     null
+    ],
+    [
+     "day",
+     null
+    ],
+    [
+     "n",
+     null
+    ],
+    [
+     "s",
+     null
+    ]
+   ],
+   "kind": "ok"
+  }
+ },
+ "filters": {
+  "below": [
+   "~EventTimeWatermark",
+   "~Filter",
+   "StreamingRelation"
+  ],
+  "both": [
+   "~Filter",
+   "~EventTimeWatermark",
+   "~Filter",
+   "StreamingRelation"
+  ],
+  "event_time": [
+   "~Filter",
+   "~EventTimeWatermark",
+   "StreamingRelation"
+  ],
+  "limit": [
+   "~GlobalLimit",
+   "~LocalLimit",
+   "~EventTimeWatermark",
+   "StreamingRelation"
+  ],
+  "nondeterministic": [
+   "~Filter",
+   "~EventTimeWatermark",
+   "StreamingRelation"
+  ],
+  "other_column": [
+   "~EventTimeWatermark",
+   "~Filter",
+   "StreamingRelation"
+  ],
+  "projected_alias": [
+   "~Project",
+   "~EventTimeWatermark",
+   "~Project",
+   "~Filter",
+   "StreamingRelation"
+  ],
+  "unused_event_time": [
+   "~Project",
+   "~EventTimeWatermark",
+   "~Project",
+   "StreamingRelation"
+  ]
+ },
+ "format_version": 1,
+ "generator": "tests/scripts/gen_streaming_watermark_columns_goldens.py",
+ "schema": "k STRING, ts TIMESTAMP, other TIMESTAMP, ntz TIMESTAMP_NTZ, day DATE, n BIGINT, s STRUCT<ts: TIMESTAMP>",
+ "spark_version": "4.3.0",
+ "status": "oracle"
+}

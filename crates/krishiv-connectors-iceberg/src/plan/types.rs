@@ -98,6 +98,39 @@ impl IcebergType {
         matches!(self, Self::Float | Self::Double)
     }
 
+    /// The type the spec names `name` (`"long"`, `"decimal(10,2)"`, `"fixed[16]"`); `None` for a
+    /// name this reader does not know.
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "boolean" => Self::Boolean,
+            "int" => Self::Int,
+            "long" => Self::Long,
+            "float" => Self::Float,
+            "double" => Self::Double,
+            "date" => Self::Date,
+            "time" => Self::Time,
+            "timestamp" => Self::Timestamp,
+            "timestamptz" => Self::Timestamptz,
+            "timestamp_ns" => Self::TimestampNs,
+            "timestamptz_ns" => Self::TimestamptzNs,
+            "string" => Self::String,
+            "uuid" => Self::Uuid,
+            "binary" => Self::Binary,
+            _ => {
+                if let Some(len) = name.strip_prefix("fixed[") {
+                    return Some(Self::Fixed(len.strip_suffix(']')?.trim().parse().ok()?));
+                }
+                // Java writes a space after the comma.
+                let args = name.strip_prefix("decimal(")?.strip_suffix(')')?;
+                let (precision, scale) = args.split_once(',')?;
+                Self::Decimal {
+                    precision: precision.trim().parse().ok()?,
+                    scale: scale.trim().parse().ok()?,
+                }
+            }
+        })
+    }
+
     /// Whether a value of the type may be a partition's source or take bounds in SQL order.
     #[must_use]
     pub(crate) fn is_ordered(&self) -> bool {
@@ -213,3 +246,30 @@ impl PartitionSpecInfo {
 
 /// The partition specs of a table, by id.
 pub type PartitionSpecs = BTreeMap<i32, PartitionSpecInfo>;
+
+#[cfg(test)]
+mod tests {
+    use super::IcebergType as T;
+
+    #[test]
+    fn a_type_is_read_from_the_specs_name() {
+        let decimal = T::Decimal {
+            precision: 10,
+            scale: 2,
+        };
+        for (name, ty) in [
+            ("long", Some(T::Long)),
+            ("timestamptz", Some(T::Timestamptz)),
+            ("fixed[16]", Some(T::Fixed(16))),
+            ("decimal(10,2)", Some(decimal.clone())),
+            ("decimal(10, 2)", Some(decimal)),
+            ("decimal(10)", None),
+            ("decimal(10,-2)", None),
+            ("fixed[16", None),
+            ("bigint", None),
+            ("", None),
+        ] {
+            assert_eq!(T::from_name(name), ty, "{name}");
+        }
+    }
+}

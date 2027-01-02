@@ -35,6 +35,12 @@ pub struct WrittenTable {
     pub snapshots: Vec<i64>,
 }
 
+/// How many [`crate::StorageRegistration`]s the process holds now, those of other tests included.
+#[must_use]
+pub fn storage_registrations() -> usize {
+    super::storage::registrations()
+}
+
 fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
 }
