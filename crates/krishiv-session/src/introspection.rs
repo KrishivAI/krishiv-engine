@@ -23,10 +23,12 @@ use crate::session::{QueryEnv, Session};
 use crate::store::{CatalogPartition, CatalogStore, CatalogTable, NamespaceMeta};
 use crate::table_commands::TableName;
 use describe_json::describe_json;
+use storage::{REDACTED, bucket_rows, redact, storage_rows};
 
 mod catalog_views;
 mod describe_json;
 mod show_json;
+mod storage;
 
 type Cell = Option<String>;
 
@@ -176,19 +178,6 @@ fn created_time_iso(ms: i64) -> String {
         rem % 3600 / 60,
         rem % 60,
     )
-}
-
-/// Spark's `spark.redaction.regex` default, `(?i)secret|password|token|access[.]key`, applied to the key.
-fn redact<'a>(key: &str, value: &'a str) -> &'a str {
-    let k = key.to_lowercase();
-    if ["secret", "password", "token", "access.key"]
-        .iter()
-        .any(|w| k.contains(w))
-    {
-        "*********(redacted)"
-    } else {
-        value
-    }
 }
 
 /// A column type as `SHOW CREATE TABLE` prints it. Nested types keep their field names, which an upper-cased
@@ -1699,51 +1688,6 @@ pub(super) fn json_list<'a>(items: impl IntoIterator<Item = &'a str>) -> String 
     )
 }
 
-/// `Num Buckets`, `Bucket Columns` and `Sort Columns` of a bucketed table (`BucketSpec.toLinkedHashMap`).
-fn bucket_rows(t: &CatalogTable) -> Vec<(String, String)> {
-    let Some(b) = &t.layout.bucket else {
-        return Vec::new();
-    };
-    let list = |names: &[String]| {
-        format!(
-            "[{}]",
-            names
-                .iter()
-                .map(|n| format!("`{}`", n.replace('`', "``")))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-    };
-    vec![
-        ("Num Buckets".to_owned(), b.num_buckets.to_string()),
-        ("Bucket Columns".to_owned(), list(&b.columns)),
-        ("Sort Columns".to_owned(), list(&b.sort_columns)),
-    ]
-}
-
-/// `Location` and `Storage Properties` (`CatalogStorageFormat.toLinkedHashMap`) at `location`.
-fn storage_rows(t: &CatalogTable, location: &std::path::Path) -> Vec<(String, String)> {
-    let mut rows = vec![(
-        "Location".to_owned(),
-        krishiv_exec::files::file_display(location),
-    )];
-    let options = &t.options;
-    if !options.is_empty() {
-        rows.push((
-            "Storage Properties".to_owned(),
-            format!(
-                "[{}]",
-                options
-                    .iter()
-                    .map(|(k, v)| format!("{k}={}", redact(k, v)))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        ));
-    }
-    rows
-}
-
 /// The rows `partition_details` writes before `Partition Values`: a blank row, the
 /// `# Detailed Partition Information` header, `Database` and `Table`.
 const PARTITION_HEADER_ROWS: usize = 4;
@@ -1913,14 +1857,21 @@ fn create_statement(
             .join(",\n")
     };
     let options = &t.options;
+    let connector = crate::table_commands::connector_tables::is_connector_table(t);
     if !options.is_empty() {
-        out.push_str(&format!("OPTIONS (\n{})\n", pairs(options)));
+        let shown = if connector {
+            let hidden = options.keys().map(|k| (k.clone(), REDACTED.to_owned()));
+            pairs(&hidden.collect())
+        } else {
+            pairs(options)
+        };
+        out.push_str(&format!("OPTIONS (\n{shown})\n"));
     }
     partitioning(&mut out);
     if let Some(c) = &t.comment {
         out.push_str(&format!("COMMENT {}\n", sql_literal(c)));
     }
-    if !t.managed {
+    if !t.managed && !connector {
         out.push_str(&format!(
             "LOCATION {}\n",
             sql_literal(&krishiv_exec::files::file_display(&t.location))

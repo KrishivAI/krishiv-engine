@@ -219,6 +219,54 @@ impl MetadataNeeds {
     }
 }
 
+/// What the values of one column of text, bytes or lists take decoded in a unit,
+/// each row with its own copy of a text that the file stores once for many.
+///
+/// The schema a file is read with decides whether a value is a number or bytes,
+/// and how wide the number is. So the values and their bytes are apart: as a
+/// number a value takes at most what `values` has for it, as bytes that and its
+/// part of `text`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnBytes {
+    /// The names on the column's path in the file.
+    pub path: std::sync::Arc<[String]>,
+    /// The most without the text: 16 bytes a value, the ends of the lists and
+    /// which values are null.
+    pub values: u64,
+    /// The most the text or bytes take besides, which for one of up to 12 bytes
+    /// is nothing. How many are so short the metadata may not say.
+    pub text: u64,
+    /// The least of both. Where the metadata has no exact length of the text,
+    /// no text counts here, nor for decimals of any length, which are read in
+    /// fewer bytes than they may be stored in.
+    pub least: u64,
+    /// What `least` lacks of an exactly known text because it may be that short,
+    /// for a column with one value a row. It is at most 12 bytes a row.
+    pub inline: u64,
+}
+
+/// What the metadata says about some columns of one unit
+/// ([`FileMetadata::unit_weights`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UnitWeight {
+    /// Their values decoded, each row with its own copy of a text that the
+    /// file stores once for many. `None` when the metadata does not say.
+    pub decoded: Option<u64>,
+    /// Those of the columns whose rows are not all of one size. Without a
+    /// column whose size the metadata does not say, as `decoded` is then `None`.
+    pub columns: Vec<ColumnBytes>,
+    /// The most a decoder of the unit alone keeps to skip pages: the
+    /// metadata it reads with and where each page is. 0 when it cannot skip
+    /// any.
+    pub page_skipping: u64,
+    /// All that a decoder with a filter may read before the columns, to skip
+    /// pages or the unit.
+    pub probes: Vec<std::ops::Range<u64>>,
+    /// Those of `probes` that are the start of a column. The decoder may keep
+    /// one and ask for the rest of the column only.
+    pub dictionaries: Vec<std::ops::Range<u64>>,
+}
+
 /// A file's decoded metadata, cached by the framework. Formats downcast
 /// their own type from `Arc<dyn FileMetadata>` (trait upcasting to
 /// `Arc<dyn Any + Send + Sync>`).
@@ -247,6 +295,13 @@ pub trait FileMetadata: Any + Send + Sync + fmt::Debug {
     fn unit_statistics(&self, index: usize) -> Option<&FileStatistics> {
         let _ = index;
         None
+    }
+    /// The weight of each unit for the columns `columns` of the file, in
+    /// unit order, when the file is read with the options `o`; empty when the
+    /// format does not record it.
+    fn unit_weights(&self, columns: &[ColumnPath], o: &FormatOptions) -> Vec<UnitWeight> {
+        let _ = (columns, o);
+        Vec::new()
     }
     /// The whole file, when reading the metadata already fetched all of it
     /// (a file no larger than the footer's tail read): a scan takes its
@@ -504,6 +559,15 @@ pub trait Decoder: Send {
     /// decoder asked for last ([`Step::NeedData`]), so the framework can
     /// reserve it before the unit is fetched; 0 if unknown.
     fn next_decode_bytes(&self) -> usize {
+        0
+    }
+
+    /// What the decoder makes of the data it asked for last before it decodes
+    /// it, on top of that data and of
+    /// [`next_decode_bytes`](Self::next_decode_bytes): chunks it rewrites for
+    /// another codec. It is part of [`buffered_bytes`](Self::buffered_bytes)
+    /// once the data is there. Default: nothing.
+    fn rewrite_bytes(&self) -> usize {
         0
     }
 

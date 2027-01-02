@@ -94,6 +94,7 @@ mod input_coalesce;
 pub mod ivm;
 mod join;
 mod kept;
+pub mod loader;
 mod loops;
 mod map_keys;
 mod metrics;

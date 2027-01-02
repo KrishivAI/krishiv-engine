@@ -38,6 +38,7 @@ mod held;
 pub mod inferred;
 pub mod key_facts;
 pub mod latency;
+mod limited_get;
 mod listing;
 pub mod local_dirs;
 #[cfg(unix)]
@@ -94,6 +95,7 @@ pub use self::held::{Held, HeldIntoIter};
 pub use self::inferred::{InferKey, InferredSchemas, infer_schema_cached};
 pub use self::key_facts::{KeyFact, KeyFactKey, KeyFacts};
 pub use self::latency::{LATENCY_BUCKETS, LatencyHistogram};
+pub use self::limited_get::ObjectUpTo;
 pub use self::location::{LocationBytes, MAX_LOCATIONS};
 use self::pace::{Direction, Pacer};
 pub use self::pins::MetadataPins;
@@ -1155,6 +1157,33 @@ impl IoContext {
     #[must_use]
     pub fn request_bytes(&self, file: &FileRef, ranges: &[Range<u64>]) -> u64 {
         self.plan(file, ranges).span_bytes()
+    }
+
+    /// The most bytes outside `ranges` that one read of any parts of them
+    /// takes along. [`Self::request_bytes`] is for all of `ranges`; a read of
+    /// fewer can have more gaps, because its requests are cut elsewhere.
+    #[must_use]
+    pub fn gap_limit(&self, file: &FileRef, ranges: &[Range<u64>]) -> u64 {
+        let cfg = &self.sched.config;
+        let mut sorted: Vec<&Range<u64>> = ranges.iter().filter(|r| r.start < r.end).collect();
+        sorted.sort_unstable_by_key(|r| (r.start, r.end));
+        let (Some(first), Some(last)) = (sorted.first(), sorted.iter().map(|r| r.end).max()) else {
+            return 0;
+        };
+        // No request has more gap bytes, so none spans a wider gap.
+        let widest = cfg
+            .waste(&file.store)
+            .most(last - first.start)
+            .min(cfg.coalesce_bytes);
+        let (mut end, mut gaps) = (first.start, 0_u64);
+        for range in sorted {
+            let gap = range.start.saturating_sub(end);
+            if gap <= widest {
+                gaps = gaps.saturating_add(gap);
+            }
+            end = end.max(range.end);
+        }
+        gaps
     }
 
     /// Like [`Self::get_ranges`], but owned: runs on the I/O runtime when

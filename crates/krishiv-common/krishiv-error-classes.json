@@ -218,6 +218,18 @@
     ],
     "sqlState" : "40003"
   },
+  "KRISHIV_EXTENSION_INVALID" : {
+    "message" : [
+      "The extension <extension> was refused: <reason>."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_EXTENSION_NOT_AVAILABLE" : {
+    "message" : [
+      "The extension <extension> is not available: <reason>."
+    ],
+    "sqlState" : "42704"
+  },
   "KRISHIV_FILE_CHANGED_DURING_READ" : {
     "message" : [
       "The file <path> changed while it was being read: it no longer matches the version <version> seen when the scan was planned. Run REFRESH TABLE, or re-run the query to read the new version."
@@ -781,6 +793,64 @@
       "The metric view <viewName> has <columnCount> dimensions and measures; its catalog keeps at most <limit> for one metric view. Split it into several metric views."
     ],
     "sqlState" : "54000"
+  },
+  "KRISHIV_ML_LOADER" : {
+    "message" : [
+      "The ML data loader cannot run:"
+    ],
+    "subClass" : {
+      "BATCH_NOT_DIVISIBLE" : {
+        "message" : [
+          "The batch size <batchSize> does not divide over <ranks> ranks. Use a batch size of <nearest>."
+        ]
+      },
+      "INVALID_ARGUMENT" : {
+        "message" : [
+          "The argument \"<argument>\" is not usable: <reason>."
+        ]
+      },
+      "INVALID_PLAN_FILE" : {
+        "message" : [
+          "The loader plan file cannot be used: <reason>."
+        ]
+      },
+      "INVALID_STATE" : {
+        "message" : [
+          "The loader state cannot be used: <reason>. Load a state that this loader's state_dict() returned."
+        ]
+      },
+      "MEMORY" : {
+        "message" : [
+          "A rank needs up to <needed> bytes with window_units=<windowUnits>, more than its memory limit of <limit> bytes; <hint>. The window is never made smaller silently, because that changes the order."
+        ]
+      },
+      "OTHER_PLAN" : {
+        "message" : [
+          "The loader state belongs to the plan <statePlan>, but this loader runs the plan <plan>. Open the plan file the state was saved with."
+        ]
+      },
+      "PLAN_OUTDATED" : {
+        "message" : [
+          "The loader plan no longer fits its query: <reason>. Make a new plan; `like` keeps its order settings."
+        ]
+      },
+      "RANKS_NOT_DIVIDING_LANES" : {
+        "message" : [
+          "<ranks> ranks cannot share <lanes> lanes equally. This plan runs on these numbers of ranks: <working>."
+        ]
+      },
+      "TOO_FEW_UNITS" : {
+        "message" : [
+          "The plan has <units> row groups with rows, fewer than the <lanes> lanes. The largest number of lanes that works is <largest>; write the table with smaller row groups for more."
+        ]
+      },
+      "UNIT_CHANGED" : {
+        "message" : [
+          "The table no longer matches the plan at <path>: <reason>. Make a new plan; `like` keeps its order settings."
+        ]
+      }
+    },
+    "sqlState" : "22023"
   },
   "KRISHIV_MQTT_CLIENT_ERROR" : {
     "message" : [

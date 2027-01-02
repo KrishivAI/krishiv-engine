@@ -57,6 +57,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/key_bounds.rs` `key_bounds`: units' integer key ranges when exact statistics prove them disjoint but for shared ends
 - `src/scan.rs` `ScanStream`; `src/write.rs` `FileWriter`
 - `src/io/mod.rs` `IoContext` and `IoScheduler`, the only path to object stores; `src/io/listing.rs` listings, counted in the query's memory; `src/io/held.rs` `Held<T>`, a value with its reservation
+- `src/io/limited_get.rs` `IoContext::get_object_up_to`: a whole object in one GET, refused by its stated size
 - `src/io/cached_secrets.rs` `CachedSecrets`, the secrets one query resolved, and `SecretRefresh`, when it asks again
 - `src/io/retry.rs` the retry policy of one store request
 - `src/io/location.rs` `LocationBytes`, a query's bytes per store with its cloud and region
@@ -111,7 +112,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 conformance: `cargo nextest run -p krishiv-testkit --test file_format_mock` · bench: `cargo bench -p krishiv-io` (targets `io`, `coalesce` and `runtime_filter`)
 
 ## Vector carrier (P3-T075)
-Parquet keeps the vector carrier. `schema_map` `Conv::List` accepts a file column stored as a fixed-size list for a `List` table column (`vectors_as_list_parts`); `(List, FixedSizeList)` resolves. `arrow-select` is a regular dependency for it.
+Parquet keeps the vector carrier. `schema_map` `Conv::List` accepts a file column stored as a fixed-size list for a `List` table column (`schema_map/vectors.rs`); `(List, FixedSizeList)` resolves, and vectors of one length into vectors with the table's element field (the ML loader). `arrow-select` is a regular dependency for it.
 
 ## binaryFile (I4a)
 `binary_file/` Spark's `binaryFile` source, read only: one row per file, never split, metadata from the listing (a scan without `content` opens nothing). Goldens: `tests/fixtures/spark-{4.2.1,4.3.0}/binary-file.json`, replayed by `krishiv-session/tests/binary_file_goldens.rs` (`GAPS` lists what is not matched yet).

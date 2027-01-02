@@ -2,9 +2,10 @@
 //! The `Connector` and `Table` traits.
 
 use crate::{
-    BoxFuture, BoxStream, ConnectorError, Filter, Options, PlanContext, PushdownResult,
-    ReadContext, ReadTask, ScanPlan, ScanRequest, Statistics, Write, WriteCapabilities,
-    WriteContext, WriteHandle, WriteRequest,
+    BoxFuture, BoxStream, CheckRequest, CheckResult, ConnectorError, ConnectorProfile,
+    DiscoverRequest, DiscoveredObject, Filter, Options, PlanContext, PushdownResult, ReadContext,
+    ReadTask, ScanPlan, ScanRequest, Statistics, Write, WriteCapabilities, WriteContext,
+    WriteHandle, WriteRequest,
 };
 use crate::{OptionSpec, TaskWriter};
 use arrow_array::RecordBatch;
@@ -103,6 +104,38 @@ pub trait Connector: Send + Sync + 'static {
         &'a self,
         req: &'a OpenRequest,
     ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>>;
+
+    /// What the connector declares about itself, for its [`Manifest`](crate::Manifest).
+    fn profile(&self) -> ConnectorProfile {
+        ConnectorProfile::new()
+    }
+
+    /// Run the setup checks named by [`ConnectorProfile::checks`], one result each, in that
+    /// order; a step after a failed one is [`CheckResult::not_run`]. The engine checks the
+    /// declared options first and enforces the time limit. Default: no checks of its own (the
+    /// engine then tries [`Connector::open`]).
+    ///
+    /// An error is for a test that could not run at all; a source that fails a step is a result.
+    fn check<'a>(
+        &'a self,
+        _req: &'a CheckRequest,
+        _cx: PlanContext,
+    ) -> BoxFuture<'a, Result<Vec<CheckResult>, ConnectorError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// List what the source holds. Default: unsupported.
+    fn discover<'a>(
+        &'a self,
+        _req: &'a DiscoverRequest,
+        _cx: PlanContext,
+    ) -> BoxFuture<'a, Result<Vec<DiscoveredObject>, ConnectorError>> {
+        Box::pin(async {
+            Err(ConnectorError::unsupported(
+                "this connector does not list what its source holds",
+            ))
+        })
+    }
 }
 
 /// One opened table. `Debug` must print only option keys, never values.
@@ -309,6 +342,27 @@ mod tests {
         ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>> {
             Box::pin(async { Ok(Arc::new(Range(1)) as Arc<dyn Table>) })
         }
+    }
+
+    #[test]
+    fn a_connector_that_declares_nothing_has_a_manifest_and_no_checks() {
+        let manifest = crate::Manifest::of(&Bare);
+        assert_eq!(manifest.manifest_version, crate::MANIFEST_VERSION);
+        assert_eq!(manifest.name, "bare");
+        assert_eq!(manifest.connector_version, ConnectorVersion::new(1, 2));
+        assert!(manifest.fields.is_none());
+        assert_eq!(manifest.profile, crate::ConnectorProfile::default());
+        assert!(manifest.profile.read);
+        assert!(!manifest.profile.write.allows(WriteMode::Append));
+
+        let req = CheckRequest::new(Options::new(), Vec::new());
+        let cx = PlanContext::new(Arc::new(Host));
+        let checks = futures::executor::block_on(Bare.check(&req, cx.clone())).unwrap();
+        assert!(checks.is_empty());
+        let discover = DiscoverRequest::new(req, 10).under(vec!["s".into()]);
+        let err =
+            futures::executor::block_on(Bare.discover(&discover, cx)).expect_err("unsupported");
+        assert_eq!(err.class, "KRISHIV_UNSUPPORTED_FEATURE");
     }
 
     #[test]

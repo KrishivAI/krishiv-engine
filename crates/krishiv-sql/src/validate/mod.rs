@@ -46,7 +46,7 @@ mod constraints;
 mod helpers;
 pub(crate) mod interval;
 mod keys;
-use helpers::{ddl_label, foldable, non_optional, quote};
+use helpers::{call, ddl_label, foldable, non_optional, quote};
 pub(crate) mod literal;
 mod metric_view;
 mod named_args;
@@ -145,18 +145,13 @@ pub(crate) fn statement(mut s: &Statement, sql: &str, opts: ParserOptions) -> R 
             | Statement::ListResource(_)
             | Statement::Undrop(_)
             | Statement::ShowDropped(_)
+            | Statement::InstallExtension(_)
+            | Statement::LoadExtension(_)
+            | Statement::ShowExtensions(_)
             | Statement::DeltaCommand(_)
             | Statement::AccessControl(_)
             | Statement::AlterPipeline(_) => return Ok(()),
-            // A procedure's name, and each argument as the expression it is.
-            Statement::Call(c) => {
-                let checker = Checker { sql, opts };
-                checker.ddl_name(&c.name)?;
-                for arg in &c.args {
-                    checker.expr(&arg.expr)?;
-                }
-                return Ok(());
-            }
+            Statement::Call(c) => return call(c, sql, opts),
             Statement::CreateNamespace(n) => return Checker { sql, opts }.create_namespace(n),
             Statement::DropPermanentView(v) => return Checker { sql, opts }.ddl_name(&v.name),
             Statement::AlterNamespace(a) => {

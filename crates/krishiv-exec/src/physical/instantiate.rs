@@ -86,6 +86,7 @@ mod order;
 mod python_eval;
 mod python_relation;
 mod reads;
+pub(crate) use reads::{file_request, scan_alone};
 mod stream_ops;
 mod table_write;
 mod transfer;
@@ -166,6 +167,8 @@ pub struct WorkerContext {
     /// Whether a partial and a final aggregate around an exchange run as one
     /// breaker (the default; see [`fused_aggregate`]).
     fuse_aggregates: bool,
+    /// Whether scans return every row of the pages they read ([`Self::with_whole_pages`]).
+    whole_pages: bool,
 }
 
 /// Which task of a stage instantiates a plan fragment: the stage, its
@@ -267,6 +270,7 @@ impl WorkerContext {
             exchange: None,
             broadcasts: None,
             execution_reads: None,
+            whole_pages: false,
             fuse_aggregates: true,
         }
     }
@@ -1360,7 +1364,7 @@ impl Instantiation<'_> {
                 upper,
                 seed,
             } => {
-                sampled_scans(input, &mut self.partition_ordered);
+                super::plan_walks::sampled_scans(input, &mut self.partition_ordered);
                 let input = self.node(input)?;
                 let op = Sample::new(Arc::clone(&input.schema), *lower, *upper, *seed);
                 Ok(operator(input, op))
@@ -1603,7 +1607,10 @@ impl Instantiation<'_> {
         let table = factory.table_schema();
         let mut filters = Vec::new();
         if let Some(f) = &s.filter {
-            let pushed = scan_filter(&table, &f.layout, &f.predicate, &s.scan, &self.env)?;
+            let mut pushed = scan_filter(&table, &f.layout, &f.predicate, &s.scan, &self.env)?;
+            if self.worker.whole_pages {
+                pushed.rows = krishiv_io::RowLevel::Prefix(None);
+            }
             let exact = factory.filter_pushdown(&pushed) == FilterPushdown::Exact;
             if exact != f.exact {
                 return Err(internal(format!(
@@ -1971,26 +1978,6 @@ pub(crate) struct Unbuilt;
 impl ExecNode for Unbuilt {
     fn build_pipelines(self: Arc<Self>, _b: &mut PipelineBuilder) -> Result<()> {
         Err(internal("a validation-only plan node was run".to_owned()))
-    }
-}
-
-/// The scans `input` (a sample's input) reads through nodes that keep each
-/// batch's split: a sample's draws follow those scans' partitions.
-fn sampled_scans(input: &PhysNode, out: &mut HashSet<ScanId>) {
-    match input {
-        PhysNode::Scan(s) => {
-            out.insert(s.id);
-        }
-        // The operators that tag their output with the input batch's split
-        // (`with_split(input.split())`); an `Expand` or anything past an
-        // exchange or a breaker numbers its own partitions.
-        PhysNode::Filter { input, .. }
-        | PhysNode::Project { input, .. }
-        | PhysNode::Generate { input, .. }
-        | PhysNode::ReplicateRows { input, .. }
-        | PhysNode::Sample { input, .. } => sampled_scans(input, out),
-        PhysNode::Union { inputs } => inputs.iter().for_each(|i| sampled_scans(i, out)),
-        _ => {}
     }
 }
 

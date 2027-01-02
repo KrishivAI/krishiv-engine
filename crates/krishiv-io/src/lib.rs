@@ -72,6 +72,7 @@ mod table_files;
 mod take;
 pub mod text;
 pub mod text_format;
+mod unit_cost;
 mod unknown_columns;
 mod write;
 pub mod xml;
@@ -83,9 +84,9 @@ pub use csv::CsvFormat;
 pub use error::{FormatError, FormatResult, Result, check_declared_schema};
 pub use excel::ExcelFormat;
 pub use format::{
-    AsyncDecoder, Capabilities, Decoder, Encoder, FileFormat, FileMetadata, Granularity,
-    MetadataNeeds, PushReadAt, ReadAt, ScanUnit, ScanUnitMetrics, Splittable, Step, UnitPlan,
-    WrittenFile,
+    AsyncDecoder, Capabilities, ColumnBytes, Decoder, Encoder, FileFormat, FileMetadata,
+    Granularity, MetadataNeeds, PushReadAt, ReadAt, ScanUnit, ScanUnitMetrics, Splittable, Step,
+    UnitPlan, UnitWeight, WrittenFile,
 };
 #[cfg(target_os = "linux")]
 pub use io::anchored_dir::AnchoredDir;
@@ -98,11 +99,11 @@ pub use io::{
     BlockCacheStats, ByteRange, CacheKey, CacheScope, CacheStats, DistinctSample, DistinctSamples,
     FileRef, Held, HeldIntoIter, HeldUntilBound, InferKey, InferredSchemas, IoConfig, IoContext,
     IoCounters, IoScheduler, KeyFact, KeyFactKey, KeyFacts, LATENCY_BUCKETS, LatencyHistogram,
-    LocationBytes, MAX_LOCATIONS, MetadataPins, ObjectScheme, OnExceeded, OpenedStore, ParsedUrl,
-    PinnedStore, PutIfAbsent, QueryIoMemory, ReadBudget, SampleKey, SecretRefresh, SecretResolver,
-    SmallFile, StoreId, StorePlace, StorePolicy, StoreRegistry, StoreSettings, Tail, VersionToken,
-    infer_schema_cached, is_server_scoped_option, parse_object_url, query_registry, register,
-    register_with_options,
+    LocationBytes, MAX_LOCATIONS, MetadataPins, ObjectScheme, ObjectUpTo, OnExceeded, OpenedStore,
+    ParsedUrl, PinnedStore, PutIfAbsent, QueryIoMemory, ReadBudget, SampleKey, SecretRefresh,
+    SecretResolver, SmallFile, StoreId, StorePlace, StorePolicy, StoreRegistry, StoreSettings,
+    Tail, VersionToken, infer_schema_cached, is_server_scoped_option, parse_object_url,
+    query_registry, register, register_with_options,
 };
 pub use json::{JsonFormat, row_as_json};
 /// Whether this build has the cloud store builders, from `krishiv-store`.
@@ -163,6 +164,7 @@ pub use schema_map::{FIELD_ID_KEY, SchemaMapper, has_field_ids};
 pub use shown_path::{scan_path, uri_path};
 pub use stats::{ColumnStatistics, FileStatistics, Precision, TriState, ValueBytes, prune};
 pub use text_format::TextFormat;
+pub use unit_cost::{UnitCost, unit_costs};
 pub use write::{
     FileWriter, WriteOptions, WrittenFileInfo, bucket_id_of_file_name, effective_job_uuid,
     spark_bucketed_file_name, spark_file_name,

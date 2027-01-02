@@ -157,7 +157,8 @@ fn class_of(
         | Statement::Show(_)
         | Statement::Describe(_)
         | Statement::ListResource(_)
-        | Statement::ShowDropped(_) => StatementClass::Read,
+        | Statement::ShowDropped(_)
+        | Statement::ShowExtensions(_) => StatementClass::Read,
         // `VACUUM` deletes files; `DESCRIBE HISTORY` / `DETAIL` read the log.
         Statement::DeltaCommand(c) => match c {
             DeltaCommand::Vacuum(_) => StatementClass::Write,
@@ -277,12 +278,14 @@ fn class_of(
         Statement::AccessControl(a) if a.command.is_read() => StatementClass::Read,
         // REFRESH invalidates metadata and file listings cached for every
         // session; ADD JAR/FILE/ARCHIVE loads code and files into the
-        // process.
+        // process; INSTALL adds code to the store every session shares.
         // cluster-scope: shared caches, process-wide code loading, and the grants and roles
         // that decide every principal's access (P3-T062).
         Statement::Refresh(_)
         | Statement::AddResource(_)
         | Statement::Call(_)
+        | Statement::InstallExtension(_)
+        | Statement::LoadExtension(_)
         | Statement::AccessControl(_) => StatementClass::Admin,
     }
 }
@@ -477,6 +480,9 @@ pub fn statement_queries(statement: &Statement) -> Option<Vec<&Query>> {
         | Statement::ListResource(_)
         | Statement::Undrop(_)
         | Statement::ShowDropped(_)
+        | Statement::InstallExtension(_)
+        | Statement::LoadExtension(_)
+        | Statement::ShowExtensions(_)
         | Statement::DeltaCommand(_)
         | Statement::AccessControl(_)
         | Statement::AlterPipeline(_) => Vec::new(),
@@ -593,6 +599,7 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
         | Statement::CreateView(_)
         | Statement::DropView(_)
         | Statement::ListResource(_)
+        | Statement::ShowExtensions(_)
         // Checked by the grants themselves when they run (P3-T062).
         | Statement::AccessControl(_)
         // The session asks for the pipeline's owner or an admin when it runs.
@@ -913,6 +920,21 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
         // A procedure changes tables the engine cannot name from the call (the table is an
         // argument the procedure resolves), so a call needs the cluster right.
         Statement::AddResource(_) | Statement::Call(_) => vec![t(O::Cluster, Manage)],
+        // Until a grant on one extension exists (ADR 0064), loading needs the cluster right, as installing does.
+        Statement::LoadExtension(l) => {
+            let mut out = vec![t(O::Cluster, Manage)];
+            if let crate::ast::LoadTarget::Path(path) = &l.target {
+                out.push(t(O::Path(path), Select));
+            }
+            out
+        }
+        Statement::InstallExtension(i) => {
+            let mut out = vec![t(O::Cluster, Manage)];
+            if let Some(crate::ast::ExtensionSource::Location(path)) = &i.source {
+                out.push(t(O::Path(path), Select));
+            }
+            out
+        }
     }
 }
 

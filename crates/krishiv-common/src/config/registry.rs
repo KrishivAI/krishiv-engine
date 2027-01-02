@@ -12,6 +12,7 @@ mod advisor;
 mod connect_client;
 mod exec;
 mod experimental;
+mod extensions;
 mod files;
 mod index;
 mod io;
@@ -43,6 +44,7 @@ pub use advisor::*;
 pub use connect_client::*;
 pub use exec::*;
 pub use experimental::*;
+pub use extensions::*;
 pub use files::*;
 pub use io::*;
 pub use lakehouse::*;
@@ -77,6 +79,7 @@ const TOPICS: &[&[&ConfigEntry]] = &[
     connect_client::ENTRIES,
     exec::ENTRIES,
     experimental::ENTRIES,
+    extensions::ENTRIES,
     files::ENTRIES,
     io::ENTRIES,
     lakehouse::ENTRIES,

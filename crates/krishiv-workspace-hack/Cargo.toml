@@ -75,6 +75,8 @@ icu_locale_core = { version = "2", default-features = false, features = ["alloc"
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data", "utf16_iter", "utf8_iter"] }
 icu_provider = { version = "2", default-features = false, features = ["alloc", "baked"] }
 indexmap = { version = "2", features = ["serde"] }
+jiff = { version = "1", features = ["serde", "tzdb-bundle-always"] }
+jiff-core = { version = "1", default-features = false, features = ["std", "tz-fat"] }
 krafka = { version = "0.41", default-features = false, features = ["rustls-aws-lc-rs", "test-broker"] }
 libc = { version = "0.2", features = ["extra_traits"] }
 libmimalloc-sys = { version = "0.1", default-features = false, features = ["extended", "local_dynamic_tls"] }
@@ -94,6 +96,7 @@ once_cell = { version = "1", features = ["parking_lot"] }
 ouroboros = { version = "0.18" }
 parking_lot = { version = "0.12", features = ["nightly"] }
 parking_lot_core = { version = "0.9", default-features = false, features = ["nightly"] }
+percent-encoding = { version = "2" }
 postgres-protocol = { version = "0.6" }
 potential_utf = { version = "0.1", default-features = false, features = ["alloc", "zerovec"] }
 prost = { version = "0.14", features = ["no-recursion-limit"] }
@@ -114,6 +117,7 @@ rust-embed-utils = { version = "8", default-features = false, features = ["debug
 rustc-hash = { version = "2" }
 rustls = { version = "0.23", default-features = false, features = ["logging", "prefer-post-quantum", "std", "tls12"] }
 rustls-pki-types = { version = "1", features = ["std"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "std"] }
 schemars = { version = "1", features = ["chrono04"] }
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
@@ -129,7 +133,7 @@ smallvec = { version = "1", default-features = false, features = ["const_new", "
 socket2 = { version = "0.6", default-features = false, features = ["all"] }
 stable_deref_trait = { version = "1", default-features = false, features = ["alloc"] }
 strum = { version = "0.28", features = ["derive"] }
-subtle = { version = "2" }
+subtle = { version = "2", features = ["const-generics"] }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 tempfile = { version = "3" }
 thiserror = { version = "2" }
@@ -156,6 +160,7 @@ zerofrom = { version = "0.1", default-features = false, features = ["alloc", "de
 zeroize = { version = "1", features = ["derive"] }
 zerotrie = { version = "0.2", default-features = false, features = ["alloc", "yoke", "zerofrom"] }
 zerovec = { version = "0.11", default-features = false, features = ["alloc", "derive", "yoke"] }
+zlib-rs = { version = "0.6", default-features = false, features = ["std"] }
 zstd-582f2526e08bb6a0 = { package = "zstd", version = "0.14", default-features = false, features = ["zdict_builder"] }
 zstd-594e8ee84c453af0 = { package = "zstd", version = "0.13" }
 zstd-safe-15128469a54ed75a = { package = "zstd-safe", version = "7", default-features = false, features = ["arrays", "legacy", "std", "zdict_builder"] }

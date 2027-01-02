@@ -46,6 +46,7 @@ pub fn app_refusal(statement: &Statement) -> Option<&'static str> {
         | Statement::Describe(_)
         | Statement::ListResource(_)
         | Statement::ShowDropped(_)
+        | Statement::ShowExtensions(_)
         | Statement::ExecuteImmediate(_)
         | Statement::Reset(_)
         | Statement::Use(_)
@@ -127,6 +128,9 @@ pub fn app_refusal(statement: &Statement) -> Option<&'static str> {
             DeltaCommand::DescribeHistory { .. } | DeltaCommand::DescribeDetail { .. } => None,
         },
         Statement::LoadData(_) => Some("LOAD DATA"),
+        // Both add code that every session of the server runs.
+        Statement::InstallExtension(_) => Some("INSTALL EXTENSION"),
+        Statement::LoadExtension(_) => Some("LOAD EXTENSION"),
         Statement::InsertDirectory(_) => Some("INSERT OVERWRITE DIRECTORY"),
         Statement::Analyze(_) | Statement::AnalyzeTables(_) => Some("ANALYZE TABLE"),
         Statement::Cache(c) => match &c.kind {
@@ -192,6 +196,7 @@ mod tests {
             "CACHE TABLE t",
             "UNCACHE TABLE t",
             "SHOW GRANTS",
+            "SHOW EXTENSIONS",
             "EXECUTE IMMEDIATE 'DROP TABLE t'",
             "BEGIN SELECT 1; INSERT INTO t VALUES (1); END",
         ] {
@@ -223,6 +228,8 @@ mod tests {
             "MSCK REPAIR TABLE t",
             "REFRESH TABLE t",
             "CLEAR CACHE",
+            "INSTALL geo FROM '/x/geo.kext'",
+            "LOAD geo",
             "GRANT SELECT ON TABLE t TO USER:`a@b.c`",
             "EXPLAIN ANALYZE DROP TABLE t",
             "BEGIN SELECT 1; IF 1 = 1 THEN DROP TABLE t; END IF; END",

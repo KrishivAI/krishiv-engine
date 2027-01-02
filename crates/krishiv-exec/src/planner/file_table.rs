@@ -23,6 +23,7 @@ use super::metadata_answer::{
     AnswerMode, MetadataAggregate, MetadataAnswer, MetadataQuestion, PartitionFold,
 };
 use super::table::TableProvider;
+use super::vector_columns::VectorColumns;
 use crate::error::Result;
 use crate::operators::{FileScan, PathRoots, ScanPushdown};
 use crate::ordered::in_order;
@@ -84,6 +85,8 @@ pub struct FileTable {
     key_outcomes: Arc<Mutex<Vec<super::key_count::KeyOutcome>>>,
     /// The footers [`Self::open`] read.
     footers: Arc<Mutex<Footers>>,
+    /// What each file stores the array columns as ([`Self::with_vectors`]).
+    vectors: VectorColumns,
 }
 
 impl FileTable {
@@ -134,6 +137,10 @@ impl FileTable {
         // The scan reads the same footers: keep them for it, or a table
         // whose footers outgrow the metadata cache reads them twice.
         let mut pins = io.metadata_pins();
+        let case_sensitive = config
+            .get_unregistered("spark.sql.caseSensitive")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
+        let mut vectors = VectorColumns::new(&table, case_sensitive);
         in_order(&files, width, |f| {
             // Each read is a task of its own: this future is one task, and
             // decoding every footer in it holds the reads to one thread.
@@ -166,6 +173,7 @@ impl FileTable {
             if let Some(summary) = &mut summary {
                 summary.file(&table, meta.as_ref());
             }
+            vectors.file(&table, meta.as_ref());
             let s = meta.statistics();
             known &= s.rows.exact().is_some();
             file_rows.push(s.rows.exact().copied());
@@ -204,11 +212,7 @@ impl FileTable {
             scan_options,
             SplitConfig::from_config(config, worker_slots),
         )
-        .with_case_sensitive(
-            config
-                .get_unregistered("spark.sql.caseSensitive")
-                .is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
-        );
+        .with_case_sensitive(case_sensitive);
         Ok(Self {
             scan,
             statistics,
@@ -226,6 +230,7 @@ impl FileTable {
             wanted: Arc::default(),
             key_outcomes: Arc::default(),
             footers: Arc::new(Mutex::new(Footers::new(pins))),
+            vectors,
         })
     }
 }
@@ -363,6 +368,22 @@ impl FileTable {
     pub fn with_partition_columns(mut self, columns: Vec<arrow_schema::FieldRef>) -> Self {
         self.partition_columns = columns.iter().map(|f| f.name().clone()).collect();
         self.scan = self.scan.with_partition_columns(columns);
+        self
+    }
+
+    /// The same table with each `array<float>` or `array<double>` column that every file stores as
+    /// vectors of one length (Arrow's `FixedSizeList`, design P3-T075) read as those vectors, not
+    /// as plain lists: for a reader that needs the length, as the ML loader does to make a matrix.
+    /// A column whose files differ stays a list. Files without rows do not count, nor do files
+    /// `reads` refuses: those the reader will not read.
+    #[must_use]
+    pub fn with_vectors(mut self, reads: impl Fn(&FileRef) -> bool) -> Self {
+        let files = self.scan.files();
+        let counts = |at: usize| files.get(at).is_some_and(&reads);
+        if let Some(table) = self.vectors.apply(&self.table, counts) {
+            self.table = Arc::clone(&table);
+            self.scan = self.scan.with_table_schema(table);
+        }
         self
     }
 

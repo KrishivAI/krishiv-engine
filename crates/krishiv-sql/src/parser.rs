@@ -22,6 +22,7 @@ mod case;
 mod ddl;
 pub(crate) mod delta;
 mod expr;
+mod extensions;
 mod function;
 mod interval;
 pub(crate) mod jvm_udf;

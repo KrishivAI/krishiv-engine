@@ -12,6 +12,8 @@
 //! and NaN differ from their byte hashes), booleans, `INT96`, unsigned
 //! integers, nested leaves or other collations.
 
+use std::ops::Range;
+
 use arrow_schema::DataType;
 use parquet::basic::{ConvertedType, LogicalType, Type as PhysicalType};
 use parquet::schema::types::ColumnDescriptor;
@@ -36,6 +38,12 @@ pub(super) fn probe_values(c: &PushdownExpr) -> Option<(&ColumnPath, Vec<&Scalar
         } if !values.is_empty() => Some((column, values.iter().collect())),
         _ => None,
     }
+}
+
+/// Whether a filter of the bytes `filter` is worth reading for a chunk of
+/// `chunk` bytes: it takes an eighth of them at most.
+pub(super) fn worth(filter: &Range<u64>, chunk: u64) -> bool {
+    (filter.end.saturating_sub(filter.start)).saturating_mul(8) <= chunk
 }
 
 /// Whether the column `d` can be probed at all: not unsigned, and a

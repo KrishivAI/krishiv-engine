@@ -36,6 +36,42 @@ The complete connector is `crates/krishiv/examples/connector_range.rs`; run it w
 - **Which options are hidden.** Every option value is hidden from plans, `EXPLAIN` and `system.queries` unless the connector declares the option in `Connector::options` without `sensitive`. A connector without an option table has all its values hidden, except the paths.
 - **Errors and secrets.** A `ConnectorError` is reported by its kind: `KRISHIV_UNSUPPORTED_FEATURE`, `KRISHIV_CONNECTOR_INVALID_OPTION`, `KRISHIV_CONNECTOR_NOT_FOUND`, `KRISHIV_CONNECTOR_CANCELLED`, or `KRISHIV_CONNECTOR_IO` for `Io` and for an error with a class of the connector's own (its message is kept; its class and SQLSTATE are not). Every secret option value is removed from the message. A `Secret` has no `Display` and prints as `Secret(..)`.
 
+## SQL: `USING name`
+
+With the key on, a registered connector is also reached from SQL.
+
+| Statement | What it does |
+|---|---|
+| `CREATE [OR REPLACE] TEMPORARY VIEW v [(cols)] USING name [OPTIONS (..)]` | reads the connector under the view's name |
+| `CREATE TABLE [IF NOT EXISTS] t [(cols)] USING name [OPTIONS (..)]` | stores the name, the options and the schema in the catalog |
+| `SELECT` from either | the same read as `read().format(name).load()` |
+| `INSERT INTO t`, `INSERT OVERWRITE t`, `insertInto`, `writeTo(..).append()` | the usual resolution of an insert, then the connector's write |
+| `DROP TABLE t` | removes the catalog entry; the connector is not called |
+
+- A table keeps its options and passes them to `open` on every read and insert. Spark 4.2.0 passes a `CREATE TABLE` of a third-party source no options, only a temporary view; Krishiv differs on purpose.
+- The schema is fixed when the table is created. A column list must be the connector's schema (names, order, types). Spark 4.2.0 accepts another list and may fail at the first read.
+- `spark.sql.sources.default` does not name a connector: write `USING name`.
+- **Secrets are refused** in `OPTIONS`, because the catalog stores them as plain text: `secret(...)`, a key that looks like a credential and a URL that carries one. A connector's other option values are stored unencrypted. To pass a secret, use `read().format(name).option(..)`. A store setting that only an administrator may change (an endpoint, a region, an account, a key file) is refused too.
+- A connector's option values are all treated as sensitive: `DESCRIBE`, `SHOW CREATE TABLE`, `EXPLAIN` and the query history show `*********(redacted)` or the keys only.
+- **Row filters and column masks** cannot be placed over a connector's table. A read by a principal whose `Select` the access policy answers with either is refused (`KRISHIV_INSUFFICIENT_PERMISSIONS`); column grants are asked for the whole table.
+- Refused: `CREATE TABLE ... AS SELECT`, `REPLACE TABLE`, `saveAsTable`, `PARTITIONED BY`, `CLUSTER BY`, buckets, `LOCATION` (use `OPTIONS (path ..)`), a `CONSTRAINT`, `TRUNCATE TABLE`, `ANALYZE TABLE`, `DELETE`, `UPDATE`, `MERGE` and an `INSERT` into the temporary view.
+
+## Manifest, test and discovery
+
+A connector describes itself and can be tried out before a query uses it. All three are Rust calls on a session, need the key, and are not reachable from SQL or Python.
+
+```rust
+let limit = Duration::from_secs(30);
+let manifest = session.connector_manifest("range")?;
+let steps = session.test_connector("range", &[("n", "10")], limit).await?;
+let tables = session.discover_connector("range", &[("n", "10")], &[], 100, limit).await?;
+```
+
+- **Manifest.** `connector_manifest` returns a versioned `Manifest`: the options (name, type, required, default, help, secret or not) and the `ConnectorProfile` the connector declares with `profile()` (status, authentication methods, network paths, read and write, the checks it has). It opens nothing.
+- **Test.** `test_connector` checks the options (a required one that is missing, a value of the wrong type), then runs `check`. The result is one step per check: passed, failed or not run, with a message and, for a failure, a fix. A connector that declares no check is tested by opening it. A failed step is a result, not an error.
+- **Discovery.** `discover_connector` lists at most the number of objects asked for, under a namespace or at the top level. A connector that does not implement `discover` answers with an error.
+- **Limits.** Each call ends after the time limit given, and a secret option value is removed from every message, step and name it returns. A read-only session refuses a test and a discovery: both run the connector's code.
+
 ## Limits
 
-No SQL `USING name` or `CREATE TABLE` routing yet: use `read().format(name)` and `write().format(name)`. No streaming, no distributed execution, no Python egress. See [Stability](../concepts/stability.md).
+No streaming, no distributed execution, no Python egress. See [Stability](../concepts/stability.md).

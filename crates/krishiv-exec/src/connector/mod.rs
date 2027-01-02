@@ -15,7 +15,7 @@ use krishiv_common::error::{
     KrishivExperimentalFeatureDisabled, KrishivUnsupportedFeature,
 };
 use krishiv_common::redact::redact;
-use krishiv_common::secret::{OptionValue, SecretString, SecretValue};
+use krishiv_common::secret::{OptionValue, SecretString, SecretUrl, SecretValue, UrlPart};
 use krishiv_connector_sdk::{
     Connector, ConnectorError, ConnectorErrorKind, OpenRequest, OptionValue as SdkValue, Options,
     Secret,
@@ -355,7 +355,10 @@ pub fn krishiv_error(connector: &str, options: &Options, error: &ConnectorError)
     let message = redact(&scrub(&error.message, options)).into_owned();
     let connector = connector.to_owned();
     match error.kind {
-        ConnectorErrorKind::Unsupported => KrishivUnsupportedFeature { feature: message }.into(),
+        ConnectorErrorKind::Unsupported => KrishivUnsupportedFeature {
+            feature: format!("{message} (connector `{connector}`)"),
+        }
+        .into(),
         ConnectorErrorKind::InvalidOption => {
             KrishivConnectorInvalidOption { connector, message }.into()
         }
@@ -364,6 +367,32 @@ pub fn krishiv_error(connector: &str, options: &Options, error: &ConnectorError)
         // `Io`, and a class a connector chose for itself: the text carries the detail.
         _ => KrishivConnectorIo { connector, message }.into(),
     }
+}
+
+/// `options` as error text hides them: every value of a connector without an option schema is
+/// sensitive (ADR 0065), and so is each one its schema flags.
+#[must_use]
+pub fn error_redactions(connector: &dyn Connector, mut options: Options) -> Options {
+    let specs = connector.options();
+    let plain: Vec<(String, String)> = options
+        .keys()
+        .filter_map(|key| match options.get(key) {
+            Some(SdkValue::Plain(value))
+                if specs.as_deref().is_none_or(|specs| {
+                    specs
+                        .iter()
+                        .any(|spec| spec.sensitive && spec.name.eq_ignore_ascii_case(key))
+                }) =>
+            {
+                Some((key.to_owned(), value.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    for (key, value) in plain {
+        options.insert(&key, SdkValue::Secret(Secret::new(value)));
+    }
+    options
 }
 
 /// `text` with every stretch that secret option values cover replaced by one `***` (a short secret may also hide
@@ -386,6 +415,11 @@ pub(super) fn scrub(text: &str, options: &Options) -> String {
     for path in &decoded {
         add_parts(path.expose(), &mut parts);
     }
+    let marked: Vec<Secret> = parts
+        .iter()
+        .flat_map(|part| marked_secret_parts(part))
+        .collect();
+    parts.extend(marked.iter().map(Secret::expose));
     // One search each: a URL may repeat a query value many times.
     parts.sort_unstable();
     parts.dedup();
@@ -410,7 +444,7 @@ pub(super) fn scrub(text: &str, options: &Options) -> String {
 /// Adds `secret` to `parts`, and the secret parts of one that is a URL, as a message may quote one alone.
 fn add_parts<'a>(secret: &'a str, parts: &mut Vec<&'a str>) {
     parts.push(secret);
-    parts.extend(url_secret_parts(secret));
+    parts.extend(split_secret_parts(secret));
 }
 
 /// The strings of the JSON array `json`, a secret `paths` value: one without escapes is borrowed into `parts`, one
@@ -533,8 +567,29 @@ fn extend_match(part: &[u8], borders: &[usize], mut matched: usize, byte: u8) ->
 }
 
 /// The password of a URL's userinfo and the values of its query, which a message may quote
-/// without the rest of the URL.
-fn url_secret_parts(url: &str) -> Vec<&str> {
+/// without the rest of the URL: what `SecretUrl` marks, and what [`split_secret_parts`] finds.
+fn url_secret_parts(url: &str) -> Vec<Secret> {
+    let mut parts = marked_secret_parts(url);
+    parts.extend(split_secret_parts(url).into_iter().map(Secret::new));
+    parts
+}
+
+/// What `SecretUrl` marks: it reads a password that holds `/`, which [`split_secret_parts`] does
+/// not.
+fn marked_secret_parts(url: &str) -> Vec<Secret> {
+    SecretUrl::parse(url)
+        .iter()
+        .flat_map(SecretUrl::parts)
+        .filter_map(|part| match part {
+            UrlPart::Secret(s) if !s.expose_secret().is_empty() => {
+                Some(Secret::new(s.expose_secret()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn split_secret_parts(url: &str) -> Vec<&str> {
     let mut parts = Vec::new();
     let Some((_, rest)) = url.split_once("://") else {
         return parts;
@@ -656,11 +711,13 @@ impl ConnectorResolver for ConnectorSchemas {
     }
 }
 
+mod check;
 mod plan;
 mod pushdown;
 mod scan;
 mod secret_use;
 mod sink;
+pub use check::{check_connector, discover_connector};
 pub use plan::plan_connector_scans;
 pub use scan::{ConnectorTable, PlanHost};
 

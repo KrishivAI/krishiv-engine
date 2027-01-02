@@ -216,6 +216,12 @@ pub enum Statement {
     Undrop(Undrop),
     /// `SHOW TABLES|SCHEMAS|CATALOGS DROPPED [IN name]` (a Krishiv extension).
     ShowDropped(ShowDropped),
+    /// `[FORCE] INSTALL name [FROM source] [VERSION 'v']` (a Krishiv extension).
+    InstallExtension(InstallExtension),
+    /// `LOAD [EXTENSION] ..` (ADR 0064).
+    LoadExtension(LoadExtension),
+    /// `SHOW EXTENSIONS` (a Krishiv extension).
+    ShowExtensions(ShowExtensions),
     /// delta-spark's `VACUUM`, `DESCRIBE HISTORY` and `DESCRIBE DETAIL`, read while
     /// [`ParserOptions::delta_grammar`](crate::ParserOptions) is on.
     DeltaCommand(DeltaCommand),
@@ -279,6 +285,9 @@ impl Statement {
             Self::AccessControl(a) => a.span,
             Self::Undrop(u) => u.span,
             Self::ShowDropped(s) => s.span,
+            Self::InstallExtension(i) => i.span,
+            Self::LoadExtension(l) => l.span,
+            Self::ShowExtensions(s) => s.span,
             Self::DeltaCommand(c) => c.span(),
             Self::Optimize(o) => o.span,
             Self::Reorg(r) => r.span,
