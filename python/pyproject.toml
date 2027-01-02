@@ -157,7 +157,7 @@ exclude = [
 # The compiled extension only exists after `maturin develop`; when it is missing
 # (or its stub is), the import is allowed to stay unresolved. `torch` is needed by
 # `krishiv.ml.torch_dataset` only and is not a development dependency.
-allowed-unresolved-imports = ["krishiv._native", "pandas", "plotly", "torch.**"]
+allowed-unresolved-imports = ["krishiv._native", "pandas", "plotly", "rerun", "torch.**"]
 
 # pyspark-client is optional: this test skips without it, so ty may not resolve its imports.
 [[tool.ty.overrides]]

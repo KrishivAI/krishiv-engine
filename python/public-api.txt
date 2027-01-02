@@ -481,6 +481,10 @@ def create_streaming_table(name: str, *, comment: str | None=None, table_propert
 def materialized_view(query_function: QueryFunction | None=None, *, name: str | None=None, comment: str | None=None, spark_conf: dict[str, str] | None=None, table_properties: dict[str, str] | None=None, partition_cols: list[str] | None=None, cluster_by: list[str] | None=None, schema: StructType | str | None=None, format: str | None=None) -> Callable[[QueryFunction], None] | None
 def table(query_function: QueryFunction | None=None, *, name: str | None=None, comment: str | None=None, spark_conf: dict[str, str] | None=None, table_properties: dict[str, str] | None=None, partition_cols: list[str] | None=None, cluster_by: list[str] | None=None, schema: StructType | str | None=None, format: str | None=None) -> Callable[[QueryFunction], None] | None
 def temporary_view(query_function: QueryFunction | None=None, *, name: str | None=None, comment: str | None=None, spark_conf: dict[str, str] | None=None) -> Callable[[QueryFunction], None] | None
+## rerun.py
+__all__
+__all__ = ['to_rrd']
+def to_rrd(data: Any, path: str | os.PathLike[str], *, time: str | None=None, entity: str='', by: str | None=None, application_id: str='krishiv') -> int
 ## spark_connect.py
 __all__
 __all__ = ['token_file_channel_builder']

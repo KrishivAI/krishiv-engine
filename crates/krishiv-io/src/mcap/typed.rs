@@ -490,15 +490,15 @@ const JSON_PARSE_BYTES: usize = 112;
 /// The most bytes the full names of a protobuf schema's messages may total, each counted twice (a package or message name repeats
 /// in the name of every message below it, so a small descriptor can name gigabytes): far above a real schema. Reserved twice over
 /// by [`Typed::build_bytes`].
-const PROTOBUF_NAME_BYTES: usize = 4 << 20;
+pub(super) const PROTOBUF_NAME_BYTES: usize = 4 << 20;
 
 /// The most fields a protobuf schema may expand to, counted over every field path (a message reached by two paths counts twice):
 /// far above a real schema.
-const PROTOBUF_MAX_FIELDS: usize = 16 * 1024;
+pub(super) const PROTOBUF_MAX_FIELDS: usize = 16 * 1024;
 
 /// The most bytes the names of a protobuf schema's expanded fields may total (one long field name reached by many paths is
 /// copied for each).
-const PROTOBUF_FIELD_NAME_BYTES: usize = 1 << 20;
+pub(super) const PROTOBUF_FIELD_NAME_BYTES: usize = 1 << 20;
 
 /// Copies of a field's name the Spark type, the plan and the Arrow type hold, at most.
 const PROTOBUF_NAME_COPIES: usize = 4;
@@ -509,7 +509,7 @@ const PROTOBUF_FIELD_BYTES: usize = 1024;
 /// The largest schema (protobuf descriptor set or JSON Schema) a typed read
 /// parses, in bytes: far above any real one, and the ceiling of what
 /// [`Typed::build_bytes`] reserves.
-const MAX_SCHEMA_BYTES: usize = 4 << 20;
+pub(super) const MAX_SCHEMA_BYTES: usize = 4 << 20;
 
 /// Refuses a schema above [`MAX_SCHEMA_BYTES`].
 fn too_big(s: &SchemaInfo) -> FormatResult<()> {
