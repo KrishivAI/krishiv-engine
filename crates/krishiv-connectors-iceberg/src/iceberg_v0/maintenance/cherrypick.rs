@@ -10,7 +10,8 @@
 //! - **Checks.** [`Pick::check`] runs on the base and again on every rebase (`validate.rs`): the
 //!   snapshot must still be in the table, it or a copy of it must not be on `main` already, its
 //!   WAP id must not be published, and a dynamic overwrite's partitions must have no file added
-//!   since its parent. A request without an answer is sent again only while the snapshot is there.
+//!   since its parent. A request without an answer is sent again only after a load that
+//!   still shows the snapshot.
 //!
 //! The picked snapshot's data files stay referenced by that snapshot, so a failed copy must never
 //! delete them: they are not handed to the loop as files of this write.

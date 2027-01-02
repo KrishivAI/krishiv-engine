@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use iceberg::spec::{Snapshot, TableMetadata};
 use iceberg::{TableRequirement, TableUpdate};
-use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_common::error::{ErrorClass, InternalError, KrishivError};
 use krishiv_exec::planner::{
     INGEST_MARK_OPTION, IngestMark, IngestMarks, RowLevelOperation, TableProvider,
 };
@@ -496,12 +496,22 @@ fn a_wap_id_staged_again_during_the_call_is_refused() {
     }
 }
 
-/// The catalog with other writers' commits landing right before the first request, which is then answered as the
-/// table is, or not at all and never arrives.
+/// What follows the first request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum After {
+    /// The table answers.
+    Answer,
+    /// No answer; the request never arrives.
+    Lost,
+    /// As `Lost`, and every later load fails.
+    LostAndUnreadable,
+}
+
+/// The catalog with other writers' commits landing right before the first request.
 struct LandsBeforeRequest {
     catalog: Arc<Catalog>,
     before: Mutex<Option<(TableMetadata, String)>>,
-    lost: bool,
+    then: After,
     requests: AtomicUsize,
 }
 
@@ -520,7 +530,7 @@ impl CommitTable for LandsBeforeRequest {
         let before = self.before.lock().unwrap().take();
         if let Some(before) = before {
             self.catalog.restore(before);
-            if self.lost {
+            if self.then != After::Answer {
                 return CommitOutcome::Unknown("503".to_owned());
             }
         }
@@ -528,20 +538,32 @@ impl CommitTable for LandsBeforeRequest {
     }
 
     async fn load(&self, all_snapshots: bool) -> Result<TableMetadata, KrishivError> {
+        if self.then == After::LostAndUnreadable && self.requests.load(Ordering::SeqCst) > 0 {
+            return Err(InternalError {
+                message: "503".to_owned(),
+            }
+            .into());
+        }
         self.catalog.load(all_snapshots).await
     }
 }
 
 /// The picked snapshot expires while its copy is sent, also with its WAP id given to a new snapshot. The expiry may
 /// have deleted the files the copy names, so nothing is sent again: refused when the request met a conflict, unknown
-/// when it had no answer (it may still arrive).
+/// when it had no answer (it may still arrive), also when the table cannot be read afterwards.
 #[test]
 fn a_snapshot_expired_during_the_call_is_not_copied() {
-    for lost in [false, true] {
+    // Status checks without real waits.
+    let fast = [
+        ("commit.status-check.min-wait-ms", "1"),
+        ("commit.status-check.max-wait-ms", "1"),
+    ];
+    for then in [After::Answer, After::Lost, After::LostAndUnreadable] {
         for (by_id, staged_again) in [(true, false), (false, false), (false, true)] {
-            let what = format!("lost {lost}, by id {by_id}, staged again {staged_again}");
+            let what = format!("{then:?}, by id {by_id}, staged again {staged_again}");
             let env = env();
-            let catalog = table(&env);
+            let catalog = Catalog::new(&create(&env, ixn_schema(), false, &fast));
+            append(&env, &catalog, &existing("main"), 0..10, None);
             append(&env, &catalog, &staged("w1"), 10..20, None);
             let id = staged_snapshot(&catalog, "w1").snapshot_id();
             // `main` moves, so the snapshot has to be copied.
@@ -555,7 +577,7 @@ fn a_snapshot_expired_during_the_call_is_not_copied() {
             if staged_again {
                 append(&env, &catalog, &staged("w1"), 20..30, None);
             }
-            if !lost {
+            if then == After::Answer {
                 append(&env, &catalog, &existing("main"), 60..65, None);
             }
             let main = head_id(&catalog, "main");
@@ -565,7 +587,7 @@ fn a_snapshot_expired_during_the_call_is_not_copied() {
             let over = LandsBeforeRequest {
                 catalog: Arc::clone(&catalog),
                 before: Mutex::new(Some(after)),
-                lost,
+                then,
                 requests: AtomicUsize::new(0),
             };
             let named = if by_id {
@@ -574,12 +596,16 @@ fn a_snapshot_expired_during_the_call_is_not_copied() {
                 Named::Wap("w1")
             };
             let e = bring_to_main_over(&env, &catalog, &over, named).unwrap_err();
-            let text = format!("Cannot cherry-pick unknown snapshot ID: {id}");
-            assert!(e.to_string().contains(&text), "{what}: {e}");
-            let class = if lost {
-                ErrorClass::KrishivIcebergCommitStateUnknown
+            let text = if then == After::LostAndUnreadable {
+                "the picked snapshot may have expired".to_owned()
             } else {
+                format!("Cannot cherry-pick unknown snapshot ID: {id}")
+            };
+            assert!(e.to_string().contains(&text), "{what}: {e}");
+            let class = if then == After::Answer {
                 ErrorClass::KrishivIcebergProcedureArgument
+            } else {
+                ErrorClass::KrishivIcebergCommitStateUnknown
             };
             assert_eq!(e.error_class(), class, "{what}: {e}");
             assert_eq!(over.requests.load(Ordering::SeqCst), 1, "{what}");

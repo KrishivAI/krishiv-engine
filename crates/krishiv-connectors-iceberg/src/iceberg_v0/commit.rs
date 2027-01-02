@@ -787,7 +787,8 @@ impl Loop<'_> {
     /// §7.2.1 steps 1-3 for an attempt based on `base`. Without one load that was checked, nothing
     /// says a staged write is absent, and the catalog may take a second copy of it (version 1, or
     /// a snapshot without a parent): it ends as unknown instead of being sent again. A write to a
-    /// branch may be: its head requirement refuses the second copy.
+    /// branch may be: its head requirement refuses the second copy. A cherry-pick is the exception:
+    /// the picked snapshot may have expired, which its head requirement does not see.
     async fn probe(&mut self, base: Option<i64>) -> Result<Probe, End> {
         let mut checked = false;
         for n in 0..=self.budget.status_checks {
@@ -817,10 +818,17 @@ impl Loop<'_> {
                 pick.check_held(&m).map_err(End::Error)?;
             }
         }
-        if self.ids.staged.is_some() && !checked {
+        let unsafe_unread = if self.ids.staged.is_some() {
+            Some("no branch would refuse a second copy of a staged write")
+        } else if self.validation.cherry_pick.is_some() {
+            Some("the picked snapshot may have expired, and its files been deleted")
+        } else {
+            None
+        };
+        if let (false, Some(why)) = (checked, unsafe_unread) {
             return Err(End::HistoryGap(format!(
-                "the table could not be read after the request was sent, and no branch would \
-                 refuse a second copy of a staged write; the last answer was: {}",
+                "the table could not be read after the request was sent, and {why}; the last \
+                 answer was: {}",
                 self.last_answer
             )));
         }
