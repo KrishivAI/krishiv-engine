@@ -96,6 +96,11 @@ impl BeneathStore {
                 Err(object_store::Error::NotFound { .. }) => return Ok(false),
                 Err(e) => return Err(e),
             };
+            let _lock = if flags.contains(AtFlags::REMOVEDIR) {
+                None
+            } else {
+                store.lock_to_remove(&parent, &location)?
+            };
             match unlinkat(&parent, name.as_str(), flags) {
                 Ok(()) => Ok(true),
                 Err(Errno::NOENT) => Ok(false),

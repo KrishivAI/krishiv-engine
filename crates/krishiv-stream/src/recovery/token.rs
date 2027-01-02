@@ -17,6 +17,7 @@ use krishiv_types::stream::SinkId;
 
 use super::start::Stop;
 use crate::checkpoint_file::{concurrent_update, refused_file};
+use crate::checkpoint_level::SAME_FORMATS_LEVEL;
 use crate::checkpoint_log::{Above, CheckpointLog};
 use crate::log_entry::{EntryHeader, entry_path};
 use crate::log_view::LogView;
@@ -154,7 +155,12 @@ impl WriterClaim {
         }
         let raised: Vec<String> = [
             ("state format", formats.root, formats.build),
-            ("file formats", formats.level_root, formats.level_build),
+            (
+                "file formats",
+                // From here on an older build reads the files as well.
+                formats.level_root.filter(|l| *l < SAME_FORMATS_LEVEL),
+                formats.level_build,
+            ),
         ]
         .into_iter()
         .filter_map(|(what, root, build)| {

@@ -172,7 +172,7 @@ impl SlateDbBackend {
             .collect())
     }
 
-    /// The version of `file` by its last two bytes; the outer error is of the read.
+    /// The version of `file` by its last bytes; the outer error is of the read.
     async fn read_version(
         &self,
         file: &SnapshotFile,
@@ -183,9 +183,9 @@ impl SlateDbBackend {
         }
         let end = self
             .store
-            .get_range(&file.path, size.saturating_sub(2)..size)
+            .get_range(&file.path, size.saturating_sub(versions::FILE_END)..size)
             .await?;
-        Ok(versions::check_file_end(&end))
+        Ok(versions::check_file_end(&end, size, Some(&file.sst.info)))
     }
 
     async fn check_file(&self, file: &SnapshotFile, depth: VerifyDepth) -> Result<(), VerifyError> {

@@ -28,7 +28,7 @@ pub trait SyncFile: fmt::Debug + Send + Sync {
     fn sync_file<'a>(&'a self, location: &'a Path) -> BoxFuture<'a, Result<()>>;
 
     /// Whether `e`, an error of the store or of [`Self::sync_file`], stays for as long as the store is open, as
-    /// after a failed sync. The state store then reports it instead of trying again.
+    /// after a failed sync or where the store may not go. The state store then reports it instead of trying again.
     fn is_final(&self, _e: &Error) -> bool {
         false
     }

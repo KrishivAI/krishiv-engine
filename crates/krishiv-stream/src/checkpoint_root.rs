@@ -74,15 +74,17 @@ impl SyncFound for krishiv_io::BeneathStore {
     }
 
     fn is_final(&self, e: &object_store::Error) -> bool {
-        let mut next: Option<&(dyn std::error::Error + 'static)> = Some(e);
-        while let Some(e) = next {
-            if e.is::<krishiv_io::SyncFailed>() {
-                return true;
-            }
-            next = e.source();
-        }
-        false
+        Self::is_final_error(e)
     }
+}
+
+/// How a create-if-absent ended ([`CheckpointRoot::create_or_read`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Created {
+    /// The file holds the caller's bytes: written now, or by an earlier try of the same create.
+    Own,
+    /// The file existed with these other bytes; nothing was written.
+    Other(Bytes),
 }
 
 /// A checkpoint root: an object store and the root's path in it. Paths given to it are relative
@@ -132,20 +134,17 @@ impl CheckpointRoot {
         }
     }
 
-    /// Makes durable what a start found in the root, before it writes anything that rests on it:
-    /// the names of all files, and their bytes too with `bytes`, for files of a build that did not
-    /// sync them. From then on [`Self::get`] syncs a file that is neither one of these nor created
-    /// here before it returns it. `true` when bytes were synced: the caller reads the files again,
-    /// since only what is read after the sync is known to be on disk. Nothing to do on an object
-    /// store.
+    /// The files in the root now, for [`Self::sync_all_found`]. A start lists them before it looks
+    /// who wrote here: a run creates its log entry before its other files, so the look that follows
+    /// sees the run behind each of these. Empty on an object store.
     ///
     /// # Errors
     /// The store's error.
-    pub async fn sync_all_found(&self, bytes: bool) -> Result<bool, KrishivError> {
-        let Some(sync) = &self.sync else {
-            return Ok(false);
-        };
+    pub async fn found(&self) -> Result<Vec<String>, KrishivError> {
         let mut found = Vec::new();
+        if self.sync.is_none() {
+            return Ok(found);
+        }
         for dir in DIRS {
             found.extend(CheckpointStore::list(self, &format!("{dir}/")).await?);
         }
@@ -154,12 +153,33 @@ impl CheckpointRoot {
             Err(object_store::Error::NotFound { .. }) => {}
             Err(e) => return Err(store_error("read", METADATA_PATH, &e)),
         }
-        // An earlier start over this root may know some of them. Those it does not know were
-        // written since by a run that may be of any build.
+        Ok(found)
+    }
+
+    /// Makes durable what a start `found` in the root, before it writes anything that rests on it:
+    /// the names of all files, and their bytes too with `bytes`, for files of a build that did not
+    /// sync them. From then on [`Self::get`] syncs a file that is neither one of these nor created
+    /// here before it returns it. `true` when bytes were synced: the caller reads the files again,
+    /// since only what is read after the sync is known to be on disk. Nothing to do on an object
+    /// store.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn sync_all_found(
+        &self,
+        found: Vec<String>,
+        bytes: bool,
+    ) -> Result<bool, KrishivError> {
+        let Some(sync) = &self.sync else {
+            return Ok(false);
+        };
+        // An earlier sync over this root may know some of them. Those it does not know were written
+        // since by a run that may be of any build. With `bytes` the known ones are synced too: the
+        // other build may have written one of them again.
         let files: Vec<Path> = {
             let durable = self.durable();
             let unknown = |rel: &&String| match &*durable {
-                Some(known) => !known.contains(*rel),
+                Some(known) => bytes || !known.contains(*rel),
                 None => bytes,
             };
             found.iter().filter(unknown).map(|r| self.path(r)).collect()
@@ -175,6 +195,22 @@ impl CheckpointRoot {
             .map_err(|e| store_error("sync", "", &e))?;
         self.durable().get_or_insert_default().extend(found);
         Ok(again)
+    }
+
+    /// For a further attempt of a start, after [`Self::sync_all_found`]: makes the files `added` to
+    /// the root since durable, and from now on [`Self::get`] syncs every file it reads, also one
+    /// that was known: a run of a build that does not sync its files may have written it again.
+    /// Nothing to do on an object store.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn sync_added(&self, added: Vec<String>) -> Result<(), KrishivError> {
+        if self.sync.is_none() {
+            return Ok(());
+        }
+        self.sync_all_found(added, true).await?;
+        self.durable().get_or_insert_default().clear();
+        Ok(())
     }
 
     fn durable(&self) -> MutexGuard<'_, Option<HashSet<String>>> {
@@ -262,10 +298,9 @@ impl CheckpointRoot {
     /// `CONCURRENT_STREAM_LOG_UPDATE` when the file exists with other bytes; the store's error
     /// (after its retries) for a failed write or read-back.
     pub async fn create(&self, rel: &str, bytes: Vec<u8>) -> Result<(), KrishivError> {
-        if self.create_if_free(rel, bytes).await? {
-            Ok(())
-        } else {
-            Err(concurrent_update(rel))
+        match self.create_or_read(rel, bytes.into()).await? {
+            Created::Own => Ok(()),
+            Created::Other(_) => Err(concurrent_update(rel)),
         }
     }
 
@@ -275,8 +310,20 @@ impl CheckpointRoot {
     /// # Errors
     /// The store's error (after its retries) for a failed write or read-back.
     pub async fn create_if_free(&self, rel: &str, bytes: Vec<u8>) -> Result<bool, KrishivError> {
+        Ok(matches!(
+            self.create_or_read(rel, bytes.into()).await?,
+            Created::Own
+        ))
+    }
+
+    /// Creates `rel` with `mine` if absent, and returns the bytes in the way when there are other
+    /// ones: the inbox decides by the generation in them who owns a lane.
+    ///
+    /// # Errors
+    /// The store's error (after its retries) for a failed write or read-back. The file may exist
+    /// after a failed write: only the same bytes at the same name may be tried again.
+    pub async fn create_or_read(&self, rel: &str, mine: Bytes) -> Result<Created, KrishivError> {
         let path = self.path(rel);
-        let mine = Bytes::from(bytes);
         let opts = PutOptions {
             mode: PutMode::Create,
             ..PutOptions::default()
@@ -284,7 +331,7 @@ impl CheckpointRoot {
         match self.store.put_opts(&path, mine.clone().into(), opts).await {
             Ok(_) => {
                 self.note_durable(rel);
-                Ok(true)
+                Ok(Created::Own)
             }
             Err(object_store::Error::AlreadyExists { .. }) => {
                 let found = self
@@ -295,7 +342,11 @@ impl CheckpointRoot {
                     .bytes()
                     .await
                     .map_err(|e| store_error("read back", rel, &e))?;
-                Ok(is_own_create(&mine, &found))
+                if is_own_create(&mine, &found) {
+                    Ok(Created::Own)
+                } else {
+                    Ok(Created::Other(found))
+                }
             }
             Err(e) => Err(store_error("create", rel, &e)),
         }
@@ -327,7 +378,14 @@ impl CheckpointRoot {
         if found.is_none() || !self.needs_sync(rel) {
             return Ok(found);
         }
-        self.sync_found(rel).await?;
+        if let Some(sync) = &self.sync {
+            match sync.sync_found(&self.path(rel)).await {
+                Ok(()) => {}
+                // The retention of a run that still writes deleted it since.
+                Err(object_store::Error::NotFound { .. }) => return Ok(None),
+                Err(e) => return Err(store_error("sync", rel, &e)),
+            }
+        }
         // Again: only what is read after the sync is known to be on disk.
         let found = self.read_file(rel).await?;
         if found.is_some() {
@@ -348,8 +406,9 @@ impl CheckpointRoot {
         }
     }
 
-    /// The names of the files directly in the directory `rel` (`epochs`), in no order.
-    /// Subdirectories are not listed; [`CheckpointStore::list`] does.
+    /// The names of the files directly in the directory `rel` (`manifests`), in no order.
+    /// Subdirectories are not listed ([`list_dirs`](Self::list_dirs) names them); recursive
+    /// listing belongs to retention (D7).
     ///
     /// # Errors
     /// The store's error (after its retries).
@@ -366,20 +425,53 @@ impl CheckpointRoot {
             .collect())
     }
 
-    /// The names in the directory `rel` that sort after `after`, in no order: a store that lists
-    /// in key order skips the earlier ones.
+    /// [`list`](Self::list) with each file's size in bytes.
     ///
     /// # Errors
     /// The store's error (after its retries).
-    pub async fn list_after(&self, rel: &str, after: &str) -> Result<Vec<String>, KrishivError> {
+    pub async fn list_sizes(&self, rel: &str) -> Result<Vec<(String, u64)>, KrishivError> {
+        let listed = self
+            .store
+            .list_with_delimiter(Some(&self.path(rel)))
+            .await
+            .map_err(|e| store_error("list", rel, &e))?;
+        Ok(listed
+            .objects
+            .into_iter()
+            .filter_map(|m| m.location.filename().map(|name| (name.to_owned(), m.size)))
+            .collect())
+    }
+
+    /// The names of the directories directly in the directory `rel`, in no order. A directory
+    /// exists while a file is in it.
+    ///
+    /// # Errors
+    /// The store's error (after its retries).
+    pub async fn list_dirs(&self, rel: &str) -> Result<Vec<String>, KrishivError> {
+        let listed = self
+            .store
+            .list_with_delimiter(Some(&self.path(rel)))
+            .await
+            .map_err(|e| store_error("list", rel, &e))?;
+        Ok(listed
+            .common_prefixes
+            .into_iter()
+            .filter_map(|p| p.filename().map(str::to_owned))
+            .collect())
+    }
+
+    /// The names of the files in the directory `rel` that sort after `name`, in no order. `rel`
+    /// must have no subdirectories. A store that can, starts its listing at `name`.
+    ///
+    /// # Errors
+    /// The store's error (after its retries).
+    pub async fn list_after(&self, rel: &str, name: &str) -> Result<Vec<String>, KrishivError> {
         let dir = self.path(rel);
-        let after = dir.clone().join(after);
+        let after = dir.clone().join(name);
         self.store
             .list_with_offset(Some(&dir), &after)
-            .try_filter_map(|m| {
-                let name = m.location.filename().map(str::to_owned);
-                std::future::ready(Ok(name))
-            })
+            .map_ok(|m| m.location.filename().map(str::to_owned))
+            .try_filter_map(|name| std::future::ready(Ok(name)))
             .try_collect()
             .await
             .map_err(|e| store_error("list", rel, &e))

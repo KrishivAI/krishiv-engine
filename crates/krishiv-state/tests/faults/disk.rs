@@ -18,7 +18,7 @@ use std::time::SystemTime;
 
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
-use krishiv_io::{BeneathStore, SyncFailed};
+use krishiv_io::BeneathStore;
 use krishiv_state::SyncFile;
 use object_store::ObjectStore;
 use object_store::path::Path;
@@ -62,14 +62,7 @@ impl SyncFile for Sync {
     }
 
     fn is_final(&self, e: &object_store::Error) -> bool {
-        let mut next: Option<&(dyn std::error::Error + 'static)> = Some(e);
-        while let Some(e) = next {
-            if e.is::<SyncFailed>() {
-                return self.knows_final;
-            }
-            next = e.source();
-        }
-        false
+        self.knows_final && BeneathStore::is_final_error(e)
     }
 }
 

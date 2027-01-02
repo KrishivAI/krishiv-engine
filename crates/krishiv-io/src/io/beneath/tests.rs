@@ -2,6 +2,7 @@
 //! `BeneathStore` against a real directory tree: nothing is created, written
 //! or deleted outside the anchor, with `openat2` and with the component walk.
 
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::symlink;
 use std::path::{Path as FsPath, PathBuf};
 
@@ -647,6 +648,55 @@ async fn a_swept_upload_fails_and_never_publishes_the_next_ones_bytes() {
         next.complete().await.unwrap();
         assert_eq!(std::fs::read(f.root.join("a/t/part")).unwrap(), b"half");
     }
+}
+
+/// The staging name is longer than the file's, and both have to fit in a name of the file system.
+#[tokio::test]
+async fn a_file_with_a_long_name_is_written() {
+    for components in [false, true] {
+        let f = fixture();
+        let s = store(&f, components);
+        for len in [200, 233, 240, 252] {
+            let name = "n".repeat(len);
+            put(&s, &obj(&f, &format!("t/{name}")), b"new")
+                .await
+                .unwrap();
+            assert_eq!(
+                std::fs::read(f.root.join("a/t").join(name)).unwrap(),
+                b"new"
+            );
+        }
+        assert_eq!(std::fs::read_dir(f.root.join("a/t")).unwrap().count(), 4);
+    }
+}
+
+/// However long the name, the staging file has a whole random number: many uploads to it run at once,
+/// and none takes the name of an earlier one.
+#[test]
+fn a_long_name_leaves_the_staging_number_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = || OwnedFd::from(std::fs::File::open(dir.path()).unwrap());
+    // The second name has a character of two bytes across the cut.
+    for name in [
+        "n".repeat(255),
+        format!("{}{}", "n".repeat(232), "é".repeat(11)),
+    ] {
+        assert!(name.len() > 252);
+        let made: Vec<_> = (0..100)
+            .map(|_| super::create_staging(&parent(), &name).unwrap().1)
+            .collect();
+        let numbers: std::collections::HashSet<&str> = made
+            .iter()
+            .map(|staging| {
+                assert!(staging.len() <= 255 && is_staging(staging), "{staging}");
+                staging.split_once('#').unwrap().1
+            })
+            .collect();
+        assert_eq!(numbers.len(), 100);
+        assert!(numbers.iter().any(|n| n.len() > 17), "{numbers:?}");
+    }
+    let e = super::create_staging(&parent(), &"n".repeat(256)).unwrap_err();
+    assert_eq!(e, rustix::io::Errno::NAMETOOLONG);
 }
 
 #[tokio::test]

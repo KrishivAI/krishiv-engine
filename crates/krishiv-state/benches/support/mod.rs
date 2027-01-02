@@ -6,6 +6,8 @@ pub(crate) mod reads;
 pub(crate) mod reference;
 pub(crate) mod store;
 
+use bytes::Bytes;
+
 /// One second in event-time microseconds.
 pub(crate) const SEC: i64 = 1_000_000;
 
@@ -15,6 +17,60 @@ pub(crate) fn mix(mut x: u64) -> u64 {
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     x ^ (x >> 31)
+}
+
+/// Parts of names, places and descriptions, as the text columns of a row hold them.
+const PHRASES: [&str; 32] = [
+    "San Francisco, ",
+    "Kirkland, ",
+    "Portland, ",
+    "Los Angeles, ",
+    "Phoenix, ",
+    "Seattle, ",
+    "Cheyenne, ",
+    "Boise, ",
+    "used, good condition; ",
+    "new in box; ",
+    "ships within two days; ",
+    "no returns; ",
+    "local pickup only; ",
+    "minor scratches; ",
+    "includes charger; ",
+    "original packaging; ",
+    "first edition ",
+    "hand made ",
+    "stainless steel ",
+    "solid oak ",
+    "vintage ",
+    "portable ",
+    "wireless ",
+    "waterproof ",
+    "camera ",
+    "bookshelf ",
+    "road bicycle ",
+    "table lamp ",
+    "keyboard ",
+    "record player ",
+    "@example.com ",
+    "credit card ending ",
+];
+
+/// A row of `len` bytes (at least 8) that names its id, so a row under a wrong key is found. The rest is text with a
+/// number after every second phrase: blocks of such rows compress about as well as ordinary rows, where one repeated
+/// byte would nearly vanish. The same id and length give the same bytes.
+pub(crate) fn row_of(id: u64, len: usize) -> Bytes {
+    let mut row = Vec::with_capacity(len + 32);
+    row.extend_from_slice(&id.to_be_bytes());
+    let mut r = mix(id);
+    while row.len() < len {
+        for at in [r, r >> 8] {
+            row.extend_from_slice(PHRASES[(at % 32) as usize].as_bytes());
+        }
+        row.extend_from_slice(format!("{:06} ", (r >> 16) % 1_000_000).as_bytes());
+        r = mix(r);
+    }
+    row.truncate(len);
+    Bytes::from(row)
 }
 
 /// The Nexmark events the soak's queries read.

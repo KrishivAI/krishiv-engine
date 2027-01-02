@@ -781,7 +781,9 @@ ours also had slower scans over many small runs than SlateDB. So reads are measu
   has room for at least one piece and goes past its start, every job ends within its 32 MiB, and its output has all of
   them applied, as section 4 needs it. The price is time: **each span reads the matching pieces again.** A span is as
   long as 4 MiB of cuts allow, so the bytes read grow with the cuts twice, once by their size and once by the number of
-  spans. At the limit of the rule for applying below, that is slow. T1 has this case: every seal ends.
+  spans. At the limit of the rule for applying below, that is slow, but it ends: with a full pool, more than 256 MiB of
+  cuts that count and bounds alike in their first 32 bytes, one seal waited 395 s and read 49 GB (measured once, debug
+  build, files in memory), and every row was right afterwards. T1 has this case.
 - **Rows larger than a job's memory.** A row over 16 KiB is alone in its block (6), and the merge knows its key from
   the index. So the merge never decodes such a block: it copies the stored bytes in pieces of at most 1 MiB, and
   computes the block's checksum on the way. If the output with this row does not fit in the 16 MiB, it is **uploaded in
@@ -1203,6 +1205,9 @@ builds of both**, before the release. If the recommendation changes, the choice 
 query, a commit every second, 100 retained checkpoints, its delay model on, the same seed, cache and total memory. The
 commit time includes `seal`, and release must use the product's path in both. Filters and index count inside the
 cache. Each query has its own root, and its requests are counted there. Each state has its own slot (12.1).
+The rows of q8 are text with numbers that blocks of `native` compress 2 to 4 times, the same bytes for both stores.
+This was changed before anything was measured: the rows were one repeated byte, which nearly vanishes in `native`, while
+SlateDB does not compress here. The measured ratio stands next to the results.
 
 **Order.** Three pairs of 10-minute runs, in the order SN NS SN, then one 6-hour run of each, then three recoveries of
 each, alternating. Only epochs after 150 count, because release starts at 101. A run is repeated only for a cause

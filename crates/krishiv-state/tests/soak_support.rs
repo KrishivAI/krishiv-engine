@@ -15,7 +15,7 @@ use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
 use support::reads::Reads;
 use support::reference::{Reference, Scan, Seen};
 use support::store::{Latency, SoakStore};
-use support::{Event, Hist, event, index};
+use support::{Event, Hist, event, index, row_of};
 
 #[test]
 fn the_generator_is_deterministic_per_seed() {
@@ -176,4 +176,65 @@ fn a_read_is_told_from_the_ones_before_by_its_bytes() {
     assert_eq!(commits, [(3, 350), (1, 50), (1, 100)]);
     assert_eq!(merges, [(1, 10), (0, 0), (0, 0)]);
     assert_eq!(unknown, [(0, 0); 3]);
+}
+
+#[test]
+fn a_row_names_its_id_and_is_the_same_each_time() {
+    for (id, len) in [(0, 200), (7, 500), (u64::MAX, 8)] {
+        let row = row_of(id, len);
+        assert_eq!(row.len(), len);
+        assert_eq!(row[..8], id.to_be_bytes());
+        assert_eq!(row, row_of(id, len));
+    }
+    assert_ne!(row_of(1, 200)[8..], row_of(2, 200)[8..]);
+}
+
+/// The soak compares stored bytes of a store that compresses with one that does not: its rows must not flatter it.
+#[cfg(feature = "test-store")]
+#[tokio::test]
+async fn the_native_store_compresses_the_rows_two_to_four_times() {
+    use krishiv_memory::{MemoryConfig, TreePool};
+    use krishiv_state::key::encode_key;
+    use krishiv_state::native::plain::PlainFiles;
+    use krishiv_state::native::{NativeBackend, NativeOptions};
+    use krishiv_state::{
+        KeyGroup, StateBackend, StateNamespace, StateOperatorId, StateSlot, StateSlots, StateStore,
+    };
+    use krishiv_types::stream::{EpochId, QueryId};
+
+    for len in [200, 500] {
+        let store = Arc::new(InMemory::new());
+        let files = PlainFiles::new(
+            StateStore::for_tests(Arc::clone(&store) as _),
+            Path::from("q"),
+        );
+        let pool = TreePool::new(&MemoryConfig::default());
+        let be = NativeBackend::new(Arc::new(files), pool, NativeOptions::default()).unwrap();
+        let ns = StateNamespace {
+            query: QueryId(1),
+            operator: StateOperatorId(1),
+        };
+        let slots = StateSlots::new([StateSlot(0)], []);
+        let mut h = be.open(&ns, 1, 0..16, &slots, None).await.unwrap();
+        let mut written = 0;
+        for id in 0..10_000_u64 {
+            let group = KeyGroup::new((id % 16) as u32).unwrap();
+            let (key, row) = (
+                encode_key(group, StateSlot(0), &id.to_be_bytes()),
+                row_of(id, len),
+            );
+            written += key.len() + row.len();
+            h.put(key, row);
+        }
+        let given = h.commit_epoch(EpochId(1)).await.unwrap();
+        be.seal(EpochId(1), vec![given]).await.unwrap();
+        let objects: Vec<_> = store.list(None).try_collect().await.unwrap();
+        let stored: u64 = objects.iter().map(|o| o.size).sum();
+        let ratio = written as f64 / stored as f64;
+        println!("rows of {len} bytes: {written} bytes stored in {stored}, ratio {ratio:.2}");
+        assert!(
+            (2.0..4.0).contains(&ratio),
+            "rows of {len} bytes: {ratio:.2}"
+        );
+    }
 }
