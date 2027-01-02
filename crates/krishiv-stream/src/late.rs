@@ -133,8 +133,7 @@ pub(crate) fn event_times(
             .as_struct_opt()
             .ok_or_else(|| bad(&format!("{} is not a window struct", array.data_type())))?;
         let end = window
-            .columns()
-            .get(1)
+            .column_by_name("end")
             .ok_or_else(|| bad("a window struct without an end field"))?;
         // A null window has no end: keep its nulls on the end values.
         let nulls = arrow_buffer::NullBuffer::union(window.nulls(), end.nulls());

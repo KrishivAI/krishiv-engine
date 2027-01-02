@@ -28,6 +28,7 @@ mod encrypted_file;
 mod encrypted_write;
 pub(crate) mod eq_deletes;
 pub(crate) mod filter;
+mod geo_bounds;
 pub(crate) mod lazy;
 pub(crate) mod lineage;
 pub(crate) mod maintenance;

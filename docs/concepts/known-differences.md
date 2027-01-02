@@ -1089,6 +1089,11 @@ differences from Spark.
   `krishiv.connect.maxOperationsPerSession`; Spark has no such cap.
 - **An invalid operation tag** fails with `KRISHIV_INVALID_OPERATION_TAG` (SQLSTATE 22023) and Spark's message; Spark
   sends an `INTERNAL` status without an error class.
+- **A negative `withWatermark` delay** fails with `KRISHIV_WATERMARK_DELAY_NEGATIVE` (SQLSTATE 22023) and Spark's text
+  (`requirement failed: delay threshold (-1 minutes) should not be negative.`); Spark raises a classless
+  `IllegalArgumentException`.
+- **A watermark does not travel through a struct a query builds.** In Spark, `select(struct(ts) AS st).select(st.ts)`
+  still carries the watermark of `ts`; here that column has none, so an `append` aggregate over it is refused.
 - **A Connect `Sample` whose bounds span more than `[0, 1]`** (or NaN) fails with `KRISHIV_SAMPLE_FRACTION_OUT_OF_RANGE`
   (SQLSTATE 22023) and Spark's text (`requirement failed: Sampling fraction (1.5) must be on interval [0, 1] without
   replacement`); Spark raises a classless `IllegalArgumentException` from the `Sample` constructor. PySpark raises
@@ -1797,7 +1802,7 @@ Each line names what does not work and what to use instead.
   sources into `memory`, `console`, `noop`, `foreach` and `foreachBatch`, through projections and filters, with a
   temporary checkpoint or a `checkpointLocation`. Other sources and sinks, the `continuous` and `realTime` triggers,
   `toTable` and partition columns end in `KRISHIV_UNSUPPORTED_FEATURE` after Spark's own
-  checks. `withWatermark`, `dropDuplicatesWithinWatermark`, `DataStreamReader.name` and `changes`,
+  checks. `DataStreamReader.name` and `changes`,
   `DataStreamWriter.clusterBy` and streaming listeners raise `NOT_IMPLEMENTED`. `lastProgress` and `recentProgress`
   hold `id`, `runId`, `name`, `timestamp`, `batchId` and `batchDuration` only. See
   [Streaming queries in Python](../guides/streaming-queries-python.md).
