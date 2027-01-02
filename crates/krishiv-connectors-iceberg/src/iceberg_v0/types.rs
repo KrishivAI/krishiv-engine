@@ -204,6 +204,22 @@ pub(crate) fn spark_schema(schema: &Schema) -> Result<StructType, KrishivError> 
     ))
 }
 
+/// The Arrow form of [`spark_schema`] without field ids, for rows no file is read for. A plan's types have no ids, and a
+/// nested struct's are part of its Arrow type.
+///
+/// # Errors
+/// As [`spark_field`].
+pub(crate) fn plain_schema(schema: &Schema) -> Result<arrow_schema::SchemaRef, KrishivError> {
+    let spark = spark_schema(schema)?;
+    let fields = spark
+        .fields()
+        .iter()
+        .map(|f| f.data_type().to_arrow_field(f.name(), f.nullable()));
+    Ok(std::sync::Arc::new(arrow_schema::Schema::new(
+        fields.collect::<Vec<_>>(),
+    )))
+}
+
 /// The Arrow form of [`spark_schema`], with every field's Iceberg id in its
 /// [`krishiv_io::FIELD_ID_KEY`] metadata, nested fields included, so files are read by id.
 ///

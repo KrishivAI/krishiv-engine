@@ -75,7 +75,20 @@ impl DataFrame {
     /// or the cache prefix `` `__krishiv_cache_` `` (in any letter case),
     /// which [`crate::Session::sql`] cannot spell either.
     pub async fn create_or_replace_temp_view(&self, name: &str) -> Result<(), KrishivError> {
-        self.temp_view(name, false, true).await
+        self.temp_view(name, false, true, false).await
+    }
+
+    /// As [`Self::create_or_replace_temp_view`], but the view keeps the unresolved query, as SQL
+    /// `CREATE VIEW` does: a read sees the tables as they are then, not as they are now. The
+    /// frame must read no temporary view and name its tables in full.
+    ///
+    /// # Errors
+    /// As [`Self::create_or_replace_temp_view`].
+    pub(crate) async fn create_or_replace_following_view(
+        &self,
+        name: &str,
+    ) -> Result<(), KrishivError> {
+        self.temp_view(name, false, true, true).await
     }
 
     /// Registers this frame as the temporary view `name` (PySpark's `createTempView`). It fails with
@@ -84,7 +97,7 @@ impl DataFrame {
     /// # Errors
     /// As [`Self::create_or_replace_temp_view`], and `TEMP_TABLE_OR_VIEW_ALREADY_EXISTS`.
     pub async fn create_temp_view(&self, name: &str) -> Result<(), KrishivError> {
-        self.temp_view(name, false, false).await
+        self.temp_view(name, false, false, false).await
     }
 
     /// Registers this frame as the global temporary view `global_temp.name`, kept in this
@@ -94,7 +107,7 @@ impl DataFrame {
     /// # Errors
     /// As [`Self::create_or_replace_temp_view`], and `TEMP_TABLE_OR_VIEW_ALREADY_EXISTS`.
     pub async fn create_global_temp_view(&self, name: &str) -> Result<(), KrishivError> {
-        self.temp_view(name, true, false).await
+        self.temp_view(name, true, false, false).await
     }
 
     /// Registers this frame as the global temporary view `global_temp.name`, replacing one of that
@@ -103,7 +116,7 @@ impl DataFrame {
     /// # Errors
     /// As [`Self::create_or_replace_temp_view`].
     pub async fn create_or_replace_global_temp_view(&self, name: &str) -> Result<(), KrishivError> {
-        self.temp_view(name, true, true).await
+        self.temp_view(name, true, true, false).await
     }
 
     /// The name Spark Connect's `create_dataframe_view` registers for `name`, quoted for the
@@ -131,7 +144,13 @@ impl DataFrame {
         }
     }
 
-    async fn temp_view(&self, name: &str, global: bool, replace: bool) -> Result<(), KrishivError> {
+    async fn temp_view(
+        &self,
+        name: &str,
+        global: bool,
+        replace: bool,
+        follow: bool,
+    ) -> Result<(), KrishivError> {
         // ON-E1: a read-only session changes nothing, its own temporary views included, as
         // `CREATE TEMPORARY VIEW` is refused there.
         if self.session.is_restricted() {
@@ -146,7 +165,7 @@ impl DataFrame {
         }
         let (df, name) = (self.clone(), name.to_owned());
         self.session
-            .on_executor(async move { df.temp_view_here(&name, global, replace).await })
+            .on_executor(async move { df.temp_view_here(&name, global, replace, follow).await })
             .await
     }
 
@@ -161,6 +180,7 @@ impl DataFrame {
         view: &str,
         global: bool,
         replace: bool,
+        follow: bool,
     ) -> Result<(), KrishivError> {
         // Spark parses the name as a multipart identifier: a parse failure is
         // `_LEGACY_ERROR_TEMP_1321`, more than one part is
@@ -214,6 +234,25 @@ impl DataFrame {
                 .iter()
                 .map(|c| TableColumn::new(c.name.clone(), c.data_type.clone(), c.nullable))
                 .collect();
+        if follow {
+            let table = TempTable::sql_view(
+                Arc::clone(&self.plan),
+                columns,
+                None,
+                krishiv_types::Collation::UTF8_BINARY,
+            );
+            if !self.session.state.catalog.put_with_pins(
+                name,
+                table,
+                Vec::new(),
+                only_new,
+                case_sensitive,
+            ) {
+                return Err(taken());
+            }
+            self.session.state.cache.forget_view(view, case_sensitive);
+            return Ok(());
+        }
         // A view over files keeps listing them: files added or changed
         // later show up in the next query. A global view is no such file table: the readers
         // find a file table by its bare name, and a global view is read as `global_temp.v`,

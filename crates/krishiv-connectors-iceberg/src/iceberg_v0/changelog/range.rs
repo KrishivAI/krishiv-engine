@@ -218,21 +218,37 @@ impl History {
     }
 }
 
+/// [`range_changes_up_to`] the current snapshot, for tests.
+#[cfg(test)]
+pub(in crate::iceberg_v0) async fn range_changes(
+    table: &IcebergTable,
+    options: &ChangelogOptions,
+) -> Result<Vec<SnapshotChanges>, KrishivError> {
+    let head = table.table.metadata().current_snapshot_id();
+    range_changes_up_to(table, options, head).await
+}
+
 /// The changes of the snapshots `options` name, oldest first, without the `replace` ones.
 ///
 /// By default as Spark: a delete manifest in one of the snapshots is refused, and every file
 /// comes whole. With `krishiv.read-delete-files` a snapshot that has delete files, or whose
 /// parent has, is diffed against its parent as [`super::file_changes`] does.
 ///
+/// The range is resolved as when `head` was the table's current snapshot.
+///
 /// # Errors
 /// The errors of [`History::resolve`]; `KRISHIV_ICEBERG_CHANGELOG_DELETE_FILES`; an expired
 /// parent whose deletes are needed; the errors of reading manifests.
-pub(in crate::iceberg_v0) async fn range_changes(
+pub(super) async fn range_changes_up_to(
     table: &IcebergTable,
     options: &ChangelogOptions,
+    head: Option<i64>,
 ) -> Result<Vec<SnapshotChanges>, KrishivError> {
     let metadata = table.table.metadata();
-    let history = History::of(metadata);
+    let history = History {
+        current: head,
+        ..History::of(metadata)
+    };
     let Some(range) = history.resolve(options)? else {
         return Ok(Vec::new());
     };
@@ -544,7 +560,9 @@ mod tests {
                 let Some(options) = probe["args"].as_str().and_then(map_options) else {
                     continue;
                 };
-                if from_files.contains(&name.as_str())
+                // Which of two spellings of an option counts is the session's to decide, and its test's to check.
+                if name.starts_with("option_twice_")
+                    || from_files.contains(&name.as_str())
                     || (version != "4.1.0" && ignored.contains(&name.as_str()))
                 {
                     continue;

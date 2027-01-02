@@ -1362,6 +1362,43 @@
    ]
   },
   {
+   "id": "create_schema_binding_widened",
+   "steps": [
+    {
+     "sql": "CREATE VIEW cat.db.v WITH SCHEMA EVOLUTION AS SELECT * FROM cat.db.t",
+     "error": {
+      "class": "ParseException",
+      "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'WITH'.(line 1, pos 21)\n\n== SQL ==\nCREATE VIEW cat.db.v WITH SCHEMA EVOLUTION AS SELECT * FROM cat.db.t\n---------------------^^^\n",
+      "condition": "PARSE_SYNTAX_ERROR",
+      "sqlstate": "42601"
+     }
+    },
+    {
+     "sql": "ALTER TABLE cat.db.t ALTER COLUMN a TYPE BIGINT",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "sql": "ALTER TABLE cat.db.t ADD COLUMN c INT",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "sql": "SELECT * FROM cat.db.v",
+     "error": {
+      "class": "ExtendedAnalysisException",
+      "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `cat`.`db`.`v` cannot be found. Verify the spelling and correctness of the schema and catalog.\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS.; line 1 pos 14;\n'Project [*]\n+- 'UnresolvedRelation [cat, db, v], [], false\n",
+      "condition": "TABLE_OR_VIEW_NOT_FOUND",
+      "sqlstate": "42P01"
+     }
+    }
+   ]
+  },
+  {
    "id": "create_temp_view_reference",
    "steps": [
     {
@@ -8821,6 +8858,146 @@
      "error": {
       "class": "ExtendedAnalysisException",
       "message": "ALTER VIEW <viewName> AS is not supported. Use CREATE OR REPLACE VIEW instead;\nAlterViewAs SELECT 1 AS x\n:- ResolvedV2View org.apache.iceberg.spark.SparkCatalog@H, db.v\n+- Project [1 AS x#N]\n   +- OneRowRelation\n"
+     }
+    }
+   ]
+  },
+  {
+   "id": "alter_as_missing",
+   "steps": [
+    {
+     "sql": "ALTER VIEW cat.db.v AS SELECT 1 AS x",
+     "error": {
+      "class": "AnalysisException",
+      "message": "[UNSUPPORTED_FEATURE.CATALOG_OPERATION] The feature is not supported: Catalog `cat` does not support views.",
+      "condition": "UNSUPPORTED_FEATURE.CATALOG_OPERATION",
+      "sqlstate": "0A000"
+     }
+    }
+   ]
+  },
+  {
+   "id": "alter_schema_binding",
+   "steps": [
+    {
+     "sql": "CREATE VIEW cat.db.v AS SELECT a, b FROM cat.db.t",
+     "result": {
+      "schema": [],
+      "rows": []
+     },
+     "views": {
+      "db.v": {
+       "view-uuid": "UUID",
+       "format-version": 1,
+       "location": "/tmp/view-wh/db/v",
+       "properties": {
+        "create_engine_version": "Spark 3.5.9",
+        "engine_version": "Spark 3.5.9",
+        "spark.query-column-names": "a,b"
+       },
+       "schemas": [
+        {
+         "type": "struct",
+         "schema-id": 0,
+         "fields": [
+          {
+           "id": 0,
+           "name": "a",
+           "required": false,
+           "type": "int"
+          },
+          {
+           "id": 1,
+           "name": "b",
+           "required": false,
+           "type": "string"
+          }
+         ]
+        }
+       ],
+       "current-version-id": 1,
+       "versions": [
+        {
+         "version-id": 1,
+         "timestamp-ms": 0,
+         "schema-id": 0,
+         "summary": {
+          "engine-version": "3.5.9",
+          "app-id": "APP",
+          "engine-name": "spark",
+          "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+          "app-name": "goldens"
+         },
+         "default-catalog": "spark_catalog",
+         "default-namespace": [
+          "default"
+         ],
+         "representations": [
+          {
+           "type": "sql",
+           "sql": "SELECT a, b FROM cat.db.t",
+           "dialect": "spark"
+          }
+         ]
+        }
+       ],
+       "version-log": [
+        {
+         "timestamp-ms": 0,
+         "version-id": 1
+        }
+       ]
+      }
+     }
+    },
+    {
+     "sql": "ALTER VIEW cat.db.v WITH SCHEMA BINDING",
+     "error": {
+      "class": "ParseException",
+      "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'BINDING'.(line 1, pos 32)\n\n== SQL ==\nALTER VIEW cat.db.v WITH SCHEMA BINDING\n--------------------------------^^^\n",
+      "condition": "PARSE_SYNTAX_ERROR",
+      "sqlstate": "42601"
+     }
+    },
+    {
+     "sql": "ALTER VIEW cat.db.v WITH SCHEMA COMPENSATION",
+     "error": {
+      "class": "ParseException",
+      "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'COMPENSATION'.(line 1, pos 32)\n\n== SQL ==\nALTER VIEW cat.db.v WITH SCHEMA COMPENSATION\n--------------------------------^^^\n",
+      "condition": "PARSE_SYNTAX_ERROR",
+      "sqlstate": "42601"
+     }
+    },
+    {
+     "sql": "ALTER VIEW cat.db.v WITH SCHEMA TYPE EVOLUTION",
+     "error": {
+      "class": "ParseException",
+      "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'TYPE'.(line 1, pos 32)\n\n== SQL ==\nALTER VIEW cat.db.v WITH SCHEMA TYPE EVOLUTION\n--------------------------------^^^\n",
+      "condition": "PARSE_SYNTAX_ERROR",
+      "sqlstate": "42601"
+     }
+    },
+    {
+     "sql": "ALTER VIEW cat.db.v WITH SCHEMA EVOLUTION",
+     "error": {
+      "class": "ParseException",
+      "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'EVOLUTION'.(line 1, pos 32)\n\n== SQL ==\nALTER VIEW cat.db.v WITH SCHEMA EVOLUTION\n--------------------------------^^^\n",
+      "condition": "PARSE_SYNTAX_ERROR",
+      "sqlstate": "42601"
+     }
+    }
+   ]
+  },
+  {
+   "id": "alter_schema_binding_missing",
+   "steps": [
+    {
+     "sql": "ALTER VIEW cat.db.v WITH SCHEMA EVOLUTION",
+     "error": {
+      "class": "ParseException",
+      "message": "\n[PARSE_SYNTAX_ERROR] Syntax error at or near 'EVOLUTION'.(line 1, pos 32)\n\n== SQL ==\nALTER VIEW cat.db.v WITH SCHEMA EVOLUTION\n--------------------------------^^^\n",
+      "condition": "PARSE_SYNTAX_ERROR",
+      "sqlstate": "42601"
      }
     }
    ]

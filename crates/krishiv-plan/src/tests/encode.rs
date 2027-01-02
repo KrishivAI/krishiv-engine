@@ -486,8 +486,17 @@ fn time_travel_enters_the_key_of_a_read() {
         })
     };
     let branch = |b: &str| TimeTravel::Resolved(Canonical::Branch(b.to_owned()));
+    let derived = |table: &str, of: Canonical| {
+        TimeTravel::Resolved(Canonical::Metadata {
+            table: table.to_owned(),
+            of: Box::new(of),
+        })
+    };
     let travels = [
         None,
+        Some(derived("files", Canonical::Current)),
+        Some(derived("files", Canonical::Snapshot(1))),
+        Some(derived("changes", Canonical::Current)),
         Some(TimeTravel::Spec(version("1"))),
         Some(TimeTravel::Spec(version("2"))),
         Some(TimeTravel::Spec(TableVersionSpec::TimestampMicros(1))),

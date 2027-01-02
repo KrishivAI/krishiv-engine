@@ -11,13 +11,16 @@
 //! expression still counts), never under: a plan node this walk does not prove (an unresolved
 //! form) makes every table read whole rows.
 //! Each scan is its own appearance: one that reads no column (as `count(*)` does) reads whole
-//! rows and asks the table, whatever other appearances of the same table read. A subtree shared
+//! rows and asks the table, whatever other appearances of the same table read. So does one of a
+//! derived table (`t.files`): its rows hold bounds and paths of every column. A subtree shared
 //! through `Shift` instances is one appearance (the union of what its instances read), so the
 //! walk stays linear in the distinct nodes.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::{ExprNode, JoinCondition, LogicalPlan, PlanNode, ReadSource, ResolvedExpr};
+use crate::{
+    Canonical, ExprNode, JoinCondition, LogicalPlan, PlanNode, ReadSource, ResolvedExpr, TimeTravel,
+};
 
 use super::bind::{Bindings, BoundTable};
 
@@ -84,6 +87,8 @@ pub(super) fn column_reads(
             .filter(|(id, _)| walk.refs.contains(id))
             .map(|(_, name)| name)
             .collect();
+        // A derived table (`t.files`) tells of every column of its table: whole rows.
+        let read = if scan.derived { Vec::new() } else { read };
         for &i in securables {
             if let (Some(r), Some(seen)) = (reads.get_mut(i), attributed.get_mut(i)) {
                 if !*seen {
@@ -136,6 +141,8 @@ pub(super) fn hint_reads(plan: &LogicalPlan) -> (HashSet<u64>, bool) {
 struct Scan {
     name: Vec<String>,
     columns: Vec<(u64, String)>,
+    /// It reads what is derived from the table ([`Canonical::Metadata`]): the columns are not the table's.
+    derived: bool,
 }
 
 #[derive(Default)]
@@ -203,7 +210,13 @@ impl Walk {
             }
             match &p.node {
                 PlanNode::Scan(crate::Scan { source, output, .. }) | PlanNode::StreamScan(crate::StreamScan { source, output }) => match source {
-                    ReadSource::Table { name, .. } => {
+                    ReadSource::Table {
+                        name, time_travel, ..
+                    } => {
+                        let derived = matches!(
+                            time_travel,
+                            Some(TimeTravel::Resolved(Canonical::Metadata { .. }))
+                        );
                         let columns = output
                             .iter()
                             .filter_map(|c| Some((c.id.0.checked_add(off)?, c.name.clone())))
@@ -214,6 +227,7 @@ impl Walk {
                         self.scans.push(Scan {
                             name: name.clone(),
                             columns,
+                            derived,
                         });
                     }
                     // Paths are checked as path securables; a local relation is data the client

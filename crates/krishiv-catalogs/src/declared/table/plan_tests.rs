@@ -303,6 +303,31 @@ fn a_failed_plan_fails_the_read() {
     assert!(!e.to_string().contains("secret text"), "{e}");
 }
 
+/// What the manifests tell is not the catalog's answer: no table derived from them is read, and never the table's own
+/// rows in its place.
+#[test]
+fn a_planned_table_has_no_metadata_tables_or_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (table, tasks) = table(dir.path());
+    let plan = json!({"status": "completed", "file-scan-tasks": tasks});
+    let server = catalog(&table, move |_| ok(&plan));
+    let s = session(&server, None);
+    for name in ["files", "snapshots", "files.branch_main", "changes"] {
+        let sql = format!("SELECT * FROM lake.db.t.{name}");
+        let e = block_on(async { s.sql(&sql).await?.collect().await }).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivUnsupportedFeature,
+            "{sql}: {e}"
+        );
+        assert!(
+            e.to_string().contains("whose scans the catalog plans"),
+            "{sql}: {e}"
+        );
+    }
+    assert!(calls(&server).is_empty(), "{:?}", calls(&server));
+}
+
 /// A plan cannot name a file outside what the catalog's location rule allows, a delete file included.
 #[test]
 fn a_planned_file_at_a_refused_location_fails_the_read() {

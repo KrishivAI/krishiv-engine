@@ -503,6 +503,8 @@ mod branch_write_tests;
 #[cfg(test)]
 mod call_tests;
 #[cfg(test)]
+mod changes_session_tests;
+#[cfg(test)]
 mod commit_events_tests;
 #[cfg(test)]
 mod compute_table_stats_tests;
@@ -516,6 +518,8 @@ mod ddl_tests;
 mod default_tests;
 #[cfg(all(test, any(feature = "unity-session", feature = "hive-session")))]
 mod delta_test_tables;
+#[cfg(test)]
+mod derived_access_tests;
 #[cfg(test)]
 mod dml_tests;
 #[cfg(test)]

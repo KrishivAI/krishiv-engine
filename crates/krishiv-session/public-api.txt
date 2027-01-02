@@ -1183,7 +1183,7 @@ pub fn krishiv_session::catalog_registry::ServerIdentity::as_soft_delete(&self) 
 pub fn krishiv_session::catalog_registry::ServerIdentity::as_sql_views(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerSqlViews>
 pub fn krishiv_session::catalog_registry::ServerIdentity::as_views(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerViews>
 pub fn krishiv_session::catalog_registry::ServerIdentity::as_write(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerWrite>
-pub fn krishiv_session::catalog_registry::ServerIdentity::base_table(&self, &krishiv_plan::analyzer::catalog::TableIdent) -> core::option::Option<krishiv_plan::analyzer::catalog::TableIdent>
+pub fn krishiv_session::catalog_registry::ServerIdentity::base_tables(&self, &krishiv_plan::analyzer::catalog::TableIdent) -> alloc::vec::Vec<krishiv_plan::analyzer::catalog::TableIdent>
 pub fn krishiv_session::catalog_registry::ServerIdentity::epoch(&self) -> u64
 pub fn krishiv_session::catalog_registry::ServerIdentity::invalidate(&self, &krishiv_session::catalog_registry::CatalogCaller, &krishiv_plan::analyzer::catalog::TableIdent)
 pub fn krishiv_session::catalog_registry::ServerIdentity::list_namespaces<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::vec::Vec<alloc::vec::Vec<alloc::string::String>>>, krishiv_common::error::KrishivError>>
@@ -1214,7 +1214,7 @@ pub fn krishiv_session::catalog_registry::CallerCatalog::as_soft_delete(&self) -
 pub fn krishiv_session::catalog_registry::CallerCatalog::as_sql_views(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerSqlViews>
 pub fn krishiv_session::catalog_registry::CallerCatalog::as_views(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerViews>
 pub fn krishiv_session::catalog_registry::CallerCatalog::as_write(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerWrite>
-pub fn krishiv_session::catalog_registry::CallerCatalog::base_table(&self, &krishiv_plan::analyzer::catalog::TableIdent) -> core::option::Option<krishiv_plan::analyzer::catalog::TableIdent>
+pub fn krishiv_session::catalog_registry::CallerCatalog::base_tables(&self, &krishiv_plan::analyzer::catalog::TableIdent) -> alloc::vec::Vec<krishiv_plan::analyzer::catalog::TableIdent>
 pub fn krishiv_session::catalog_registry::CallerCatalog::epoch(&self) -> u64
 pub fn krishiv_session::catalog_registry::CallerCatalog::invalidate(&self, &krishiv_session::catalog_registry::CatalogCaller, &krishiv_plan::analyzer::catalog::TableIdent)
 pub fn krishiv_session::catalog_registry::CallerCatalog::list_namespaces<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::vec::Vec<alloc::vec::Vec<alloc::string::String>>>, krishiv_common::error::KrishivError>>
@@ -1230,7 +1230,7 @@ pub fn krishiv_session::catalog_registry::ServerIdentity::as_soft_delete(&self) 
 pub fn krishiv_session::catalog_registry::ServerIdentity::as_sql_views(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerSqlViews>
 pub fn krishiv_session::catalog_registry::ServerIdentity::as_views(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerViews>
 pub fn krishiv_session::catalog_registry::ServerIdentity::as_write(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerWrite>
-pub fn krishiv_session::catalog_registry::ServerIdentity::base_table(&self, &krishiv_plan::analyzer::catalog::TableIdent) -> core::option::Option<krishiv_plan::analyzer::catalog::TableIdent>
+pub fn krishiv_session::catalog_registry::ServerIdentity::base_tables(&self, &krishiv_plan::analyzer::catalog::TableIdent) -> alloc::vec::Vec<krishiv_plan::analyzer::catalog::TableIdent>
 pub fn krishiv_session::catalog_registry::ServerIdentity::epoch(&self) -> u64
 pub fn krishiv_session::catalog_registry::ServerIdentity::invalidate(&self, &krishiv_session::catalog_registry::CatalogCaller, &krishiv_plan::analyzer::catalog::TableIdent)
 pub fn krishiv_session::catalog_registry::ServerIdentity::list_namespaces<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::vec::Vec<alloc::vec::Vec<alloc::string::String>>>, krishiv_common::error::KrishivError>>

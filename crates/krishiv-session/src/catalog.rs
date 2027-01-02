@@ -60,6 +60,7 @@ mod identities;
 use self::global_views::is_shared_name;
 pub(crate) use self::global_views::{GlobalViewSets, GlobalViews};
 mod key_facts;
+mod metadata_paths;
 mod ndv_sampling;
 mod pinning;
 pub(crate) use self::pinning::pin_temp_tables;
@@ -1728,6 +1729,7 @@ pub(crate) struct ReadCandidate {
     /// The metric view of a declared catalog the name is.
     pub(crate) declared: Option<TableIdent>,
     /// Whether the catalog says [`Self::declared`] exists but does not show it to the caller.
+    /// Without one: whether the catalog failed to say if the name is a view.
     pub(crate) withheld: bool,
 }
 

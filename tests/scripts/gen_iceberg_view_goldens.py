@@ -105,6 +105,15 @@ CASES: list[tuple[str, list[Any]]] = [
     ("create_star", ["CREATE VIEW cat.db.v AS SELECT * FROM cat.db.t", "ALTER TABLE cat.db.t ADD COLUMN z INT", READ]),
     ("create_schema_binding", ["CREATE VIEW cat.db.v WITH SCHEMA EVOLUTION AS " + Q]),
     (
+        "create_schema_binding_widened",
+        [
+            "CREATE VIEW cat.db.v WITH SCHEMA EVOLUTION AS SELECT * FROM cat.db.t",
+            "ALTER TABLE cat.db.t ALTER COLUMN a TYPE BIGINT",
+            "ALTER TABLE cat.db.t ADD COLUMN c INT",
+            READ,
+        ],
+    ),
+    (
         "create_temp_view_reference",
         ["CREATE TEMPORARY VIEW tv AS SELECT 1 AS x", "CREATE VIEW cat.db.v AS SELECT * FROM tv"],
     ),
@@ -321,6 +330,18 @@ CASES: list[tuple[str, list[Any]]] = [
         ],
     ),
     ("alter_as", [V, "ALTER VIEW cat.db.v AS SELECT 1 AS x"]),
+    ("alter_as_missing", ["ALTER VIEW cat.db.v AS SELECT 1 AS x"]),
+    (
+        "alter_schema_binding",
+        [
+            V,
+            *(
+                f"ALTER VIEW cat.db.v WITH SCHEMA {m}"
+                for m in ("BINDING", "COMPENSATION", "TYPE EVOLUTION", "EVOLUTION")
+            ),
+        ],
+    ),
+    ("alter_schema_binding_missing", ["ALTER VIEW cat.db.v WITH SCHEMA EVOLUTION"]),
     ("alter_missing", ["ALTER VIEW cat.db.v SET TBLPROPERTIES ('k'='v')", "ALTER VIEW cat.db.v RENAME TO cat.db.w"]),
     (
         "alter_table_on_view",

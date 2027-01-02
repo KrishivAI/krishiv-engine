@@ -52,6 +52,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/conf.rs` configuration snapshot taken per query
 - `src/spark_catalog.rs` `Session::catalog()`: `Database`/`Table`/`Column`/`Function` structs
 - `src/catalog/declared.rs` the declared-catalog tables one query loads, by name, version and options
+- `src/catalog/metadata_paths.rs` `HiddenPaths`, the path columns of a metadata table under confinement
+- `src/table_commands/changelog_view.rs` `CALL system.create_changelog_view`
 - `src/function_commands.rs` `DROP [TEMPORARY] FUNCTION` and `REFRESH FUNCTION` with Spark's refusals
 - `src/streaming.rs`, `src/streaming/{reader,writer}.rs` (feature `streaming`, DS-2) `Session::read_stream` / `DataFrame::{is_streaming,write_stream}`: `DataStreamReader` and `DataStreamWriter` with Spark's refusals
 - `src/stream/start.rs` `start`: from the writer's request to a running query, its source and its sink
@@ -93,6 +95,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/catalog_decl.rs` `CatalogDeclarations::parse`
 - `src/catalog_registry.rs` `CatalogFactory`, `CatalogDeps`, `CatalogSetup`, `CatalogRegistry`, `DeclaredView`
 - `src/secrets.rs` + `src/secrets/` the secret scopes behind `secret('<scope>', '<key>')`: declarations, providers, `SessionSecrets`, `check_server_secrets`
+- `src/catalog_registry/declared_key.rs` `DeclaredKey`, a declared table's key in one query
 - `src/catalog_registry/views.rs` `CallerSqlViews`, the view half of a declared catalog
 - `src/table_commands/declared_sql_views.rs` `CREATE VIEW` / `ALTER VIEW` of a declared catalog's view; `src/table_commands/view_query.rs` the query of any `CREATE VIEW`
 - `src/catalog/expand/catalog_views.rs`, `src/session/expansion.rs` reads of views a declared catalog stores: loaded in rounds, each once per query
@@ -107,6 +110,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/grants/` the `grants` provider: `Grants` and `GrantsPolicy`
 - Read-only sessions: `Session::new_read_only_session_as_with_profile` / `new_read_only_session_with_profile` wrap the policy (`access.rs`, `tests/read_only_use.rs`, `tests/access_audit.rs`)
 - `src/access/canonical_path_tests.rs`, `src/access/read_only_refusal_tests.rs` unit tests of `access.rs`
+- `src/access/base_reads.rs` `reads_base`: the read of a branch or tag name is its table's to decide
 - `src/access/audit_records.rs` the `krishiv::audit` records
 - `src/access/reserved_names.rs` the `KRISHIV_RESERVED_NAME` refusals
 - `src/access/statement_context.rs` `StatementContext`

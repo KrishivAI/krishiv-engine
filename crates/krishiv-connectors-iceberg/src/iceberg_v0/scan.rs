@@ -377,7 +377,13 @@ pub(crate) async fn read_capped(
 ) -> Result<bytes::Bytes, KrishivError> {
     let input = io.new_input(location).map_err(from_iceberg)?;
     let size = match declared {
-        Some(n) => n,
+        Some(n) => {
+            // The refusal below names the location: the storage refuses one the reader may not learn first.
+            if n > max {
+                input.exists().await.map_err(from_iceberg)?;
+            }
+            n
+        }
         None => input.metadata().await.map_err(from_iceberg)?.size,
     };
     check_size(what, location, size, max)?;

@@ -42,32 +42,48 @@ struct Part {
     weight: i64,
 }
 
-/// The rows `changes` inserted and retracted, under the table's current schema whichever snapshot
-/// made them, as Spark's changelog scan reads them.
-///
-/// # Errors
-/// An unknown snapshot or parent; the errors of opening the two snapshots and of building the scans.
+/// [`snapshot_source_as`] under the current schema, for tests.
+#[cfg(test)]
 pub(in crate::iceberg_v0) async fn snapshot_source(
     table: &IcebergTable,
     changes: &SnapshotChanges,
     config: &Config,
 ) -> krishiv_exec::Result<Arc<dyn Source>> {
-    Ok(Arc::new(source_of(table, changes, config).await?))
+    let read = table.snapshot(&VersionSpec::Current)?;
+    snapshot_source_as(table, changes, read, config).await
+}
+
+/// The rows `changes` inserted and retracted, under the schema of `read` whichever snapshot
+/// made them, as Spark's changelog scan reads them.
+///
+/// # Errors
+/// An unknown snapshot or parent; the errors of opening the two snapshots and of building the scans.
+pub(super) async fn snapshot_source_as(
+    table: &IcebergTable,
+    changes: &SnapshotChanges,
+    read: TableSnapshot,
+    config: &Config,
+) -> krishiv_exec::Result<Arc<dyn Source>> {
+    Ok(Arc::new(source_of(table, changes, read, config).await?))
+}
+
+/// Whether the rows of `change` are a data file's, with no delete applied.
+pub(super) fn is_bare(change: &FileChange) -> bool {
+    match change {
+        FileChange::Added { deletes, .. } | FileChange::Removed { deletes, .. } => {
+            deletes.is_empty()
+        }
+        FileChange::DeletesChanged { .. } => false,
+    }
 }
 
 async fn source_of(
     table: &IcebergTable,
     changes: &SnapshotChanges,
+    read: TableSnapshot,
     config: &Config,
 ) -> krishiv_exec::Result<ChangelogSource> {
-    let read = table.snapshot(&VersionSpec::Current)?;
-    let bare = |c: &FileChange| match c {
-        FileChange::Added { deletes, .. } | FileChange::Removed { deletes, .. } => {
-            deletes.is_empty()
-        }
-        FileChange::DeletesChanged { .. } => false,
-    };
-    if changes.changes.iter().all(bare) {
+    if changes.changes.iter().all(is_bare) {
         return whole_files(table, &changes.changes, read, config);
     }
     let parent = table
@@ -95,7 +111,7 @@ async fn source_of(
     };
     let side = |p: &Option<IcebergTableProvider>, path: &str| {
         p.as_ref()
-            .ok_or_else(|| internal(format!("no snapshot to read {path} from")))?
+            .ok_or_else(|| internal("no snapshot to read a changed file from".to_owned()))?
             .file_scan_of(path)
     };
     let columns: Vec<ColumnPath> = read
@@ -820,8 +836,9 @@ pub(super) mod tests {
         let first = all.pop().unwrap();
         s.changes.extend(first.changes);
         assert!(s.changes.len() > 1);
+        let now = o.table.snapshot(&VersionSpec::Current).unwrap();
         let source =
-            o.rt.block_on(source_of(&o.table, &s, &Config::new()))
+            o.rt.block_on(source_of(&o.table, &s, now, &Config::new()))
                 .unwrap();
         assert_eq!(source.parts.len(), 1);
         let mut rows = Rows::new();

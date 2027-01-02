@@ -29,7 +29,7 @@ use futures::StreamExt;
 use krishiv_common::config::Config;
 use krishiv_common::error::{
     IncompatibleTableChangeAfterAnalysisColumnsMismatch, KrishivError,
-    KrishivMvTableMetadataUnsupported, TableOrViewNotFound,
+    KrishivMvTableMetadataUnsupported, TableOrViewNotFound, UnsupportedFeatureTableOperation,
 };
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::mv_table::MvTarget;
@@ -152,9 +152,17 @@ pub(super) fn write_branch(
 }
 
 /// Refuses a write whose name selects a fixed version (`t.tag_x`, `t.snapshot_id_1`): only the
-/// table's current state and a branch take one.
+/// table's current state and a branch take one. A metadata table (`t.files`) takes none.
 fn refuse_version_target(meta: &TableMeta) -> Result<(), KrishivError> {
-    match meta.canonical {
+    match &meta.canonical {
+        // Spark names the kind of write (`append in batch mode`), which is not known here.
+        Canonical::Metadata { table, .. } => Err(UnsupportedFeatureTableOperation {
+            table_name: krishiv_common::names::quote_parts(
+                &[&meta.ident.parts()[..], std::slice::from_ref(table)].concat(),
+            ),
+            operation: "writes".to_owned(),
+        }
+        .into()),
         Canonical::Snapshot(_) => Err(unsupported(&format!(
             "a write to {} at a fixed version (Cannot write to table with time travel)",
             krishiv_common::names::quote_parts(&meta.ident.parts())
@@ -578,8 +586,7 @@ impl Session {
         let Some(meta) = catalog.load_table(&id, read.clone(), form).await? else {
             return Ok(None);
         };
-        refuse_version_target(&meta)?;
-        if catalog.base_table(&id).is_some() {
+        if !catalog.base_tables(&id).is_empty() {
             let resolved = Securable::Table(meta.ident.clone());
             let allowed = authorize(
                 &*self.state.policy,
@@ -590,6 +597,8 @@ impl Session {
             .await;
             audit(self, krishiv_sql::StatementClass::Write, allowed)?;
         }
+        // After the check above: this refusal says what the table has.
+        refuse_version_target(&meta)?;
         Ok(Some(DeclaredTarget {
             parts: meta.ident.parts(),
             written: parts.to_vec(),

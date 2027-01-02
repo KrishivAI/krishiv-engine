@@ -34,7 +34,8 @@ use crate::{
 };
 pub(super) use authorize::securable_ident;
 use authorize::{
-    asked_privilege, authorize, authorize_as, authorize_usage, fold, reads, reads_table,
+    Told, asked_privilege, authorize, authorize_as, authorize_usage, fold, reads, reads_as,
+    refuse_derived, same_guard, told,
 };
 
 /// A table name as written in the plan, resolved.
@@ -1238,9 +1239,11 @@ async fn prefetch_reads(ctx: &AnalysisContext, b: &Bindings, found: &[Found<'_>]
         let Some((catalog, ident)) = locate(ctx, crate::table_parts(name)) else {
             continue;
         };
-        let base = catalog.base_table(&ident);
-        let names = [Some(ident), base].into_iter().flatten();
-        for ident in names.flat_map(|i| [fold(&i, cs), i]) {
+        let bases = catalog.base_tables(&ident);
+        for ident in std::iter::once(ident)
+            .chain(bases)
+            .flat_map(|i| [fold(&i, cs), i])
+        {
             let securable = Securable::Table(ident);
             let privilege = asked_privilege(ctx, &securable, ctx.mode.read_privilege());
             let item = (securable, privilege);
@@ -1370,6 +1373,11 @@ async fn load(
             }
             _ => (crate::table_parts(name), false),
         };
+        // A resolved scan of a derived table (`t.files`) names `t`: the catalog knows it by both.
+        let derived = canonical
+            .metadata_table()
+            .map(|table| [parts, &[table.to_owned()]].concat());
+        let parts = derived.as_deref().unwrap_or(parts);
         // What a table the catalog lacks may name as files: the name as written.
         let written = match name {
             [mark, _] if mark == crate::TEMPORARY_TABLE_PART => parts,
@@ -1462,14 +1470,15 @@ async fn load(
             // A name that may select a version of another table (`t.branch_x`) is that table's to
             // decide: refused as written, it is loaded when the policy lets `t` be read, and the
             // refusal is raised unless `t` is what the catalog found.
-            let base = catalog.base_table(&ident);
+            let mut bases = catalog.base_tables(&ident);
+            let mut may_base = false;
+            for base in &bases {
+                may_base = may_base || reads_as(ctx, b, &ident, base).await;
+            }
             let mut refused = None;
             for first in [securable_ident(&ident), securable_ident(&fold(&ident, cs))] {
                 let first = Securable::Table(first);
-                if let Some(base) = &base
-                    && !reads(ctx, b, &first).await
-                    && reads_table(ctx, b, base).await
-                {
+                if may_base && !reads(ctx, b, &first).await {
                     refused.get_or_insert(first);
                 } else {
                     spellings.push(authorize(ctx, b, &mut checked, first, origin).await?);
@@ -1513,26 +1522,49 @@ async fn load(
             let loaded = catalog
                 .load_table(&ident, read.clone(), form(parts, cs, temporary_only))
                 .await;
-            let of_base = match &loaded {
-                Ok(Some(m)) => m.ident.namespace.len() < ident.namespace.len(),
-                Ok(None) => false,
-                // Names what the table lacks: only for who may read the table.
-                Err(e) => e.error_class() == ErrorClass::KrishivTimeTravelNotFound,
-            };
+            let Told { of_base, derived } = told(
+                &*catalog,
+                &ident,
+                &loaded,
+                &read,
+                form(parts, cs, temporary_only),
+                refused.is_some(),
+            )
+            .await;
             if let Some(refused) = refused.take_if(|_| !of_base) {
                 authorize(ctx, b, &mut checked, refused, origin).await?;
             }
             // An answer without a table still tells of `t`: that it lacks a version (an older Spark's missing
-            // tag is no table at all), or that it exists.
-            if !matches!(loaded, Ok(Some(_)))
-                && let Some(base) = base
-            {
-                let base = Securable::Table(securable_ident(&base));
-                authorize(ctx, b, &mut checked, base, origin).await?;
+            // tag is no table at all), or that it exists. A version found is refused in the same words, so
+            // both name the table as written.
+            let bases = match &loaded {
+                Ok(Some(_)) if !of_base => Vec::new(),
+                // Refused on any of them, so none is looked for.
+                _ if !may_base => bases.pop().into_iter().collect(),
+                Ok(Some(m)) => {
+                    let depth = m.ident.namespace.len();
+                    bases.retain(|base| base.namespace.len() == depth);
+                    bases
+                }
+                _ => super::told_of(&*catalog, bases, form(parts, cs, temporary_only)).await,
+            };
+            for base in bases {
+                let named = (&ident, derived);
+                refuse_derived(ctx, b, named, &base, refused.as_ref(), origin).await?;
+                let written = Securable::Table(securable_ident(&base));
+                let written = authorize(ctx, b, &mut checked, written, origin).await?;
+                let folded = Securable::Table(securable_ident(&fold(&base, cs)));
+                spellings.push(authorize(ctx, b, &mut checked, folded, origin).await?);
+                // Asked here too, so a version that is missing is refused as one that is found.
+                same_guard(ctx, b, &spellings, written, refused.as_ref(), origin)?;
+                spellings.push(written);
             }
             meta = loaded.map_err(failed)?;
             // The catalog answers a pin without knowing which selector chose it.
             if scan && let Some(m) = &mut meta {
+                if m.canonical.metadata_table() != canonical.metadata_table() {
+                    return Err(unsupported("a scan that does not match its table", origin));
+                }
                 m.canonical = canonical.clone();
             }
             if let Some(m) = &meta
@@ -1573,14 +1605,7 @@ async fn load(
             TableKind::View => Securable::View(securable_ident(&meta.ident)),
         };
         let securable = authorize(ctx, b, &mut checked, securable, origin).await?;
-        let guarded = b.policies.get(&securable);
-        if spellings.iter().any(|i| b.policies.get(i) != guarded) {
-            let (refused, privilege) = &b.securables[securable];
-            return Err(AnalysisError::new(
-                super::access::insufficient_permissions(&ctx.principal, refused, *privilege),
-                origin,
-            ));
-        }
+        same_guard(ctx, b, &spellings, securable, None, origin)?;
         // Told only to who may read the table, as the clause of a table that is missing is not told.
         if selected == Selected::Unevaluated {
             return Err(no_time_travel(meta.ident.to_string(), origin));

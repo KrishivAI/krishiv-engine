@@ -19,7 +19,7 @@ use krishiv_exec::files::{LocatedPath, PathLocator};
 use krishiv_io::StoreId;
 use krishiv_plan::analyzer::{
     AccessPolicy, NameForm, Principal, Privilege, Securable, SecurableUse, TableIdent, authorize,
-    authorize_quietly, insufficient_permissions, namespace_parts, table_ident,
+    authorize_quietly, insufficient_permissions, namespace_parts, table_ident, told_of,
 };
 use krishiv_plan::{SourceId, TableRead};
 use krishiv_sql::ast::{DdlName, ExprKind, Literal, Statement, TableOption};
@@ -31,6 +31,7 @@ use krishiv_sql::{
 mod analysis_stage;
 mod app;
 mod audit_records;
+mod base_reads;
 mod guarded_write;
 mod intersection;
 mod no_paths;
@@ -81,6 +82,16 @@ pub struct StatementInfo {
     /// rights of the session that reads it); then what it writes, creates
     /// or drops, and reads without a query, with no columns.
     pub securables: Vec<SecurableUse>,
+}
+
+/// Whether `statement` writes only a table it makes: a `CREATE TABLE` that replaces none.
+fn makes_its_table(statement: &Statement) -> bool {
+    let c = match statement {
+        Statement::CreateTable(c) => c,
+        Statement::CreatePipelineDataset(c) => &c.table,
+        _ => return false,
+    };
+    !c.or_replace && !c.replace_only
 }
 
 impl Session {
@@ -616,7 +627,7 @@ impl Session {
             let own_view = self.targets_own_view(statement, target.object, env);
             for (i, securable) in securables.into_iter().enumerate() {
                 let securable = self
-                    .branch_write_securable(securable, target.privilege, env)
+                    .branch_write_securable(securable, target.privilege, statement, env)
                     .await
                     .map_err(denied)?;
                 if !self.names_session_view(statement, &securable, target.privilege, env) {
@@ -694,7 +705,8 @@ impl Session {
     /// The table a write of `securable` changes: for a name that selects a branch of a declared
     /// table (`t.branch_b`) the table itself, so the privilege is asked on `t`; `securable`
     /// otherwise. `t.branch_b` may also be a table of the namespace `t`, which only the catalog
-    /// knows: it is asked when the principal may write one of the two, never before.
+    /// knows: it is asked when the principal may write one of the two, never before. The table a
+    /// `CREATE TABLE` of `statement` makes is the one it names, whatever the name selects now.
     ///
     /// # Errors
     /// The catalog's failure, for a principal that may write the base table.
@@ -702,27 +714,32 @@ impl Session {
         &self,
         securable: Securable,
         privilege: Privilege,
+        statement: &Statement,
         env: &QueryEnv,
     ) -> Result<Securable, KrishivError> {
         let Securable::Table(ident) = &securable else {
             return Ok(securable);
         };
-        if privilege != Privilege::Modify {
+        if privilege != Privilege::Modify || makes_its_table(statement) {
             return Ok(securable);
         }
         let Some(catalog) = env.catalog.declared_catalog(&ident.catalog) else {
             return Ok(securable);
         };
-        let Some(base) = catalog.base_table(ident).map(Securable::Table) else {
+        let bases = catalog.base_tables(ident);
+        if bases.is_empty() {
             return Ok(securable);
-        };
+        }
         let may = async |on: &Securable| {
             authorize_quietly(&*self.state.policy, &self.state.principal, on, privilege)
                 .await
                 .is_ok()
         };
-        let may_base = may(&base).await;
-        if !may_base && !may(&securable).await {
+        let mut may_ask = may(&securable).await;
+        for base in &bases {
+            may_ask = may_ask || may(&Securable::Table(base.clone())).await;
+        }
+        if !may_ask {
             return Ok(securable);
         }
         let form = NameForm {
@@ -730,13 +747,26 @@ impl Session {
             qualified: true,
             temporary_only: false,
         };
-        match catalog.load_table(ident, TableRead::Current, form).await {
-            // The answer names the table the catalog found: the base has a shorter namespace.
-            Ok(Some(meta)) if meta.ident.namespace.len() < ident.namespace.len() => Ok(base),
-            Ok(_) => Ok(securable),
-            Err(e) if may_base => Err(e),
+        let loaded = catalog.load_table(ident, TableRead::Current, form).await;
+        // A table the principal may not write that an answer without a table tells about.
+        let mut closed = None;
+        if !matches!(loaded, Ok(Some(_))) {
+            for base in told_of(&*catalog, bases, form).await {
+                let base = Securable::Table(base);
+                if closed.is_none() && !may(&base).await {
+                    closed = Some(base);
+                }
+            }
+        }
+        match loaded {
+            // The answer names the table the catalog found, whose namespace is shorter than the
+            // name's: the base, or for `t.files.branch_b` a real table `t.files`.
+            Ok(Some(meta)) if meta.ident.namespace.len() < ident.namespace.len() => {
+                Ok(Securable::Table(meta.ident))
+            }
+            Ok(_) => Ok(closed.unwrap_or(securable)),
             // Refused on the table itself, so the failure tells nothing about it.
-            Err(_) => Ok(base),
+            Err(e) => closed.ok_or(e),
         }
     }
 
@@ -748,12 +778,13 @@ impl Session {
     pub(crate) async fn place_branch_writes(
         &self,
         used: Vec<SecurableUse>,
+        statement: &Statement,
         env: &QueryEnv,
     ) -> Result<Vec<SecurableUse>, KrishivError> {
         let mut out: Vec<SecurableUse> = Vec::with_capacity(used.len());
         for mut one in used {
             one.securable = self
-                .branch_write_securable(one.securable, one.privilege, env)
+                .branch_write_securable(one.securable, one.privilege, statement, env)
                 .await?;
             merge_reads(&mut out, std::slice::from_ref(&one));
         }
@@ -835,6 +866,8 @@ impl Session {
         for read in reads {
             let ident =
                 table_ident(catalogs, &read.written).ok_or_else(|| unplaceable("an empty name"))?;
+            // Not a view, so the name may select a version of another table.
+            let is_table = read.view.is_none() && read.declared.is_none() && !read.withheld;
             let mut securables = vec![Securable::Table(ident.clone())];
             if fold {
                 let lower = folded(&ident);
@@ -869,6 +902,12 @@ impl Session {
                 } else {
                     wanted
                 };
+                if is_table
+                    && base_reads::reads_base(env, principal, &ident, &securable, privilege).await
+                {
+                    checked.push(securable);
+                    continue;
+                }
                 // The analysis' policy: the session's, quiet in a trial (`QuietPolicy`). A row
                 // filter or column mask on a table's `Select` is no refusal here: Bind asks again
                 // and places the barrier over the read (E14). Anything else refuses it.

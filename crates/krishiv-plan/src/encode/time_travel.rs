@@ -7,7 +7,8 @@ use crate::{Canonical, Pin, ReadSource, TableVersionSpec, TimeTravel, VersionCla
 impl<'a> Encoder<'_, 'a> {
     /// Tag 1 a version string, 2 a timestamp in micros, 3 an unfolded `TIMESTAMP AS OF`
     /// expression, 4 a clause not yet lowered, 5 what a catalog resolved it to (then 0 the current
-    /// version, 1 a branch, 2 a snapshot), 6 a spec with reference options.
+    /// version, 1 a branch, 2 a snapshot, 3 a table derived from one of these: its name, then the
+    /// version), 6 a spec with reference options.
     pub(super) fn time_travel(&mut self, t: &'a TimeTravel) {
         match t {
             TimeTravel::Spec(spec) => self.version_spec(spec),
@@ -18,17 +19,26 @@ impl<'a> Encoder<'_, 'a> {
             TimeTravel::Unlowered => self.u8(4),
             TimeTravel::Resolved(c) => {
                 self.u8(5);
-                match c {
-                    Canonical::Current => self.u8(0),
-                    Canonical::Branch(name) => {
-                        self.u8(1);
-                        self.str(name);
-                    }
-                    Canonical::Snapshot(id) => {
-                        self.u8(2);
-                        self.i64(*id);
-                    }
-                }
+                self.canonical(c);
+            }
+        }
+    }
+
+    fn canonical(&mut self, c: &'a Canonical) {
+        match c {
+            Canonical::Current => self.u8(0),
+            Canonical::Branch(name) => {
+                self.u8(1);
+                self.str(name);
+            }
+            Canonical::Snapshot(id) => {
+                self.u8(2);
+                self.i64(*id);
+            }
+            Canonical::Metadata { table, of } => {
+                self.u8(3);
+                self.str(table);
+                self.canonical(of);
             }
         }
     }

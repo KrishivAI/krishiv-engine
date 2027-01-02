@@ -181,7 +181,7 @@ impl Expander<'_> {
             written: name.to_vec(),
             view: view.map(|_| ident.parts()),
             declared: None,
-            withheld: false,
+            withheld: answer.is_err(),
         });
         // The read options that ask for time travel or a change feed range are refused as the clause is: the
         // view's text would drop them and answer with its current rows.

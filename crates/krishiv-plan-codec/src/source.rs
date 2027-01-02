@@ -105,6 +105,17 @@ pub(crate) fn read_source(
             "a read with a time travel clause".to_owned(),
         ));
     }
+    // The format has no word for a metadata table: sent on, it would read the rows of the table itself.
+    if let ReadSource::Table {
+        time_travel: Some(TimeTravel::Resolved(canonical)),
+        ..
+    } = source
+        && let Some(table) = canonical.metadata_table()
+    {
+        return Err(CodecError::Unsupported(format!(
+            "a read of the metadata table `{table}`"
+        )));
+    }
     let kind = match source {
         ReadSource::Table {
             time_travel: _,

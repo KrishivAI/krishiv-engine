@@ -24,7 +24,7 @@ use crate::barrier::PolicyRef;
 use crate::expr::{Expr, ExprNode, ResolvedExpr};
 use crate::function::FunctionId;
 use crate::origin::Origin;
-use crate::{BoundColumn, PlanNode};
+use crate::{BoundColumn, Canonical, PlanNode};
 
 impl Resolver<'_> {
     /// `rel`, the read of [`super::bind::Bindings::securables`] entry `securable`, under its row
@@ -86,6 +86,24 @@ impl Resolver<'_> {
         if !feed {
             return Ok(());
         }
+        self.refuse_guarded(origin, securable)
+    }
+
+    /// Refuses a read of what is derived from the table `securable` (`t.files`, `t.changes`) when a row
+    /// filter or column mask guards it: file paths, bounds and past rows are not reached by either.
+    pub(super) fn refuse_guarded_metadata(
+        &self,
+        origin: Origin,
+        securable: usize,
+        canonical: &Canonical,
+    ) -> Result<(), AnalysisError> {
+        if canonical.metadata_table().is_none() || !self.b.policies.contains_key(&securable) {
+            return Ok(());
+        }
+        self.refuse_guarded(origin, securable)
+    }
+
+    fn refuse_guarded(&self, origin: Origin, securable: usize) -> Result<(), AnalysisError> {
         let (table, privilege) = self.b.securables[securable].clone();
         self.ctx
             .policy

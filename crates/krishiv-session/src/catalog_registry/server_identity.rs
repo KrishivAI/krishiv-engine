@@ -67,8 +67,8 @@ impl CallerCatalog for ServerIdentity {
         self.0.epoch()
     }
 
-    fn base_table(&self, id: &TableIdent) -> Option<TableIdent> {
-        self.0.base_table(id)
+    fn base_tables(&self, id: &TableIdent) -> Vec<TableIdent> {
+        self.0.base_tables(id)
     }
 
     fn as_soft_delete(&self) -> Option<&dyn CallerSoftDelete> {

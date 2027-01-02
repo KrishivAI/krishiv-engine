@@ -22,7 +22,7 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/iceberg-1.12.0/changelog")
 }
 
-fn open(name: &str) -> (Oracle, Value, Vec<i64>) {
+pub(super) fn open(name: &str) -> (Oracle, Value, Vec<i64>) {
     let text = std::fs::read_to_string(root().join("wh/EXPECTED.json")).unwrap();
     let exp: Value = serde_json::from_str(&text).unwrap();
     let ids = exp[name]["snapshots"]
@@ -34,14 +34,14 @@ fn open(name: &str) -> (Oracle, Value, Vec<i64>) {
     (open_table_in(&root(), name, &exp), exp[name].clone(), ids)
 }
 
-fn index(value: &Value) -> usize {
+pub(super) fn index(value: &Value) -> usize {
     usize::try_from(value.as_u64().unwrap()).unwrap()
 }
 
 /// (ordinal, commit snapshot) -> the rows it inserted (+) and retracted (-).
-type Changes = BTreeMap<(usize, i64), Rows>;
+pub(super) type Changes = BTreeMap<(usize, i64), Rows>;
 
-fn spark(range: &Value, ids: &[i64]) -> Changes {
+pub(super) fn spark(range: &Value, ids: &[i64]) -> Changes {
     let mut out = Changes::new();
     for row in range["rows"].as_array().unwrap() {
         let row = row.as_array().unwrap();

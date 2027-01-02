@@ -58,13 +58,13 @@ use krishiv_common::error::{
     TableOrViewAlreadyExists,
 };
 use krishiv_common::secret::{OptionValue, SecretString};
-use krishiv_connectors_iceberg::plan::{Selector, VersionSpec};
+use krishiv_connectors_iceberg::plan::VersionSpec;
 use krishiv_connectors_iceberg::procedure as maintenance_procedure;
 use krishiv_connectors_iceberg::rest_plan::{PlanRequest, ServerPlan};
 use krishiv_connectors_iceberg::{
-    IcebergMetadata, IcebergTable, IcebergTableProvider, IcebergViewMetadata, ProcedureTables,
-    RestCommitTransport, ServerPlannedProvider, StorageRegistration, TransportFailure,
-    TransportReply, WriteBranch,
+    ChangesProvider, IcebergMetadata, IcebergTable, IcebergTableProvider, IcebergViewMetadata,
+    MetadataTableProvider, ProcedureTables, RestCommitTransport, ServerPlannedProvider,
+    StorageRegistration, TransportFailure, TransportReply, WriteBranch,
 };
 use krishiv_exec::files::PathLocator;
 use krishiv_exec::planner::TableProvider;
@@ -81,7 +81,7 @@ use krishiv_store::CredentialScope;
 use krishiv_store::RemoteSigner;
 
 use super::iceberg_read::{
-    LastPart, base_table, describe, followed_branch, is_writable, metadata_table_refused,
+    Candidate, DerivedRead, Described, Part, candidates, describe, followed_branch, is_writable,
     write_branch,
 };
 use super::rest_views::{self, RestViewWrite};
@@ -97,31 +97,6 @@ use crate::iceberg_rest::{
     Snapshots,
 };
 use crate::location::{LocationPolicy, LocationRule, RemoteLocationPolicy, refused};
-
-/// Iceberg's metadata table names (`MetadataTableType` at apache-iceberg-1.12.0), lower case.
-const METADATA_TABLES: [&str; 16] = [
-    "entries",
-    "files",
-    "data_files",
-    "delete_files",
-    "history",
-    "metadata_log_entries",
-    "snapshots",
-    "refs",
-    "manifests",
-    "partitions",
-    "all_data_files",
-    "all_delete_files",
-    "all_files",
-    "all_manifests",
-    "all_entries",
-    "position_deletes",
-];
-
-/// Whether `name` is an Iceberg metadata table name, in any letter case.
-pub(super) fn is_metadata_table(name: &str) -> bool {
-    METADATA_TABLES.iter().any(|m| m.eq_ignore_ascii_case(name))
-}
 
 /// How long a `loadTable` answer is kept (design P3-T067 §3.5, LH §2.3 `ttl(30s)`).
 pub(crate) const METADATA_TTL: Duration = Duration::from_secs(30);
@@ -228,45 +203,48 @@ impl RestCatalog {
         )
     }
 
-    /// The table `parent.table` read through the last part of a longer name: `t.branch_x` and the other selectors
-    /// read a version of it, a metadata table (`t.files`) is refused (design §4.1). Asked only once the longer
-    /// name itself is known to be no table, which is Iceberg's order; a caller who may not load `parent.table`
-    /// gets that table's error.
-    pub(super) async fn load_part(
+    /// The table of `candidate` as the end of a longer name asks for it: one of its versions (`t.branch_x`), one of
+    /// its metadata tables (`t.files`). Asked only once the longer name itself is known to be no table, which is
+    /// Iceberg's order; a caller who may not load the table gets that table's error. The outer `None` is no such
+    /// table, the inner one a table without that version.
+    pub(super) async fn load_candidate(
         &self,
         caller: &CatalogCaller,
-        (parent, table): (&[String], &str),
-        last: &str,
+        candidate: Candidate<'_>,
         read: &TableRead,
-    ) -> Result<Option<LoadedDeclared>, KrishivError> {
-        let Some(part) = LastPart::parse(last) else {
+    ) -> Result<Option<Option<LoadedDeclared>>, KrishivError> {
+        let Candidate {
+            namespace,
+            table,
+            part,
+        } = candidate;
+        let Some(loaded) = self.loaded(caller, namespace, table).await? else {
             return Ok(None);
         };
-        let Some(loaded) = self.loaded(caller, parent, table).await? else {
-            return Ok(None);
-        };
-        match part {
-            LastPart::MetadataTable => Err(metadata_table_refused(&self.name, parent, table, last)),
-            LastPart::Selector(s) => self.open(caller, (parent, table), loaded, Some(s), read),
-        }
+        self.open(caller, (namespace, table), loaded, part, read)
+            .map(Some)
     }
 
-    /// The loaded table `namespace.name` as `selector` and `read` ask for it.
+    /// The loaded table `namespace.name` as `part` and `read` ask for it.
     fn open(
         &self,
         caller: &CatalogCaller,
         (namespace, name): (&[String], &str),
         loaded: Arc<Loaded>,
-        selector: Option<Selector>,
+        part: Part,
         read: &TableRead,
     ) -> Result<Option<LoadedDeclared>, KrishivError> {
-        let Some((mut meta, spec)) = describe(
+        let Some(Described {
+            mut meta,
+            spec,
+            derived,
+        }) = describe(
             &self.name,
             namespace,
             name,
             &loaded.metadata,
             caller.profile,
-            selector,
+            part,
             read,
         )?
         else {
@@ -274,16 +252,19 @@ impl RestCatalog {
         };
         let relation = self.relation(namespace, name);
         let vended = self.vended_access(caller, namespace, name, &loaded, VendedOp::Read);
-        meta.identity = Some(iceberg_identity(
-            loaded.metadata.table_uuid(),
-            followed_branch(&meta.canonical),
-            &loaded.metadata_location,
-            if vended.is_some() {
-                TableStorage::Vended
-            } else {
-                TableStorage::Node
-            },
-        ));
+        // A derived table has none: who opens the identity would read the rows of the table itself.
+        if derived.is_none() {
+            meta.identity = Some(iceberg_identity(
+                loaded.metadata.table_uuid(),
+                followed_branch(&meta.canonical),
+                &loaded.metadata_location,
+                if vended.is_some() {
+                    TableStorage::Vended
+                } else {
+                    TableStorage::Node
+                },
+            ));
+        }
         // Only the current version and the head of a branch write: their commits are based on this answer's metadata.
         let branch = write_branch(&meta, read);
         let committer =
@@ -324,6 +305,7 @@ impl RestCatalog {
             } else {
                 spec
             },
+            derived,
             branch,
             committer: committer.map(Arc::new),
             registrations: Mutex::new(Vec::new()),
@@ -735,8 +717,8 @@ impl CallerCatalog for RestCatalog {
         self.epoch.load(Ordering::SeqCst)
     }
 
-    fn base_table(&self, id: &TableIdent) -> Option<TableIdent> {
-        super::iceberg_read::base_ident(id)
+    fn base_tables(&self, id: &TableIdent) -> Vec<TableIdent> {
+        super::iceberg_read::base_idents(id)
     }
 
     fn as_views(&self) -> Option<&dyn CallerViews> {
@@ -781,12 +763,20 @@ impl CallerCatalog for RestCatalog {
                 return Ok(None);
             }
             if let Some(loaded) = self.loaded(caller, &id.namespace, &id.name).await? {
-                return self.open(caller, (&id.namespace, &id.name), loaded, None, &read);
+                return self.open(
+                    caller,
+                    (&id.namespace, &id.name),
+                    loaded,
+                    Part::default(),
+                    &read,
+                );
             }
-            match base_table(&id.namespace) {
-                Some(base) => self.load_part(caller, base, &id.name, &read).await,
-                None => Ok(None),
+            for candidate in candidates(&id.namespace, &id.name) {
+                if let Some(found) = self.load_candidate(caller, candidate, &read).await? {
+                    return Ok(found);
+                }
             }
+            Ok(None)
         })
     }
 
@@ -1068,6 +1058,22 @@ impl ProcedureTables for RestProcedureTables {
         })
     }
 
+    /// The metadata the catalog answers with: a catalog declared read-only, or one whose files are
+    /// read with remote signing, answers it too.
+    fn metadata<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<IcebergMetadata, KrishivError>> {
+        Box::pin(async move {
+            let (namespace, table) = self.target(name)?;
+            self.catalog
+                .loaded(&self.caller, &namespace, &table)
+                .await?
+                .map(|l| l.metadata.clone())
+                .ok_or_else(|| self.not_found(name))
+        })
+    }
+
     fn register_storage(&self, name: &str) -> Result<(StorageRegistration, u64), KrishivError> {
         let (namespace, table) = self.target(name)?;
         self.check_writes(&namespace, &table)?;
@@ -1187,6 +1193,8 @@ struct RestTable {
     name: String,
     loaded: Arc<Loaded>,
     spec: VersionSpec,
+    /// The metadata table or changelog read in the table's place.
+    derived: Option<DerivedRead>,
     /// The branch a write commits to; `None` for the table itself.
     branch: Option<WriteBranch>,
     /// The commit endpoint, when the catalog writes and the table is at its current version or a branch's head.
@@ -1320,6 +1328,15 @@ impl RestTable {
                     self.relation
                 )));
             }
+            // The catalog answers with data files only, and may leave out files the caller must not see: the manifests
+            // would tell of them.
+            if self.derived.is_some() && self.planner.is_some() {
+                return Err(unsupported(format!(
+                    "reading the metadata tables or the changes of the Iceberg REST table {}, whose scans the \
+                     catalog plans",
+                    self.relation
+                )));
+            }
             // SK3 E2: the catalog's endpoint is never used; the store endpoint comes from fs.s3a.endpoint or
             // the process's AWS_* endpoint variables, and a store that is not there fails with no hint of why.
             if let Some(host) = &self.loaded.store_endpoint
@@ -1342,7 +1359,7 @@ impl RestTable {
             }
             let (provider, registration) = self.open_files(&inputs, write, None).await?;
             self.keep(registration);
-            Ok(Arc::new(provider) as Arc<dyn TableProvider>)
+            Ok(provider)
         })
     }
 
@@ -1391,11 +1408,12 @@ impl RestTable {
         inputs: &'a ScanInputs,
         write: bool,
         request: Option<PlanRequest>,
-    ) -> BoxFuture<'a, Result<(IcebergTableProvider, StorageRegistration), KrishivError>> {
+    ) -> BoxFuture<'a, Result<OpenedFiles, KrishivError>> {
         Box::pin(async move {
             // `storage = vended`: only the vended credentials, only under their prefixes, refused before any
             // storage request otherwise; never the server's own or ambient credentials.
-            let access = self.vended_write.as_ref().filter(|_| write);
+            let writes = write && self.derived.is_none();
+            let access = self.vended_write.as_ref().filter(|_| writes);
             // The catalog's plan first: it may bring the credentials the files are read with.
             let mut planned = match (&self.planner, request) {
                 (Some(p), Some(r)) => {
@@ -1429,6 +1447,7 @@ impl RestTable {
                 namespace: self.namespace.clone(),
                 name: self.name.clone(),
                 spec: self.spec.clone(),
+                derived: self.derived,
                 branch: self.branch.clone(),
                 committer: self
                     .committer
@@ -1441,6 +1460,9 @@ impl RestTable {
     }
 }
 
+/// A table's provider and the storage registration it reads through.
+pub(super) type OpenedFiles = (Arc<dyn TableProvider>, StorageRegistration);
+
 /// One declared Iceberg table as [`open_iceberg`] opens it.
 pub(super) struct OpenTable {
     /// The table's metadata document.
@@ -1452,6 +1474,8 @@ pub(super) struct OpenTable {
     pub(super) name: String,
     /// The version read.
     pub(super) spec: VersionSpec,
+    /// The metadata table or changelog read in the table's place; it never writes.
+    pub(super) derived: Option<DerivedRead>,
     /// The branch the table writes, with a commit endpoint; `None` for the table itself.
     pub(super) branch: Option<WriteBranch>,
     /// The commit endpoint, when the table writes.
@@ -1470,11 +1494,12 @@ pub(super) async fn open_iceberg(
     registration: StorageRegistration,
     inputs: &ScanInputs,
     what: &'static str,
-) -> Result<(IcebergTableProvider, StorageRegistration), KrishivError> {
+) -> Result<OpenedFiles, KrishivError> {
     let config = Arc::clone(&inputs.config);
     let slots = inputs.worker_slots;
+    let range = inputs.changes_range.clone();
     let handle = tokio::runtime::Handle::try_current().ok();
-    let work = move || -> Result<(IcebergTableProvider, StorageRegistration), KrishivError> {
+    let work = move || -> Result<OpenedFiles, KrishivError> {
         let mut opened = IcebergTable::from_metadata(
             &registration,
             &table.metadata,
@@ -1490,13 +1515,26 @@ pub(super) async fn open_iceberg(
         if let Some(planned) = table.planned {
             let provider =
                 IcebergTableProvider::open_planned(&opened, &table.spec, planned, &config, slots)?;
-            return Ok((provider, registration));
+            return Ok((Arc::new(provider), registration));
         }
         let open = async {
-            match &branch {
-                Some(b) => IcebergTableProvider::open_branch(&opened, b, &config, slots).await,
-                None => IcebergTableProvider::open(&opened, &table.spec, &config, slots).await,
-            }
+            let provider: Arc<dyn TableProvider> = match (table.derived, &branch) {
+                (Some(DerivedRead::Metadata { kind, snapshot }), _) => {
+                    Arc::new(MetadataTableProvider::open(Arc::new(opened), kind, snapshot).await?)
+                }
+                (Some(DerivedRead::Changes(dialect)), _) => {
+                    let base = Arc::new(opened);
+                    let (at, range) = (&table.spec, &range);
+                    Arc::new(ChangesProvider::open(base, at, dialect, range, &config).await?)
+                }
+                (None, Some(b)) => {
+                    Arc::new(IcebergTableProvider::open_branch(&opened, b, &config, slots).await?)
+                }
+                (None, None) => Arc::new(
+                    IcebergTableProvider::open(&opened, &table.spec, &config, slots).await?,
+                ),
+            };
+            Ok::<_, KrishivError>(provider)
         };
         let provider = match handle {
             Some(h) => h.block_on(open),

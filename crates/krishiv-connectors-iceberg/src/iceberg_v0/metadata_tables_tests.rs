@@ -11,23 +11,24 @@ use arrow_array::types::{
 };
 use arrow_array::{Array, RecordBatch};
 use arrow_schema::{DataType, Field, Fields, TimeUnit};
+use krishiv_common::error::ErrorClass;
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use serde_json::{Map, Value, json};
 
 use super::metadata_tables::MetadataTableKind;
 use super::oracle_tests::{Oracle, open_at};
 
-fn root() -> PathBuf {
+pub(super) fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/iceberg-1.12.0/metadata-tables")
 }
 
-fn goldens() -> Value {
+pub(super) fn goldens() -> Value {
     let text = std::fs::read_to_string(root().join("tables.json")).unwrap();
     serde_json::from_str(&text).unwrap()
 }
 
-fn open(name: &str) -> Oracle {
+pub(super) fn open(name: &str) -> Oracle {
     let dir = format!("wh/md/{name}/metadata");
     let version = std::fs::read_to_string(root().join(&dir).join("version-hint.text")).unwrap();
     let metadata = format!("file:/{dir}/v{}.metadata.json", version.trim());
@@ -127,7 +128,7 @@ fn value(array: &dyn Array, i: usize) -> Value {
     }
 }
 
-fn rows(batch: &RecordBatch) -> Vec<Value> {
+pub(super) fn rows(batch: &RecordBatch) -> Vec<Value> {
     let schema = batch.schema();
     let mut out: Vec<Value> = (0..batch.num_rows())
         .map(|i| {
@@ -235,7 +236,7 @@ fn normal(schema: &Value) -> Value {
 }
 
 /// The first place two values differ, so that a failure of a wide row stays readable.
-fn difference(at: &str, ours: &Value, spark: &Value) -> Option<String> {
+pub(super) fn difference(at: &str, ours: &Value, spark: &Value) -> Option<String> {
     match (ours, spark) {
         (Value::Object(a), Value::Object(b)) if a.keys().eq(b.keys()) => a
             .iter()
@@ -357,4 +358,40 @@ fn a_metadata_table_is_read_at_a_snapshot_as_spark_reads_it() {
     );
     // Four kinds by id, tag and first id; seven also by branch and a missing id.
     assert_eq!(compared, 4 * 3 + 7 * 5);
+}
+
+/// What a table read from manifests keeps in memory is charged to the query: a pool without room refuses it.
+#[test]
+fn a_metadata_table_without_memory_is_refused() {
+    let oracle = open("part");
+    let read = |kind, limit| {
+        let config = MemoryConfig {
+            limit: Some(limit),
+            ..MemoryConfig::default()
+        };
+        let pool = TreePool::new(&config).child("metadata", None);
+        let read = oracle
+            .rt
+            .block_on(oracle.table.metadata_table(kind, None, &pool));
+        assert_eq!(pool.reserved(), 0, "{}", kind.name());
+        read
+    };
+    for kind in [
+        MetadataTableKind::Files,
+        MetadataTableKind::Partitions,
+        MetadataTableKind::AllManifests,
+    ] {
+        let e = read(kind, 64).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::UnableToAcquireMemory,
+            "{}: {e}",
+            kind.name()
+        );
+        assert!(
+            read(kind, 16 << 20).unwrap().num_rows() > 0,
+            "{}",
+            kind.name()
+        );
+    }
 }

@@ -25,6 +25,7 @@
 //!   `SET`/`RESET` of one, or a session builder's, is `CANNOT_MODIFY_STATIC_CONFIG` for every
 //!   role (`conf.rs`, `runtime.rs`). Embedded sessions are unchanged.
 
+mod declared_key;
 mod server_identity;
 mod session;
 mod sql_views;
@@ -52,8 +53,9 @@ use krishiv_plan::analyzer::{
     CreateMode, DroppedKind, DroppedObject, NameForm, NamespaceChange, NamespaceInfo, Securable,
     SparkProfile, TableChange, TableIdent, TableInfo, TableMeta, ViewCatalog,
 };
-use krishiv_plan::{Canonical, Pin, ReadSource, Scan, TableRead, TableVersion};
+use krishiv_plan::{TableRead, TableVersion};
 
+pub(crate) use declared_key::DeclaredKey;
 pub use views::CallerViews;
 pub(crate) use views::RecordedView;
 
@@ -229,6 +231,9 @@ pub struct ScanInputs {
     pub worker_slots: u64,
     /// What a table read with credentials of its own builds its stores from (vended).
     pub stores: ScopedStores,
+    /// The read options that choose the range of an Iceberg changelog (`t.changes`), with lower-case names; empty for
+    /// every other read.
+    pub changes_range: BTreeMap<String, String>,
 }
 
 /// What a table read with credentials of its own (vended) builds its stores from: the query's
@@ -348,6 +353,7 @@ impl ScanInputs {
             config,
             worker_slots,
             stores,
+            changes_range: BTreeMap::new(),
         }
     }
 }
@@ -507,10 +513,10 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
         0
     }
 
-    /// As `Catalog::base_table`.
-    fn base_table(&self, id: &TableIdent) -> Option<TableIdent> {
+    /// As `Catalog::base_tables`.
+    fn base_tables(&self, id: &TableIdent) -> Vec<TableIdent> {
         let _ = id;
-        None
+        Vec::new()
     }
 
     /// As `Catalog::load_table`, for `caller`.
@@ -935,48 +941,6 @@ impl Declared {
 #[derive(Debug)]
 struct DeclaredCatalog(Arc<Declared>, CatalogCaller, Arc<DeclaredLoads>);
 
-/// The key of a declared table in one query: the parts a scan of it names (catalog, namespace,
-/// table, as the catalog spells them), what of the table it reads and the pin it was loaded at.
-/// A branch or snapshot read and a current read may share a pin and still read other providers.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct DeclaredKey {
-    name: Vec<String>,
-    canonical: Canonical,
-    pin: Option<Pin>,
-}
-
-impl DeclaredKey {
-    /// The key of the table a catalog answered with `meta`.
-    pub(crate) fn of(meta: &TableMeta) -> Self {
-        Self {
-            name: meta.ident.parts(),
-            canonical: meta.canonical.clone(),
-            pin: meta.pin,
-        }
-    }
-
-    /// The key of the table a resolved scan reads; `None` for a scan of files or local rows, or
-    /// one with a clause no catalog resolved.
-    pub(crate) fn of_scan(scan: &Scan) -> Option<Self> {
-        let ReadSource::Table {
-            name, time_travel, ..
-        } = &scan.source
-        else {
-            return None;
-        };
-        Some(Self {
-            name: name.clone(),
-            canonical: Canonical::of_scan(time_travel.as_ref())?,
-            pin: scan.version,
-        })
-    }
-
-    /// The table's name, as its catalog spells it.
-    pub(crate) fn name(&self) -> &[String] {
-        &self.name
-    }
-}
-
 /// The declared tables one query loaded and opened: the analysis records each table a
 /// declared catalog loaded; before planning each scanned one is opened once, so every scan of it
 /// in the query reads one provider.
@@ -1055,14 +1019,23 @@ impl DeclaredLoads {
     ///
     /// Analysing a resolved plan again loads a scan's pin, so the table is recorded as a snapshot
     /// read while the scan keeps the branch or current selector it was written with. When no key
-    /// matches, the table loaded for the same name and pin serves.
+    /// matches, the table loaded for the same name, metadata table (`t.files`) and pin serves.
     pub(crate) fn loaded(&self, key: &DeclaredKey) -> Option<Arc<dyn DeclaredTable>> {
         let loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        let exact = |held: &&DeclaredKey| {
+            (&held.name, &held.canonical, held.pin) == (&key.name, &key.canonical, key.pin)
+        };
         loaded
-            .get(key)
+            .keys()
+            .find(exact)
+            .and_then(|held| loaded.get(held))
             .or_else(|| {
                 let pin = key.pin?;
-                let same = |held: &&DeclaredKey| held.name == key.name && held.pin == Some(pin);
+                let same = |held: &&DeclaredKey| {
+                    held.name == key.name
+                        && held.pin == Some(pin)
+                        && held.canonical.metadata_table() == key.canonical.metadata_table()
+                };
                 loaded.keys().find(same).and_then(|held| loaded.get(held))
             })
             .cloned()
@@ -1099,14 +1072,16 @@ impl Catalog for DeclaredCatalog {
             .map_or(0, |c| c.epoch())
     }
 
-    fn base_table(&self, id: &TableIdent) -> Option<TableIdent> {
+    fn base_tables(&self, id: &TableIdent) -> Vec<TableIdent> {
         // Only a name with a table in its namespace has a base table, so any
         // other name does not build the catalog here: the load must be the
         // one that sees (and raises) a failed build.
         if id.namespace.len() < 2 {
-            return None;
+            return Vec::new();
         }
-        self.0.catalog().ok()?.base_table(id)
+        self.0
+            .catalog()
+            .map_or_else(|_| Vec::new(), |c| c.base_tables(id))
     }
 
     fn load_table<'a>(

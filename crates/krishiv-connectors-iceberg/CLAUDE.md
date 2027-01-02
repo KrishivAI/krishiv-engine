@@ -83,6 +83,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `tests.rs`, `prop_tests.rs`. Type goldens: `tests/fixtures/iceberg-1.12.0/types.json` at the repository root
 - `iceberg_v0/stream_source.rs` the Iceberg streaming source, tests in `stream_source_tests.rs`
 - `iceberg_v0/changelog.rs`: the files each snapshot of a range added, removed or changed the deletes; `changelog/range.rs`: the options and range of a `t.changes` read
+- `iceberg_v0/changelog/table.rs` `ChangesProvider`, `t.changes` as a table
+- `iceberg_v0/metadata_scan.rs` `MetadataTableProvider`, a metadata table as a scan
 
 ## Write conformance and round trip (PR-53b)
 `write_conformance_tests.rs`: two `#[ignore]`d tests run by `tests/scripts/iceberg_write_conformance.sh` (Docker; nightly job

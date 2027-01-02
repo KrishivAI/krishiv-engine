@@ -3,13 +3,6 @@
 //! is private: what leaves it is Krishiv types only.
 
 pub(crate) mod append;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "P4-T025: the changelog diff feeds the incremental-view source, a later step"
-    )
-)]
 pub(crate) mod changelog;
 pub(crate) mod commit;
 pub(crate) mod data_file;
@@ -38,6 +31,7 @@ mod merge_schema;
 pub(crate) mod metadata_answer;
 pub(crate) mod metadata_files;
 mod metadata_position_deletes;
+pub(crate) mod metadata_scan;
 pub(crate) mod metadata_tables;
 pub(crate) mod metastore_commit;
 pub(crate) mod mor_sink;
@@ -133,6 +127,8 @@ mod merge_schema_tests;
 mod merge_tests;
 #[cfg(test)]
 mod metadata_answer_tests;
+#[cfg(test)]
+mod metadata_scan_tests;
 #[cfg(test)]
 mod metadata_tables_tests;
 #[cfg(test)]

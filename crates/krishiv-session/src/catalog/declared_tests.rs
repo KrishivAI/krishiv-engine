@@ -48,6 +48,7 @@ struct Lake {
 type Written = Arc<Mutex<Vec<(&'static str, Vec<i32>)>>>;
 
 mod ddl;
+mod derived_target;
 mod writes;
 
 #[derive(Debug)]

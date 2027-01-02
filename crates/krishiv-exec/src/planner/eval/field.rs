@@ -5,11 +5,22 @@
 use std::sync::Arc;
 
 use arrow_array::RecordBatch;
-use arrow_schema::DataType as ArrowType;
+use arrow_schema::{DataType as ArrowType, Field};
 
 use super::{PhysExpr, Value};
 use crate::error::Result;
 use crate::planner::build::internal;
+
+/// Whether `field` holds the Spark type `declared` maps to. A scan's nested fields keep their
+/// metadata (Parquet and Iceberg field ids), which a plan's types do not have.
+fn holds(field: &Field, declared: &ArrowType) -> bool {
+    field.data_type() == declared
+        || krishiv_types::DataType::from_arrow_field(field).is_ok_and(|t| {
+            t.to_arrow_field(field.name().as_str(), field.is_nullable())
+                .data_type()
+                == declared
+        })
+}
 
 /// The field `ordinal` of `base` (of Arrow struct type).
 #[derive(Debug)]
@@ -55,8 +66,9 @@ pub(super) fn compile(
     let ArrowType::Struct(fields) = base.data_type() else {
         return Err(internal(&format!("a struct field of {}", base.data_type())));
     };
-    match fields.get(ordinal) {
-        Some(f) if f.data_type() == data_type => {}
+    // The type of the values: the struct's own, metadata included.
+    let data_type = match fields.get(ordinal) {
+        Some(f) if holds(f, data_type) => f.data_type().clone(),
         Some(f) => {
             return Err(internal(&format!(
                 "struct field {ordinal} declared as {data_type} is {}",
@@ -69,18 +81,18 @@ pub(super) fn compile(
                 fields.len()
             )));
         }
-    }
+    };
     Ok(Arc::new(GetField {
         base,
         ordinal,
-        data_type: data_type.clone(),
+        data_type,
         nullable,
     }))
 }
 
 #[cfg(test)]
 mod tests {
-    use arrow_schema::{Field, Fields};
+    use arrow_schema::Fields;
 
     use super::*;
 
@@ -95,6 +107,25 @@ mod tests {
             data_type: ArrowType::Struct(fields),
             nullable: true,
         })
+    }
+
+    /// The field ids a scan's nested fields carry are no other type; the values keep them, so a
+    /// field of the field compiles too. Another type under them is still refused.
+    #[test]
+    fn a_nested_struct_with_field_ids_is_the_declared_type() {
+        let plain = |t| ArrowType::Struct(vec![Field::new("x", t, true)].into());
+        let id = [("PARQUET:field_id".to_owned(), "3".to_owned())];
+        let x = Field::new("x", ArrowType::Int32, true).with_metadata(id);
+        let inner = ArrowType::Struct(vec![x].into());
+        let base: Arc<dyn PhysExpr> = Arc::new(super::super::Column {
+            index: 0,
+            data_type: ArrowType::Struct(vec![Field::new("i", inner.clone(), true)].into()),
+            nullable: true,
+        });
+        let i = compile(Arc::clone(&base), 0, &plain(ArrowType::Int32), true).unwrap();
+        assert_eq!(i.data_type(), &inner);
+        assert!(compile(i, 0, &ArrowType::Int32, true).is_ok());
+        assert!(compile(base, 0, &plain(ArrowType::Int64), true).is_err());
     }
 
     /// A decoded plan's ordinal and declared type are checked when the

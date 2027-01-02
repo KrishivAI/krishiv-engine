@@ -24,7 +24,6 @@ use krishiv_connectors_iceberg::rest_plan::{
 };
 use krishiv_exec::ScanPushdown;
 use krishiv_exec::files::PathLocator;
-use krishiv_exec::planner::TableProvider;
 use krishiv_plan::analyzer::BoxFuture;
 use krishiv_session::catalog_registry::ScanInputs;
 

@@ -367,7 +367,7 @@ impl Session {
         let _release = ReleaseFooters(&env.catalog);
         let tables = if withheld {
             env.catalog
-                .open_files_unsampled(analyzed.plan.root())
+                .open_files_withheld(analyzed.plan.root())
                 .await?;
             env.catalog
                 .open_connectors(

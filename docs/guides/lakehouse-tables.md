@@ -187,7 +187,7 @@ to signers. `storage = remote-signing` is refused with `KRISHIV_UNSUPPORTED_FEAT
 A catalog can plan the reads of a table itself (`scan-planning-mode = server` in the table's configuration). Krishiv then
 reads the files the catalog names, and does not open the table's manifests. The catalog must offer the planning endpoints
 of the Iceberg REST specification; if it does not, the table is refused. Such a table can be read, but not written,
-altered or maintained with a procedure.
+altered or maintained with a procedure, and its metadata tables and changes cannot be read.
 
 Krishiv sends the catalog the filter of the query and the names of the columns it reads, so that the catalog can leave
 out files without matching rows. **The constants of your `WHERE` clause therefore reach the catalog**, and may appear in
@@ -394,8 +394,8 @@ one of the data files concerned, the commit is refused with `KRISHIV_ICEBERG_COM
 commit is a `delete` snapshot, so a Spark streaming read of the table needs `streaming-skip-delete-snapshots` set to
 `true` to pass it.
 
-Spark's other procedures (`create_changelog_view` and the rest) are not offered: a `CALL`
-to one fails with Spark's `FAILED_TO_LOAD_ROUTINE`, and a catalog that is not declared with `MISSING_CATALOG_ABILITY.PROCEDURES`. A bad argument fails with `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT`, a table that does
+`create_changelog_view` makes a temporary view of a table's row changes: see
+[Metadata tables and changes](../connectors/iceberg.md). Spark's other procedures are not offered: a `CALL` to one fails with Spark's `FAILED_TO_LOAD_ROUTINE`, and a catalog that is not declared with `MISSING_CATALOG_ABILITY.PROCEDURES`. A bad argument fails with `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT`, a table that does
 not exist with `KRISHIV_ICEBERG_PROCEDURE_TABLE_NOT_FOUND`, and `expire_snapshots` and `remove_orphan_files` on a table whose `gc.enabled` property is false with
 `KRISHIV_ICEBERG_PROCEDURE_GC_DISABLED`; see the [error classes](../reference/errors/krishiv.md).
 

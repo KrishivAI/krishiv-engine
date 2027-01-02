@@ -92,10 +92,11 @@ fn one_argument_array_sort(e: &Expr) -> bool {
 }
 
 /// The qualifier of the columns read from the table `ident` under `name`: the table's own name and,
-/// when the last part written selects a state of it (`t.branch_b`, `t.tag_x`), that part too. Spark
-/// names the relation as written, so `branch_b.id` and `t.branch_b.id` resolve and `t.id` does not
-/// (an Iceberg 1.12.0 run on Spark 4.1.0).
-fn read_qualifier(name: &[String], ident: &[String]) -> Vec<String> {
+/// when the last part written selects a state of it (`t.branch_b`, `t.tag_x`), that part too; for a
+/// `derived` table (`t.files`) the last two may (`t.files.branch_b`). Spark names the relation as
+/// written, so `branch_b.id` and `t.branch_b.id` resolve and `t.id` does not (an Iceberg 1.12.0 run on
+/// Spark 4.1.0).
+fn read_qualifier(name: &[String], ident: &[String], derived: bool) -> Vec<String> {
     let ends_with = |suffix: &[String]| {
         ident.len() >= suffix.len()
             && ident[ident.len() - suffix.len()..]
@@ -105,12 +106,13 @@ fn read_qualifier(name: &[String], ident: &[String]) -> Vec<String> {
     };
     let written = crate::written_parts(name);
     let mut qualifier = ident.to_vec();
-    if let Some((selector, table)) = written.split_last()
-        && !table.is_empty()
-        && !ends_with(written)
-        && ends_with(table)
+    let most = written.len().min(if derived { 3 } else { 2 });
+    // The fewest parts that leave the end of the table's name.
+    if let Some(at) = (0..most)
+        .map(|extra| written.len() - extra)
+        .find(|at| ends_with(&written[..*at]))
     {
-        qualifier.push(selector.clone());
+        qualifier.extend_from_slice(&written[at..]);
     }
     qualifier
 }
@@ -177,6 +179,7 @@ impl Resolver<'_> {
             return Err(unsupported("views", p.origin));
         }
         self.refuse_guarded_change_feed(p.origin, *securable, options)?;
+        self.refuse_guarded_metadata(p.origin, *securable, &meta.canonical)?;
         let mut parts = meta.ident.parts();
         // Under `spark.sql.caseSensitive` two temporary views can differ only in case, and the
         // catalog's identifier folds them: the scan keeps the spelling written.
@@ -191,10 +194,11 @@ impl Resolver<'_> {
         let local = parts
             .last()
             .is_some_and(|n| n.starts_with(crate::ARROW_TABLE_PREFIX));
+        let derived = meta.canonical.metadata_table().is_some();
         let qual: Arc<[String]> = if local {
             no_qual()
         } else {
-            Arc::from(read_qualifier(name, &parts))
+            Arc::from(read_qualifier(name, &parts, derived))
         };
         let mut out = Vec::new();
         for c in &meta.columns {
@@ -213,7 +217,8 @@ impl Resolver<'_> {
             out.push(Attr {
                 col,
                 qual: Arc::clone(&qual),
-                source: Some((*securable, Arc::from(c.name.as_str()))),
+                // A derived table's columns are not the table's (`t.files`).
+                source: (!derived).then(|| (*securable, Arc::from(c.name.as_str()))),
                 duplicate: false,
             });
         }

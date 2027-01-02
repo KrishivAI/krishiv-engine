@@ -164,9 +164,10 @@ impl TableMeta {
     pub fn pin_key(&self) -> PinKey {
         PinKey {
             table: self.ident.clone(),
-            canonical: self.canonical.clone(),
+            // A table and what is derived from it (`t.files`) are read at one version.
+            canonical: self.canonical.version().clone(),
             // A snapshot read with the snapshot's own schema and one with another schema are two reads.
-            schema_id: match self.canonical {
+            schema_id: match self.canonical.version() {
                 Canonical::Snapshot(_) => self.pin.and_then(|pin| pin.schema_id),
                 _ => None,
             },
@@ -244,13 +245,14 @@ pub trait Catalog: Send + Sync {
     fn as_soft_delete(&self) -> Option<&dyn super::CatalogSoftDelete> {
         None
     }
-    /// The table whose version or metadata `id` may select by its last part (`t` for Iceberg's
-    /// `t.branch_x`), from the spelling alone; `None` for any other name. Access to such a name is
-    /// the table's: a reader allowed only `t` may load it, and sees nothing unless `t` is what
-    /// [`Self::load_table`] answers with (in [`TableMeta::ident`]).
-    fn base_table(&self, id: &TableIdent) -> Option<TableIdent> {
+    /// The tables whose version or metadata `id` may select by its last parts, in the order they are
+    /// tried, from the spelling alone: `t` for Iceberg's `t.branch_x`, `t.files` and then `t` for
+    /// `t.files.branch_x`, none for any other name. Access to such a name is the table's: a reader
+    /// allowed only `t` may load it, and sees nothing unless `t` is what [`Self::load_table`] answers
+    /// with (in [`TableMeta::ident`]) or, without a table, tells of ([`super::told_of`]).
+    fn base_tables(&self, id: &TableIdent) -> Vec<TableIdent> {
         let _ = id;
-        None
+        Vec::new()
     }
 
     /// The catalog's metric views, when it keeps them ([`super::CatalogViews`]).

@@ -325,6 +325,8 @@ fn a_selector_is_authorized_as_its_base_table() {
             "t.tag_x",
             "t.tag_none",
             "t.snapshot_id_1",
+            "t.files",
+            "t.FILES.branch_none",
             "t VERSION AS OF 'b'",
             "t VERSION AS OF 'none'",
             "t WITH ('branch' = 'none')",
@@ -336,6 +338,400 @@ fn a_selector_is_authorized_as_its_base_table() {
                 "{profile:?} {table}: {e}"
             );
             assert!(!e.to_string().contains("none"), "{profile:?} {table}: {e}");
+        }
+    }
+}
+
+/// The parts a version of a metadata table is read under qualify its columns, as for a version of the table.
+#[test]
+fn a_selector_of_a_metadata_table_qualifies_its_columns() {
+    let lake = lake(&[]);
+    let s = session(&lake.server, None);
+    let read = |column: &str| {
+        let sql = format!("SELECT {column} FROM lake.db.t.files.branch_b");
+        block_on(async { s.sql(&sql).await?.collect().await })
+    };
+    for qualifier in [
+        "branch_b",
+        "files.branch_b",
+        "t.files.branch_b",
+        "db.t.files.branch_b",
+    ] {
+        let batches = read(&format!("{qualifier}.record_count"));
+        assert!(batches.is_ok(), "{qualifier}: {batches:?}");
+    }
+    for qualifier in ["files", "t.files", "t"] {
+        let e = read(&format!("{qualifier}.record_count")).unwrap_err();
+        assert!(
+            e.error_class().name().starts_with("UNRESOLVED_COLUMN"),
+            "{qualifier}: {e}"
+        );
+    }
+}
+
+/// Allows the one table with these parts after the catalog, and everything that is no table. A last part `*` is any
+/// name.
+struct Only(&'static [&'static str]);
+
+impl AccessPolicy for Only {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a Securable,
+        _: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let allowed = match securable {
+            Securable::Table(t) => match self.0 {
+                [namespace @ .., "*"] => t.namespace.iter().eq(namespace.iter()),
+                parts => t.namespace.iter().chain([&t.name]).eq(parts.iter()),
+            },
+            _ => true,
+        };
+        Box::pin(async move {
+            Ok(if allowed {
+                AccessDecision::Allow
+            } else {
+                AccessDecision::Deny {
+                    reason: "closed".to_owned(),
+                }
+            })
+        })
+    }
+}
+
+/// Tables by their parts after the catalog.
+type Tables = &'static [&'static [&'static str]];
+
+/// A decision for each table by its parts after the catalog: denied, under a filter that keeps no row, or allowed. A `*` is any last part.
+struct Decided {
+    denied: Tables,
+    filtered: Tables,
+    /// Whether it decides columns, so the rows are asked about only once the query is resolved.
+    by_column: bool,
+}
+
+impl AccessPolicy for Decided {
+    fn column_level(&self) -> bool {
+        self.by_column
+    }
+
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let on = |tables: &[&[&str]]| {
+            let Securable::Table(t) = securable else {
+                return false;
+            };
+            tables.iter().any(|parts| match parts {
+                [namespace @ .., "*"] => t.namespace.iter().eq(namespace.iter()),
+                parts => t.namespace.iter().chain([&t.name]).eq(parts.iter()),
+            })
+        };
+        let decision = if on(self.denied) {
+            AccessDecision::Deny {
+                reason: "closed".to_owned(),
+            }
+        } else if privilege == Privilege::Select && on(self.filtered) {
+            let none = krishiv_plan::Expr::literal(krishiv_plan::Literal::Boolean(false));
+            AccessDecision::AllowWith(krishiv_plan::analyzer::RowColumnPolicy {
+                row_filter: Some(Arc::new(none)),
+                ..Default::default()
+            })
+        } else {
+            AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// A row filter is no refusal: with one on `t` or on the name as written, a version that exists and one that does not
+/// are still refused in the same words, and who may read `t` through its filter reads its versions through it.
+#[test]
+fn a_row_filter_does_not_tell_a_version_that_exists_from_a_missing_one() {
+    let denied = ErrorClass::KrishivInsufficientPermissions;
+    let real = lake(&["files"]);
+    for profile in [SparkProfile::V4_0, SparkProfile::V4_3] {
+        let run = |denied: Tables, filtered: Tables, sql: &str| {
+            let setup = CatalogSetup::new(DeclMode::Embedded)
+                .factory(Arc::new(IcebergRestFactory))
+                .setting("krishiv.catalog.lake.type", "iceberg-rest")
+                .setting("krishiv.catalog.lake.uri", real.server.base.as_str())
+                .setting("krishiv.catalog.lake.storage", "allowed-prefixes");
+            let s = Session::builder()
+                .profile(profile)
+                .runtime(EngineRuntime::builder().catalogs(setup).build().unwrap())
+                .access_policy(Arc::new(Decided {
+                    denied,
+                    filtered,
+                    by_column: false,
+                }))
+                .build()
+                .unwrap();
+            block_on(async { s.sql(sql).await?.collect().await })
+        };
+        let cases: [(Tables, Tables, &str); 5] = [
+            // The full name allowed, the real `t.files` denied, `t` filtered.
+            (&[&["db", "t", "files"]], &[&["db", "t"]], "t.files"),
+            // The filter is on the table alone, or on the names alone.
+            (&[], &[&["db", "t"]], "t"),
+            (&[], &[&["db", "t", "*"]], "t"),
+            (&[], &[&["db", "t", "files"]], "t.files"),
+            (&[], &[&["db", "t", "files", "*"]], "t.files"),
+        ];
+        for (closed, filtered, table) in cases {
+            for (one, other) in [("branch_b", "branch_none"), ("tag_x", "tag_none")] {
+                let texts = [one, other].map(|selector| {
+                    let sql = format!("SELECT * FROM lake.db.{table}.{selector}");
+                    let e = run(closed, filtered, &sql).unwrap_err();
+                    assert_eq!(
+                        e.error_class(),
+                        denied,
+                        "{profile:?} {filtered:?} {sql}: {e}"
+                    );
+                    e.to_string().replace(selector, "?")
+                });
+                assert_eq!(
+                    texts[0], texts[1],
+                    "{profile:?} {closed:?} {filtered:?} {table}"
+                );
+            }
+        }
+        // The same filter for the name and the table, or the name denied and the table filtered.
+        for (closed, filtered) in [
+            (
+                &[] as Tables,
+                &[&["db", "t"] as &[&str], &["db", "t", "*"]] as Tables,
+            ),
+            (&[&["db", "t", "*"]], &[&["db", "t"]]),
+        ] {
+            let rows = run(closed, filtered, "SELECT * FROM lake.db.t.branch_b");
+            let rows: usize = rows
+                .unwrap()
+                .iter()
+                .map(arrow_array::RecordBatch::num_rows)
+                .sum();
+            assert_eq!(rows, 0, "{profile:?} {closed:?}: the filter keeps no row");
+            let e = run(closed, filtered, "SELECT * FROM lake.db.t.branch_none").unwrap_err();
+            assert_ne!(e.error_class(), denied, "{profile:?} {closed:?}: {e}");
+        }
+    }
+}
+
+/// With `t` filtered and `t.files` denied, no name tells whether a table `t.files` exists: the metadata table and its
+/// versions, found or missing, are refused in the words of the denied table.
+#[test]
+fn a_row_filter_does_not_tell_a_denied_table_from_a_metadata_table() {
+    let (real, none) = (lake(&["files"]), lake(&[]));
+    // Both lakes hold the same snapshots, under their own ids.
+    let run = |lake: &Lake, profile, policy: (Tables, Tables, bool), name: &str| {
+        let setup = CatalogSetup::new(DeclMode::Embedded)
+            .factory(Arc::new(IcebergRestFactory))
+            .setting("krishiv.catalog.lake.type", "iceberg-rest")
+            .setting("krishiv.catalog.lake.uri", lake.server.base.as_str())
+            .setting("krishiv.catalog.lake.storage", "allowed-prefixes");
+        let (denied, filtered, by_column) = policy;
+        let s = Session::builder()
+            .profile(profile)
+            .runtime(EngineRuntime::builder().catalogs(setup).build().unwrap())
+            .access_policy(Arc::new(Decided {
+                denied,
+                filtered,
+                by_column,
+            }))
+            .build()
+            .unwrap();
+        let (table, version) = name.split_once('@').unwrap_or((name, ""));
+        let version = version.replace("FIRST", &lake.first.to_string());
+        let table = format!("lake.db.{table}");
+        let clause = if version.is_empty() {
+            String::new()
+        } else {
+            format!(" VERSION AS OF {version}")
+        };
+        // Another denied table before or after it: the statement is refused at the same table in both lakes.
+        let texts = [
+            format!("SELECT * FROM {table}{clause}"),
+            format!("SELECT * FROM {table}{clause} CROSS JOIN lake.db.other"),
+            format!("SELECT * FROM lake.db.other CROSS JOIN {table}{clause}"),
+        ];
+        let sql_errors = texts.map(|sql| {
+            let e = block_on(async { s.sql(&sql).await?.collect().await }).unwrap_err();
+            assert_eq!(
+                e.error_class(),
+                ErrorClass::KrishivInsufficientPermissions,
+                "{profile:?} {denied:?} {filtered:?} {by_column} {sql}: {e}"
+            );
+            e.to_string()
+        });
+        // The DataFrame reader has no statement check before the analysis.
+        let mut reader = s.read();
+        if !version.is_empty() {
+            reader = reader.option("snapshot-id", &version);
+        }
+        let read_error = block_on(reader.table(&table).collect()).unwrap_err();
+        (sql_errors, read_error.to_string())
+    };
+    let (t, files): (&[&str], &[&str]) = (&["db", "t"], &["db", "t", "files"]);
+    const NAMES: &[&str] = &["db", "t", "files", "*"];
+    const OTHER: &[&str] = &["db", "other"];
+    let policies: [(Tables, Tables); 3] = [
+        // The names below `t.files` allowed, denied, and filtered as `t` is.
+        (&[&["db", "t", "files"], OTHER], &[&["db", "t"]]),
+        (&[&["db", "t", "files"], OTHER, NAMES], &[&["db", "t"]]),
+        (&[&["db", "t", "files"], OTHER], &[&["db", "t"], NAMES]),
+    ];
+    assert!(
+        policies
+            .iter()
+            .all(|(d, f)| d.contains(&files) && f.contains(&t))
+    );
+    for profile in [SparkProfile::V4_0, SparkProfile::V4_3] {
+        for (denied, filtered) in policies {
+            for by_column in [false, true] {
+                for name in [
+                    "t.files",
+                    "T.FILES",
+                    "t.files@FIRST",
+                    "t.files@999",
+                    "t.files.branch_b",
+                    "t.files.branch_none",
+                    "t.files.tag_none",
+                ] {
+                    let [with, without] = [&real, &none]
+                        .map(|l| run(l, profile, (denied, filtered, by_column), name));
+                    assert_eq!(
+                        with, without,
+                        "{profile:?} {denied:?} {filtered:?} {by_column} {name}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The schema of a metadata table needs no more than `Browse` on its table: a row filter on the rows does not refuse
+/// it, as a denied `Select` does not. The rows stay refused.
+#[test]
+fn a_row_filter_does_not_refuse_the_schema_of_a_metadata_table() {
+    let none = lake(&[]);
+    for profile in [SparkProfile::V4_0, SparkProfile::V4_3] {
+        for by_column in [false, true] {
+            let setup = CatalogSetup::new(DeclMode::Embedded)
+                .factory(Arc::new(IcebergRestFactory))
+                .setting("krishiv.catalog.lake.type", "iceberg-rest")
+                .setting("krishiv.catalog.lake.uri", none.server.base.as_str())
+                .setting("krishiv.catalog.lake.storage", "allowed-prefixes");
+            let s = Session::builder()
+                .profile(profile)
+                .runtime(EngineRuntime::builder().catalogs(setup).build().unwrap())
+                .access_policy(Arc::new(Decided {
+                    denied: &[],
+                    filtered: &[&["db", "t"]],
+                    by_column,
+                }))
+                .build()
+                .unwrap();
+            for name in ["t.files", "t.files.branch_b"] {
+                let frame = s.read().table(&format!("lake.db.{name}"));
+                let schema = block_on(frame.schema_for_metadata());
+                let schema =
+                    schema.unwrap_or_else(|e| panic!("{profile:?} {by_column} {name}: {e}"));
+                assert!(schema.field_with_name("file_path").is_ok(), "{schema:?}");
+                let e = block_on(frame.collect()).unwrap_err();
+                assert_eq!(
+                    e.error_class(),
+                    ErrorClass::KrishivInsufficientPermissions,
+                    "{profile:?} {by_column} {name}: {e}"
+                );
+            }
+        }
+    }
+}
+
+/// `t.files.branch_x` is a version of the table `t.files` when there is one, else of a metadata table of `t`: the
+/// right asked is the one on the table it is, and an answer without a table tells nothing of the other one.
+#[test]
+fn a_selector_after_a_metadata_table_name_is_authorized_as_the_table_it_is_of() {
+    let denied = ErrorClass::KrishivInsufficientPermissions;
+    for profile in [SparkProfile::V4_0, SparkProfile::V4_3] {
+        let run = |lake: &Lake, only: &'static [&'static str], sql: &str| {
+            let setup = CatalogSetup::new(DeclMode::Embedded)
+                .factory(Arc::new(IcebergRestFactory))
+                .setting("krishiv.catalog.lake.type", "iceberg-rest")
+                .setting("krishiv.catalog.lake.uri", lake.server.base.as_str())
+                .setting("krishiv.catalog.lake.storage", "allowed-prefixes")
+                .setting("krishiv.catalog.lake.option.write", "true");
+            let s = Session::builder()
+                .profile(profile)
+                .runtime(EngineRuntime::builder().catalogs(setup).build().unwrap())
+                .access_policy(Arc::new(Only(only)))
+                .build()
+                .unwrap();
+            block_on(async { s.sql(sql).await?.collect().await })
+        };
+        let real = lake(&["files"]);
+        let none = lake(&[]);
+        let files: &[&str] = &["db", "t", "files"];
+        let t: &[&str] = &["db", "t"];
+        let read = |selector: &str| format!("SELECT * FROM lake.db.t.files.{selector}");
+        let write =
+            |selector: &str| format!("INSERT INTO lake.db.t.files.{selector} VALUES (9L, 'n')");
+
+        // Allowed the real `t.files` alone: its branch is read, and a missing one is said to be missing.
+        let rows = run(&real, files, &read("branch_b"));
+        assert!(rows.is_ok(), "{profile:?}: {rows:?}");
+        for sql in [read("branch_none"), read("tag_none"), write("branch_none")] {
+            let e = run(&real, files, &sql).unwrap_err();
+            assert_ne!(e.error_class(), denied, "{profile:?} {sql}: {e}");
+        }
+        // Allowed only `t`, or only the names as written: every version of the real `t.files` is refused in the
+        // same words.
+        let names: &[&str] = &["db", "t", "files", "*"];
+        for (only, statement, one, other) in [
+            (
+                t,
+                &read as &dyn Fn(&str) -> String,
+                "branch_b",
+                "branch_none",
+            ),
+            (t, &read, "tag_x", "tag_none"),
+            (t, &write, "branch_b", "branch_none"),
+            (names, &read, "branch_b", "branch_none"),
+            (names, &read, "tag_x", "tag_none"),
+            (names, &write, "branch_b", "branch_none"),
+        ] {
+            let texts = [one, other].map(|selector| {
+                let sql = statement(selector);
+                let e = run(&real, only, &sql).unwrap_err();
+                assert_eq!(e.error_class(), denied, "{profile:?} {only:?} {sql}: {e}");
+                e.to_string().replace(selector, "?")
+            });
+            assert_eq!(
+                texts[0],
+                texts[1],
+                "{profile:?} {only:?} {}",
+                statement(one)
+            );
+        }
+        // Without a table `t.files` the name is the metadata table of `t`.
+        let rows = run(&none, t, &read("branch_b"));
+        assert!(rows.is_ok(), "{profile:?}: {rows:?}");
+        for sql in [read("branch_none"), read("tag_none"), write("branch_none")] {
+            let e = run(&none, t, &sql).unwrap_err();
+            assert_ne!(e.error_class(), denied, "{profile:?} {sql}: {e}");
+            let e = run(&none, files, &sql).unwrap_err();
+            assert_eq!(e.error_class(), denied, "{profile:?} {sql}: {e}");
         }
     }
 }

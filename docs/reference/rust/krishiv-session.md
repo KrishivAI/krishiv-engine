@@ -3765,9 +3765,9 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
   As `Catalog::epoch`.
 
 - ```rust
-  fn base_table(self: &Self, id: &TableIdent) -> Option<TableIdent> { /* ... */ }
+  fn base_tables(self: &Self, id: &TableIdent) -> Vec<TableIdent> { /* ... */ }
   ```
-  As `Catalog::base_table`.
+  As `Catalog::base_tables`.
 
 - ```rust
   fn load_declared<'a>(self: &'a Self, caller: &'a CatalogCaller, id: &'a TableIdent, read: TableRead, form: NameForm) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> { /* ... */ }

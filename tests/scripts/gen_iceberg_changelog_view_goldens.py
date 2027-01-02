@@ -172,6 +172,12 @@ call("start_unknown", "t", opts(("start-snapshot-id", "42")))
 call("end_unknown", "t", opts(("end-snapshot-id", "42")))
 call("start_not_number", "t", opts(("start-snapshot-id", "x")))
 call("option_case", "t", opts(("START-SNAPSHOT-ID", "{s3}")))
+# Two names of one option that differ only in case: the order of a Java hash map says which one is used.
+SPELLINGS = ["end-snapshot-id", "END-SNAPSHOT-ID", "End-Snapshot-Id", "end-SNAPSHOT-id"]
+for i, first in enumerate(SPELLINGS):
+    for j, second in enumerate(SPELLINGS):
+        if i != j:
+            call(f"option_twice_{i}{j}", "t", opts((first, "{s0}"), (second, "{s1}")))
 call("option_unknown", "t", opts(("no-such-option", "1")))
 for bad in ["snapshot-id", "as-of-timestamp", "branch", "tag"]:
     value = {"snapshot-id": "{s1}", "as-of-timestamp": "{t1}"}.get(bad, "main")
@@ -260,6 +266,12 @@ for col, typ, a, b in [
     ("map", "MAP<STRING,INT>", "map('k',1,'l',2)", "map('k',2)"),
     ("nan", "DOUBLE", "double('NaN')", "double('-0.0')"),
     ("nub", "BINARY", "X'01'", "CAST(NULL AS BINARY)"),
+    ("arn", "ARRAY<DOUBLE>", "array(double('NaN'))", "array(double('1'), NULL)"),
+    ("stn", "STRUCT<x:DOUBLE>", "named_struct('x',double('NaN'))", "named_struct('x',double('1'))"),
+    ("sta", "STRUCT<x:ARRAY<BINARY>>", "named_struct('x',array(X'01'))", "named_struct('x',array())"),
+    ("ars", "ARRAY<STRUCT<x:BINARY>>", "array(named_struct('x',X'01'))", "array()"),
+    ("mpn", "MAP<STRING,DOUBLE>", "map('k',double('NaN'))", "map('k',double('-0.0'))"),
+    ("mpb", "MAP<STRING,BINARY>", "map('k',X'01')", "map('k',CAST(NULL AS BINARY))"),
 ]:
     table(
         f"ty_{col}",
@@ -286,6 +298,21 @@ table(
 call("zero_sign", "zero")
 call("zero_sign_net", "zero", "net_changes => true")
 call("zero_sign_ids", "zero", "identifier_columns => array('id')")
+# The same inside an array, a struct and a map.
+for col, typ, value in [
+    ("arr", "ARRAY<DOUBLE>", "array(double('{}'))"),
+    ("stb", "STRUCT<x:DOUBLE>", "named_struct('x',double('{}'))"),
+    ("map", "MAP<STRING,DOUBLE>", "map('k',double('{}'))"),
+]:
+    table(
+        f"zero_{col}",
+        f"id BIGINT, v {typ}",
+        [f"INSERT {how} $t VALUES (1L,{value.format(v)})" for how, v in [("INTO", "0.0"), ("OVERWRITE", "-0.0")]],
+    )
+    call(f"zero_{col}_ids", f"zero_{col}", "identifier_columns => array('id')")
+    if col != "map":
+        call(f"zero_{col}", f"zero_{col}")
+        call(f"zero_{col}_net", f"zero_{col}", "net_changes => true")
 
 
 def ancestors(key, args):

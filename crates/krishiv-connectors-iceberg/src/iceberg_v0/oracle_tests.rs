@@ -32,7 +32,7 @@ pub(super) fn expected() -> Value {
 /// A fixture table loaded through a registration whose file system is rooted at the fixture directory.
 pub(super) struct Oracle {
     pub(super) rt: tokio::runtime::Runtime,
-    pub(super) table: IcebergTable,
+    pub(super) table: Arc<IcebergTable>,
     _sched: Arc<krishiv_io::IoScheduler>,
 }
 
@@ -62,7 +62,7 @@ pub(super) fn open_at(root: &Path, name: &str, metadata: &str) -> Oracle {
         .unwrap_or_else(|e| panic!("{name}: {e}"));
     Oracle {
         rt,
-        table,
+        table: Arc::new(table),
         _sched: sched,
     }
 }

@@ -15,9 +15,11 @@ pub mod pointer_store;
 pub mod rest_commit;
 pub mod rest_plan;
 
+pub use iceberg_v0::changelog::table::{CHANGES_TABLE, ChangesProvider};
 pub use iceberg_v0::maintenance::add_files::SourceTable;
 pub use iceberg_v0::maintenance::snapshot::NewTable;
 pub use iceberg_v0::maintenance::{ProcedureTables, SiblingLocations, procedure};
+pub use iceberg_v0::metadata_scan::{IcebergMetadataRead, MetadataTableProvider};
 pub use iceberg_v0::metadata_tables::MetadataTableKind;
 pub use iceberg_v0::mv::IcebergMvTable;
 pub use iceberg_v0::provider::{IcebergTableProvider, WriteBranch};

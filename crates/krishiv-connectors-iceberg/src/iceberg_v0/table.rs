@@ -133,6 +133,10 @@ fn refuse_newer_format(doc: &serde_json::Value) -> Result<(), KrishivError> {
 }
 
 impl IcebergMetadata {
+    pub(crate) fn of(document: TableMetadata) -> Self {
+        Self(Arc::new(document))
+    }
+
     pub(crate) fn document(&self) -> &TableMetadata {
         &self.0
     }
@@ -268,7 +272,7 @@ impl IcebergMetadata {
     }
 
     /// Whether `name` is a branch of the table (and not a tag or nothing).
-    fn is_branch(&self, name: &str) -> Result<bool, KrishivError> {
+    pub(super) fn is_branch(&self, name: &str) -> Result<bool, KrishivError> {
         Ok(scan::snapshot_refs(&self.0)?
             .get(name)
             .is_some_and(SnapshotReference::is_branch))
