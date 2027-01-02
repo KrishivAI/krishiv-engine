@@ -450,6 +450,33 @@ async fn an_entry_deleted_between_two_listings_still_stands_above() {
     assert!(store.head(&left).await.is_err(), "the first one is gone");
 }
 
+/// A fence in a slot that retention had freed is written again above the running query's checkpoints, also when the
+/// newest of them is deleted between the two listings of the second try: the first fence is not the newest entry.
+#[tokio::test]
+async fn a_fence_below_the_running_querys_checkpoints_is_never_the_head() {
+    let (store, log) = ran(&[1]).await;
+    start(&log, &requested(5, "a"), &Fake::default())
+        .await
+        .unwrap();
+    checkpoint_after(&log, 2).await;
+    let (_, head) = head_of(&log).await;
+    operator(&log, 6, false).await;
+    let (slot, _) = head_of(&log).await;
+    // One is written at each listing: of the hints, then the two of the log.
+    let busy = Arc::new(BusyQuery {
+        inner: store,
+        next: Mutex::new(checkpoints_above(slot, head, 3)),
+        retained: Some(Mutex::new(None)),
+    });
+    let log = CheckpointLog::new(
+        CheckpointRoot::new(Arc::clone(&busy) as _, Path::from("q")),
+        W,
+    );
+    let fenced = crate::recovery::fence(&log, 6, None).await.unwrap();
+    assert_eq!((fenced.slot, fenced.written), (slot + 4, true));
+    assert!(busy.next.lock().unwrap().is_empty());
+}
+
 /// A listing from the hint does not hold the running query's `start` entry, and the head moves before the whole log is
 /// listed.
 #[tokio::test]
