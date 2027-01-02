@@ -39,7 +39,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::analysis;
 use super::diff::quoted;
-use super::record::{Member, StoredDefinition, StoredFormat, StoredKind};
+use super::record::{Member, PipelineDeployment, StoredDefinition, StoredFormat, StoredKind};
 use super::run::{RefreshJob, RefreshKind, Refresher, case_sensitive, stored_request};
 use super::work::OpenWork;
 use crate::DataFrame;
@@ -124,8 +124,7 @@ async fn refresh(job: RefreshJob<'_>, unanswered: &mut bool) -> Result<String, K
     )?;
     let sink = target.sink.as_ref();
     let tenure = owner.state.runtime.catalog_store.pipeline_tenure();
-    let pipeline = &deployment.pipeline_id;
-    let mut commit = next_commit(owner, pipeline, member, sink, &mark).await?;
+    let mut commit = next_commit(owner, deployment, member, sink, &mark).await?;
     // Held until the commit: the rows stay charged while they are written.
     let (schema, rows, _reservation) =
         rows(&df, spec.schema.as_ref(), sensitive, &session.state.memory).await?;
@@ -149,7 +148,7 @@ async fn refresh(job: RefreshJob<'_>, unanswered: &mut bool) -> Result<String, K
             break done;
         }
         attempt += 1;
-        commit = next_commit(owner, pipeline, member, sink, &mark).await?;
+        commit = next_commit(owner, deployment, member, sink, &mark).await?;
     };
     let epoch = commit.epoch();
     let version = match done? {
@@ -182,11 +181,12 @@ async fn refresh(job: RefreshJob<'_>, unanswered: &mut bool) -> Result<String, K
     Ok(refresh)
 }
 
-/// The commit of the next epoch, on the table as it is now. Refused when the member went to another pipeline since the
-/// run began: a deploy does not wait for the runs at work.
+/// The commit of the next epoch, on the table as it is now. Refused when a deploy took the member out of the pipeline
+/// since the run's version, also when it is back: another pipeline may have had the table in between, and a deploy does
+/// not wait for the runs at work.
 async fn next_commit(
     owner: &crate::Session,
-    pipeline: &str,
+    deployment: &PipelineDeployment,
     member: &Member,
     sink: &dyn MvSink,
     mark: &SinkMark,
@@ -203,8 +203,20 @@ async fn next_commit(
         None => 0,
     };
     // Also after the table is read: a pipeline that takes the member later commits after that head.
-    if store.pipelines(|p| p.owner_of(&member.ident).is_some_and(|id| id != pipeline)) {
-        return Err(super::deploy::dataset_owned(&member.ident));
+    let (pipeline, name) = (&deployment.pipeline_id, &member.ident);
+    let (moved, kept) = store.pipelines(|catalog| {
+        let owner = catalog.owner_of(name);
+        let kept = catalog.still_has(pipeline, name, deployment.version);
+        (owner.is_some_and(|id| id != pipeline), kept)
+    });
+    if moved {
+        return Err(super::deploy::dataset_owned(name));
+    }
+    if !kept {
+        return Err(super::run::selection_invalid(format!(
+            "a deploy took {} out of the pipeline after the run began. Start a new run.",
+            quoted(name)
+        )));
     }
     let epoch = next_epoch(seen.newest_own.map(|c| c.epoch), term)
         .ok_or_else(|| internal("the refresh epochs of a dataset are used up".to_owned()))?;

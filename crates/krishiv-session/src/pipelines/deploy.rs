@@ -458,14 +458,15 @@ async fn sent_twice(
     session: &Session,
     prepared: &Prepared,
 ) -> Result<Option<DeployPlan>, KrishivError> {
-    if prepared.names == DeployNames::default() {
-        return Ok(None);
-    }
     let store = &session.state.runtime.catalog_store;
     let Some(winner) = store.pipelines(|catalog| existing_pipeline(catalog, prepared)) else {
         return Ok(None);
     };
+    // Also for a deploy without names: what it is refused with tells the version of the winner.
     authorize_pipeline(session, prepared, Some(&winner)).await?;
+    if prepared.names == DeployNames::default() {
+        return Ok(None);
+    }
     if let Some(writer) = &prepared.request.writer {
         writer.check_scope(&winner.id, &key_text(&prepared.request))?;
     }
@@ -1068,6 +1069,30 @@ pub(super) fn is_unowned_table(session: &Session, name: &DatasetName) -> bool {
         .is_some_and(|table| !table.properties.contains_key(TAG))
 }
 
+/// The refusal of a deploy whose dataset `member` belongs to the pipeline `owner`. That may be this very pipeline, made by
+/// another first deploy since the catalog was read: its version is told only to a caller who may manage it.
+async fn owned_by(
+    session: &Session,
+    prepared: &Prepared,
+    existing: Option<&Existing>,
+    owner: &str,
+    member: &DatasetName,
+) -> KrishivError {
+    let store = &session.state.runtime.catalog_store;
+    let made = store.pipelines(|catalog| existing_pipeline(catalog, prepared));
+    let Some(made) = made.filter(|made| existing.is_none() && made.id == owner) else {
+        return dataset_owned(member);
+    };
+    if let Err(denied) = authorize_pipeline(session, prepared, Some(&made)).await {
+        return denied;
+    }
+    let version = Some(made.row.current_version);
+    match prepared.expected_parent {
+        Some(expected) => stale_parent(&prepared.request, expected, version),
+        None => concurrent(&prepared.request, version),
+    }
+}
+
 /// Checks that the caller may write each table and that no one else holds it. A table that no
 /// pipeline has written is adopted, as in Spark; a view or a table of another pipeline is refused.
 async fn check_targets(
@@ -1077,18 +1102,6 @@ async fn check_targets(
 ) -> Result<Targets, KrishivError> {
     let store = &session.state.runtime.catalog_store;
     let id = existing.map(|e| e.id.as_str());
-    // The owner may be this very pipeline, made by another first deploy since the catalog was read.
-    let lost_race = |owner: &str| {
-        let made = store.pipelines(|catalog| existing_pipeline(catalog, prepared))?;
-        if existing.is_some() || made.id != owner {
-            return None;
-        }
-        let version = Some(made.row.current_version);
-        Some(match prepared.expected_parent {
-            Some(expected) => stale_parent(&prepared.request, expected, version),
-            None => concurrent(&prepared.request, version),
-        })
-    };
     let mut targets = Targets::default();
     for member in prepared
         .request
@@ -1115,7 +1128,7 @@ async fn check_targets(
             require(session, &Securable::Table(ident), Privilege::Modify).await?;
             session.declared_insert_target(&member.name).await?;
             if let Some(owner) = owned_by_other() {
-                return Err(lost_race(&owner).unwrap_or_else(|| dataset_owned(&member.name)));
+                return Err(owned_by(session, prepared, existing, &owner, &member.name).await);
             }
             continue;
         }
@@ -1139,7 +1152,7 @@ async fn check_targets(
             )));
         }
         if let Some(owner) = owned_by_other() {
-            return Err(lost_race(&owner).unwrap_or_else(|| dataset_owned(&member.name)));
+            return Err(owned_by(session, prepared, existing, &owner, &member.name).await);
         }
         match table {
             None => {

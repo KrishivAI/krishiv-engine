@@ -178,13 +178,24 @@ fn a_dataset_belongs_to_one_pipeline_until_it_is_removed() {
     assert_eq!(state(&catalog), before);
 
     // removed_member_can_join_other_pipeline
+    assert!(catalog.still_has("p", &name("c.s.a"), 1));
     catalog.deploy(write("p", 2, &[("c.s.b", None)])).unwrap();
     assert_eq!(catalog.owner_of(&name("c.s.a")), None);
+    assert!(!catalog.still_has("p", &name("c.s.a"), 1));
     let row = catalog.row("p").unwrap();
     assert_eq!(row.untag_pending, BTreeSet::from([name("c.s.a")]));
     catalog.deploy(write("q", 1, &[("c.s.a", None)])).unwrap();
     assert_eq!(catalog.owner_of(&name("c.s.a")), Some("q"));
     assert_eq!(catalog.owner_of(&name("c.s.b")), Some("p"));
+
+    // Back in the first pipeline, it is another membership than the one of version 1.
+    catalog.deploy(write("q", 2, &[])).unwrap();
+    catalog
+        .deploy(write("p", 3, &[("c.s.a", None), ("c.s.b", None)]))
+        .unwrap();
+    assert!(!catalog.still_has("p", &name("c.s.a"), 1));
+    assert!(catalog.still_has("p", &name("c.s.a"), 3));
+    assert!(catalog.still_has("p", &name("c.s.b"), 1));
 }
 
 #[test]

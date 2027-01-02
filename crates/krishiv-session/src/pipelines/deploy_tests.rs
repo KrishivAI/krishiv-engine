@@ -1409,6 +1409,27 @@ async fn a_first_deploy_overtaken_by_another_graph_is_told_of_the_race() {
     }
 }
 
+/// The loser may not manage the pipeline the other deploy made: it is not told that there is one.
+#[tokio::test]
+async fn a_first_deploy_overtaken_by_another_owner_is_denied_the_storage() {
+    for at in [Point::AfterSnapshot, Point::BeforeWrite] {
+        for parent in [None, Some("0")] {
+            let f = Fixture::new().await;
+            let other = f.as_user("other", &[("cluster", Privilege::Manage)]);
+            let (late, first) = overtaken(
+                at,
+                Box::pin(other.pipelines().deploy(keyed(&f, 1, None, parent))),
+                Box::pin(deploy(&f.session, keyed(&f, 0, None, None))),
+            )
+            .await;
+            assert_eq!(first.version, Some(1));
+            let late = late.unwrap_err();
+            let class = late.error_class().name();
+            assert_eq!(class, "KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED", "{late}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_unchanged_deploy_answers_with_the_version_recorded_for_its_id() {
     let f = Fixture::new().await;
