@@ -25,7 +25,7 @@ use krishiv_session::catalog_registry::{
 };
 use krishiv_session::{
     AccessDecision, AccessPolicy, EngineRuntime, Principal, PrincipalKind, Privilege, Securable,
-    Session,
+    Session, StatementCheck,
 };
 use krishiv_types::DataType;
 
@@ -371,6 +371,48 @@ fn drop_view_takes_a_qualified_and_a_bare_name() {
     assert_eq!(state.names(), ["c"]);
     run(&s, "DROP VIEW IF EXISTS db.c");
     assert_eq!(state.names(), Vec::<String>::new());
+}
+
+/// A statement check of a bare `DROP VIEW` in a declared catalog lists the view its run drops.
+#[test]
+fn a_check_lists_the_declared_view_a_bare_drop_names() {
+    let state = Arc::new(State::with(&[("v", "SELECT 1 AS n")]));
+    let policy = Arc::new(Deny::default());
+    let s = root(&state, &[]).new_session_as(user(None), Arc::<Deny>::clone(&policy));
+    let request = StatementCheck {
+        sql: "DROP VIEW v".to_owned(),
+        catalog: "lake".to_owned(),
+        namespace: "db".to_owned(),
+        ..StatementCheck::default()
+    };
+    let caller = Principal::new("statements", PrincipalKind::Service);
+    let a = block_on(s.check_statement(caller, request, ())).unwrap();
+    assert!(a.complete(), "{a:?}");
+    let listed: Vec<String> = a
+        .objects
+        .iter()
+        .map(|o| format!("{} {} {}", o.privilege, o.kind, o.name.join(".")))
+        .collect();
+    assert_eq!(listed, ["DROP view lake.db.v"]);
+
+    run(&s, "USE lake.db");
+    // The two other lists of a statement's objects give the same one.
+    let info = block_on(s.statement_info("DROP VIEW v")).unwrap();
+    let analysis = block_on(s.analyze("DROP VIEW v")).unwrap();
+    for securables in [&info.securables, &analysis.info.securables] {
+        let listed: Vec<String> = securables
+            .iter()
+            .map(|u| format!("{} {}", u.privilege, u.securable))
+            .collect();
+        assert_eq!(listed, ["DROP view `lake`.`db`.`v`"]);
+    }
+    assert_eq!(state.names(), ["v"]);
+
+    policy.asked.lock().unwrap().clear();
+    run(&s, "DROP VIEW v");
+    assert_eq!(state.names(), Vec::<String>::new());
+    let asked = policy.asked.lock().unwrap();
+    assert!(asked.iter().any(|a| a.starts_with("DROP ")), "{asked:?}");
 }
 
 #[test]
