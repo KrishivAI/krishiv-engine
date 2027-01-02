@@ -365,10 +365,12 @@ fn user_code_stays_behind() {
         ("SELECT py(1L)", "py", scalar),
         ("SELECT * FROM native", "one", scalar),
         ("SELECT * FROM named", "py", scalar),
+        // The view holds the function itself, so its call resolves: refused as client code, as a client's
+        // data source is, before planning looks for a runtime.
         (
             "SELECT * FROM inline",
-            "inline",
-            "KRISHIV_UDF_NOT_AVAILABLE",
+            "USAGE",
+            "KRISHIV_MCP_STATEMENT_NOT_ALLOWED",
         ),
         ("SELECT * FROM pyrows(1)", "pyrows", table),
         ("SELECT * FROM made", "pyrows", table),
