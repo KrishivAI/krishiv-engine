@@ -8,9 +8,11 @@ use arrow_array::builder::{
     BooleanBuilder, FixedSizeBinaryBuilder, LargeListBuilder, ListBuilder, UInt32Builder,
 };
 use arrow_array::{ArrayRef, Int32Array, RecordBatch, StringArray, StructArray};
-use arrow_schema::{DataType, Field};
+use arrow_schema::{DataType, Field, Schema};
 use parquet::basic::Compression;
 use parquet::file::properties::{EnabledStatistics, WriterProperties};
+use parquet::file::writer::SerializedFileWriter;
+use parquet::schema::parser::parse_message_type;
 
 use super::ParquetFormat;
 use super::tests::{Env, write};
@@ -457,6 +459,44 @@ fn a_cost_has_the_bytes_of_values_of_one_length() {
         assert_eq!(short.values, long.values);
         assert_eq!(long.least - short.least, 16_000);
     }
+}
+
+/// A decimal can be stored with bytes that only repeat its sign and that
+/// `binary` leaves out, so none of its bytes are sure. Plain bytes are all read.
+#[test]
+fn a_cost_has_no_sure_bytes_for_decimals_of_any_length() {
+    use arrow_array::cast::AsArray;
+    use parquet::data_type::{ByteArray, ByteArrayType};
+    let env = Env::new();
+    let message = "message m { required binary d (DECIMAL(38,0)); required binary b; }";
+    let schema = Arc::new(parse_message_type(message).unwrap());
+    let mut buf = Vec::new();
+    let mut w = SerializedFileWriter::new(&mut buf, schema, Arc::default()).unwrap();
+    let mut rg = w.next_row_group().unwrap();
+    let values = vec![ByteArray::from(1_i128.to_be_bytes().to_vec()); 1_000];
+    while let Some(mut col) = rg.next_column().unwrap() {
+        col.typed::<ByteArrayType>()
+            .write_batch(&values, None, None)
+            .unwrap();
+        col.close().unwrap();
+    }
+    rg.close().unwrap();
+    w.close().unwrap();
+    let file = env.put("signs.parquet", buf);
+
+    let columns = costs(&env, &file, &[]).remove(0).columns;
+    let (decimal, plain) = (&columns[0], &columns[1]);
+    assert_eq!((decimal.text, plain.text), (16_000, 16_000));
+    assert_eq!((decimal.least, decimal.inline), (16_000, 0));
+    assert_eq!((plain.least, plain.inline), (20_000, 12_000));
+
+    let binary = |name| Field::new(name, DataType::Binary, true);
+    let schema = Arc::new(Schema::new(vec![binary("d"), binary("b")]));
+    let read = env
+        .scan(&file, &ScanRequest::all(schema), &env.options(&[]))
+        .unwrap();
+    let len = |at: usize| read[0].column(at).as_binary::<i32>().value(0).len();
+    assert_eq!((len(0), len(1)), (1, 16));
 }
 
 /// A dot in a name does not make it the path of a field in a struct.

@@ -1737,6 +1737,8 @@ fn payload(col: &ColumnChunkMetaData, number: bool) -> Option<Payload> {
                 )
             };
             match col.unencoded_byte_array_data_bytes() {
+                // A decimal is read without the bytes that only repeat its sign.
+                Some(bytes) if number => (0, u64::try_from(bytes).ok()?, 0),
                 Some(bytes) => {
                     let (bytes, short) = (u64::try_from(bytes).ok()?, values.saturating_mul(12));
                     (bytes.saturating_sub(short), bytes, bytes.min(short))

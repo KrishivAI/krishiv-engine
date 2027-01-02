@@ -438,6 +438,24 @@ fn growth_has_more_values_and_longer_ones_apart() {
     assert!(growth(&long, ROWS, &short, ROWS) >= as_decimals);
 }
 
+/// Both columns store 16 bytes a value. The decimals measured may have been read
+/// in one byte each, so the query's other rows can have all 16 more.
+#[test]
+fn growth_has_all_the_bytes_that_are_not_sure() {
+    const ROWS: u64 = 1_000;
+    let cost = UnitCost {
+        columns: vec![ColumnBytes {
+            path: ["d".to_owned()].into(),
+            values: 16 * ROWS,
+            text: 16 * ROWS,
+            least: 16 * ROWS,
+            inline: 0,
+        }],
+        ..UnitCost::default()
+    };
+    assert!(growth(&cost, ROWS, &cost, ROWS) >= 16 * ROWS);
+}
+
 /// What a scan keeps to skip pages counts only for a query with a filter.
 #[test]
 fn a_cost_has_every_part_of_what_a_scan_holds() {

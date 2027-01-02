@@ -237,7 +237,8 @@ pub struct ColumnBytes {
     /// is nothing. How many are so short the metadata may not say.
     pub text: u64,
     /// The least of both. Where the metadata has no exact length of the text,
-    /// no text counts here.
+    /// no text counts here, nor for decimals of any length, which are read in
+    /// fewer bytes than they may be stored in.
     pub least: u64,
     /// What `least` lacks of an exactly known text because it may be that short,
     /// for a column with one value a row. It is at most 12 bytes a row.
