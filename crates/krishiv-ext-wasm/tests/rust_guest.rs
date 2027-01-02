@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A guest written in Rust with `krishiv-ext-guest`: its example `slug`, built by
-//! `tests/scripts/build-rust-guest.sh`.
+//! `tests/scripts/build-rust-guest.sh`. The tests are ignored by default (they need the
+//! wasm32-unknown-unknown target); ci.yml's `test-shard` builds the module and runs them.
 #![expect(clippy::unwrap_used, reason = "tests")]
 
 use std::sync::Arc;
@@ -21,12 +22,16 @@ fn batch(titles: Vec<Option<&str>>) -> RecordBatch {
 /// `slug` over `titles`, in a new instance.
 fn slug(titles: Vec<Option<&str>>) -> Result<ArrayRef> {
     let host = WasmHost::try_new(Limits::default())?;
-    let udf = Registration::new(include_bytes!("slug.wasm"));
+    let path = std::env::var_os("KRISHIV_RUST_GUEST_WASM")
+        .unwrap_or_else(|| panic!("set it to the output of tests/scripts/build-rust-guest.sh"));
+    let module = std::fs::read(path).unwrap();
+    let udf = Registration::new(&module);
     let function = block_on(host.load("slug", &udf))?;
     block_on(host.call_once("slug", &function, batch(titles), DataType::Utf8View))
 }
 
 #[test]
+#[ignore = "needs the module tests/scripts/build-rust-guest.sh builds"]
 fn it_reads_strings_and_nulls_and_returns_strings() {
     let result = slug(vec![Some("Hello, World!"), None, Some("Ünïcode  42")]).unwrap();
     let result: Vec<_> = result.as_string_view().iter().collect();
@@ -34,6 +39,7 @@ fn it_reads_strings_and_nulls_and_returns_strings() {
 }
 
 #[test]
+#[ignore = "needs the module tests/scripts/build-rust-guest.sh builds"]
 fn many_rows_pass() {
     let title = "A Rather Long Title, With Words".repeat(4);
     let result = slug(vec![Some(&title); 50_000]).unwrap();
@@ -41,6 +47,7 @@ fn many_rows_pass() {
 }
 
 #[test]
+#[ignore = "needs the module tests/scripts/build-rust-guest.sh builds"]
 fn an_error_carries_the_functions_message() {
     let e = slug(vec![Some("fine"), Some("?!")])
         .unwrap_err()
