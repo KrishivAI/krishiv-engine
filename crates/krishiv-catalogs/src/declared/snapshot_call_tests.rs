@@ -41,6 +41,30 @@ enum Create {
     Stages,
     Exists,
     NoNamespace,
+    /// Stages the table with these properties over the request's.
+    With(&'static [(&'static str, &'static str)]),
+}
+
+/// The metadata of a table without columns, partitions or properties: what an `assert-create` commit starts from, so
+/// that the created table has only what the commit sets.
+fn no_table() -> Value {
+    json!({
+        "format-version": 2,
+        "table-uuid": "00000000-0000-4000-8000-000000000000",
+        "location": "file:///no/table",
+        "last-sequence-number": 0,
+        "last-updated-ms": 0,
+        "last-column-id": 0,
+        "current-schema-id": 0,
+        "schemas": [{"type": "struct", "schema-id": 0, "fields": []}],
+        "default-spec-id": 0,
+        "partition-specs": [{"spec-id": 0, "fields": []}],
+        "last-partition-id": 999,
+        "default-sort-order-id": 0,
+        "sort-orders": [{"order-id": 0, "fields": []}],
+        "properties": {},
+        "current-snapshot-id": -1,
+    })
 }
 
 /// The metadata of the table that the create request `body` asks for.
@@ -72,7 +96,6 @@ fn staged_metadata(body: &Value, location: &str) -> Value {
 fn catalog(location: String, create: Create, vends: Option<(Vec<String>, Vec<String>)>) -> Server {
     let (staged_keys, loaded_keys) = vends.unwrap_or_default();
     let dir = tempfile::tempdir().unwrap();
-    let staged: Mutex<Option<Value>> = Mutex::default();
     let created: Mutex<Option<Value>> = Mutex::default();
     let answer = move |metadata: &Value, committed: bool| {
         let keys = if committed {
@@ -96,13 +119,16 @@ fn catalog(location: String, create: Create, vends: Option<(Vec<String>, Vec<Str
         ("POST", TABLES) => match create {
             Create::Exists => refused(409, "AlreadyExistsException"),
             Create::NoNamespace => refused(404, "NoSuchNamespaceException"),
-            Create::Stages => {
+            Create::Stages | Create::With(_) => {
                 let body: Value = serde_json::from_str(&r.body).unwrap();
                 assert_eq!(body["stage-create"], json!(true));
-                let metadata = staged_metadata(&body, &location);
-                let reply = answer(&metadata, false);
-                *staged.lock().unwrap() = Some(metadata);
-                reply
+                let mut metadata = staged_metadata(&body, &location);
+                if let Create::With(properties) = create {
+                    for (key, value) in properties {
+                        metadata["properties"][*key] = json!(value);
+                    }
+                }
+                answer(&metadata, false)
             }
         },
         ("GET", TARGET) => match created.lock().unwrap().as_ref() {
@@ -112,11 +138,10 @@ fn catalog(location: String, create: Create, vends: Option<(Vec<String>, Vec<Str
         ("POST", TARGET) => {
             let mut commit: Value = serde_json::from_str(&r.body).unwrap();
             assert_eq!(commit["requirements"], json!([{"type": "assert-create"}]));
-            // The helper commits onto a table, so the staged metadata stands for the new one.
+            // The helper commits onto a table, so an empty one stands for the one that does not exist.
             commit["requirements"] = json!([]);
             let next = format!("file://{}/v1.metadata.json", dir.path().display());
-            let current = staged.lock().unwrap().clone().unwrap();
-            match apply_commit(&current, &next, commit.to_string().as_bytes(), &next) {
+            match apply_commit(&no_table(), &next, commit.to_string().as_bytes(), &next) {
                 Ok(m) => {
                     let reply = answer(&m, true);
                     *created.lock().unwrap() = Some(m);
@@ -190,6 +215,102 @@ fn a_snapshot_stages_the_table_and_creates_it_with_its_files_in_one_commit() {
     let expected = pairs(&[(1, "a"), (2, "b")]);
     assert_eq!(rows(&s, "SELECT id, name FROM lake.db.c"), expected);
     assert_eq!(rows(&s, "SELECT id, name FROM src"), expected);
+    // The commit alone makes the table, so it must set what keeps the source's files.
+    let set = posted(&server, TARGET)[0]["updates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["action"] == "set-properties")
+        .cloned()
+        .unwrap();
+    assert_eq!(set["updates"]["gc.enabled"], json!("false"));
+}
+
+/// Garbage collection in the new table would delete the source's files.
+#[test]
+fn a_catalog_that_does_not_keep_gc_off_gets_no_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let create = Create::With(&[("gc.enabled", "true")]);
+    let server = catalog(local(dir.path()), create, None);
+    let s = session(&server, dir.path(), "true");
+    source(&s, &format!("file://{}/src", dir.path().display()));
+    let e = call(&s, SNAPSHOT).to_string();
+    assert!(e.contains("did not keep gc.enabled=false"), "{e}");
+    assert!(posted(&server, TARGET).is_empty());
+}
+
+/// The catalog's own choice of a data folder is checked too.
+#[test]
+fn a_write_path_the_catalog_sets_inside_the_source_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = format!("file://{}/src", dir.path().display());
+    let inside: &'static str = Box::leak(format!("{src}/data").into_boxed_str());
+    let properties = Box::leak(Box::new([("write.data.path", inside)]));
+    let server = catalog(local(dir.path()), Create::With(properties), None);
+    let s = session(&server, dir.path(), "true");
+    source(&s, &src);
+    let e = call(&s, SNAPSHOT).to_string();
+    assert!(e.contains("overlap with source table location"), "{e}");
+    assert_eq!(posted(&server, TABLES).len(), 1);
+    assert!(posted(&server, TARGET).is_empty());
+}
+
+/// The data files of an Iceberg table carry its field ids, and a reader goes by those, not by the names.
+#[test]
+fn a_source_file_with_other_field_ids_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = catalog(local(dir.path()), Create::Stages, None);
+    let s = session(&first, dir.path(), "true");
+    run(
+        &s,
+        "CREATE TABLE lake.db.c USING iceberg AS SELECT CAST(7 AS BIGINT) AS id, 'x' AS name",
+    );
+    let files = format!("{}/data", local(dir.path()));
+    for (columns, same) in [
+        ("id BIGINT, name STRING", true),
+        ("name STRING, id BIGINT", false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let server = catalog(local(dir.path()), Create::Stages, None);
+        let s = session(&server, dir.path(), "true");
+        run(
+            &s,
+            &format!("CREATE TABLE src ({columns}) USING parquet LOCATION '{files}'"),
+        );
+        if same {
+            assert_eq!(result_row(&s, SNAPSHOT)[0].1, 1);
+            assert_eq!(
+                rows(&s, "SELECT id, name FROM lake.db.c"),
+                pairs(&[(7, "x")])
+            );
+        } else {
+            let e = call(&s, SNAPSHOT).to_string();
+            assert!(e.contains("has field ids of its own"), "{e}");
+            assert!(posted(&server, TARGET).is_empty());
+        }
+    }
+}
+
+/// A folder the call's properties name is checked like the location, before the catalog is asked.
+#[test]
+fn a_write_path_inside_the_source_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = catalog(local(dir.path()), Create::Stages, None);
+    let s = session(&server, dir.path(), "true");
+    let src = format!("file://{}/src", dir.path().display());
+    source(&s, &src);
+    for key in ["write.data.path", "write.metadata.path"] {
+        let sql = format!(
+            "CALL lake.system.snapshot(source_table => 'src', table => 'lake.db.c', \
+             properties => map('{key}', '{src}/in'))"
+        );
+        let e = call(&s, &sql).to_string();
+        assert!(
+            e.contains("overlap with source table location"),
+            "{key}: {e}"
+        );
+    }
+    assert!(posted(&server, TABLES).is_empty());
 }
 
 /// The partition columns and the comments go into the request; the partition values come from the folders' names.
@@ -270,7 +391,12 @@ fn a_snapshot_into_a_read_only_catalog_asks_the_catalog_for_nothing() {
 
 /// A session with `lake` on `server`, its storage vended, whose own S3 key is [`WRITER`].
 fn vended_session(server: &Server, s3: &S3Server) -> Session {
-    let cache = Arc::new(VendedCache::with_clock(Arc::new(VendedClock::default())));
+    clocked_session(server, s3, &Arc::new(VendedClock::default()))
+}
+
+/// [`vended_session`] on a clock the test moves.
+fn clocked_session(server: &Server, s3: &S3Server, clock: &Arc<VendedClock>) -> Session {
+    let cache = Arc::new(VendedCache::with_clock(Arc::clone(clock)));
     let setup = CatalogSetup::new(DeclMode::Embedded)
         .factory(Arc::new(ClockedFactory(cache)))
         .setting("krishiv.catalog.lake.type", "iceberg-rest")
@@ -336,6 +462,30 @@ fn a_snapshot_on_vended_storage_imports_with_the_staged_creates_key() {
     assert_eq!(
         rows(&s, "SELECT id, name FROM lake.db.c"),
         pairs(&[(1, "a"), (2, "b")])
+    );
+}
+
+/// A staged key inside the refresh window still serves: nothing else is asked of the catalog before the commit.
+#[test]
+fn a_staged_key_near_its_expiry_is_not_refreshed() {
+    let s3 = serve_s3();
+    let server = vending_catalog(vec![vended("s3://bucket/wh", STAGED_KEY, HOUR)]);
+    let clock = Arc::new(VendedClock::default());
+    let s = clocked_session(&server, &s3, &clock);
+    source(&s, "s3://bucket/wh/src");
+    clock.advance(HOUR - Duration::from_secs(60));
+    s3.clear_seen();
+    assert_eq!(result_row(&s, SNAPSHOT)[0].1, 2);
+    let requests = server.seen();
+    let to_commit: Vec<_> = requests
+        .iter()
+        .take_while(|r| !(r.method == "POST" && path(r) == TARGET))
+        .map(|r| path(r).to_owned())
+        .collect();
+    assert!(to_commit.len() < requests.len());
+    assert!(
+        !to_commit.iter().any(|p| p.ends_with("/credentials")),
+        "{to_commit:?}"
     );
 }
 

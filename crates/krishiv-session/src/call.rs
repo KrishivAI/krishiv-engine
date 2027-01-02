@@ -198,8 +198,12 @@ impl Session {
             )
             .await?;
         }
-        // A location given for the new table needs the create privilege on its path.
-        if let Some(location) = loaded.new_location(&args).filter(|l| !l.is_empty()) {
+        // Every location given for the new table and its files needs the create privilege on its path.
+        let locations = loaded
+            .new_location(&args)
+            .into_iter()
+            .chain(loaded.new_write_locations(&args));
+        for location in locations.filter(|l| !l.is_empty()) {
             let qualified = self.qualify_path(&location)?;
             self.authorize_privilege(
                 &krishiv_plan::analyzer::Securable::Path(

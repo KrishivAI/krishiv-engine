@@ -518,6 +518,14 @@ impl Procedure for Maintenance {
             .flatten()
     }
 
+    fn new_write_locations(&self, args: &[ProcedureValue]) -> Vec<String> {
+        if self.name == "snapshot" {
+            snapshot::write_locations(args)
+        } else {
+            Vec::new()
+        }
+    }
+
     fn table(&self, args: &[ProcedureValue]) -> Option<String> {
         match args.get(usize::from(self.name == "snapshot")) {
             Some(ProcedureValue::String(t)) => Some(t.clone()),
@@ -636,6 +644,7 @@ impl Maintenance {
                 filter,
                 check_duplicates,
                 ignore_missing_files: false,
+                refuse_other_ids: false,
                 parallelism,
             },
         )

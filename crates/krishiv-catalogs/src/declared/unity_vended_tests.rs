@@ -261,6 +261,7 @@ fn table(
             relation: "`uc`.`default`.`marksheet`".to_owned(),
             location: LOCATION.to_owned(),
         }),
+        staged: false,
     }
 }
 

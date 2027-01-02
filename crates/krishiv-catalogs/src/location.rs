@@ -38,6 +38,9 @@ pub enum LocationRule {
     NoVendedCredential,
     /// `storage = vended`: a file of the table lies outside every prefix the catalog vended credentials for.
     OutsideVendedPrefixes,
+    /// `storage = vended`: the credential that came with the staged create of a table expired before the table's first
+    /// commit, and the catalog cannot be asked for another one for a table it does not hold yet.
+    StagedCredentialExpired,
     /// `file://` from a remote catalog of a server, outside every `krishiv.io.local.allowedRoots` directory (or
     /// written in a way the comparison would not read as the path it names: `%`, a relative path).
     OutsideAllowedRoots,
@@ -58,6 +61,9 @@ impl LocationRule {
             Self::MissingHost => "no bucket or host",
             Self::NoVendedCredential => "no vended credential",
             Self::OutsideVendedPrefixes => "outside the vended credential prefixes",
+            Self::StagedCredentialExpired => {
+                "the new table's vended credential expired before its first commit"
+            }
             Self::OutsideAllowedRoots => "file location outside the allowed roots",
         }
     }

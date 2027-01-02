@@ -6,7 +6,9 @@
 //! The table is staged ([`ProcedureTables::stage_table`]): it and its files appear in one commit, so a call that
 //! fails leaves no table behind. Deliberate differences from Java, all towards refusal: a `location` that spells the
 //! source's folder another way (`file:/a`, `file:///a/`, `s3a://`) is the overlap Java refuses only for equal text,
-//! and a view and a destination in another catalog get a text of their own.
+//! the write paths of the new table are checked like its location, a file whose own field ids are not the new
+//! table's is refused (it would read under those ids, not by name), a catalog that turns `gc.enabled` back on is
+//! refused, and a view and a destination in another catalog get a text of their own.
 //!
 //! Goldens: `tests/fixtures/iceberg-1.12.0/snapshot-migrate/`.
 
@@ -22,17 +24,23 @@ use super::super::sink::io_clock;
 use super::ProcedureTables;
 use super::add_files::name_mapping::mapping_json;
 use super::add_files::{self, NAME_MAPPING, Request, SourceTable, Target, argument, identifier};
+use super::orphans::check_gc;
 use super::paths::{Equivalences, FileIdentity};
 
 /// The session catalog's name, where every source table is.
 const SESSION_CATALOG: &str = "spark_catalog";
 
-/// The source's properties a snapshot does not take over: they describe the source's own storage.
-const NOT_COPIED: [&str; 8] = [
+/// The source's properties a snapshot does not take over, with [`WRITE_PATHS`]: they describe the source's own
+/// storage.
+const NOT_COPIED: [&str; 4] = [
     "path",
     "transient_lastDdlTime",
     "serialization.format",
     "location",
+];
+
+/// The properties that name a folder the table's files are written to.
+const WRITE_PATHS: [&str; 4] = [
     "write.metadata.path",
     "write.folder-storage.path",
     "write.object-storage.path",
@@ -69,6 +77,16 @@ pub(super) fn location(args: &[ProcedureValue]) -> Option<String> {
         .rev()
         .find(|(k, _)| k == "location")
         .map(|(_, v)| v.clone())
+}
+
+/// The folders the call's `properties` have the new table write its files to, whether in use or not: a later change
+/// of another property can turn one on.
+pub(super) fn write_locations(args: &[ProcedureValue]) -> Vec<String> {
+    call_properties(args)
+        .iter()
+        .filter(|(k, _)| WRITE_PATHS.contains(&k.as_str()))
+        .map(|(_, v)| v.clone())
+        .collect()
 }
 
 fn call_properties(args: &[ProcedureValue]) -> &[(String, String)] {
@@ -113,15 +131,32 @@ pub(super) async fn run(
     if let Some(at) = &location {
         check_location(at, &source.location)?;
     }
+    for at in write_locations(args) {
+        check_location(&at, &source.location)?;
+    }
     let (new_table, own_mapping) = new_table(source, location, call_properties(args));
 
     let staged = tables.stage_table(table, new_table).await?;
     let (committer, io, clock) = staged.maintenance_parts(io_clock)?;
     // The catalog does not hold the table yet, so its metadata is the staged answer's.
     let meta = staged.table.metadata();
-    // The catalog may have chosen the location, and a table inside the source's folder would mix their files.
+    // The catalog may have chosen the locations, and a table inside the source's folder would mix their files.
     check_location(meta.location(), &source.location)?;
-    // The imported files carry no field ids: a mapping with other ids than the schema's reads every column as NULL.
+    for at in WRITE_PATHS
+        .iter()
+        .filter_map(|key| meta.properties().get(*key))
+    {
+        check_location(at, &source.location)?;
+    }
+    // The commit creates the table with the staged properties. With garbage collection on, `expire_snapshots` or a
+    // purge of the new table would delete the source's files.
+    if check_gc(meta).is_ok() {
+        return Err(argument(format!(
+            "Cannot snapshot {source_name}: the catalog did not keep gc.enabled=false for the new table {table}, which \
+             could then delete files of the source"
+        )));
+    }
+    // Files without field ids are read by the name mapping: one with other ids than the schema's reads every column as NULL.
     if let Some(ours) = own_mapping
         && ours != mapping_json(meta.current_schema())
     {
@@ -141,6 +176,7 @@ pub(super) async fn run(
         filter: Vec::new(),
         check_duplicates: false,
         ignore_missing_files: matches!(args.get(5), Some(ProcedureValue::Boolean(true))),
+        refuse_other_ids: true,
         parallelism,
     };
     let added =
@@ -308,7 +344,7 @@ fn new_table(
     let mut properties: BTreeMap<String, String> = source
         .properties
         .iter()
-        .filter(|(k, _)| !NOT_COPIED.contains(&k.as_str()))
+        .filter(|(k, _)| !NOT_COPIED.iter().chain(&WRITE_PATHS).any(|no| no == k))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     properties.extend(call.iter().cloned());

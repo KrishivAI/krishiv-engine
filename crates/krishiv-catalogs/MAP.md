@@ -210,8 +210,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - **`snapshot` and staged creates on vended storage** (`declared/table.rs` `stage_table`, tests `snapshot_call_tests.rs`): `RestCatalog::stage_create`
   sends the `stage-create` request for a CTAS and for the `snapshot` procedure; `create::staged_new_table` builds the procedure's (comments
   as `doc`). With `storage = vended` the catalog does not hold a staged table, so it cannot be asked for a write
-  credential: `VendedRead::staged` makes the files go out with the credentials of the create's own answer, in a cache of
-  that statement alone (`VendedCache::of_staged`), never under the table's name. An answer without a credential is refused.
+  credential: `VendedRead::staged` makes the files go out with the credentials of the create's own answer, which
+  is never cached and never refreshed (`VendedTable::staged`): it serves until it expires, then the write fails with
+  `LocationRule::StagedCredentialExpired`. An answer without a credential is refused.
 - `src/declared/sql_merge_tests.rs` MERGE and UPDATE on the tables of a `sql` catalog, against the Spark goldens of `dml_tests.rs`.
 - `src/declared/hadoop.rs` (feature `session`; IF-2a PR 2) `IcebergHadoopFactory`, the `hadoop` factory (`CatalogType::Hadoop`, Spark's
   `type = hadoop`; `krishiv-cli`/`krishiv-python` register it with `catalog-iceberg-rest` or `catalog-sql`): `warehouse` an absolute path,

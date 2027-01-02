@@ -274,6 +274,12 @@ pub trait Procedure: fmt::Debug + Send + Sync {
         None
     }
 
+    /// The other storage locations the arguments have the table it [creates](Self::creates_table) write
+    /// its files to (`write.data.path`), for the session to check the right to create there.
+    fn new_write_locations(&self, _args: &[ProcedureValue]) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Whether its rows tell the caller about the table it names, so the session asks for the read
     /// privilege on that table. Only asked of a procedure that does not
     /// [modify](Self::modifies_table) it.

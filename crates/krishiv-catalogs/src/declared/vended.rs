@@ -318,19 +318,6 @@ impl VendedCache {
         }
     }
 
-    /// A cache of its own, on this one's clock, that holds `answer` for `key` alone: a staged table's
-    /// ([`VendedRead::staged`]), which no other table of that name shares.
-    fn of_staged(&self, key: &Key, answer: Arc<VendedAnswer>, default_ttl: Duration) -> Self {
-        let mut state = State::default();
-        state.live.insert(key.0);
-        let expires = answer.expires_at(default_ttl);
-        state.put(key.clone(), answer, expires, 1, self.now());
-        Self {
-            inner: Mutex::new(state),
-            clock: Arc::clone(&self.clock),
-        }
-    }
-
     /// The cache's clock.
     pub(crate) fn clock(&self) -> &Arc<VendedClock> {
         &self.clock
@@ -618,6 +605,9 @@ pub(crate) struct VendedTable {
     pub(crate) default_ttl: Duration,
     pub(crate) skew: Duration,
     pub(crate) refetch: Arc<dyn VendedFetch>,
+    /// [`VendedRead::staged`]: the create's own answer serves the whole statement, the cache is neither read nor
+    /// filled (another table of that name may use it) and the catalog is never asked.
+    pub(crate) staged: bool,
 }
 
 impl VendedTable {
@@ -636,6 +626,9 @@ impl VendedTable {
     /// The cached answer, when it was fetched for this table ([`VendedFetch::serves`]); one that was not is
     /// replaced by the next refresh, which publishes under the same key.
     fn held(&self) -> Option<Arc<VendedAnswer>> {
+        if self.staged {
+            return None;
+        }
         self.cache.get(&self.key).filter(|a| self.refetch.serves(a))
     }
 
@@ -644,6 +637,9 @@ impl VendedTable {
         &self,
         previous: Option<&VendedAnswer>,
     ) -> Result<Arc<VendedAnswer>, KrishivError> {
+        if self.staged {
+            return Err(self.staged_expired());
+        }
         let token = previous.and_then(|p| p.table_token.clone());
         let drops = self.cache.drops();
         let fresh = Arc::new(
@@ -671,8 +667,15 @@ impl VendedTable {
         refused_for(&*self.refetch, LocationRule::NoVendedCredential)
     }
 
+    fn staged_expired(&self) -> KrishivError {
+        refused_for(&*self.refetch, LocationRule::StagedCredentialExpired)
+    }
+
     /// Keeps the `loadTable` answer `answer` unless the cache holds a newer one.
     pub(crate) fn offer(&self, answer: Arc<VendedAnswer>) {
+        if self.staged {
+            return;
+        }
         self.cache
             .put_if_newer(self.key.clone(), answer, self.default_ttl, self.max_entries);
     }
@@ -781,6 +784,9 @@ impl VendedSource {
     /// store asks again only when it refused it or it is about to expire, by the same rule).
     pub(crate) async fn current(&self) -> Result<ScopedCredential, KrishivError> {
         let t = &self.table;
+        if t.staged {
+            return self.staged();
+        }
         // The held answer, else (it expired, was evicted or never kept) the one this source served, whose token may
         // still be good when its storage credential is not, else the query's own `loadTable` answer.
         let (served_before, candidate) = {
@@ -805,6 +811,17 @@ impl VendedSource {
         let fresh = t.refreshed(candidate.as_deref()).await?;
         let c = t.pick(&fresh, &self.url)?.ok_or_else(|| t.refused())?;
         self.serve(&fresh);
+        Ok(c)
+    }
+
+    /// The credential of a staged table: the create's own, until it expires, as it has no successor.
+    fn staged(&self) -> Result<ScopedCredential, KrishivError> {
+        let t = &self.table;
+        let own = self.own.as_deref().ok_or_else(|| t.refused())?;
+        let c = t.pick(own, &self.url)?.ok_or_else(|| t.refused())?;
+        if c.expires_at().is_some_and(|e| e <= t.cache.now()) {
+            return Err(t.staged_expired());
+        }
         Ok(c)
     }
 
@@ -914,15 +931,8 @@ impl VendedRead {
         let config = &inputs.config;
         let duration = |e| config.get(e).and_then(ConfigValue::as_duration);
         let default_ttl = duration(&CATALOG_VENDED_DEFAULT_TTL).unwrap_or(Duration::from_secs(900));
-        let cache = match &own {
-            Some(load) if self.staged => {
-                let load = Arc::clone(load);
-                Arc::new(self.cache.of_staged(&self.key, load, default_ttl))
-            }
-            _ => Arc::clone(&self.cache),
-        };
         let table = VendedTable {
-            cache,
+            cache: Arc::clone(&self.cache),
             key: self.key.clone(),
             max_entries: config
                 .get(&CATALOG_VENDED_MAX_ENTRIES)
@@ -933,11 +943,12 @@ impl VendedRead {
             skew: duration(&IO_CREDENTIALS_REFRESH_SKEW)
                 .unwrap_or(krishiv_store::DEFAULT_REFRESH_SKEW),
             refetch: Arc::clone(&self.refetch),
+            staged: self.staged,
         };
         // The answer the load gave, kept unless the cache holds a newer one for this identity or a `REFRESH TABLE`
         // came since its request; either way this query reads with it when the cache holds nothing.
         let (own, answer) = match own {
-            Some(load) if self.key.4 == VendedOp::ReadWrite => {
+            Some(load) if self.key.4 == VendedOp::ReadWrite && !self.staged => {
                 let answer = match table.held() {
                     Some(a) => a,
                     None => table.refreshed(Some(&load)).await?,
