@@ -1,52 +1,8 @@
 {
   "entries": [
     {
-      "id": "element_at#17f472955ef2/ansi_on",
-      "reason": "SELECT element_at(array(1, 2, 3), CAST(1 AS SMALLINT)) | int where Spark has int not null"
-    },
-    {
-      "id": "element_at#17f472955ef2/ansi_off",
-      "reason": "SELECT element_at(array(1, 2, 3), CAST(1 AS SMALLINT)) | int where Spark has int not null"
-    },
-    {
-      "id": "element_at#2bc2640a6076/ansi_on",
-      "reason": "SELECT element_at(array(1, 2, 3), 1) | int where Spark has int not null"
-    },
-    {
-      "id": "element_at#2bc2640a6076/ansi_off",
-      "reason": "SELECT element_at(array(1, 2, 3), 1) | int where Spark has int not null"
-    },
-    {
       "id": "element_at#6b5f1561fea9/ansi_on",
       "reason": "SELECT element_at(array(1, 2, 3), CAST(NULL AS int)) | int where Spark has int not null"
-    },
-    {
-      "id": "element_at#956e07813cee/ansi_on",
-      "reason": "SELECT element_at(array(1, 2, 3), CAST(1 AS TINYINT)) | int where Spark has int not null"
-    },
-    {
-      "id": "element_at#956e07813cee/ansi_off",
-      "reason": "SELECT element_at(array(1, 2, 3), CAST(1 AS TINYINT)) | int where Spark has int not null"
-    },
-    {
-      "id": "element_at#aa88b72666c8/ansi_on",
-      "reason": "SELECT element_at(array(1, 2), 2) | int where Spark has int not null"
-    },
-    {
-      "id": "element_at#aa88b72666c8/ansi_off",
-      "reason": "SELECT element_at(array(1, 2), 2) | int where Spark has int not null"
-    },
-    {
-      "id": "element_at#c53d34ee428d/ansi_on",
-      "reason": "SELECT element_at(array(1, 2, 3), CAST(2147483647 AS INT)) | int where Spark has int not null"
-    },
-    {
-      "id": "element_at#ce7f65b8dc25/ansi_on",
-      "reason": "SELECT element_at(array(1, 2, 3), 2) | int where Spark has int not null"
-    },
-    {
-      "id": "element_at#ce7f65b8dc25/ansi_off",
-      "reason": "SELECT element_at(array(1, 2, 3), 2) | int where Spark has int not null"
     }
   ],
   "format_version": 1,

@@ -181,6 +181,7 @@ pub struct CallTypes<'a> {
     constants: &'a [Option<Constant>],
     literals: &'a [bool],
     foldable: &'a [bool],
+    array_elements: Option<&'a [bool]>,
     sql: Option<&'a dyn Fn(usize) -> Option<String>>,
     bound_sql: Option<&'a dyn Fn(usize) -> Option<String>>,
     ansi: bool,
@@ -216,6 +217,7 @@ impl<'a> CallTypes<'a> {
             constants,
             literals: &[],
             foldable: &[],
+            array_elements: None,
             sql: None,
             bound_sql: None,
             ansi: true,
@@ -253,6 +255,20 @@ impl<'a> CallTypes<'a> {
             .get(i)
             .copied()
             .unwrap_or_else(|| self.constant(i).is_some())
+    }
+
+    /// With `nullable[i]` telling whether element `i` can be NULL, for a first argument that is
+    /// an `array(..)` call.
+    #[must_use]
+    pub const fn with_array_elements(mut self, nullable: &'a [bool]) -> Self {
+        self.array_elements = Some(nullable);
+        self
+    }
+
+    /// The elements' nullability of a first argument that is an `array(..)` call, else `None`.
+    #[must_use]
+    pub const fn array_elements(&self) -> Option<&'a [bool]> {
+        self.array_elements
     }
 
     /// With the session's Spark profile (Spark 4.3 by default): a few rules differ by release

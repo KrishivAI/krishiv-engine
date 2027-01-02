@@ -23,7 +23,7 @@ use super::defs::{
 };
 use crate::signature::{ArgType, CallTypes, Constant, InputBuilder, InputType, Inputs};
 
-fn nullable_string(_: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
+pub(super) fn nullable_string(_: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
     Ok(ArgType::new(DataType::String, true))
 }
 

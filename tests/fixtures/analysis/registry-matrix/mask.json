@@ -17,38 +17,6 @@
       "reason": "SELECT mask('AbCD123-@$#', CAST(X'C328FF' AS STRING), 'q') | DATATYPE_MISMATCH.NON_FOLDABLE_INPUT where Spark has DATATYPE_MISMATCH.INPUT_SIZE_NOT_ONE"
     },
     {
-      "id": "mask#2f388b8a41ca/ansi_on",
-      "reason": "SELECT mask('', 'Q', 'q', 'd', 'o') | string not null where Spark has string"
-    },
-    {
-      "id": "mask#2f388b8a41ca/ansi_off",
-      "reason": "SELECT mask('', 'Q', 'q', 'd', 'o') | string not null where Spark has string"
-    },
-    {
-      "id": "mask#341672002912/ansi_on",
-      "reason": "SELECT mask('Ä€日本語😀é', 'Q', 'q', 'd', 'o') | string not null where Spark has string"
-    },
-    {
-      "id": "mask#341672002912/ansi_off",
-      "reason": "SELECT mask('Ä€日本語😀é', 'Q', 'q', 'd', 'o') | string not null where Spark has string"
-    },
-    {
-      "id": "mask#38471fc72bbc/ansi_on",
-      "reason": "SELECT mask(' \\t a\\u3000\\n ', 'Q', 'q', 'd', 'o') | string not null where Spark has string"
-    },
-    {
-      "id": "mask#38471fc72bbc/ansi_off",
-      "reason": "SELECT mask(' \\t a\\u3000\\n ', 'Q', 'q', 'd', 'o') | string not null where Spark has string"
-    },
-    {
-      "id": "mask#411877cfc39c/ansi_on",
-      "reason": "SELECT mask('abc', 'Q', 'q', 'd', 'o') | string not null where Spark has string"
-    },
-    {
-      "id": "mask#411877cfc39c/ansi_off",
-      "reason": "SELECT mask('abc', 'Q', 'q', 'd', 'o') | string not null where Spark has string"
-    },
-    {
       "id": "mask#49375ca3e112/ansi_on",
       "reason": "SELECT mask('AbCD123-@$#', 'Q', 'q', CAST(X'C328FF' AS STRING), 'o') | DATATYPE_MISMATCH.NON_FOLDABLE_INPUT where Spark has DATATYPE_MISMATCH.INPUT_SIZE_NOT_ONE"
     },
@@ -73,36 +41,12 @@
       "reason": "SELECT mask('AbCD123-@$#', 'Q', 'q', CAST(X'C328FF' AS STRING)) | DATATYPE_MISMATCH.NON_FOLDABLE_INPUT where Spark has DATATYPE_MISMATCH.INPUT_SIZE_NOT_ONE"
     },
     {
-      "id": "mask#6d70d9a6b16e/ansi_on",
-      "reason": "SELECT mask('AbCD123-@$#', 'Q', 'q', 'd', '1') | string not null where Spark has string"
-    },
-    {
-      "id": "mask#6d70d9a6b16e/ansi_off",
-      "reason": "SELECT mask('AbCD123-@$#', 'Q', 'q', 'd', '1') | string not null where Spark has string"
-    },
-    {
       "id": "mask#6df05562a7c6/ansi_on",
       "reason": "SELECT mask('AbCD123-@$#', 'Q', CAST(X'C328FF' AS STRING), 'd', 'o') | DATATYPE_MISMATCH.NON_FOLDABLE_INPUT where Spark has DATATYPE_MISMATCH.INPUT_SIZE_NOT_ONE"
     },
     {
       "id": "mask#6df05562a7c6/ansi_off",
       "reason": "SELECT mask('AbCD123-@$#', 'Q', CAST(X'C328FF' AS STRING), 'd', 'o') | DATATYPE_MISMATCH.NON_FOLDABLE_INPUT where Spark has DATATYPE_MISMATCH.INPUT_SIZE_NOT_ONE"
-    },
-    {
-      "id": "mask#7e8b4b5e561c/ansi_on",
-      "reason": "SELECT mask('AbCD123-@$#', 'Q', 'q', '1', 'o') | string not null where Spark has string"
-    },
-    {
-      "id": "mask#7e8b4b5e561c/ansi_off",
-      "reason": "SELECT mask('AbCD123-@$#', 'Q', 'q', '1', 'o') | string not null where Spark has string"
-    },
-    {
-      "id": "mask#a523765f14c7/ansi_on",
-      "reason": "SELECT mask('AbCD123-@$#', 'Q', 'q', 'd', 'o') | string not null where Spark has string"
-    },
-    {
-      "id": "mask#a523765f14c7/ansi_off",
-      "reason": "SELECT mask('AbCD123-@$#', 'Q', 'q', 'd', 'o') | string not null where Spark has string"
     },
     {
       "id": "mask#a6e0d300e1cd/ansi_on",
@@ -121,44 +65,12 @@
       "reason": "SELECT mask('AbCD123-@$#', 'Q', CAST(X'C328FF' AS STRING)) | DATATYPE_MISMATCH.NON_FOLDABLE_INPUT where Spark has DATATYPE_MISMATCH.INPUT_SIZE_NOT_ONE"
     },
     {
-      "id": "mask#b6b4fd6fc340/ansi_on",
-      "reason": "SELECT mask(CAST(X'C328FF' AS STRING), 'Q', 'q', 'd', 'o') | string not null where Spark has string"
-    },
-    {
-      "id": "mask#b6b4fd6fc340/ansi_off",
-      "reason": "SELECT mask(CAST(X'C328FF' AS STRING), 'Q', 'q', 'd', 'o') | string not null where Spark has string"
-    },
-    {
-      "id": "mask#ce1dda0289a3/ansi_on",
-      "reason": "SELECT mask('AbCD123-@$#', '1', 'q', 'd', 'o') | string not null where Spark has string"
-    },
-    {
-      "id": "mask#ce1dda0289a3/ansi_off",
-      "reason": "SELECT mask('AbCD123-@$#', '1', 'q', 'd', 'o') | string not null where Spark has string"
-    },
-    {
-      "id": "mask#dd889043c6c6/ansi_on",
-      "reason": "SELECT mask('AbCD123-@$#', 'Q', '1', 'd', 'o') | string not null where Spark has string"
-    },
-    {
-      "id": "mask#dd889043c6c6/ansi_off",
-      "reason": "SELECT mask('AbCD123-@$#', 'Q', '1', 'd', 'o') | string not null where Spark has string"
-    },
-    {
       "id": "mask#e35d51ff95b8/ansi_on",
       "reason": "SELECT mask('AbCD123-@$#', CAST(X'C328FF' AS STRING), 'q', 'd', 'o') | DATATYPE_MISMATCH.NON_FOLDABLE_INPUT where Spark has DATATYPE_MISMATCH.INPUT_SIZE_NOT_ONE"
     },
     {
       "id": "mask#e35d51ff95b8/ansi_off",
       "reason": "SELECT mask('AbCD123-@$#', CAST(X'C328FF' AS STRING), 'q', 'd', 'o') | DATATYPE_MISMATCH.NON_FOLDABLE_INPUT where Spark has DATATYPE_MISMATCH.INPUT_SIZE_NOT_ONE"
-    },
-    {
-      "id": "mask#ea478ad1047d/ansi_on",
-      "reason": "SELECT mask('1', 'Q', 'q', 'd', 'o') | string not null where Spark has string"
-    },
-    {
-      "id": "mask#ea478ad1047d/ansi_off",
-      "reason": "SELECT mask('1', 'Q', 'q', 'd', 'o') | string not null where Spark has string"
     },
     {
       "id": "mask#f2eae03490ae/ansi_on",

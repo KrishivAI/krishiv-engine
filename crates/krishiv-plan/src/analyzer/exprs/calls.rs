@@ -586,7 +586,8 @@ impl Resolver<'_> {
             .collect();
         let types: Vec<ArgType> = call_kids.iter().map(|k| k.ty.clone()).collect();
         let bound_sql = |i: usize| call_kids.get(i).map(|k| pretty(&k.expr, zone));
-        let call = CallTypes::new(&types, &constants)
+        let elements = self.created_element_nullability(entry, &call_kids);
+        let mut call = CallTypes::new(&types, &constants)
             .with_literals(&literals)
             .with_foldable(&foldable)
             .with_sql(&sql)
@@ -599,6 +600,9 @@ impl Resolver<'_> {
             .with_concat_binary_as_string(self.ctx.conf.concat_binary_as_string)
             .with_elt_output_as_string(self.ctx.conf.elt_output_as_string)
             .with_allow_hash_on_map(self.ctx.conf.allow_hash_on_map);
+        if let Some(elements) = &elements {
+            call = call.with_array_elements(elements);
+        }
         let ty = (entry.result)(&call).map_err(|err| {
             // An error folding an argument is Spark's, cited at the argument.
             let origin = constants
@@ -669,6 +673,40 @@ impl Resolver<'_> {
             Self::folded_sketch_constants(entry, &constants, call_kids),
             ty,
         ))
+    }
+
+    /// For an element read of an `array(..)` call, whether each element can be NULL: none when
+    /// the array holds no NULL, else what each element's type says, as Spark's `CreateArray`
+    /// reads them (`try_cast('1' AS INT)` can be, although it never is).
+    fn created_element_nullability(
+        &self,
+        entry: &FunctionEntry,
+        kids: &[Bound],
+    ) -> Option<Vec<bool>> {
+        if !is_builtin_entry(entry)
+            || !matches!(
+                entry.id.name(),
+                "element_at" | "try_element_at" | "get" | "__subscript"
+            )
+        {
+            return None;
+        }
+        let array = kids.first()?;
+        let ExprNode::Resolved(ResolvedExpr::Function(f)) = &array.expr.node else {
+            return None;
+        };
+        let Some(DataType::Array(ty)) = &array.ty.data_type else {
+            return None;
+        };
+        if !super::is_array_constructor(&f.id) {
+            return None;
+        }
+        Some(
+            f.args
+                .iter()
+                .map(|e| ty.contains_null() && element_nullable(e))
+                .collect(),
+        )
     }
 
     /// Under `spark.sql.timestampType = TIMESTAMP_NTZ`, the type string argument of `from_json`,
@@ -1381,5 +1419,30 @@ impl Resolver<'_> {
             lateral: arg.lateral,
             shown: None,
         })
+    }
+}
+
+/// Whether the resolved value `e` may be NULL by its type, as Spark's `Expression.nullable`
+/// says (true when it cannot tell).
+fn element_nullable(e: &Expr) -> bool {
+    match &e.node {
+        ExprNode::Resolved(
+            ResolvedExpr::Column(c) | ResolvedExpr::OuterColumn(c) | ResolvedExpr::LambdaVar(c),
+        ) => c.nullable,
+        ExprNode::Resolved(ResolvedExpr::Function(f)) => f.nullable,
+        ExprNode::Resolved(ResolvedExpr::Field { nullable, .. }) => *nullable,
+        ExprNode::Resolved(ResolvedExpr::Alias { output, .. }) => output.nullable,
+        ExprNode::Literal(l) => matches!(l, Literal::Null(_)),
+        ExprNode::Cast { expr, to, mode } => {
+            element_nullable(expr)
+                || expr.resolved_type().is_none_or(|from| {
+                    if *mode == CastMode::Try {
+                        coerce::try_nullable(&from, to)
+                    } else {
+                        coerce::force_nullable(&from, to)
+                    }
+                })
+        }
+        _ => true,
     }
 }
