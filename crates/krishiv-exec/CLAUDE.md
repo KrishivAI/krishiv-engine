@@ -74,9 +74,11 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `exchange/stream/` the stream exchange: `route.rs`, `align.rs` `EpochAligner` (the one alignment state machine), `reader.rs`, `writer.rs`
 - `src/physical/mod.rs` `PhysNode` and `PhysicalPlan` as serializable data
 - `src/physical/stream.rs` the incremental-view stream nodes and the streaming source as plan data
-- `src/physical/instantiate/stream_ops.rs` a streaming plan's filters and projections as operators, compiled again per epoch
+- `src/physical/instantiate/stream_ops.rs` a streaming plan's filters, projections and generators as operators, compiled again per epoch
 - `src/planner/incremental.rs` `plan_incremental`: a view's change plan to the incremental physical nodes
 - `src/physical/instantiate/stream_join.rs` `stream_join_predicates`: the compiled one-sided conditions and residual of a `StreamSymmetricJoinPlan` (S13); `delta_join_residual`: the compiled residual of a delta join (0.4 M1)
+- `src/planner/event_time.rs` `withWatermark` as `PhysNode::StreamWatermark`: numbers a query's watermarks
+- `src/planner/stream_dedup.rs` a stream's deduplication as `PhysNode::StreamDedup`
 - `src/physical/stream.rs` `StreamDedupPlan`: a stream's `dropDuplicates` / `dropDuplicatesWithinWatermark` as plan data (P4-T032)
 - `src/physical/stream.rs` `StreamLimitPlan`, `StreamTopNPlan`, `StreamWindowPlan`: a stream's LIMIT, per-partition top-N and window functions as plan data (P4-T034)
 - `src/planner/mod.rs` physical planner; `src/planner/runtime_filter.rs` runtime-filter sites

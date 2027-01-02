@@ -34,6 +34,7 @@ use crate::sink::{
     StreamSink, StreamSinkWriter, TxnPayload,
 };
 use crate::source::ReadLimit;
+use crate::state_layout::RestoreFrom;
 use crate::task::SourceControl;
 
 pub(in crate::refresh) const JOIN: OperatorId = OperatorId(1);

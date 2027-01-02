@@ -205,6 +205,21 @@ mod data {
         record.outcome != RefreshOutcome::Skipped && !record.reasons.is_empty()
     }
 
+    /// The rows of the view's table, when its current version is the one a full refresh wrote: any other
+    /// commit counts the rows it changed.
+    fn row_count(entry: &MvEntry, history: &[RefreshRecord]) -> Option<i64> {
+        let newest = (history.iter().rev())
+            .find(|r| matches!(r.outcome, RefreshOutcome::Committed { .. }))
+            .filter(|r| recomputed(r))?;
+        match newest.outcome {
+            RefreshOutcome::Committed {
+                table_version,
+                rows,
+            } if entry.state.table_version == Some(table_version) => i64::try_from(rows).ok(),
+            _ => None,
+        }
+    }
+
     fn failure(outcome: &RefreshOutcome) -> Option<String> {
         match outcome {
             RefreshOutcome::Failed { class, .. } => Some(class.clone()),
@@ -231,11 +246,7 @@ mod data {
                     "stale"
                 };
                 let reason = last.and_then(|r| r.reasons.first());
-                // The row count of the newest commit that the history still holds.
-                let row_count = history.iter().rev().find_map(|r| match r.outcome {
-                    RefreshOutcome::Committed { rows, .. } => i64::try_from(rows).ok(),
-                    _ => None,
-                });
+                let row_count = row_count(&entry, &history);
                 let key = &entry.definition.primary_key;
                 ViewRow {
                     name: crate::pipelines::quoted(&entry.name),

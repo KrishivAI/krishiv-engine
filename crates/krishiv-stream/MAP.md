@@ -26,7 +26,10 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   of a key passes, an entry leaves when its time (or expiry) is at or below the watermark, after the batch's rows; written at
   a checkpoint through the join's overlay. An empty key list is refused. `dedup/tests.rs`: against a reference model,
   restores, more tasks, fewer tasks refused, a full pool; `dedup/tests/goldens.rs` replays `tests/spark-golden/streaming/dedup/spark-4.2.0.json`.
-  `dedup/lower.rs`: `dedup_spec`, the plan node to a `StreamDedupSpec`.
+  `dedup/lower.rs`: `dedup_spec`, the plan node to a `StreamDedupSpec`. `lower.rs` `dedup_stage` makes the stage
+  and declares its states, the expiry index too (a restart restores declared states only);
+  `Definition::dedup` its hashes: the keys are the lineage, the form and the event time the detail, the delay neither
+  (a restart may change it).
 - `aggregate.rs` (P4-T030, S12 part B): `StreamAggregate`, a plain `GROUP BY` in update mode (every group the epoch touched)
   or complete mode (the whole state every batch); a group's state is krishiv-exec's partial-aggregate row
   (`KeyedAggregate`), written at a checkpoint through the join's overlay. An aggregate without keys has its row on the
@@ -198,14 +201,16 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `trigger(realTime=...)`'s check, `parse_interval_ms` an interval text in milliseconds, `check_at_start` `start()`'s `minBatchDuration` check), `Profile`
   (`of_trigger`, `kind`), `TriggeredKind`, `ContinuousParity`, `spark_time` (Spark `timeConf` text;
   a negative value is `None` there, but `check_at_start` accepts one as Spark does).
-- `lower.rs` (+ `lower/tests.rs`, DS-2b): `lower`, a physical plan of source, projections, filters and at most one
+- `lower.rs` (+ `lower/tests.rs`, DS-2b): `lower`, a physical plan of source, projections, filters, generators (`explode`, time windows; no Python UDTF) and at most one
   streaming aggregate (update and complete mode; append needs a watermark and is refused; its descriptor has no lineage or
   detail hash yet, so a restart does not notice changed aggregate functions of the same state types) to a source and
   stateless operators (any other node is `KRISHIV_UNSUPPORTED_FEATURE` naming it); `LoweredQuery::then` puts a
-  `StatefulStage` on top (its `StageFactory` builds the operator from a `StageState`); `LoweredQuery::tasks` refuses state
-  in more than one task or partition.
+  `StatefulStage` on top (its `StageFactory` builds the operator from a `StageState`); a `StreamWatermark` node becomes an event-time guard on the stage below it, or on a pass-through stage when that stage has one or there is none (`guards`, `delays_ms`; it is not part of the definition hashes, so a changed delay starts from the old checkpoint); `LoweredQuery::tasks` gives each guard the run's `FutureRowsPolicy`
+  (`check_at_start` refuses `side_output` with a limit, because no query writes the table yet) and refuses state
+  in more than one task or partition. A deduplication without keys (`dropDuplicates([])`) is a stage that fails its first
+  batch with `KRISHIV_STREAM_KEYS_EMPTY`, Spark's text.
 - `definition.rs` (+ `definition/tests.rs`): `Definition`, what a stage's rows and columns are as hashes, followed from the source through
-  filters, projections and aggregates by `lower`; it gives an aggregate its `lineage` and `detail` (D1). Column order, names, pruned
+  filters, projections, generators and aggregates by `lower`; it gives an aggregate its `lineage` and `detail` (D1). Column order, names, pruned
   columns, attribute ids, nullability and session settings change neither. A Python function counts by its name and call, not its
   code. A stage added with `LoweredQuery::then` ends it. The values are stored: the pinned test fails when they change, and then
   `LINEAGE_VERSION` must rise.
@@ -214,13 +219,17 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   dropped: the drop closes its exchanges, and a peer's "sender is gone" must not reach the coordinator first. Its manifests
   name the plan's operators (an ack with other state is refused) and carry the source's `source_identities` and `high_water`, and the loop's `EpochFacts` (`epoch_facts`, told just before
   the manifest): the life-long late, future, bad and lost counts, which `query.rs` gives back to the loop at a start.
+  `LocalTask::guards` are the event-time guards of the task's stages (from `LoweredQuery::tasks`); the manifest's
+  `watermarks` are `EpochFacts::watermarks`.
   A batch-scoped sink's epoch is committed before the manifest with the transactions of that epoch's acks
   (`BatchSinkHook::call`), so its ack may hold a staged one; another sink's is still refused.
 - `query.rs` (+ `query/tests.rs`, `query/tests/stateful.rs`, DS-2b): `run_query`, one whole run: `metadata`, `start`, the open group committed
   again, the replay, new epochs, `.end`. Tells the loop which source each task reads (`LoopConfig::task_sources`), so
-  `Assignment` (`coordinator/cut.rs`) gives a split only to a task of its source, and which tasks read edges (`aligned_tasks`). The session's only entry; reads the `recovery::SourceFacts` for the start's
+  `Assignment` (`coordinator/cut.rs`) gives a split only to a task of its source, and which tasks read edges (`aligned_tasks`), and which of the query's
+  operators ask for an epoch without data (`with_no_data_epochs`, compared with the one global watermark). The session's only entry; reads the `recovery::SourceFacts` for the start's
   source check; `Stateless` is the `RunState` (`StartChecks` and the state assignment) of a
-  query without state, `StateStart` that of one with state. Refuses continuous triggers and fall-back.
+  query without state, `StateStart` that of one with state. The watermark starts at the later of the newest record's
+  eviction value and the manifest's (`watermarks`), so the rows of the last epoch before a restart count. Refuses continuous triggers and fall-back.
 - `stateful/` (G19, T033): the operator of `transformWithState` and `applyInPandasWithState`; the user's code is behind
   `ProcessorCaller` (`mod.rs`). `operator.rs` buffers an epoch's rows and calls the code at the barrier (initial state,
   data by key, timers or timed-out groups, complete), `server.rs` answers the code's state requests (value, list, map),
@@ -250,8 +259,12 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `record.rs` (+ `record/tests.rs`): the epoch record file `epochs/<e>.json` (`encode_record` / `decode_record`, S0 §2.1, R1, R2; `RecordHeader`: `start_slot`, `record_id`, `prev_epoch`) and the continuous cut file `epochs/<e>.cut.json` (`EpochCut`, R10: positions and the splits ended in the epoch); `PINNED_SPARK_CONFS` / `pinned_conf` (Spark 4.2.0 `relevantSQLConfs`, the line's defaults, keys a line lacks left out); T18 against `tests/fixtures/spark-4.2.0/stream-offset-log.json` (generator `tests/scripts/gen_stream_offset_log.py`).
 - `coordinator/sweep.rs` (+ `sweep/tests.rs`; design D3): `Sweeper`, the pass over the state backend that removes instances
   of older generations no retained checkpoint entry names; the first pass waits for this generation's first checkpoint,
-  then one every `SWEEP_PERIOD`. An unreadable entry stops the pass, a newer generation's entry ends the run. No product code spawns `run` yet
-  (the run driver will); krishiv-sim's kill test makes one pass per process.
+  then one every `SWEEP_PERIOD`. An unreadable entry stops the pass, a newer generation's entry ends the run. `RunSweep`
+  is what `query.rs` makes of it for a query with durable state: `beside` sweeps in the coordinator's own task while the
+  epochs run and is dropped with them (the next sweep finishes a cut one), and `last` makes one pass, at most
+  `LAST_SWEEP_LIMIT`, after a run that finished its data before any sweep, so that repeated bounded runs do not pile up
+  state; a stopped or failed run makes none. A failure is a warning in the query's log, never its end.
+  krishiv-sim's kill test makes one pass per process.
 - `released.rs` (+ `released/tests.rs`): `ReleasedThrough`, the newest epoch the coordinator released, shared with the
   tasks; `commit` commits an epoch of a state handle, then releases its departed snapshots.
 - `marker.rs` (+ `marker/tests.rs`): the commit marker `commits/<c>` (`encode_marker` / `decode_marker`, S0 §5.2, §5.3 step 4; the body names its group).
@@ -260,7 +273,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `output_mode.rs` (+ `output_mode/tests.rs`): `OutputMode`, `ShapeNode`, `JoinKind`, `check_streaming` (S5 step D;
   Spark's `UnsupportedOperationChecker.checkForStreaming` over a plan summary, tested against the goldens' `output_mode_matrix`).
 - `late.rs` (+ `late/tests.rs`): `late_filter`, `late_split`, `EventTimeColumn`, `LateFiltered`, `LateSplit` (S5 step B; the late-row filter every
-  stateful operator applies, Spark's `applyRemovingRowsOlderThanWatermark`; drop counts tested against the goldens).
+  stateful operator applies, Spark's `applyRemovingRowsOlderThanWatermark`; drop counts tested against the goldens). The
+  `end` of a struct is found by its name: the analyzer takes any struct with a timestamp `end`, in any position.
 - `delivery.rs` (+ `delivery/tests.rs`): `DeliveryMode`, `requested_delivery` (sink option `krishiv.delivery`, else
   `krishiv.stream.delivery`, else auto) and `effective_delivery` (checked against the sink's `Delivery`; S5 step E).
 - `guarantee.rs`: a query's effective guarantee from `may_lose` per source and the sink's `Delivery` (the 2 x 3 table, no `Ord`), the refusal of a request it does not meet (`Unmet`, every limiting cause), and the restart check against the recorded facts (P4-T054, design r3).
@@ -303,7 +317,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   when the epoch ends, dropped when it is abandoned, and restored from the manifest.
 - `coordinator/facts.rs`: `EpochFacts`, the late rows per operator and the data time of one epoch, asked through
   `CoordinatorIo::epoch_facts`. The totals live in the manifest (optional fields), so a restart keeps them and a replayed
-  epoch counts once.
+  epoch counts once. `watermarks` is the global watermark (µs) under the id of every watermark of the query, not each
+  one's own value: a restart gives back the global value only, as Spark does (`tests/spark-golden/streaming/watermark/`,
+  rule 12), and with the `min` policy the largest own value would be ahead of it.
 - `coordinator/data_time.rs` (+ `data_time/tests.rs`; FEB-2): every source change visible at the data time is in the
   committed output. The clock is read before the source is asked for its head; the time moves when a commit reaches that
   head, never back. A source whose `head` is `None` leaves it empty.
@@ -370,7 +386,10 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   manifest with files that are gone. Damaged files, alone or beside lost ones, give none: the caller recomputes a view for
   lost state only, and a recompute would hide the damage. `has_checkpoint_of`:
   whether a root still has the checkpoint of an epoch; without it (gone, or an older copy put back) a saved state must
-  not be run on. `refresh/lost/tests.rs`: lost, damaged and unreadable files.
+  not be run on. `refresh/lost/tests.rs`: lost, damaged and unreadable files. A write of changes
+  over a checkpoint with no manifest is refused (`start::lost_checkpoint`): only a full refresh starts one, and reading the
+  tables from nothing would add all their rows to the view again. `RunSweep` removes the state of older generations
+  beside the epoch, and once more after a refresh too short for that.
   `refresh/io.rs`: `RefreshIo` over `LocalIo` with its own `CheckpointWriter`: the manifest lists what no table commit
   holds yet, `open` while held and as a group once it is to be committed.
   `refresh/run/tests.rs`: refreshes one after the other and after a crash at each point, over tables, a checkpoint and a

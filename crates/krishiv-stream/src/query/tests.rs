@@ -3,6 +3,7 @@
 //! failed `foreachBatch` replayed, a cancel, and the refusals at start.
 
 mod stateful;
+mod watermark;
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

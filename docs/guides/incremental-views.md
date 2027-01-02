@@ -147,6 +147,8 @@ Sketch aggregates and user-defined aggregates are not incremental.
 | `sample` | TABLESAMPLE | accept a full refresh |
 | `table_function` | a table function | accept a full refresh |
 | `collect_metrics` | a metrics collector (observe) | accept a full refresh |
+| `event_time_watermark` | an event-time watermark (withWatermark) | accept a full refresh |
+| `stream_deduplicate` | dropDuplicates over a stream | accept a full refresh |
 | `metric_view` | a read of a metric view | accept a full refresh |
 | `lateral_join` | a lateral join | accept a full refresh |
 | `unknown_join` | a join type that cannot be analyzed here | accept a full refresh |

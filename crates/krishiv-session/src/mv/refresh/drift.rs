@@ -461,7 +461,7 @@ impl Session {
             return Ok(None);
         };
         // Right after the commit: the table changed even when a later step fails.
-        self.refresh_files();
+        self.view_written(&entry.name);
         let version = i64::try_from(version)
             .map_err(|_| internal("the table version does not fit the catalog entry"))?;
         entry.state.table_version = Some(version);

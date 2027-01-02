@@ -38,6 +38,8 @@ Run `DESCRIBE system.<table>` for the columns of your version.
 
 In `system.queries`, `system.sessions`, `system.query_history` and `system.usage`, `delegated_by` names the service that
 acted for the principal and `actor` the agent or token it acted for them with, as the platform named it. Both are null when the principal connected directly.
+In `system.queries` and `system.sessions`, `acting_app` names the app the session belongs to, when its login token was
+made for one, and is null otherwise.
 
 ## `system.query_history`
 
@@ -108,6 +110,12 @@ none. Both tables are empty in a build without the `delta` feature.
 `last_refresh_kind`, `last_refresh_reason`, `last_refresh_reason_text`, `freshness_lag_ms`, `sources`,
 `row_count`, `size_bytes`, `error_class`, `error`, `primary_key` and `serving_index`. `pipeline`,
 `freshness_lag_ms`, `size_bytes`, `error` and `serving_index` are null for now.
+
+- `refresh_mode` is how the next refresh runs: `incremental` when the view has saved state to go on from, else
+  `full`. A refresh can still find that it must recompute the view.
+- `last_refresh_kind`, and `kind` below, is `full` when the refresh recomputed the view, with the reason next to it.
+  It is `incremental` when the refresh applied the changes of the sources, or found none.
+- `row_count` is the number of rows a full refresh wrote. It is null once another commit has changed the view.
 
 `system.mv_refreshes` lists the refreshes the view store keeps, newest first: `mv_name`, `refresh_id`,
 `started_at`, `finished_at`, `kind`, `reason`, `reason_text`, `rows_inserted`, `rows_deleted`,

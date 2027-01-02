@@ -6045,6 +6045,7 @@ dependencies = [
  "krishiv-exec",
  "krishiv-io",
  "krishiv-kernels",
+ "krishiv-memory",
  "krishiv-plan",
  "krishiv-session",
  "krishiv-state",

@@ -393,7 +393,7 @@ impl Session {
             return Err(internal("a Delta commit reported another format's version"));
         };
         // Right after the commit: the table changed even when a later step fails.
-        self.refresh_files();
+        self.view_written(&entry.name);
         let table_version = i64::try_from(version)
             .map_err(|_| internal("the table version does not fit the catalog entry"))?;
         entry.state.table_version = Some(table_version);
@@ -522,6 +522,17 @@ impl Session {
         }
         // Boxed: a refresh is itself a statement, so the future would contain itself.
         Box::pin(self.sql_here_spanned(query, Vec::new())).await
+    }
+
+    /// Drops what the sessions keep of the view's rows from before a commit: cached relations and listed
+    /// files, and for a table of the session catalog its statistics and its version, as any write does.
+    pub(super) fn view_written(&self, name: &[String]) {
+        if let [catalog, namespace, view] = name
+            && catalog == crate::catalog::CATALOG
+        {
+            self.table_data_changed(namespace, view);
+        }
+        self.refresh_files();
     }
 
     /// Writes `entry` over `revision`, and returns the new revision.

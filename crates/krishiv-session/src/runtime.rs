@@ -522,11 +522,6 @@ impl EngineRuntime {
         let egress = crate::egress::egress_policy(&config, |k| std::env::var(k).ok())?;
         let io = Self::io_scheduler(&config, &executor, &egress)?;
         #[cfg(feature = "streaming")]
-        let state_cache = krishiv_stream::recovery::StateCache::from_config(
-            &config,
-            Arc::<TreePool>::clone(&memory_tree) as Arc<dyn MemoryPool>,
-        );
-        #[cfg(feature = "streaming")]
         let stream_sources = {
             let mode = catalogs.as_ref().map_or(
                 crate::catalog_decl::DeclMode::Embedded,
@@ -545,6 +540,11 @@ impl EngineRuntime {
                 crate::catalog_decl::DeclMode::Embedded,
             ),
         });
+        #[cfg(feature = "streaming")]
+        let state_cache = krishiv_stream::recovery::StateCache::from_config(
+            &config,
+            Arc::<TreePool>::clone(&memory_tree) as Arc<dyn MemoryPool>,
+        );
         io.attach_memory(&(Arc::<TreePool>::clone(&memory_tree) as Arc<dyn MemoryPool>));
         let local_roots: Arc<[std::path::PathBuf]> = crate::access::allowed_roots(&config)?.into();
         // With `krishiv.io.local.allowedRoots` set (server mode), neither reads nor listings follow
@@ -717,6 +717,28 @@ impl EngineRuntime {
     #[must_use]
     pub fn memory(&self) -> Arc<dyn MemoryPool> {
         Arc::<TreePool>::clone(&self.memory_tree)
+    }
+
+    /// A pool under the memory root for memory no query owns, such as a
+    /// server's idle Python workers; bounded by the root alone.
+    #[must_use]
+    pub fn external_memory(&self, name: &str) -> Arc<dyn MemoryPool> {
+        let cap = self.memory_tree.effective_limit().unwrap_or(usize::MAX);
+        self.memory_tree.external(name, cap)
+    }
+
+    /// Adds a gauge the embedding program reads for the runtime's metrics
+    /// (`/metrics` and OTLP); `None` reads emit no sample.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for a name that is not an unlabelled gauge of the
+    /// metric catalogue.
+    pub fn add_gauge(
+        &self,
+        metric: &str,
+        read: impl Fn() -> Option<u64> + Send + Sync + 'static,
+    ) -> Result<(), KrishivError> {
+        self.metrics.add_gauge(metric, Vec::new(), read)
     }
 
     /// The executor every query of the runtime runs on.
@@ -1142,16 +1164,27 @@ impl EngineRuntime {
         reason: CancelReason,
         end: crate::sessions::End,
     ) -> Option<usize> {
-        let (number, state) = self.sessions.find(session_id)?;
+        let (_, state) = self.sessions.find(session_id)?;
+        self.end_state(&state, reason, end)
+    }
+
+    /// [`Self::end_session`] for the session `state` is of; `None` when it already ended.
+    pub(crate) fn end_state(
+        &self,
+        state: &crate::session::SessionState,
+        reason: CancelReason,
+        end: crate::sessions::End,
+    ) -> Option<usize> {
         // One caller ends it: a second kill, expire or `close` finds the flag set.
         if state.closed.swap(true, std::sync::atomic::Ordering::AcqRel) {
             return None;
         }
+        state.grant.end();
         #[cfg(feature = "streaming")]
         state.streams.request_close();
-        let n = self.cancel_session(number, reason);
-        self.sessions.retire(number, || {
-            crate::sessions::SessionRow::of(&state, Some(end), 0)
+        let n = self.cancel_session(state.number, reason);
+        self.sessions.retire(state.number, || {
+            crate::sessions::SessionRow::of(state, Some(end), 0)
         });
         Some(n)
     }
