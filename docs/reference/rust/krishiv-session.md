@@ -16490,6 +16490,30 @@ pub use admin_groups::ResourceGroupDocument;
 pub use admin_groups::ResourceGroupInfo;
 ```
 
+### Re-export `HintInfo`
+
+```rust
+pub use admin_view::HintInfo;
+```
+
+### Re-export `OperatorInfo`
+
+```rust
+pub use admin_view::OperatorInfo;
+```
+
+### Re-export `PartitionAdviceInfo`
+
+```rust
+pub use admin_view::PartitionAdviceInfo;
+```
+
+### Re-export `QueryDetail`
+
+```rust
+pub use admin_view::QueryDetail;
+```
+
 ### Re-export `QueryInfo`
 
 ```rust
@@ -16542,6 +16566,18 @@ pub use analyze::AnalysisWarning;
 
 ```rust
 pub use analyze::OutputColumn;
+```
+
+### Re-export `BuildInfo`
+
+```rust
+pub use build_info::BuildInfo;
+```
+
+### Re-export `build_info`
+
+```rust
+pub use build_info::build_info;
 ```
 
 ### Re-export `ConfigListing`
@@ -16602,6 +16638,12 @@ pub use system::capabilities;
 
 ```rust
 pub use system::register_build_features;
+```
+
+### Re-export `register_console_view`
+
+```rust
+pub use system::register_console_view;
 ```
 
 ### Re-export `register_format`

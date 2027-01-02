@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The deduplication over barriers, restores, more tasks and a full pool, and against a reference.
 
+use krishiv_types::stream::QueryId;
 use std::collections::BTreeMap;
 
 use arrow_array::cast::AsArray;
@@ -103,16 +104,16 @@ fn context(memory: Option<usize>, key_groups: Range<u32>) -> StreamTaskContext {
         None => standalone_task_context(),
     };
     StreamTaskContext {
-        query: krishiv_types::stream::QueryId(1),
+        query: QueryId(1),
+        released: crate::ReleasedThrough::default(),
+        writer: crate::WriterId([1; 16]),
         task: TaskId {
             fragment: 0,
             partition: 0,
         },
         generation: 0,
-        writer: crate::WriterId([1; 16]),
         conf: Arc::default(),
         key_groups,
-        released: crate::released::ReleasedThrough::default(),
         exec: exec.expect("a task context"),
     }
 }
@@ -550,6 +551,18 @@ async fn one_task_restores_the_state_of_two() {
             assert_eq!(run.push(&mine).await.len(), mine.len());
             restore.extend(run.checkpoint().await);
         }
+        assert_eq!(restore.len(), 2);
+
+        // One of the two tasks' snapshots does not cover all key groups.
+        let first = restore.iter().filter(|s| s.groups.start == 0).cloned();
+        let first: Vec<_> = first.collect();
+        let partial = StreamDedupSpec {
+            restore: RestoreFrom::for_tests(&first),
+            ..spec.clone()
+        };
+        let op = StreamDedup::new(partial).expect("an operator");
+        let started = op.local_state(&context(None, 0..KEY_GROUPS)).await;
+        assert!(started.is_err(), "within: {within}");
 
         let mut run = Run::new(StreamDedupSpec {
             restore: RestoreFrom::for_tests(&restore),
