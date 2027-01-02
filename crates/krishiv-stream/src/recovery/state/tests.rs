@@ -407,7 +407,6 @@ fn another_store_than_the_checkpoints_is_refused_by_name() {
             true,
             &store_config(given),
             Some(&recorded(found)),
-            &cache(),
         );
         assert_eq!(class(&r), Some(ErrorClass::KrishivStateStoreMismatch));
         let message = message(r);
