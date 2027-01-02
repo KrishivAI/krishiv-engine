@@ -43,10 +43,12 @@ def _in_a_process(case: str, **env: str) -> None:
     """Runs the function ``case`` of this file in a process of its own. The pool of UDF threads and the time zone
     belong to the process, and ``conftest.py`` has set up both for this one."""
     here = pathlib.Path(__file__).parent
+    # `-c` puts the working folder first on the path: in `python/` that is the source package, which has no native
+    # module when a wheel is tested.
     code = f"import sys; sys.path.insert(0, {str(here)!r}); import {__name__.rpartition('.')[2]} as t; t.{case}()"
     done = subprocess.run(
         [sys.executable, "-c", code],
-        cwd=here.parent,
+        cwd=here,
         env={**os.environ, **env},
         capture_output=True,
         text=True,
@@ -397,6 +399,7 @@ def _timestamp_keys() -> None:
 
 
 @needs_pandas
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="Windows has no tzset and reads no zone name from TZ")
 def test_timestamp_keys_stay_apart_over_a_clock_change() -> None:
     _in_a_process("_timestamp_keys", TZ="America/New_York")
 
