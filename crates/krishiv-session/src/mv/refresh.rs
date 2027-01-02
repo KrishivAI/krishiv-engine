@@ -65,6 +65,8 @@ pub(super) enum Refreshed {
     Committed {
         table_version: i64,
         rows: u64,
+        /// See [`RefreshRecord::rows_are_a_sum`](super::store::RefreshRecord::rows_are_a_sum).
+        rows_are_a_sum: bool,
         source_versions: BTreeMap<String, String>,
         /// The view's data time, `None` when unknown.
         data_time_us: Option<i64>,
@@ -382,7 +384,10 @@ impl Session {
             .checked_add(1)
             .ok_or_else(|| internal("the materialized view's epochs are used up"))?;
         let commit = MvCommit::new(mark, epoch, std::collections::BTreeMap::new());
-        let done = commit_overwrite(&table, &commit, &table_id, schema, rows).await?;
+        let done = {
+            let _written = ViewWritten::new(self, &entry.name);
+            commit_overwrite(&table, &commit, &table_id, schema, rows).await?
+        };
         drop(reservation);
         let SinkCommit::Committed { version } = done else {
             return Err(internal(format!(
@@ -392,8 +397,6 @@ impl Session {
         let TableVersion::Delta { version } = version else {
             return Err(internal("a Delta commit reported another format's version"));
         };
-        // Right after the commit: the table changed even when a later step fails.
-        self.view_written(&entry.name);
         let table_version = i64::try_from(version)
             .map_err(|_| internal("the table version does not fit the catalog entry"))?;
         entry.state.table_version = Some(table_version);
@@ -414,6 +417,7 @@ impl Session {
         Ok(Refreshed::Committed {
             table_version,
             rows: count,
+            rows_are_a_sum: false,
             source_versions,
             data_time_us,
         })
@@ -542,6 +546,25 @@ impl Session {
             .store
             .replace(entry, revision)?
             .ok_or_else(|| internal("the materialized view changed during its refresh"))
+    }
+}
+
+/// Calls [`Session::view_written`] when it is dropped. Held around a commit: one that failed or was cancelled can be in
+/// the table all the same, and its rows replace the kept ones then too.
+pub(super) struct ViewWritten<'a> {
+    session: &'a Session,
+    name: &'a [String],
+}
+
+impl<'a> ViewWritten<'a> {
+    pub(super) fn new(session: &'a Session, name: &'a [String]) -> Self {
+        Self { session, name }
+    }
+}
+
+impl Drop for ViewWritten<'_> {
+    fn drop(&mut self) {
+        self.session.view_written(self.name);
     }
 }
 

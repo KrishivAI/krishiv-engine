@@ -9036,6 +9036,7 @@ pub struct RefreshRecord {
     pub data_time_after_us: Option<i64>,
     pub plan_error: Option<PlanError>,
     pub cost: Option<RefreshCost>,
+    pub rows_are_a_sum: bool,
 }
 ```
 
@@ -9053,6 +9054,7 @@ pub struct RefreshRecord {
 | `data_time_after_us` | `Option<i64>` | The view's data time after it; as before when it failed. |
 | `plan_error` | `Option<PlanError>` | Why the plan of an incremental refresh could not be built, of a refresh that recomputed the view for that. |
 | `cost` | `Option<RefreshCost>` | What the cost rule of an `INCREMENTAL AUTO` view found; `None` when it was not asked. |
+| `rows_are_a_sum` | `bool` | The refresh finished what an interrupted one had begun and then applied newer changes: the `rows` of its<br>outcome are those of all its commits, not the rows of the view. |
 
 ##### Implementations
 

@@ -56,6 +56,7 @@ fn record(started_us: i64) -> RefreshRecord {
         data_time_after_us: None,
         plan_error: None,
         cost: None,
+        rows_are_a_sum: false,
     }
 }
 

@@ -342,6 +342,10 @@ pub struct RefreshRecord {
     /// What the cost rule of an `INCREMENTAL AUTO` view found; `None` when it was not asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<RefreshCost>,
+    /// The refresh finished what an interrupted one had begun and then applied newer changes: the `rows` of its
+    /// outcome are those of all its commits, not the rows of the view.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rows_are_a_sum: bool,
 }
 
 /// What the cost rule compared before it chose between the changes and a recompute. A field is `None` when the

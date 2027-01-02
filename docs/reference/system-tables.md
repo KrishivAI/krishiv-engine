@@ -115,7 +115,8 @@ none. Both tables are empty in a build without the `delta` feature.
   `full`. A refresh can still find that it must recompute the view.
 - `last_refresh_kind`, and `kind` below, is `full` when the refresh recomputed the view, with the reason next to it.
   It is `incremental` when the refresh applied the changes of the sources, or found none.
-- `row_count` is the number of rows a full refresh wrote. It is null once another commit has changed the view.
+- `row_count` is the number of rows a full refresh wrote. It is null once another commit has changed the view, and after
+  a full refresh that also applied newer changes because it finished an interrupted one.
 
 `system.mv_refreshes` lists the refreshes the view store keeps, newest first: `mv_name`, `refresh_id`,
 `started_at`, `finished_at`, `kind`, `reason`, `reason_text`, `rows_inserted`, `rows_deleted`,
