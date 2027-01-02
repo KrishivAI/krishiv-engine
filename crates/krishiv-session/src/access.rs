@@ -733,8 +733,11 @@ impl Session {
         checked: &[(Securable, Privilege)],
         env: &QueryEnv,
     ) -> bool {
-        let Statement::CreateTable(c) = statement else {
-            return false;
+        let c = match statement {
+            Statement::CreateTable(c) => c,
+            // A materialized view creates and owns its table as `CREATE TABLE .. AS` does.
+            Statement::CreatePipelineDataset(c) => &c.table,
+            _ => return false,
         };
         let Securable::Table(t) = securable else {
             return false;

@@ -239,6 +239,25 @@ fn a_stream_names_no_checkpoint_folder() {
     assert!(std::path::Path::new(&to).exists());
 }
 
+/// Nor does a streaming query's: its checkpoint is a write like any other.
+#[cfg(feature = "streaming")]
+#[test]
+fn a_stream_with_a_checkpoint_location_writes_nothing() {
+    let f = Fixture::new();
+    let to = f.path("stream");
+    let start = |s: &Session, name: &str| {
+        let ticks = s.read_stream().format("rate-micro-batch");
+        let ticks = ticks.option("rowsPerBatch", "5").load().unwrap();
+        let writer = ticks.write_stream().format("memory").query_name(name);
+        block_on(writer.option("checkpointLocation", &to).start())
+    };
+    is_refusal(start(&f.app, "app_ticks"), "checkpointLocation");
+    assert!(!std::path::Path::new(&to).exists());
+    let query = start(&f.person, "ticks").unwrap();
+    assert!(std::path::Path::new(&to).exists());
+    block_on(query.stop()).unwrap();
+}
+
 /// `createTable` reads the files at `path` for their schema: an app is refused before that, so the
 /// answer does not tell whether they exist.
 #[test]

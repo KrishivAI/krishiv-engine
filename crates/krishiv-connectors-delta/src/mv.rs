@@ -39,6 +39,7 @@ use crate::engine::DeltaEngine;
 use crate::error::from_kernel;
 use crate::features::snapshot_error;
 
+mod changes;
 mod delta_apply;
 mod restore;
 #[cfg(test)]
@@ -76,6 +77,7 @@ pub(crate) mod test_hooks {
 }
 mod sink;
 pub mod source;
+pub use self::changes::DeltaChanges;
 pub use self::sink::MvWriter;
 pub(crate) use self::sink::RETENTION;
 

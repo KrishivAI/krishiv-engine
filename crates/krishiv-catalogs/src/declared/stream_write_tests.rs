@@ -53,6 +53,12 @@ fn session(server: &Server, write: bool) -> Session {
     session_with(DeclMode::Embedded, &pairs, &[])
 }
 
+/// The first commit that fails ends the query: it is not repeated.
+fn without_commit_retry(s: &Session) {
+    let key = "krishiv.stream.sinkCommitRetryTimeout";
+    s.conf().set(key, "0s").unwrap();
+}
+
 /// Five rows an epoch: `value` 0, 1, 2 and so on.
 fn ticks(s: &Session) -> DataFrame {
     s.read_stream()
@@ -180,6 +186,7 @@ fn a_run_that_ends_between_prepare_and_commit_loses_and_repeats_nothing() {
     let before = data_files(lake.path());
     let (server, _state) = catalog(&table, &[Fault::Answer, Fault::RefusedWithClass]);
     let s = session(&server, true);
+    without_commit_retry(&s);
     let query = start(&evens(&s), checkpoint.path(), "lake.db.t", &[]).unwrap();
     assert_ended_by(&query, LEASE_LOST);
     let committed = added(&s, None, 1);
@@ -324,6 +331,35 @@ fn a_start_that_cannot_write_the_table_is_refused_and_writes_nothing() {
     assert_eq!(std::fs::read_dir(checkpoint.path()).unwrap().count(), 0);
 }
 
+/// An aggregate's rows change each epoch: appended, they would stand beside the older ones.
+#[test]
+fn a_query_in_update_or_complete_mode_is_refused() {
+    let (lake, checkpoint) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let table = write_table(lake.path()).unwrap();
+    let before = data_files(lake.path());
+    let (server, _state) = catalog(&table, &[]);
+    let s = session(&server, true);
+    let counted = ticks(&s)
+        .select_expr(["value % 2 AS id"])
+        .unwrap()
+        .group_by(["id"])
+        .agg([krishiv_session::functions::expr("CAST(count(1) AS STRING) AS name").unwrap()]);
+    for mode in ["update", "complete"] {
+        let writer = counted
+            .write_stream()
+            .output_mode(mode)
+            .option("checkpointLocation", checkpoint.path().to_str().unwrap());
+        let Err(e) = block_on(writer.to_table("lake.db.t")) else {
+            panic!("{mode} mode started");
+        };
+        let class = e.error_class().name();
+        assert_eq!(class, "STREAMING_OUTPUT_MODE.UNSUPPORTED_DATASOURCE", "{e}");
+        assert!(e.to_string().contains(mode), "{e}");
+    }
+    assert_eq!(data_files(lake.path()), before);
+    assert_eq!(std::fs::read_dir(checkpoint.path()).unwrap().count(), 0);
+}
+
 /// A table whose scans the catalog plans takes no stream. A query the catalog's takeover finds running ends, and
 /// goes on where it stopped once the planning is the reader's again.
 #[test]
@@ -342,6 +378,7 @@ fn a_table_whose_scans_the_catalog_plans_takes_no_stream() {
 
     state.lock().unwrap().server_planned = false;
     let s = session(&server, true);
+    without_commit_retry(&s);
     let query = start(&evens(&s), checkpoint.path(), "lake.db.t", &[]).unwrap();
     added(&s, Some(&query), 5);
     state.lock().unwrap().server_planned = true;

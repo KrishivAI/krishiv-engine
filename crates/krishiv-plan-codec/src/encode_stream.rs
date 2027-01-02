@@ -18,7 +18,7 @@ use krishiv_exec::physical::{
     StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd,
     StreamJoinRange, StreamJoinSide, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan,
     StreamMatchJoinPlan, StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput,
-    StreamTopNPlan, StreamWindowOutput, StreamWindowPlan,
+    StreamTopNPlan, StreamWatermarkPlan, StreamWindowOutput, StreamWindowPlan,
 };
 
 fn stream_time(time: StreamDedupTime) -> pb::StreamDedupTime {
@@ -207,6 +207,22 @@ impl Encoder {
             operator_id: operator_id(l.operator_id)?,
             input: self.node_index(&l.input)?,
             limit: l.limit,
+        })
+    }
+
+    /// A stream's watermark. One the decoder would call corrupt ([`StreamWatermarkPlan::fault`]) is refused.
+    pub(crate) fn stream_watermark(
+        &mut self,
+        w: &StreamWatermarkPlan,
+    ) -> Result<pb::StreamWatermarkNode> {
+        if let Some(fault) = w.fault() {
+            return Err(CodecError::Unsupported(fault.to_owned()));
+        }
+        Ok(pb::StreamWatermarkNode {
+            id: w.id.0,
+            input: self.node_index(&w.input)?,
+            column: w.column as u64,
+            delay_us: w.delay_us,
         })
     }
 

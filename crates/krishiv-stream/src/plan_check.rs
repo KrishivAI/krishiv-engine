@@ -170,6 +170,16 @@ impl OperatorDescriptor {
         }
     }
 
+    /// This operator with its [`Self::DEFAULT_STATE`] named `name`, the name the operator opens it
+    /// under and puts in its snapshots.
+    #[must_use]
+    pub fn with_state_name(mut self, name: String) -> Self {
+        if let Some(schemas) = self.states.remove(Self::DEFAULT_STATE) {
+            self.states.insert(name, schemas);
+        }
+        self
+    }
+
     /// This operator with `lineage`.
     #[must_use]
     pub fn with_lineage(mut self, lineage: u64) -> Self {
@@ -595,7 +605,12 @@ fn check_schemas(
     plan: &OperatorDescriptor,
 ) -> Result<(), KrishivError> {
     for (name, new) in &plan.states {
-        let Some(old) = stored.states.get(name) else {
+        let same_base = || {
+            let base = keyed_base(name)?;
+            let mut states = stored.states.iter();
+            states.find_map(|(n, old)| (keyed_base(n) == Some(base)).then_some(old))
+        };
+        let Some(old) = stored.states.get(name).or_else(same_base) else {
             continue;
         };
         if !fields_compatible(&new.key, &old.key) {
@@ -614,6 +629,14 @@ fn check_schemas(
         }
     }
     Ok(())
+}
+
+/// `agg` of `agg.k1` and `agg.k1.c1`; `None` for a name without a key format.
+fn keyed_base(name: &str) -> Option<&str> {
+    let (base, format) = name.split_once(".k")?;
+    format
+        .starts_with(|c: char| c.is_ascii_digit())
+        .then_some(base)
 }
 
 /// D5: a stored state whose value encoding is newer than the plan's operator reads is a hard

@@ -2,6 +2,9 @@
 //! Whole runs of a stateless query over an object-store checkpoint: a first run, a restart, a
 //! failed `foreachBatch` replayed, a cancel, and the refusals at start.
 
+mod stateful;
+mod watermark;
+
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -51,6 +54,8 @@ impl StartChecks for Checks {
         Ok(())
     }
 }
+
+impl RunState for Checks {}
 
 /// The real clock, with every warning kept.
 #[derive(Default)]
@@ -111,7 +116,11 @@ impl Query {
             },
             limit: ReadLimit::SourceDefault,
             parallelism: 2,
-            settings: BTreeMap::new(),
+            // A commit these tests let fail ends the run; `coordinator/run/tests/commit_retry.rs` has the repeats.
+            settings: BTreeMap::from([(
+                "krishiv.stream.sinkCommitRetryTimeout".to_owned(),
+                "0s".to_owned(),
+            )]),
             spark_line: "4.2".to_owned(),
             plan_identity: b"plan".to_vec(),
             root: self.root.clone(),

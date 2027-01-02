@@ -12,9 +12,12 @@
 //! is: it changes its state only after its await returns). The edges are polled starting one
 //! past the edge that delivered last, so a busy edge does not starve the others.
 
+use std::sync::Arc;
+
 use futures::future::{BoxFuture, select_all};
 use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_exec::exchange::stream::{EpochAligner, Step, StreamFrame};
+use krishiv_exec::exchange::stream::{AlignmentSpan, EpochAligner, Step, StreamFrame};
+use krishiv_memory::Clock;
 
 use super::run::FrameInput;
 
@@ -106,6 +109,30 @@ impl TaskAligner {
 impl FrameInput for TaskAligner {
     fn next(&mut self) -> BoxFuture<'_, Result<Option<(usize, StreamFrame)>, KrishivError>> {
         Box::pin(self.next_frame())
+    }
+
+    fn set_clock(&mut self, clock: &Arc<dyn Clock>) {
+        self.aligner.set_clock(Arc::clone(clock));
+        for edge in &mut self.edges {
+            edge.set_clock(clock);
+        }
+    }
+
+    /// From the first barrier that reached any edge: an edge aligns its own inputs before its
+    /// barrier counts here, so the parts are one span, not a sum.
+    fn take_alignment(&mut self) -> Option<AlignmentSpan> {
+        // Every edge's is taken, so none is left for a later barrier.
+        let first = self
+            .edges
+            .iter_mut()
+            .filter_map(|edge| edge.take_alignment())
+            .map(|span| span.start)
+            .min();
+        let own = self.aligner.take_alignment()?;
+        Some(AlignmentSpan {
+            start: first.map_or(own.start, |start| start.min(own.start)),
+            end: own.end,
+        })
     }
 }
 

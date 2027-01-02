@@ -98,7 +98,7 @@ Names are case-insensitive. An option that is not in this table is refused; conn
 - **A query that is unique by the key**, such as an aggregation grouped by it. In `update` mode the key must be exactly
   such a set, for example all the grouping columns and no others: with a wider key, a changed row would be a new row of the target and the old one would stay. Otherwise: `KRISHIV_STREAM_SINK_KEY_UNPROVEN`. With
   `allowUnprovenKey` the query starts, and when two tasks write the same key in one commit, **which of the two rows stays is not defined**.
-  Streaming queries cannot aggregate yet, and no other query proves a key, so for now every `upsertKey` needs `allowUnprovenKey`.
+  A query that only reads, projects and filters a source proves no key, so its `upsertKey` needs `allowUnprovenKey`.
 
 A column type that could turn two keys into one is refused for a key, for example a `numeric` with a smaller scale than the query's column.
 A `string` key on a `uuid`, `char(n)` or `varchar(n)` column is accepted, although the server takes some different texts for one value there

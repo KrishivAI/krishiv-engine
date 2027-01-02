@@ -7,7 +7,7 @@
 //!     -p 127.0.0.1:35432:5432 postgres:16
 //! KRISHIV_TEST_POSTGRES_URL='jdbc:postgresql://127.0.0.1:35432/postgres?user=postgres&password=krishiv' \
 //! KRISHIV_TEST_PSQL='docker exec -i krishiv-stream-pg-test psql -U postgres' \
-//!     cargo nextest run -p krishiv-session --features jdbc,streaming --test jdbc_stream_live --run-ignored only
+//!     cargo nextest run -p krishiv-session --features jdbc,streaming-state --test jdbc_stream_live --run-ignored only
 //! ```
 //!
 //! `KRISHIV_TEST_PSQL` is the `psql` that makes the tables and says what is in them.
@@ -181,6 +181,48 @@ fn an_upsert_key_that_is_not_proven_needs_the_option() {
     wait_for("keyed", 20, Some(&query));
     block_on(query.stop()).unwrap();
     assert_each_value_once("keyed");
+}
+
+/// The plan proves the grouping column, so the key needs no option, and a changed count replaces its row.
+#[cfg(feature = "streaming-state")]
+#[test]
+#[ignore = "needs KRISHIV_TEST_POSTGRES_URL and KRISHIV_TEST_PSQL, an empty PostgreSQL server"]
+fn an_aggregate_in_update_mode_upserts_by_its_grouping_column() {
+    psql("CREATE TABLE counted (k bigint PRIMARY KEY, \"count\" bigint)");
+    let folder = tempfile::tempdir().unwrap();
+    let s = Session::new().unwrap();
+    let counts = s
+        .read_stream()
+        .format("rate-micro-batch")
+        .option("rowsPerBatch", "6")
+        .load()
+        .and_then(|df| df.select_expr(["value % 3 AS k"]))
+        .unwrap()
+        .group_by(["k"])
+        .count();
+    let writer = counts
+        .write_stream()
+        .format("postgresql")
+        .output_mode("update")
+        .option("url", &url())
+        .option("dbtable", "counted")
+        .option("upsertKey", "k")
+        .option("checkpointLocation", folder.path().to_str().unwrap());
+    let query = start(writer).unwrap();
+    wait_for("counted", 3, Some(&query));
+    let deadline = Instant::now() + WAIT;
+    while psql("SELECT min(\"count\") >= 6 FROM counted") != "t" {
+        assert!(query.is_active(), "{:?}", query.exception());
+        assert!(Instant::now() < deadline, "the counts did not grow");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    block_on(query.stop()).unwrap();
+    assert!(query.exception().is_none());
+    // Each epoch adds two rows to each of the three groups.
+    let whole = psql(
+        "SELECT count(*) = 3 AND min(\"count\") = max(\"count\") AND min(\"count\") % 2 = 0 FROM counted",
+    );
+    assert_eq!(whole, "t");
 }
 
 /// Two processes run one query: the older run must fail, and what it staged must not be written twice.
