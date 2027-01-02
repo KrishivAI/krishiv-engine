@@ -61,7 +61,7 @@ use krishiv_session::auth::{
 };
 use krishiv_session::catalog_decl::{DeclMode, is_declaration_key};
 use krishiv_session::catalog_registry::CatalogSetup;
-use krishiv_session::{EngineRuntime, Session};
+use krishiv_session::{EngineRuntime, Session, check_server_secrets, is_secret_declaration_key};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
@@ -346,6 +346,11 @@ pub(crate) fn load_settings(conf: &[(String, String)]) -> Result<Settings, Strin
             catalogs = catalogs.setting(k, v);
             continue;
         }
+        // A secret scope is the runtime's; no session configuration lists it.
+        if is_secret_declaration_key(k) {
+            engine.push((k.clone(), v.clone()));
+            continue;
+        }
         // Spark's default-catalog key in any letter case, like the declaration keys (review
         // 58a2 N3): it names the default to the registry and stays engine configuration under
         // its one spelling.
@@ -377,6 +382,7 @@ pub(crate) fn load_settings(conf: &[(String, String)]) -> Result<Settings, Strin
         engine.push((METRICS_ENABLED.key.to_owned(), "true".to_owned()));
     }
     check_confirmed_programs(&auth, &config)?;
+    check_server_secrets(conf, &config, &auth).map_err(|e| e.to_string())?;
     Ok(Settings {
         config,
         auth,

@@ -860,6 +860,11 @@ impl CatalogSetup {
         self
     }
 
+    /// The declaration settings, which may name a credential's variable or file.
+    pub(crate) fn settings(&self) -> &[(String, String)] {
+        &self.settings
+    }
+
     /// The `warehouse` settings of the declared catalogs, as written: the key and its last value.
     pub fn warehouses(&self) -> impl Iterator<Item = (&str, &str)> {
         self.settings

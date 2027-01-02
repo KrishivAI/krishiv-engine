@@ -416,13 +416,22 @@ impl PySession {
         Ok(entry.version)
     }
 
-    /// `options` are `spark.read`'s for this table, in the order they were set.
-    #[pyo3(signature = (name, options = Vec::new()))]
+    /// `options` are `spark.read`'s for this table, in the order they were set; `secrets` as
+    /// [`Self::read`]'s.
+    #[pyo3(signature = (name, options = Vec::new(), secrets = Vec::new()))]
     #[expect(clippy::needless_pass_by_value, reason = "PyO3 extracts an owned Vec")]
-    fn table(&self, name: &str, options: Vec<(String, String)>) -> PyDataFrame {
+    fn table(
+        &self,
+        name: &str,
+        options: Vec<(String, String)>,
+        secrets: Vec<(String, String, String)>,
+    ) -> PyDataFrame {
         let reader = options
             .iter()
             .fold(self.inner.read(), |r, (k, v)| r.option(k, v));
+        let reader = secrets
+            .iter()
+            .fold(reader, |r, (o, scope, key)| r.option_secret(o, scope, key));
         PyDataFrame::new(reader.table(name))
     }
 
@@ -460,8 +469,10 @@ impl PySession {
     /// The DataFrame reading the files `paths` as `format`, with `options`
     /// and the user's schema, if any: `schema_json` a struct type's JSON form
     /// (`StructType.json()`), or `schema_ddl` a DDL string (`"a INT"`), as
-    /// PySpark's `DataFrameReader.schema` hands either to Spark.
-    #[pyo3(signature = (format, paths, options=None, schema_json=None, schema_ddl=None))]
+    /// PySpark's `DataFrameReader.schema` hands either to Spark. `secrets` are the options that
+    /// name a secret, as (option, scope, key); no name is also in `options`.
+    #[pyo3(signature = (format, paths, options=None, schema_json=None, schema_ddl=None, secrets=Vec::new()))]
+    #[expect(clippy::too_many_arguments, reason = "one Python call's arguments")]
     fn read(
         &self,
         py: Python<'_>,
@@ -470,8 +481,12 @@ impl PySession {
         options: Option<Vec<(String, String)>>,
         schema_json: Option<&str>,
         schema_ddl: Option<&str>,
+        secrets: Vec<(String, String, String)>,
     ) -> PyResult<PyDataFrame> {
         let mut reader = self.inner.read().format(format);
+        for (option, scope, key) in secrets {
+            reader = reader.option_secret(&option, &scope, &key);
+        }
         for (key, value) in options.unwrap_or_default() {
             reader = reader.option(&key, &value);
         }
