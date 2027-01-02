@@ -1656,7 +1656,7 @@ fn release_publishing_is_manual_and_gated() {
         "    environment: npm\n",
         "github.event_name != 'pull_request' && !inputs.dry_run",
         "contains(github.workflow_ref, '.github/workflows/publish-js.yml@')",
-        "    needs: [plan, smoke-linux-x64-gnu, smoke-linux-x64-musl, smoke-linux-arm64-gnu, smoke-darwin-arm64]\n",
+        "    needs: [ref, plan, smoke-linux-x64-gnu, smoke-linux-x64-musl, smoke-linux-arm64-gnu, smoke-darwin-arm64]\n",
     ] {
         assert!(
             release.contains(needed),
@@ -2219,7 +2219,7 @@ fn macos_jobs_need_the_label_on_pull_requests_only() {
             }
             found += 1;
             assert!(
-                body.contains(COND) || body.contains("needs: [main, addon-darwin-arm64]"),
+                body.contains(COND) || body.contains("needs: [ref, main, addon-darwin-arm64]"),
                 "{}: job {name} runs on macOS in pull requests without the `ci:macos` label",
                 path.display()
             );
