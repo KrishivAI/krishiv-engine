@@ -736,6 +736,8 @@ impl Session {
         }
         let parts = crate::access::ddl_parts(&d.name, &env)?;
         if let Some(view) = self.session_view_target(&parts, &env)? {
+            self.may_drop_own_view(true)?;
+            crate::grants::changed_temporary_view();
             self.state
                 .catalog
                 .drop_table(&view.name, env.analysis.conf.case_sensitive);
@@ -1005,6 +1007,7 @@ impl Session {
         let key = crate::catalog::global_key(name);
         let cs = self.query_env().analysis.conf.case_sensitive;
         if self.state.catalog.exists(&key, cs) {
+            crate::grants::changed_temporary_view();
             self.state.catalog.drop_table(&key, cs);
             self.state.cache.forget_view(name, cs);
             return Some(Ok(()));
@@ -1295,6 +1298,15 @@ impl Session {
             let name = self.table_name(&a.table, &env)?;
             if let Some(done) = self.rename_if_temporary(&a.table, &name, to, &env).await? {
                 return Ok(done);
+            }
+            // The check may have seen a shared view by this name; it has gone since, so the name is
+            // the declared catalog's table now and is checked as one.
+            if crate::access::placement::is_global_temp_name(&a.table, &env)
+                && self.declared_write_parts(&a.table, &env)?.is_some()
+            {
+                let stored = krishiv_sql::ast::Statement::AlterTable(Box::new(a.clone()));
+                self.authorize_statement(&stored, StatementClass::Ddl, &env)
+                    .await?;
             }
         }
         if matches!(

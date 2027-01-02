@@ -14,6 +14,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use krishiv_common::error::{
     KrishivError, KrishivRoleAlreadyExists, KrishivRoleCycle, KrishivRoleNotFound,
@@ -62,6 +63,18 @@ pub(crate) enum OwnerChange {
     Created(Securable),
     Dropped(Securable),
     Renamed { from: Securable, to: Securable },
+}
+
+tokio::task_local! {
+    /// Set when the running statement changed a temporary view instead of a catalog object.
+    static TEMPORARY_VIEW: Arc<AtomicBool>;
+}
+
+/// Tells the ownership records that the running statement dropped or renamed a temporary view:
+/// such a view has no owner and no grants, and a catalog object of the same name keeps its own.
+pub(crate) fn changed_temporary_view() {
+    // Outside `with_owner_change` there is nothing to keep in step.
+    let _ = TEMPORARY_VIEW.try_with(|changed| changed.store(true, Ordering::Relaxed));
 }
 
 fn now_ms() -> i64 {
@@ -153,7 +166,15 @@ impl Session {
             _ => None,
         };
         let _creating = creating.map(|k| policy.creating(k));
-        match run.await {
+        let temporary = Arc::new(AtomicBool::new(false));
+        match TEMPORARY_VIEW.scope(Arc::clone(&temporary), run).await {
+            // A table written over a temporary view is created all the same.
+            Ok(out)
+                if temporary.load(Ordering::Relaxed)
+                    && !matches!(change, OwnerChange::Created(_)) =>
+            {
+                Ok(out)
+            }
             Ok(out) => {
                 self.apply_owner_change(&policy, &change, before, env)
                     .await?;
@@ -220,7 +241,12 @@ impl Session {
                 {
                     return Some(true);
                 }
-                // A metric view of a declared catalog is not one of its tables.
+                // A view of a declared catalog is not one of its tables, nor is a metric view.
+                if let Some(views) = catalog.as_sql_views()
+                    && views.load_view(t, form).await.ok()?.is_some()
+                {
+                    return Some(true);
+                }
                 match catalog.as_views() {
                     None => Some(false),
                     Some(views) => views.load_metric_view(t).await.ok().map(|v| v.is_some()),
@@ -852,15 +878,16 @@ impl Session {
         view: bool,
         env: &QueryEnv,
     ) -> Option<OwnerChange> {
-        let target = krishiv_sql::Target {
-            object,
-            privilege: Privilege::Drop,
+        // As the run places both names. A table is looked for in the declared catalog once no
+        // temporary view has the name, and the rename of such a view moves no record.
+        let declared = match statement {
+            Statement::AlterTable(a) => {
+                matches!(self.declared_write_parts(&a.table, env), Ok(Some(_)))
+            }
+            _ => self.declared_first(statement, Privilege::Drop, env),
         };
-        let from = self
-            .securables_named_by(statement, target, env)
-            .ok()?
-            .into_iter()
-            .next()?;
+        let place = |object| self.place(object, env, declared).ok()?.into_iter().next();
+        let from = place(object)?;
         let (Securable::Table(old) | Securable::View(old)) = &from else {
             return None;
         };
@@ -870,7 +897,10 @@ impl Session {
                 name: name.clone(),
                 ..old.clone()
             },
-            _ => table_ident(&*env.analysis.catalogs, &parts)?,
+            _ => match place(krishiv_sql::TargetObject::Table(to))? {
+                Securable::Table(new) => new,
+                _ => return None,
+            },
         };
         let to = if view {
             Securable::View(new)

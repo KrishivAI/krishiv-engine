@@ -44,6 +44,7 @@ use krishiv_plan::analyzer::{
 
 pub use store::{FileGrantStore, GrantStateHandle, GrantStore, MemoryGrantStore};
 
+pub(crate) use exec::changed_temporary_view;
 pub(crate) use model::ObjectKey;
 pub(crate) use store::FORMAT_VERSION;
 

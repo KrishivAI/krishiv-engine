@@ -23,6 +23,7 @@ impl Session {
         env: &crate::session::QueryEnv,
     ) -> Result<DataFrame, KrishivError> {
         let Some(stored) = self.stored_drop_view(v, env) else {
+            self.may_drop_own_view(true)?;
             self.state
                 .catalog
                 .drop_table(&v.name.value, env.analysis.conf.case_sensitive);

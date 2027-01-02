@@ -3,12 +3,17 @@
 //! `WRITE` and `DDL` under the principal's normal grants, and reads and writes no path. Every
 //! other class refuses, except a `USE` of its own current catalog and namespace.
 #![cfg(test)]
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
+use krishiv_plan::analyzer::{BoxFuture, PolicyVersion};
 use krishiv_session::grants::{Grants, GrantsPolicy, MemoryGrantStore};
-use krishiv_session::{AccessPolicy, AllowAll, EngineRuntime, Principal, PrincipalKind, Session};
+use krishiv_session::{
+    AccessDecision, AccessPolicy, AllowAll, EngineRuntime, Principal, PrincipalKind, Privilege,
+    Securable, Session,
+};
 
 const MODE: &str = "KRISHIV_SESSION_MODE_NOT_ALLOWED";
 
@@ -263,6 +268,117 @@ fn a_kept_view_is_dropped_by_its_own_session_only() {
     assert_eq!(column(&kept, "SELECT a FROM session.stored"), ["5"]);
     run(&kept, "DROP VIEW session.stored").unwrap();
     run(&base, "SELECT a FROM session.stored").unwrap_err();
+}
+
+/// Allows all but what `deny` says; at the first question about the privilege `at` it runs `change`, another
+/// statement between the check and the run.
+pub(crate) struct ChangeOnCheck {
+    changed: AtomicBool,
+    pub(crate) session: OnceLock<Session>,
+    at: Privilege,
+    change: &'static str,
+    deny: fn(&Securable) -> bool,
+}
+
+impl ChangeOnCheck {
+    pub(crate) fn new(
+        at: Privilege,
+        change: &'static str,
+        deny: fn(&Securable) -> bool,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            changed: AtomicBool::new(false),
+            session: OnceLock::new(),
+            at,
+            change,
+            deny,
+        })
+    }
+
+    pub(crate) fn changed(&self) -> bool {
+        self.changed.load(Ordering::SeqCst)
+    }
+}
+
+impl AccessPolicy for ChangeOnCheck {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(0)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        if privilege == self.at
+            && let Some(session) = self.session.get()
+            && !self.changed.swap(true, Ordering::SeqCst)
+        {
+            let (session, change) = (session.clone(), self.change);
+            // Its own thread: this one already runs an executor.
+            std::thread::spawn(move || run(&session, change).map(drop))
+                .join()
+                .unwrap()
+                .unwrap();
+        }
+        let decision = if (self.deny)(securable) {
+            AccessDecision::Deny {
+                reason: "the test says so".to_owned(),
+            }
+        } else {
+            AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// A view made after the check, as the statement is about to run, is still not changed by a handle
+/// whose mode refuses it.
+#[test]
+fn a_view_made_after_the_check_is_not_changed() {
+    for sql in [
+        "DROP VIEW v",
+        "DROP VIEW session.v",
+        "DROP VIEW IF EXISTS session.v",
+        "DROP TABLE v",
+        "DROP TABLE session.v",
+        "ALTER VIEW v RENAME TO w",
+        "ALTER TABLE v RENAME TO w",
+    ] {
+        let policy = ChangeOnCheck::new(
+            Privilege::Drop,
+            "CREATE TEMPORARY VIEW v AS SELECT 1 AS a",
+            |_| false,
+        );
+        let (_dir, base, _) = sessions();
+        let s = Session::builder()
+            .runtime(Arc::clone(base.runtime()))
+            .access_policy(Arc::<ChangeOnCheck>::clone(&policy))
+            .build()
+            .unwrap();
+        let s = s.new_no_paths_session_with_profile(s.spark_profile());
+        let kept = s.kept_for_statements();
+        policy.session.set(kept.clone()).unwrap();
+        // Refused, or done as if the view were not there.
+        let _ = run(&s, sql);
+        assert!(policy.changed(), "{sql}");
+        assert_eq!(column(&kept, "SELECT a FROM v"), ["1"], "{sql}");
+    }
+}
+
+/// The list of a statement's objects has what its run asks about: no stored object for a kept
+/// session's drop of its own view.
+#[test]
+fn a_kept_drop_lists_no_stored_object() {
+    let (_dir, _base, s) = sessions();
+    let kept = s.kept_for_statements();
+    let listed = |sql: &str| block_on(kept.statement_info(sql)).unwrap().securables.len();
+    assert_eq!(listed("DROP VIEW session.v"), 1);
+    run(&kept, "CREATE TEMPORARY VIEW v AS SELECT 1 AS a").unwrap();
+    assert_eq!(listed("DROP VIEW session.v"), 0);
+    assert_eq!(listed("DROP VIEW v"), 0);
+    assert_eq!(listed("DROP VIEW session.other"), 1);
 }
 
 /// Every session of a principal shares the global temporary views, so a no-paths session changes

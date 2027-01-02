@@ -34,7 +34,7 @@ mod kept_session;
 mod no_paths;
 mod own_refusals;
 mod path_prefix;
-mod placement;
+pub(crate) mod placement;
 mod quiet_policy;
 mod read_only;
 mod reserved_names;
@@ -229,7 +229,11 @@ impl Session {
                 every_spelling,
             );
         }
+        let class = Some(self.statement_class(statement, env));
         for (by, target) in required_targets(statement, &env.parser) {
+            if self.kept_own_drop(statement, target.object, class, env) {
+                continue;
+            }
             let placed = match self.securables_named_by(by, target, env) {
                 Ok(placed) => placed,
                 Err(_) if skip_unplaced => continue,
@@ -595,11 +599,7 @@ impl Session {
             // A session's own view is no catalog object: only the others are writes.
             let own_view = self.targets_own_view(statement, target.object, env);
             // A kept session drops its own view as `DROP VIEW v` does, which asks nothing either.
-            if own_view
-                && class == Some(StatementClass::Session)
-                && matches!(statement, Statement::DropPermanentView(_))
-                && self.kept_restricted()
-            {
+            if self.kept_own_drop(statement, target.object, class, env) {
                 continue;
             }
             for (i, securable) in securables.into_iter().enumerate() {
@@ -1345,7 +1345,7 @@ impl Session {
 
     /// [`Self::securables_of`]; with `declared_first` a two-part `global_temp.x` is a name of the
     /// current declared catalog, if one is current.
-    fn place(
+    pub(crate) fn place(
         &self,
         object: TargetObject<'_>,
         env: &QueryEnv,

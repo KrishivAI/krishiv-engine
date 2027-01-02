@@ -21,8 +21,10 @@ use krishiv_session::catalog_decl::{CatalogDecl, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{
     CallerCatalog, CatalogDeps, CatalogFactory, CatalogSetup, ServerIdentity,
 };
-use krishiv_session::{EngineRuntime, Principal, PrincipalKind, Session};
+use krishiv_session::{EngineRuntime, Principal, PrincipalKind, Privilege, Securable, Session};
 use krishiv_types::DataType;
+
+use crate::no_paths::ChangeOnCheck;
 
 /// What a [`OneTable`] holds, shared with the test: its epoch, and whether `x` is a string.
 #[derive(Debug, Default)]
@@ -1322,6 +1324,7 @@ fn a_declared_catalogs_global_temp_is_not_the_shared_one() {
         ("CREATE VIEW global_temp.w AS SELECT 1 AS a", false),
         ("ALTER TABLE global_temp.t ADD COLUMNS (b INT)", false),
         ("ALTER TABLE global_temp.t RENAME TO global_temp.u", false),
+        ("ALTER VIEW db.v RENAME TO global_temp.w", false),
         ("BEGIN DROP TABLE global_temp.t; END", false),
         ("EXECUTE IMMEDIATE 'DROP TABLE global_temp.t'", false),
         ("DROP VIEW global_temp.v", true),
@@ -1336,6 +1339,55 @@ fn a_declared_catalogs_global_temp_is_not_the_shared_one() {
         }
     }
     assert_eq!(strings(&base, "SELECT a FROM global_temp.v", 0), ["x"]);
+}
+
+/// Whether `global_temp.v` is the shared view or the declared catalog's table can change between the
+/// check and the run: the run asks again for what it finds.
+#[test]
+fn a_shared_view_that_comes_or_goes_after_the_check_is_checked_again() {
+    const CREATE: &str = "CREATE GLOBAL TEMPORARY VIEW v AS SELECT 'x' AS a";
+    const RENAME: &str = "ALTER TABLE global_temp.v RENAME TO w";
+    let session = |policy: &Arc<ChangeOnCheck>| {
+        let base = Session::builder()
+            .runtime(runtime(DeclMode::Embedded, &LAKE))
+            .access_policy(Arc::<ChangeOnCheck>::clone(policy))
+            .build()
+            .unwrap();
+        run(&base, "USE lake").unwrap();
+        base
+    };
+
+    // It comes: a no-paths session does not rename it.
+    let policy = ChangeOnCheck::new(Privilege::Create, CREATE, |_| false);
+    let base = session(&policy);
+    let s = base.new_no_paths_session_with_profile(base.spark_profile());
+    run(&s, "USE lake").unwrap();
+    policy.session.set(base.clone()).unwrap();
+    let e = run(&s, RENAME).unwrap_err();
+    assert!(policy.changed());
+    assert_eq!(
+        e.error_class().name(),
+        "KRISHIV_SESSION_MODE_NOT_ALLOWED",
+        "{e}"
+    );
+    assert_eq!(strings(&base, "SELECT a FROM global_temp.v", 0), ["x"]);
+
+    // It goes: the table of the declared catalog is not the caller's to rename.
+    let policy = ChangeOnCheck::new(
+        Privilege::Drop,
+        "DROP VIEW global_temp.v",
+        |s| matches!(s, Securable::Table(t) if t.catalog == "lake"),
+    );
+    let base = session(&policy);
+    run(&base, CREATE).unwrap();
+    policy.session.set(base.clone()).unwrap();
+    let e = run(&base, RENAME).unwrap_err();
+    assert!(policy.changed());
+    assert_eq!(
+        e.error_class().name(),
+        "KRISHIV_INSUFFICIENT_PERMISSIONS",
+        "{e}"
+    );
 }
 
 /// A declared catalog called `global_temp` does not change what a two-part `global_temp.v` is.

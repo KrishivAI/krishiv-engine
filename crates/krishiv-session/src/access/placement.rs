@@ -4,7 +4,7 @@
 //! schema, every other one means the shared global temporary views.
 
 use krishiv_plan::analyzer::Privilege;
-use krishiv_sql::ast::{AlterTableAction, DdlName, ExplainMode, Statement};
+use krishiv_sql::ast::{AlterTableAction, AlterViewAction, DdlName, ExplainMode, Statement};
 use krishiv_sql::{ParserOptions, Target, TargetObject, script_statements, statement_targets};
 
 use super::{GLOBAL_TEMP, ddl_parts};
@@ -47,6 +47,14 @@ pub(super) fn required_targets<'s>(
     targets
 }
 
+/// Whether `name` is written `global_temp.x`, whatever it names.
+pub(crate) fn is_global_temp_name(name: &DdlName, env: &QueryEnv) -> bool {
+    matches!(
+        ddl_parts(name, env).as_deref(),
+        Ok([namespace, _]) if namespace.eq_ignore_ascii_case(GLOBAL_TEMP)
+    )
+}
+
 impl Session {
     /// Whether `statement` looks for the name it asks `privilege` on in the current declared catalog
     /// before the shared `global_temp` views, as its run does (`declared_write_parts`). A statement
@@ -83,6 +91,12 @@ impl Session {
                 }
                 _ => true,
             },
+            // A view of the declared catalog is renamed in that catalog.
+            Statement::AlterView(a) => {
+                matches!(a.action, AlterViewAction::RenameTo { .. })
+                    && !is_global_temp_name(&a.name, env)
+                    && matches!(self.declared_write_parts(&a.name, env), Ok(Some(_)))
+            }
             _ => false,
         }
     }

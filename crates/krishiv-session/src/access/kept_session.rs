@@ -4,8 +4,8 @@
 //! setting. Nothing else of class `SESSION` is opened.
 
 use krishiv_common::error::KrishivError;
-use krishiv_sql::StatementClass;
 use krishiv_sql::ast::{Reset, Set, SetKind, Statement};
+use krishiv_sql::{StatementClass, TargetObject};
 
 use super::mode_not_allowed;
 use crate::session::{QueryEnv, Session, SessionMode};
@@ -49,6 +49,34 @@ impl Session {
     /// Whether the kept-session rules apply: a marked handle of a restricted session.
     pub(crate) fn kept_restricted(&self) -> bool {
         self.state.mode.restricted() && self.kept_for_statements
+    }
+
+    /// Refuses the drop of a temporary view of this session where its mode does: in a restricted
+    /// session, unless `by_drop_view` and this is a kept handle. Asked where the view is dropped: it
+    /// may have been made after the statement was checked as one on a stored object.
+    ///
+    /// # Errors
+    /// The mode's refusal of a statement of class `SESSION`.
+    pub(crate) fn may_drop_own_view(&self, by_drop_view: bool) -> Result<(), KrishivError> {
+        if self.state.mode.restricted() && !(by_drop_view && self.kept_restricted()) {
+            return Err(self.refuse_read_only(StatementClass::Session));
+        }
+        Ok(())
+    }
+
+    /// Whether `statement`, of `class`, is a kept session's `DROP VIEW session.v` of its own view
+    /// `object`. It runs as `DROP VIEW v` does: no catalog object is asked about or listed.
+    pub(super) fn kept_own_drop(
+        &self,
+        statement: &Statement,
+        object: TargetObject<'_>,
+        class: Option<StatementClass>,
+        env: &QueryEnv,
+    ) -> bool {
+        class == Some(StatementClass::Session)
+            && matches!(statement, Statement::DropPermanentView(_))
+            && self.kept_restricted()
+            && self.targets_own_view(statement, object, env)
     }
 
     /// Whether `key` is the setting this handle may change although its session is restricted.
