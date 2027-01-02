@@ -459,6 +459,30 @@ async fn a_barrier_that_does_not_fit_the_pool_asks_for_memory() {
     }
 }
 
+/// The slices an exchange makes of one batch are charged once in all, not the whole batch with every slice: this
+/// pool holds the batch a few times over, and not once per slice.
+#[tokio::test]
+async fn slices_of_one_batch_are_charged_by_their_rows() {
+    let whole = batch(&vec![(A, ONE, 1); 4096]);
+    let size = whole.data().get_array_memory_size();
+    let backend = Arc::new(MemoryBackend::default());
+    let op = StreamDeltaJoin::new(spec(&backend, 2)).expect("an operator");
+    let limit = Some(4 * size);
+    let mut local = op.local_state(&context(limit)).await.expect("a task");
+    op.emit(&epoch_start(1), &mut local)
+        .await
+        .expect("an epoch");
+    for from in (0..4096).step_by(64) {
+        let weights = Weights::Column(Int64Array::from_value(1, 64));
+        let slice = Batch::with_weights(whole.data().slice(from, 64), weights).expect("a delta");
+        let step = op.process(0, &slice, &mut local).expect("a step");
+        assert!(
+            matches!(step, OperatorOutput::NeedMoreInput(None)),
+            "{from}: {step:?}"
+        );
+    }
+}
+
 /// Field names and nullability inside a key's type do not change its encoding.
 #[test]
 fn struct_keys_whose_field_names_differ_are_one_type() {

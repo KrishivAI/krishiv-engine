@@ -24,12 +24,14 @@ use super::scan;
 use super::storage::{Registered, StorageRegistration, from_iceberg};
 use super::types::spark_schema;
 use crate::plan::deletes::DeleteIndex;
+use crate::plan::rest_filter::SnapshotNames;
 use crate::plan::{
     ManifestFilter, PruneOptions, ReadDialect, ReadRequest, ScanPlan, TableSnapshot, VersionSpec,
     WriterMetrics, choose_write_branch,
 };
 use crate::pointer_store::PointerStore;
 use crate::rest_commit::RestCommitTransport;
+use crate::rest_plan::PlanRequest;
 use krishiv_common::config::{
     CATALOG_MAX_METADATA_BYTES, Config, ConfigValue, ICEBERG_MANIFEST_CACHE_BYTES,
 };
@@ -239,6 +241,25 @@ impl IcebergMetadata {
             Ok(VersionSpec::Branch(name.to_owned()))
         } else {
             Ok(VersionSpec::Current)
+        }
+    }
+
+    /// What to ask a catalog that plans the scans of `read`, before a filter and columns are added: with the
+    /// names of the schema recorded with the snapshot, and nothing named when none is recorded. This differs
+    /// from Java, which reads a branch in the table's current schema: the catalog's current schema can be
+    /// newer than the one this table was loaded with, and the snapshot's never changes.
+    #[must_use]
+    pub fn plan_request(&self, read: &TableSnapshot) -> PlanRequest {
+        let recorded = read
+            .snapshot_id
+            .and_then(|id| self.0.snapshot_by_id(id)?.schema_id())
+            .and_then(|id| self.0.schema_by_id(id));
+        match (self.0.schema_by_id(read.schema_id), recorded) {
+            (Some(read), Some(recorded)) => PlanRequest::with_names(
+                SnapshotNames::new(scan::named_fields(read), scan::named_fields(recorded)),
+                &scan::schema_fields(recorded),
+            ),
+            _ => PlanRequest::default(),
         }
     }
 

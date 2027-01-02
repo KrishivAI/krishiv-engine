@@ -165,6 +165,7 @@ fn finishing_makes_the_pending_root_the_saved_state() {
     assert_eq!(state.refreshed_def.as_deref(), Some("q"));
     assert_eq!(state.table_version, Some(6));
     assert_eq!(state.source_versions["file:///s"], "t@9");
+    assert_eq!(state.source_tables, state.source_versions);
     assert_eq!(state.source_reads, finished().source_reads);
     assert_eq!(state.row_sum, finished().row_sum);
     assert_eq!(state.data_time_us, Some(1));

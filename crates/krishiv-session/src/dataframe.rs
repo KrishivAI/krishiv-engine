@@ -1261,8 +1261,10 @@ impl DataFrame {
         &self,
         a: &Arc<Analysis>,
     ) -> Result<(Option<AnalyzedPlan>, SnapshotLease), KrishivError> {
-        // A cached subplan may hold other versions of its tables than the pinned ones.
-        if crate::cache::reads_pinned() {
+        // A cached subplan may hold other versions of its tables than the pinned ones. An
+        // unlisted read (a console page's) reads the system tables as they are: a cached one
+        // would be stale, and its scan of a snapshot would be recorded as any query.
+        if self.session.unlisted || crate::cache::reads_pinned() {
             return self.pin_substituted(a, &a.analyzed, None);
         }
         let sub = self.session.state.cache.substitute(&a.analyzed);

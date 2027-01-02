@@ -20,7 +20,9 @@ use crate::delta::DeltaReads;
 use crate::mv::choose::mode_of;
 use crate::mv::data_time::{Before, now_us};
 use crate::mv::pending::{Finished, Pending, resolve};
-use crate::mv::refresh::{Inputs, RETENTION, Refreshed, SINK, internal, quoted, source_marks};
+use crate::mv::refresh::{
+    Inputs, RETENTION, Refreshed, SINK, ViewWritten, internal, quoted, source_marks,
+};
 use crate::mv::refresher::RefreshMode;
 use crate::mv::store::{MvEntry, MvState, PendingRoot, SourceMark};
 use crate::session::Session;
@@ -83,6 +85,8 @@ impl Session {
                     source_reads: reads_of(&commit),
                     row_sum: None,
                 };
+                // The commit can have landed after the refresh that made it was gone.
+                self.view_written(&entry.name);
                 entry.state.adopt_pending(finished, now_us())?;
                 *revision = self.save(entry.clone(), *revision)?;
             }
@@ -259,8 +263,10 @@ impl Session {
         whole: bool,
     ) -> Result<Refreshed, Stopped> {
         let mut rows = 0_u64;
-        for _ in 0..ROUNDS {
+        let mut rows_are_a_sum = false;
+        for round in 0..ROUNDS {
             let ran = self.round(view, entry, revision, whole).await?;
+            rows_are_a_sum |= round > 0 && ran.rows > 0;
             rows = rows.saturating_add(ran.rows);
             // Another process can have read a source further than this refresh saw it.
             if !ran.finished_open || lost_source(&entry.state, view.maintained).is_some() {
@@ -272,6 +278,7 @@ impl Session {
             table_version: (state.table_version)
                 .ok_or_else(|| internal("a refresh ended without a table version"))?,
             rows,
+            rows_are_a_sum,
             source_versions: state.source_versions.clone(),
             data_time_us: state.data_time_us,
         })
@@ -310,11 +317,12 @@ impl Session {
             checked,
             whole,
         };
-        let ran = self.maintain(view.analysis, view.maintained, job).await?;
-        // Right after the commit: the table changed even when a later step fails.
-        self.refresh_files();
-        let committed = newest(&table, query_id).await?;
-        let committed = committed.as_ref().map(version_of).transpose()?;
+        let ran = {
+            let _written = ViewWritten::new(self, &entry.name);
+            self.maintain(view.analysis, view.maintained, job).await?
+        };
+        let newest = newest(&table, query_id).await?;
+        let committed = newest.as_ref().map(version_of).transpose()?;
 
         let query = entry.definition.query.clone();
         let state = &mut entry.state;
@@ -338,10 +346,13 @@ impl Session {
                 state.table_version = version;
                 state.row_sum = None;
             }
-            if let (Some(root), Some(epoch)) = (&mut state.root, ran.epoch) {
-                root.epoch = epoch;
+            if let Some(root) = &mut state.root {
+                // A run that only finished what an earlier one committed has no epoch of its own.
+                let epoch = ran.epoch.max(newest.map(|commit| commit.epoch));
+                root.epoch = epoch.map_or(root.epoch, |epoch| epoch.max(root.epoch));
             }
             state.source_versions = texts(&ran.reads);
+            state.source_tables.clone_from(&state.source_versions);
             state.source_reads.clone_from(&ran.reads);
         }
         if ran.finished_open {

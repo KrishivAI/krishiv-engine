@@ -43,8 +43,8 @@ use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::exchange::stream::BarrierKind;
 use krishiv_types::stream::{
-    EpochContext, EpochId, EpochRecord, ProfileKind, SourceEntry, SourceId, SourceSplit, TaskId,
-    WatermarkId,
+    EpochContext, EpochId, EpochRecord, NoDataEpoch, ProfileKind, SourceEntry, SourceId,
+    SourceSplit, TaskId, WatermarkId,
 };
 
 use super::commit_retry::GroupCommit;
@@ -264,6 +264,8 @@ pub struct EpochBatchedLoop<'a> {
     core: LoopCore<'a>,
     watermarks: WatermarkTracker,
     no_data: NoDataRule,
+    /// What the query's own stateful operators ask for ([`Self::with_no_data_epochs`]).
+    no_data_epochs: Vec<NoDataEpoch>,
     /// The next epoch to cut.
     next: EpochId,
     last_rows: EpochRows,
@@ -330,6 +332,7 @@ impl<'a> EpochBatchedLoop<'a> {
             ),
             watermarks,
             no_data,
+            no_data_epochs: Vec::new(),
             next: first,
             prev_epoch: None,
             previous_end: None,
@@ -354,6 +357,15 @@ impl<'a> EpochBatchedLoop<'a> {
     #[must_use]
     pub fn with_profile(mut self, profile: ProfileKind) -> Self {
         self.profile = profile;
+        self
+    }
+
+    /// When the query's stateful operators ask for an epoch with no new data (R8). The input watermark of each is
+    /// the global one, so this is for a query with one watermark; the operators a caller gives to
+    /// [`Self::run_epoch`] come on top.
+    #[must_use]
+    pub fn with_no_data_epochs(mut self, asked: Vec<NoDataEpoch>) -> Self {
+        self.no_data_epochs = asked;
         self
     }
 
@@ -522,6 +534,11 @@ impl<'a> EpochBatchedLoop<'a> {
                 "the record of the durable epoch {} is missing",
                 durable.0
             )));
+        }
+        // A split the durable record read is known, also when the record that resolved its start is
+        // not loaded: its start is not asked for again, and no epoch runs for it alone (R2, R9).
+        for (split, end) in previous_end.iter().flatten() {
+            resolved.entry(split.clone()).or_insert_with(|| end.clone());
         }
         for split in &resume.ended_splits {
             self.core.assignment.retire(split);
@@ -963,7 +980,8 @@ impl<'a> EpochBatchedLoop<'a> {
             };
         }
         // `Durable`.
-        self.core.push_manifest(epoch)?;
+        self.core
+            .push_manifest(epoch, self.watermarks.manifest_values())?;
         let Some(()) = self.core.wait_write(epoch, WriteKind::Manifest).await? else {
             return Ok(EpochOutcome::Cancelled);
         };
@@ -1074,7 +1092,13 @@ impl<'a> EpochBatchedLoop<'a> {
         // R9 / R8.
         let first_epoch = self.previous_end.is_none() && epoch == EpochId::FIRST;
         let data = has_new_data(first_epoch, &new_starts, &starts, &ends);
-        let wanted_no_data = !data && self.no_data.wants(operators, self.last_eviction_us);
+        let input_watermark_us = self.watermarks.global_us();
+        let own = self.no_data_epochs.iter().map(|&policy| OperatorNoData {
+            policy,
+            input_watermark_us,
+        });
+        let operators: Vec<OperatorNoData> = own.chain(operators.iter().copied()).collect();
+        let wanted_no_data = !data && self.no_data.wants(&operators, self.last_eviction_us);
         // A run that fell back needs a checkpoint above the skipped ones, also with no new data.
         if !data && !wanted_no_data && !self.is_recovering() {
             return Ok(Err(EpochOutcome::NoData));

@@ -526,6 +526,28 @@ impl QueryCatalog {
         Ok(sources)
     }
 
+    /// Every Delta table `plan` reads, at whatever version: by source name, what it was read at
+    /// (`<table id>@<version>`). Lineage, not a claim that the versions say whether it changed
+    /// ([`Self::delta_versions`]).
+    ///
+    /// # Errors
+    /// As opening the tables.
+    #[cfg(feature = "delta")]
+    pub(crate) async fn delta_tables(
+        &self,
+        plan: &LogicalPlan,
+    ) -> Result<BTreeMap<String, String>, KrishivError> {
+        let mut tables = BTreeMap::new();
+        for (key, source, ..) in &self.file_scans(plan) {
+            if crate::delta::is_delta(source) {
+                let name = self.delta_name(key);
+                let (table, at) = self.delta.root_version(source, name).await?;
+                tables.insert(table, at);
+            }
+        }
+        Ok(tables)
+    }
+
     /// The scans of files in `plan`: what each reads, and the columns the
     /// analyzer bound (the view's, for a view), which the files map to by
     /// name.

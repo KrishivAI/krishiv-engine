@@ -603,6 +603,62 @@ async fn a_checkpoint_without_the_state_of_the_plan_is_refused() {
     assert_eq!(mv.commits().len(), 1);
 }
 
+/// A checkpoint folder that is gone looks like one no refresh has used. Reading the tables from their start would
+/// add all their rows to the view again, with state or without.
+#[tokio::test]
+async fn changes_are_not_read_over_a_checkpoint_that_is_gone() {
+    for plan in [scan as fn() -> PhysNode, distinct_values] {
+        let mut mv = Mv::new(plan, 1);
+        mv.refresh(Ask::Overwrite, 0).await;
+        let rows = mv.view.rows();
+        mv.root = CheckpointRoot::new(Arc::new(InMemory::new()), Path::from("q"));
+        for ask in [Ask::Delta, Ask::Hold] {
+            let error = mv.try_refresh(ask, 1).await.unwrap_err();
+            assert!(state_does_not_fit(&error), "{error}");
+        }
+        assert_eq!(mv.view.rows(), rows);
+        assert_eq!(mv.commits().len(), 1);
+    }
+}
+
+/// No checkpoint names the state a failed attempt left, so only a sweep of a later refresh can remove it.
+#[cfg(all(feature = "slatedb", feature = "test-store"))]
+#[tokio::test]
+async fn a_refresh_removes_the_state_of_an_attempt_that_failed() {
+    use futures::TryStreamExt as _;
+    use krishiv_state::{SlateDbBackend, SlateDbOptions, StateStore};
+    use object_store::ObjectStore as _;
+
+    let store = Arc::new(InMemory::new());
+    let mut mv = Mv::new(distinct_values, 1);
+    mv.state = QueryState::slatedb(SlateDbBackend::new(
+        StateStore::for_tests(Arc::clone(&store) as _),
+        Path::from("q"),
+        &SlateDbOptions {
+            block_cache_bytes: 1 << 20,
+            ..SlateDbOptions::default()
+        },
+    ));
+    let files_of = async |generation: u32| {
+        let all: Vec<_> = store.list(None).try_collect().await.unwrap();
+        let instance = format!("/g{generation}-");
+        (all.iter())
+            .filter(|file| file.location.as_ref().contains(&instance))
+            .count()
+    };
+
+    mv.tables[0].broken.store(true, Ordering::Relaxed);
+    mv.try_refresh(Ask::Overwrite, 0).await.unwrap_err();
+    assert!(files_of(0).await > 0, "the attempt opened its state");
+
+    mv.tables[0].broken.store(false, Ordering::Relaxed);
+    mv.refresh(Ask::Overwrite, 0).await;
+    assert_eq!(files_of(0).await, 0);
+    assert!(files_of(1).await > 0);
+    mv.refresh(Ask::Delta, 1).await;
+    assert_eq!(mv.view.rows(), values(&[1, 3, 4]));
+}
+
 #[tokio::test]
 async fn a_cancelled_refresh_changes_nothing_and_the_next_one_does_its_work() {
     let mv = Mv::new(distinct_values, 1);

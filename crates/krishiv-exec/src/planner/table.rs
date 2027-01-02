@@ -90,6 +90,22 @@ pub trait TableProvider: Send + Sync + fmt::Debug {
     /// Errors opening the table.
     fn scan(&self) -> Result<Arc<dyn ScanPushdown>>;
 
+    /// Work an execution does before its first task and that a cancel must be able to end, such as
+    /// listing a Python data source's partitions: the execution awaits it against the query's cancel,
+    /// and dropping the future abandons the work. The table keeps the result, so the scan that follows
+    /// does not repeat it. `None` (the default) when there is none.
+    fn prepare(&self) -> Option<futures::future::BoxFuture<'static, Result<()>>> {
+        None
+    }
+
+    /// The same table with its user code run by `host`, for a session copied from the one the table was
+    /// made in. What a host is, its tables know. `None` (the default) when the table does not depend on
+    /// one or does not know this one.
+    fn rebound(&self, host: &dyn std::any::Any) -> Option<Arc<dyn TableProvider>> {
+        let _ = host;
+        None
+    }
+
     /// Row count and column statistics, when known (Parquet footers,
     /// table-format metadata); the optimizer orders joins by them.
     fn statistics(&self) -> Option<TableStats> {
@@ -281,7 +297,8 @@ pub trait TableProviderResolver: Send + Sync + fmt::Debug {
     ) -> Result<crate::operators::BoundScanId> {
         let _ = bound;
         Err(KrishivUnsupportedFeature {
-            feature: "a Python data source in this planning context".to_owned(),
+            feature: "a Python data source, or a table its catalog plans, in this planning context"
+                .to_owned(),
         }
         .into())
     }

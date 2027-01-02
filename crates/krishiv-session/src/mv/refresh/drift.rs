@@ -453,15 +453,16 @@ impl Session {
             .ok_or_else(|| internal("the materialized view's epochs are used up"))?;
         let commit = MvCommit::new(mark, epoch, BTreeMap::new());
         let checked = TableVersion::Delta { version: since };
-        let done = commit_delta(&table, &commit, checked, table_id, delta).await?;
+        let done = {
+            let _written = ViewWritten::new(self, &entry.name);
+            commit_delta(&table, &commit, checked, table_id, delta).await?
+        };
         let SinkCommit::Committed {
             version: TableVersion::Delta { version },
         } = done
         else {
             return Ok(None);
         };
-        // Right after the commit: the table changed even when a later step fails.
-        self.refresh_files();
         let version = i64::try_from(version)
             .map_err(|_| internal("the table version does not fit the catalog entry"))?;
         entry.state.table_version = Some(version);

@@ -102,6 +102,10 @@ pub struct MvDefinition {
 pub struct MvState {
     /// The version each source was read at, by source name.
     pub source_versions: BTreeMap<String, String>,
+    /// Every Delta table that refresh read, in `source_versions`' shape. Kept also when the
+    /// versions are not (a clock function, a source that is not Delta): it is the view's lineage.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub source_tables: BTreeMap<String, String>,
     /// The view table's version that refresh committed; `None` before the first one.
     pub table_version: Option<i64>,
     /// The fingerprint of the definition that refresh ran (design M4 §3.1).
@@ -347,6 +351,10 @@ pub struct RefreshRecord {
     /// What the cost rule of an `INCREMENTAL AUTO` view found; `None` when it was not asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<RefreshCost>,
+    /// The refresh finished what an interrupted one had begun and then applied newer changes: the `rows` of its
+    /// outcome are those of all its commits, not the rows of the view.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rows_are_a_sum: bool,
 }
 
 /// What the cost rule compared before it chose between the changes and a recompute. A field is `None` when the

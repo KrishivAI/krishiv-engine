@@ -40,7 +40,7 @@ use crate::physical::{
 /// The id of a stateful operator above `input` when it reads a stream, else
 /// `None`: one above the greatest id below it, from 1 (0 is the serving-index
 /// slot of an incremental view).
-fn next_stream_operator(input: &PhysNode) -> Option<OperatorId> {
+pub(super) fn next_stream_operator(input: &PhysNode) -> Option<OperatorId> {
     let mut greatest = 0;
     let mut streaming = false;
     let mut pending = vec![input];
@@ -48,6 +48,7 @@ fn next_stream_operator(input: &PhysNode) -> Option<OperatorId> {
         match node {
             PhysNode::StreamSource(_) => streaming = true,
             PhysNode::StreamIncAggregate(a) => greatest = greatest.max(a.operator_id.0),
+            PhysNode::StreamDedup(d) => greatest = greatest.max(d.operator_id.0),
             _ => {}
         }
         pending.extend(node.children());

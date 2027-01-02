@@ -9,7 +9,7 @@ mod cost;
 #[cfg(feature = "delta")]
 pub(crate) mod create;
 #[cfg(feature = "delta")]
-mod data_time;
+pub(crate) mod data_time;
 #[cfg(feature = "delta")]
 mod lease;
 #[cfg(all(feature = "delta", feature = "streaming-state"))]
