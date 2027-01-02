@@ -2653,6 +2653,7 @@ dependencies = [
  "krishiv-exec",
  "krishiv-io",
  "krishiv-kernels",
+ "krishiv-memory",
  "krishiv-plan",
  "krishiv-stream",
  "krishiv-types",

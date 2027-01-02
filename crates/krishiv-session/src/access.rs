@@ -1104,6 +1104,25 @@ impl Session {
         Ok(())
     }
 
+    /// `Usage` on `System("udf")` before a metadata analysis that calls a client's Python or WebAssembly
+    /// function is planned: planning prepares the function, which can start a worker. A denial is audited.
+    pub(crate) async fn authorize_planned_functions(
+        &self,
+        analysis: &crate::dataframe::Analysis,
+    ) -> Result<(), KrishivError> {
+        if !krishiv_plan::runs_client_function(analysis.analyzed.plan.root()) {
+            return Ok(());
+        }
+        let r = authorize(
+            &*self.state.policy,
+            &self.state.principal,
+            &Securable::System(crate::auth::SYSTEM_UDF.to_owned()),
+            Privilege::Usage,
+        )
+        .await;
+        audit(self, StatementClass::Read, r)
+    }
+
     /// Checks that this session's principal holds `privilege` on `securable` under the
     /// session's policy, outside any statement: what a server checks for a request before it
     /// runs one (the Connect request classes of ADR 0046 §3b). Fails closed as every check
