@@ -2355,6 +2355,7 @@ dependencies = [
  "krishiv-common",
  "krishiv-exec",
  "krishiv-io",
+ "krishiv-kernels",
  "krishiv-plan",
  "krishiv-types",
  "prost",

@@ -16,7 +16,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 
 - Paths are relative to this crate
 - `src/lib.rs` public entry and re-exports; `public-api.txt` the reviewed public surface
-- `src/session.rs` `Session` and the query pipeline entry
+- `src/session.rs` `Session` and the query pipeline entry; `session/run_query.rs` runs a planned query (admission, submit, the result stream)
 - `src/pipelines.rs` declarative pipelines: `Session::pipelines`, `deploy`, `run` (`pipelines/run.rs`, the refresher `pipelines/refresh.rs`) and the lifecycle calls (`pipelines/lifecycle.rs`)
 - `src/pipeline_graph.rs` the dataflow graph a Pipelines client defines before it runs: `PipelineGraphBuilder`
 - `src/mv.rs` materialized views (design `0.4-M3-lake-mvs.md`): `mv/store.rs` `MvStore`, `MemoryMvStore`; `mv/refresh.rs` full refresh into Delta, skipped when nothing changed; `mv/data_time.rs` up to when a view is complete; `mv/refresh/drift.rs` the drift check and repair; `mv/checks.rs` `system.materialized_view_checks`
@@ -61,6 +61,11 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/catalog/frozen_reads.rs` a DataFrame keeps the temporary views it was made from
 - `src/catalog/pinning.rs` pins the temporary views a stored plan reads to the definitions they have now
 - `src/delta.rs` Delta tables in the session: `spark.read.format("delta").load(p)`, `` delta.`p` ``; ALTER with column mapping (`tests/delta_schema_evolution.rs` against `SCHEMA-EVOLUTION.json`)
+- `src/lance.rs` (feature `lance`, off by default) Lance tables read by path: `spark.read.format("lance").load(p)`; `lance/reads.rs` opens them before planning; `lance/vector_search.rs` rewrites `VECTOR_SEARCH(...)` into a read with a top-k, `lance/text_search.rs` `SEARCH(...)` and `HYBRID_SEARCH(...)` into scans that score by BM25
+- `src/lance/declared.rs` a declared catalog's table marked `table_type=lance` (`LoadedDeclared::lance(meta, location)`): columns and rows from the dataset at the location, no writes; refused by name without the feature
+- `src/table_commands/lance.rs` `CREATE TABLE .. USING lance LOCATION`, Lance temporary views and the refused Lance DDL; `located.rs` what it shares with `delta.rs`. A Lance table's columns come from its manifest (`QueryCatalog::manifest_meta`, `Session::with_manifest_columns`), never from the catalog's copy
+- `src/table_commands/lance_index.rs` `SHOW INDEXES` and `ALTER TABLE .. CREATE | DROP | OPTIMIZE INDEX` on Lance tables, refused by name on every other table
+- `src/table_root.rs` what the Delta and Lance reads share: the folder a read names, its query key and refusals
 - `src/jdbc_read.rs` (feature `jdbc`) `spark.read.format("jdbc")`: the server is asked for the columns, the scan reads it
 - `tests/jdbc_read_live.rs` (feature `jdbc`, ignored) that read from a running PostgreSQL server, `KRISHIV_TEST_POSTGRES_URL`
 - `src/jdbc_write.rs` (feature `jdbc`) `df.write.format("jdbc")` and `DataFrameWriter::jdbc`: PostgreSQL, MySQL, SQL Server
@@ -89,6 +94,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/access.rs` `StatementInfo` / `Session::statement_info`, write/DDL checks, `Session::authorize_privilege`, the `krishiv::audit` denial record
 - `src/egress.rs` the runtime's egress policy from `krishiv.io.egress.*`, the store clients' scope from the admin-set `fs.*` endpoints
 - `src/catalog_decl.rs` `CatalogDeclarations::parse`
+- `src/catalog_stores.rs` `CatalogStores`, the places a declared catalog may open as its root
 - `src/catalog_registry.rs` `CatalogFactory`, `CatalogDeps`, `CatalogSetup`, `CatalogRegistry`, `DeclaredView`
 - `src/secrets.rs` + `src/secrets/` the secret scopes behind `secret('<scope>', '<key>')`: declarations, providers, `SessionSecrets`, `check_server_secrets`
 - `src/catalog_registry/views.rs` `CallerSqlViews`, the view half of a declared catalog

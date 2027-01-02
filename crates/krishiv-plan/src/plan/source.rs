@@ -160,6 +160,34 @@ pub struct Scan {
     /// ([`krishiv_io::VariantRequest::output_type`]) instead of the variant.
     /// Empty unless the variant-pushdown rule rewrote the scan.
     pub variant_requests: Vec<krishiv_io::VariantRequest>,
+    /// The query lets this read's vector top-k miss rows (the
+    /// `APPROX_NEAREST` hint, ADR 0047). It changes nothing for a table
+    /// without a vector index.
+    pub approx_nearest: Option<ApproxNearest>,
+}
+
+/// The `APPROX_NEAREST(<table>[, recall])` hint on a read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct ApproxNearest {
+    /// The bits of the recall asked for, so that a [`Scan`] stays `Eq`.
+    recall: Option<u64>,
+}
+
+impl ApproxNearest {
+    /// The hint with a target recall. `None` unless it is in `(0, 1]`.
+    #[must_use]
+    pub fn with_recall(recall: f64) -> Option<Self> {
+        (recall > 0.0 && recall <= 1.0).then(|| Self {
+            recall: Some(recall.to_bits()),
+        })
+    }
+
+    /// The share of the true nearest rows asked for; `None` leaves it to
+    /// the table's index.
+    #[must_use]
+    pub fn recall(self) -> Option<f64> {
+        self.recall.map(f64::from_bits)
+    }
 }
 
 /// A streaming read: what `readStream` builds. It is built resolved, as [`PlanNode::Range`](crate::PlanNode::Range)
@@ -265,6 +293,7 @@ pub struct TableVersion(pub i64);
 /// A read's time-travel clause: `VERSION AS OF v`, `TIMESTAMP AS OF e` or the `@` suffix, or the
 /// `versionAsOf` / `timestampAsOf` read options (Spark's `TimeTravelSpec`). The table's catalog
 /// decides what a spec means; one that cannot travel refuses it (`UNSUPPORTED_FEATURE.TIME_TRAVEL`).
+/// A Lance table of the session catalog reads the clause itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TimeTravel {

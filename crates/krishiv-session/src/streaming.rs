@@ -49,7 +49,9 @@ fn provider(written: &str) -> String {
 
 /// Whether `name` (from [`provider`]) is a source or sink this engine has heard of.
 fn is_known(name: &str) -> bool {
-    name == "rate-micro-batch" || crate::table_commands::provider::SHORT_NAMES.contains(&name)
+    name == "rate-micro-batch"
+        || crate::table_commands::provider::SHORT_NAMES.contains(&name)
+        || crate::lance::handles(name)
 }
 
 /// Whether the engine itself reads `name` as a stream, so that no connector can take the name.

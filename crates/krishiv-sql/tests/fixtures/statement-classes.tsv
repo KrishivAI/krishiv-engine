@@ -95,6 +95,9 @@ AlterTable::WriteOrder	DDL	ALTER TABLE t WRITE ORDERED BY a
 AlterTable::IdentifierFields	DDL	ALTER TABLE t SET IDENTIFIER FIELDS a
 AlterTable::AddConstraint	DDL	ALTER TABLE t ADD CONSTRAINT c CHECK (a > 0)
 AlterTable::DropConstraint	DDL	ALTER TABLE t DROP CONSTRAINT c
+AlterTable::CreateIndex	DDL	ALTER TABLE t CREATE INDEX i USING btree (id)
+AlterTable::DropIndex	DDL	ALTER TABLE t DROP INDEX i
+AlterTable::OptimizeIndex	DDL	ALTER TABLE t OPTIMIZE INDEX i
 AlterView::SetQuery	DDL	ALTER VIEW v AS SELECT 1
 AlterView::SetSchemaBinding	DDL	ALTER VIEW v WITH SCHEMA BINDING
 AlterView::SetTblProperties	DDL	ALTER VIEW v SET TBLPROPERTIES ('k' = 'v')
@@ -177,6 +180,7 @@ AccessControl	READ	SHOW GRANTS
 AccessControl	READ	SHOW GRANTS ON SCHEMA s TO user:ana
 Undrop	DDL	UNDROP TABLE c.s.t WITH ID 'abc'
 ShowDropped	READ	SHOW TABLES DROPPED IN c.s
+ShowIndexes	READ	SHOW INDEXES FROM c.s.t
 DeltaCommand::Vacuum	WRITE	VACUUM t RETAIN 168 HOURS DRY RUN
 DeltaCommand::DescribeHistory	READ	DESCRIBE HISTORY t LIMIT 5
 DeltaCommand::DescribeDetail	READ	DESC DETAIL '/tmp/t'

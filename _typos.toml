@@ -2,6 +2,8 @@
 [files]
 extend-exclude = [
     "target/**",
+    # copies of published crates, as published
+    "third_party/**",
     ".github/ci-fixtures/**",
     "tests/spark-golden/**",
     "tests/fixtures/**",
@@ -107,7 +109,8 @@ TraficSourceID = "TraficSourceID"
 CompactibleFileStreamLog = "CompactibleFileStreamLog"
 
 [default.extend-words]
-ue = "ue" # table name in the table-constraint golden generator (UNIQUE ... ENFORCED)
+Rabit = "Rabit" # Lance's name for its RaBitQ quantizer codes
+ue = "ue"       # table name in the table-constraint golden generator (UNIQUE ... ENFORCED)
 # Spark / Arrow / project vocabulary that looks like a typo.
 nd = "nd"                   # "nondeterministic" shorthand in the function-matrix generator
 unparseable = "unparseable" # key in committed function-matrix manifest

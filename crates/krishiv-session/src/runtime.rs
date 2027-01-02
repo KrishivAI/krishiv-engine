@@ -153,6 +153,8 @@ pub struct EngineRuntime {
     /// The Delta snapshot cache of every session of the runtime (ADR 0037; keyed by the
     /// principal too, so a session never reads a snapshot read under another's credentials).
     pub(crate) delta: Arc<crate::delta::DeltaCache>,
+    /// Lance's file metadata, kept across queries.
+    pub(crate) lance: Arc<crate::lance::LanceCache>,
     /// The materialized views ([`crate::mv`]).
     #[cfg(feature = "delta")]
     pub(crate) mvs: crate::mv::Mvs,
@@ -565,7 +567,7 @@ impl EngineRuntime {
         // Startup validation of the declared catalogs (R14): a refusal stops the build.
         let catalogs = Arc::new(match catalogs {
             Some(setup) => {
-                crate::catalog_registry::CatalogRegistry::build(setup, &config, &egress)?
+                crate::catalog_registry::CatalogRegistry::build(setup, &config, &egress, &io)?
             }
             None => crate::catalog_registry::CatalogRegistry::empty(
                 crate::catalog_decl::DeclMode::Embedded,
@@ -645,6 +647,7 @@ impl EngineRuntime {
         };
         let invalidation = crate::cache::Invalidation::new(Arc::clone(&results));
         let delta = Arc::new(crate::delta::DeltaCache::from_config(&config));
+        let lance = Arc::new(crate::lance::LanceCache::from_config(&config));
         // A root that is no storage location fails the start, not every deploy after it.
         crate::pipelines::managed_root(&config)?;
         let resource_groups = match config
@@ -711,6 +714,7 @@ impl EngineRuntime {
             stream_sources,
             private,
             delta,
+            lance,
             #[cfg(feature = "delta")]
             mvs: mv_store.map(crate::mv::Mvs::new).unwrap_or_default(),
         };

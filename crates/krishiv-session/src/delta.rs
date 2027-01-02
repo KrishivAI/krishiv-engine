@@ -22,9 +22,8 @@ use std::sync::Arc;
 use krishiv_common::error::KrishivError;
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::FileReads;
-#[cfg(feature = "delta")]
-use krishiv_plan::ReadSource;
 use krishiv_plan::analyzer::{BoxFuture, FileSchemaResolver, SourceKind, TableColumn};
+use krishiv_plan::{ReadSource, TimeTravel};
 
 #[cfg(feature = "delta")]
 pub(crate) mod pins;
@@ -105,8 +104,8 @@ mod disabled {
 #[cfg(not(feature = "delta"))]
 pub(crate) use disabled::{DeltaCache, DeltaReads};
 
-/// The query's file reads with Delta read beside them: a `delta` source reads its table's
-/// schema from the log; every other source goes to the file reads unchanged.
+/// The query's file reads with Delta and Lance read beside them: a `delta` source reads its
+/// table's schema from the log, a `lance` source from its table; every other source goes to the file reads unchanged.
 pub(crate) struct SessionFiles {
     pub(crate) files: Arc<FileReads>,
     #[cfg_attr(
@@ -117,6 +116,7 @@ pub(crate) struct SessionFiles {
         )
     )]
     pub(crate) delta: Arc<DeltaReads>,
+    pub(crate) lance: Arc<crate::lance::LanceReads>,
     #[cfg(feature = "jdbc")]
     jdbc: Arc<crate::jdbc_read::JdbcReads>,
 }
@@ -131,10 +131,12 @@ impl SessionFiles {
         files: Arc<FileReads>,
         delta: Arc<DeltaReads>,
         catalog: &crate::catalog::QueryCatalog,
+        lance: Arc<crate::lance::LanceReads>,
     ) -> Arc<Self> {
         Arc::new(Self {
             files,
             delta,
+            lance,
             #[cfg(feature = "jdbc")]
             jdbc: Arc::clone(&catalog.scans.jdbc),
         })
@@ -143,7 +145,7 @@ impl SessionFiles {
 
 impl FileSchemaResolver for SessionFiles {
     fn source_kind(&self, name: &str) -> SourceKind {
-        if handles(name) {
+        if handles(name) || crate::lance::handles(name) {
             SourceKind::File
         } else {
             self.files.source_kind(name)
@@ -179,11 +181,40 @@ impl FileSchemaResolver for SessionFiles {
                 self.delta.columns(&source, None).await
             });
         }
+        if crate::lance::handles(format) {
+            return Box::pin(async move {
+                let source =
+                    ReadSource::files(crate::lance::LANCE, paths.to_vec(), options.clone());
+                self.lance.columns(&source).await
+            });
+        }
         #[cfg(feature = "jdbc")]
         if crate::jdbc_write::handles(format) {
             return Box::pin(self.jdbc.columns(options));
         }
         self.files.infer(format, paths, options)
+    }
+
+    fn infer_at<'a>(
+        &'a self,
+        format: &'a str,
+        paths: &'a [OptionValue],
+        options: &'a BTreeMap<String, OptionValue>,
+        time_travel: Option<&'a TimeTravel>,
+    ) -> BoxFuture<'a, Result<Vec<TableColumn>, KrishivError>> {
+        let Some(time_travel) = time_travel else {
+            return self.infer(format, paths, options);
+        };
+        if crate::lance::handles(format) {
+            return Box::pin(async move {
+                let source =
+                    ReadSource::files(crate::lance::LANCE, paths.to_vec(), options.clone())
+                        .with_time_travel(time_travel.clone());
+                self.lance.columns(&source).await
+            });
+        }
+        self.files
+            .infer_at(format, paths, options, Some(time_travel))
     }
 
     fn with_schema<'a>(
@@ -199,6 +230,14 @@ impl FileSchemaResolver for SessionFiles {
             return Box::pin(async {
                 Err(krishiv_common::error::KrishivUnsupportedFeature {
                     feature: "a user-specified schema on a Delta read".to_owned(),
+                }
+                .into())
+            });
+        }
+        if crate::lance::handles(format) {
+            return Box::pin(async {
+                Err(krishiv_common::error::KrishivUnsupportedFeature {
+                    feature: "a user-specified schema on a Lance read".to_owned(),
                 }
                 .into())
             });
@@ -235,7 +274,8 @@ impl FileSchemaResolver for SessionFiles {
         if crate::jdbc_write::handles(format) {
             return true;
         }
-        self.files.keeps_nullability(format)
+        // So does a Lance read.
+        crate::lance::handles(format) || self.files.keeps_nullability(format)
     }
 }
 

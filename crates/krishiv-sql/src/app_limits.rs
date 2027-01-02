@@ -46,6 +46,7 @@ pub fn app_refusal(statement: &Statement) -> Option<&'static str> {
         | Statement::Describe(_)
         | Statement::ListResource(_)
         | Statement::ShowDropped(_)
+        | Statement::ShowIndexes(_)
         | Statement::ExecuteImmediate(_)
         | Statement::Reset(_)
         | Statement::Use(_)

@@ -442,7 +442,7 @@ impl Session {
                 char_varchar: declared.clone(),
             })
             .collect();
-        let with_row_id = hidden_columns::with_row_id(&columns, &*table);
+        let with_row_id = hidden_columns::with_row_id(&columns, &*table)?;
         // The source is a query of the statement: inside a script it reads the script's locals
         // (only the target probe above runs without them).
         let source = match &m.source {

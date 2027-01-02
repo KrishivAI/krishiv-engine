@@ -23,6 +23,8 @@ mimalloc = ["dep:mimalloc"]
 cloud = ["krishiv-session/cloud"]
 # Delta tables, as in every wheel.
 delta = ["krishiv-session/delta"]
+# Lance tables (experimental, never on by default).
+lance = ["krishiv-session/lance"]
 
 [dependencies]
 arrow-array.workspace = true

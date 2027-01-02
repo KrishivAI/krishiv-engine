@@ -63,7 +63,7 @@ holds that crate's invariants, and the module docs (`//!`) at the top of the nam
 | L2 | `krishiv-kernels`, `krishiv-functions` (registry and bindings), `krishiv-io` (formats, scan, runtime filters), `krishiv-aws` (request signing, event-stream frames), `krishiv-format-arrays` (Zarr and HDF5 readers; not a data source yet) |
 | L3 | `krishiv-sql`, `krishiv-plan`, `krishiv-optimizer` |
 | L4 | `krishiv-exec`, `krishiv-plan-codec`, `krishiv-state`, `krishiv-stream`, `krishiv-sql-wasm` (the parser as a WebAssembly module, for checking SQL in a page) |
-| L5 | `krishiv-session`, `krishiv-udf-pool` (the server's sandboxed Python UDF worker processes), `krishiv-ext-wasm` (the sandboxed WebAssembly host for functions), `krishiv-metadata` (the coordinator's folder and its log), `krishiv-shuffle`, `krishiv-scheduler`, `krishiv-connectors-{kafka,kinesis,pulsar,nats,redis,fluss,iceberg,delta,cdc,mqtt,pubsub,rabbitmq}` |
+| L5 | `krishiv-session`, `krishiv-udf-pool` (the server's sandboxed Python UDF worker processes), `krishiv-ext-wasm` (the sandboxed WebAssembly host for functions), `krishiv-metadata` (the coordinator's folder and its log), `krishiv-shuffle`, `krishiv-scheduler`, `krishiv-connectors-{kafka,kinesis,pulsar,nats,redis,fluss,mqtt,pubsub,rabbitmq,iceberg,delta,lance,cdc}` |
 | L6 | `krishiv-connect`, `krishiv-flight-sql`, `krishiv-mcp`, `krishiv-assistant`, `krishiv-server`, `krishiv-python`, `krishiv-ui-assets` |
 | L7 | `krishiv` (facade), `krishiv-cli`, `krishiv-bench-runner`, `krishiv-cluster-operator` (Kubernetes operator); test crates `krishiv-testkit`, `krishiv-sim` |
 
@@ -74,7 +74,7 @@ holds that crate's invariants, and the module docs (`//!`) at the top of the nam
 `krishiv-shuffle`'s local shuffle (P2-T176 unit 1); the session still runs every query on one worker.
 
 Several crates are placeholders with a short `lib.rs` and no implementation yet: `krishiv-state`, `krishiv-stream`, `krishiv-connector-sdk`,
-`krishiv-connectors-kafka` and `krishiv-connectors-cdc`. `krishiv-assistant` has the data assistant's read tools and their adapter to the agent harness (Sarathi), and no agent yet. `krishiv-connectors-delta` and `krishiv-connectors-iceberg` are implemented. `krishiv-flight-sql` (Arrow Flight SQL on the Connect port) and `krishiv-mcp` are implemented.
+`krishiv-connectors-kafka` and `krishiv-connectors-cdc`. `krishiv-assistant` has the data assistant's read tools and their adapter to the agent harness (Sarathi), and no agent yet. `krishiv-connectors-delta` and `krishiv-connectors-iceberg` are implemented; `krishiv-connectors-lance` has its store provider only. `krishiv-flight-sql` (Arrow Flight SQL on the Connect port) and `krishiv-mcp` are implemented.
 
 ## Where does X live
 

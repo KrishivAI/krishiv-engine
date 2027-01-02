@@ -4750,7 +4750,7 @@ fn a_jdbc_scan_is_refused_at_encode() {
 /// its feature, and a reader without the feature refuses the plan (it would return the variant column itself,
 /// or read the partitions the filter prunes).
 #[test]
-fn a_change_feed_scan_lists_the_variant_dpp_and_pin_features() {
+fn a_change_feed_scan_lists_the_features_of_its_scan() {
     let base = cases()
         .into_iter()
         .find(|(n, _)| n == "ivm_delta_scan")
@@ -4764,13 +4764,17 @@ fn a_change_feed_scan_lists_the_variant_dpp_and_pin_features() {
         column: krishiv_io::ColumnPath::new("v"),
         fields: Vec::new(),
     }];
+    let without_filters = plan.clone();
     let mut dpp = plan.clone();
     dpp.scan.runtime_filters[0].spark_dpp = true;
+    let mut ranked = without_filters;
+    ranked.scan.vector_top_k = Some(Box::new(inventory::vector_top_k()));
     let mut pinned = plan;
     pinned.scan.scan.version = Some(inventory::pinned_schema());
     for (feature, kind, scan) in [
         ("variant_scan_request", Feature::VariantScanRequest, variant),
         ("spark_dpp_filter", Feature::SparkDppFilter, dpp),
+        ("vector_top_k", Feature::VectorTopK, ranked),
         ("pinned_schema", Feature::PinnedSchema, pinned),
     ] {
         let bytes = encode(&plan_of(PhysNode::StreamDeltaScan(scan))).unwrap();

@@ -13,12 +13,13 @@ use krishiv_types::DataType;
 use super::ident;
 use crate::Column;
 
-/// `columns`, then the table's row lineage columns (if it has them), then its row id columns:
-/// the order the table's row-level scan offers them in.
+/// `columns`, then the table's row lineage columns (if it has them), its hidden columns and its
+/// row id columns: the order the table's row-level scan offers them in. The hidden ones are read
+/// only when the statement names them; what is written lists the table's own columns.
 pub(in crate::table_commands) fn with_row_id(
     columns: &[TableColumn],
     table: &dyn RowLevelTable,
-) -> Vec<TableColumn> {
+) -> Result<Vec<TableColumn>, KrishivError> {
     let column = |name: &str, data_type, nullable| TableColumn {
         name: name.to_owned(),
         data_type,
@@ -30,9 +31,13 @@ pub(in crate::table_commands) fn with_row_id(
         all.push(column(l.row_id, DataType::Long, true));
         all.push(column(l.last_updated, DataType::Long, true));
     }
+    for field in table.hidden_columns() {
+        let data_type = DataType::from_arrow_field(&field)?;
+        all.push(column(field.name(), data_type, field.is_nullable()));
+    }
     all.push(column(ROW_FILE_COLUMN, DataType::Binary, false));
     all.push(column(ROW_POSITION_COLUMN, DataType::Long, false));
-    all
+    Ok(all)
 }
 
 /// The lineage columns a rewrite selects right after the table's columns; none for a table

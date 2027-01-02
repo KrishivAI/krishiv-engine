@@ -31,6 +31,7 @@ fn scan(ids: &[u64], names: &[&str]) -> LogicalPlan {
         .collect();
     LogicalPlan::new(PlanNode::Scan(crate::Scan {
         variant_requests: Vec::new(),
+        approx_nearest: None,
         source: ReadSource::Table {
             time_travel: None,
             name: vec!["t".to_owned()],

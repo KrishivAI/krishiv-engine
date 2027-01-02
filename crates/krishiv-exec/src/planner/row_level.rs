@@ -512,6 +512,12 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
     /// Errors opening the table.
     fn scan(&self) -> Result<Arc<dyn ScanPushdown>>;
 
+    /// The columns [`scan`](Self::scan) can read by name beside the table's own, which the
+    /// condition and the new values of a statement may use. None unless the table overrides it.
+    fn hidden_columns(&self) -> Vec<arrow_schema::Field> {
+        Vec::new()
+    }
+
     /// The top-level columns an `UPDATE` must not assign, such as the ones a row is found by. Default: none.
     fn fixed_columns(&self) -> Vec<String> {
         Vec::new()

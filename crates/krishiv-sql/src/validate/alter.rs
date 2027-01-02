@@ -132,7 +132,10 @@ impl Checker<'_> {
             | AlterTableAction::RecoverPartitions
             | AlterTableAction::CreateRef(_)
             | AlterTableAction::DropRef { .. }
-            | AlterTableAction::DropConstraint { .. } => Ok(()),
+            | AlterTableAction::DropConstraint { .. }
+            | AlterTableAction::CreateIndex(_)
+            | AlterTableAction::DropIndex { .. }
+            | AlterTableAction::OptimizeIndex { .. } => Ok(()),
             AlterTableAction::AddConstraint(c) => self.table_constraint(c),
             AlterTableAction::ReplaceColumns(columns) => {
                 columns.iter().try_for_each(|c| self.column_def(c, a.span))

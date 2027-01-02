@@ -772,7 +772,7 @@ impl Session {
                 krishiv_common::error::TempTableOrViewAlreadyExists { relation_name }.into(),
             );
         }
-        #[cfg(feature = "delta")]
+        #[cfg(any(feature = "delta", feature = "lance"))]
         {
             let written = v.using.as_ref().map(|u| {
                 u.parts
@@ -781,11 +781,21 @@ impl Session {
                     .collect::<Vec<_>>()
                     .join(".")
             });
-            if written.is_some_and(|w| crate::delta::handles(&short_provider(&w))) {
+            let provider = written.map(|w| short_provider(&w)).unwrap_or_default();
+            #[cfg(feature = "delta")]
+            if crate::delta::handles(&provider) {
                 if v.global {
                     return Err(unsupported("global temporary views of Delta tables"));
                 }
                 self.create_delta_temp_view(v, name, env, original).await?;
+                return self.empty_frame().await;
+            }
+            #[cfg(feature = "lance")]
+            if crate::lance::handles(&provider) {
+                if v.global {
+                    return Err(unsupported("global temporary views of Lance tables"));
+                }
+                self.create_lance_temp_view(v, name, env, original).await?;
                 return self.empty_frame().await;
             }
         }
@@ -1174,7 +1184,7 @@ impl Session {
                     .check_reference_options(analysis.analyzed.plan.root())?;
                 if let Some(temp) = crate::catalog::reads_temporary(
                     &self.state.catalog,
-                    plan.root(),
+                    &self.with_searched_tables(plan.root(), &env.parser),
                     env.analysis.conf.case_sensitive,
                     self.session_qualifier(),
                 ) {
@@ -1286,11 +1296,8 @@ impl Session {
                 return Ok(done);
             }
         }
-        if matches!(
-            a.action,
-            AlterTableAction::CreateRef(_) | AlterTableAction::DropRef { .. }
-        ) {
-            return self.exec_alter_refs(a).await;
+        if let Some(done) = Box::pin(self.alter_ref_or_index(a, original, &env)).await? {
+            return Ok(done);
         }
         if let Some(parts) = self.declared_write_parts(&a.table, &env)? {
             return self.exec_declared_alter(a, &parts, original).await;
@@ -1300,6 +1307,12 @@ impl Session {
         if is_delta_table(&table) {
             return self
                 .alter_delta_table(a, &name, &table, original, &env)
+                .await;
+        }
+        #[cfg(feature = "lance")]
+        if is_lance_table(&table) && !matches!(a.action, AlterTableAction::RenameTo { .. }) {
+            return self
+                .alter_lance_table(a, &name, &table, original, &env)
                 .await;
         }
         let mut changed = (*table).clone();
@@ -1646,6 +1659,10 @@ impl Session {
         if let Some(table) = self.delta_alterable(a, &name, operation, env)? {
             return Ok((name, table));
         }
+        #[cfg(feature = "lance")]
+        if let Some(table) = self.lance_alterable(a, &name, operation, env)? {
+            return Ok((name, table));
+        }
         let table = self.table_for_write(&name, operation, env)?;
         Ok((name, table))
     }
@@ -1767,45 +1784,6 @@ struct LayoutRequest<'a> {
     cluster_by: &'a [Vec<String>],
 }
 
-/// What [`Session::exec_write_v2`] writes: the table name as written and
-/// the builder state of [`DataFrameWriterV2`](crate::DataFrameWriterV2).
-/// Tables are managed (the writer has no `LOCATION`).
-pub(crate) struct V2WriteSpec {
-    /// The table name as written (`t`, `db.t` or `spark_catalog.db.t`).
-    pub table: String,
-    /// `using`: `None` for `spark.sql.sources.default`.
-    pub provider: Option<String>,
-    /// `option`/`options`: the table's options and its read options.
-    pub options: BTreeMap<String, OptionValue>,
-    /// `tableProperty`: the `TBLPROPERTIES`.
-    pub properties: BTreeMap<String, String>,
-    /// `partitionedBy` columns.
-    pub partitioned_by: Vec<String>,
-    /// `clusterBy` columns.
-    pub cluster_by: Vec<String>,
-    /// `bucketBy` and `sortBy` (a `saveAsTable` only).
-    pub bucket: Option<krishiv_sql::ast::BucketSpec>,
-    /// The SQL text of [`V2Mode::Overwrite`]'s condition.
-    pub condition: Option<String>,
-}
-
-/// What [`Session::exec_write_v2`] does with the table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum V2Mode {
-    /// Create it; an existing table fails with `TABLE_OR_VIEW_ALREADY_EXISTS`.
-    Create,
-    /// Replace it (unsupported for file-source tables).
-    Replace,
-    /// Create or replace it (unsupported for file-source tables).
-    CreateOrReplace,
-    /// Append the rows to the existing table.
-    Append,
-    /// Replace the partitions the rows fall in (Delta and declared-catalog tables).
-    OverwritePartitions,
-    /// Replace the rows [`V2WriteSpec::condition`] selects (a declared catalog's table only).
-    Overwrite,
-}
-
 pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1861,20 +1839,30 @@ mod declared_writes;
 pub(crate) use declared_writes::wap_branch;
 #[cfg(feature = "unstable-ir")]
 mod insert_parameters;
+mod v2_write;
+pub(crate) use v2_write::{V2Mode, V2WriteSpec};
 mod view_insert;
 mod view_query;
 mod write_helpers;
 mod writes;
 
+#[cfg(any(feature = "delta", feature = "lance"))]
+mod column_path;
 mod create;
 pub(crate) use create::with_default_collation;
 #[cfg(feature = "delta")]
 mod delta;
+#[cfg(feature = "lance")]
+mod lance;
+#[cfg(any(feature = "delta", feature = "lance"))]
+mod located;
 mod metric_view;
 #[cfg(not(feature = "delta"))]
 mod optimize_off;
 #[cfg(feature = "delta")]
 pub(crate) use delta::{delta_write_refused, is_delta_table};
+#[cfg(feature = "lance")]
+pub(crate) use lance::{is_lance_table, lance_write_refused};
 #[cfg(feature = "delta")]
 mod delta_alter;
 #[cfg(feature = "delta")]
@@ -1896,6 +1884,11 @@ mod delta_vacuum;
 #[cfg(feature = "delta")]
 mod delta_writes;
 mod insert_default;
+#[cfg(feature = "lance")]
+mod lance_alter;
+mod lance_index;
+#[cfg(feature = "lance")]
+mod lance_writes;
 #[cfg(feature = "delta")]
 pub(crate) use delta_writes::{DeltaTarget, create_local_root, delta_source};
 

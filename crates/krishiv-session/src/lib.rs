@@ -58,6 +58,7 @@ mod carrier;
 mod catalog;
 pub mod catalog_decl;
 pub mod catalog_registry;
+pub mod catalog_stores;
 mod char_write;
 mod check_statement;
 mod collation_defaults;
@@ -92,6 +93,7 @@ mod jdbc_read;
 mod jdbc_write;
 #[cfg(feature = "extensions-js")]
 mod js_udfs;
+mod lance;
 mod lerobot;
 #[cfg(test)]
 mod lineage_tests;
@@ -173,6 +175,8 @@ mod system_mvs;
 mod system_pipelines;
 mod table_commands;
 mod table_functions;
+#[cfg(any(feature = "delta", feature = "lance"))]
+mod table_root;
 mod telemetry;
 mod trace_context;
 pub use trace_context::trace_id_of;

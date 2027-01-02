@@ -30,12 +30,19 @@ platforms = [
 # and bench builds and changes neither a shipped artifact nor a released manifest.
 # pyo3 stays out: it would link libpython into every test binary. anyhow stays out: `deny.toml` bans it as a direct
 # dependency of our crates. Sarathi stays out: deny.toml allows it in krishiv-assistant only.
+# jiff 0.2 and ring stay out: deny.toml lets only named crates depend on them.
+# The opt-in `lance` feature's crate: unifying its dependencies' features here would switch them on
+# in every build.
+[traversal-excludes]
+workspace-members = ["krishiv-connectors-lance"]
+
 [final-excludes]
 third-party = [
     { name = "anyhow" },
     # The second jiff that deny.toml allows named crates only (kube, Vortex 0.93).
     { name = "jiff", version = "0.2" },
     { name = "jiff-core", version = "0.1" },
+    { name = "ring" },
     { name = "pyo3" },
     { name = "pyo3-build-config" },
     { name = "pyo3-ffi" },

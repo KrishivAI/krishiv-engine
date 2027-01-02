@@ -357,7 +357,7 @@ impl Session {
                 .into());
             }
         }
-        let with_row_id = hidden_columns::with_row_id(&columns, &*table);
+        let with_row_id = hidden_columns::with_row_id(&columns, &*table)?;
         // A table may refuse a subquery in the condition (delta-spark does, after resolution:
         // `PreprocessTableDelete.scala:35-45`, `PreprocessTableUpdate.scala:44`).
         let subquery = match condition {
@@ -1178,6 +1178,7 @@ impl Session {
         let plan =
             krishiv_plan::LogicalPlan::new(krishiv_plan::PlanNode::Scan(krishiv_plan::Scan {
                 variant_requests: Vec::new(),
+                approx_nearest: None,
                 source: krishiv_plan::ReadSource::Table {
                     time_travel: None,
                     name: vec![name.to_owned()],

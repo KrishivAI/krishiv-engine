@@ -15,7 +15,7 @@ use krishiv_exec::CancellationToken;
 use krishiv_plan::analyzer::{Privilege, Securable, TableIdent};
 use krishiv_sql::ast::{DdlName, DeltaTarget};
 
-use super::delta_writes::is_delta_path;
+use super::files::is_absolute_path;
 use super::*;
 use crate::delta::DELTA;
 use crate::delta::columns_of;
@@ -245,7 +245,7 @@ impl Session {
         // here, before the catalog answers anything about it (no statement does it for us).
         let by_path = matches!(parts.as_slice(), [format, path]
             if format.eq_ignore_ascii_case(DELTA)
-                && is_delta_path(path)
+                && is_absolute_path(path)
                 && self.state.catalog.store.table(&name.namespace, &name.name).is_none()
                 && !self.temp_entry_of(&name, &env));
         let target = match parts.as_slice() {

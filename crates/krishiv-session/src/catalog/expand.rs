@@ -271,6 +271,8 @@ impl Expander<'_> {
             return Ok(());
         };
         let relation_id = match source {
+            // A Lance table reads its older versions.
+            ReadSource::Files { format, .. } if crate::lance::handles(format) => return Ok(()),
             ReadSource::Files {
                 format,
                 paths,
@@ -659,6 +661,13 @@ impl Expander<'_> {
                 #[cfg(not(feature = "delta"))]
                 let definition = Arc::clone(definition);
                 let definition = crate::read_files_call::rewrite_calls(&definition)?;
+                #[cfg(feature = "lance")]
+                let definition = match self.stored {
+                    Some(s) => {
+                        crate::lance::rewrite_searches(&definition, &s.parser, s.search_catalogs)?
+                    }
+                    None => definition,
+                };
                 self.path.push(key);
                 // A view's definitions are its own: outer `WITH` names do not
                 // reach into it.
@@ -1100,6 +1109,9 @@ impl Expander<'_> {
         #[cfg(feature = "delta")]
         let text = crate::delta::rewrite_table_changes(&text, &parser)?;
         let text = crate::read_files_call::rewrite_calls(&text)?;
+        // So are its `VECTOR_SEARCH` calls.
+        #[cfg(feature = "lance")]
+        let text = crate::lance::rewrite_searches(&text, &parser, stored.search_catalogs)?;
         let name = vec![
             CATALOG.to_owned(),
             namespace.to_owned(),

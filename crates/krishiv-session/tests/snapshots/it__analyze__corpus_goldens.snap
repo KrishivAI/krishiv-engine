@@ -1084,6 +1084,39 @@ error KRISHIV_UNSUPPORTED_FEATURE
 "filters":[],
 "warnings":[]}
 
+-- AlterTable::CreateIndex: ALTER TABLE t CREATE INDEX i USING btree (id)
+{"schema_version":"krishiv.analyze.v1",
+"statement_class":"DDL",
+"explain":null,
+"partial":false,
+"securables":[{"kind":"table","name":["spark_catalog","default","t"],"display":"table `spark_catalog`.`default`.`t`","privilege":"MODIFY","columns":[]}],
+"output_schema":[],
+"lineage":[],
+"filters":[],
+"warnings":[]}
+
+-- AlterTable::DropIndex: ALTER TABLE t DROP INDEX i
+{"schema_version":"krishiv.analyze.v1",
+"statement_class":"DDL",
+"explain":null,
+"partial":false,
+"securables":[{"kind":"table","name":["spark_catalog","default","t"],"display":"table `spark_catalog`.`default`.`t`","privilege":"MODIFY","columns":[]}],
+"output_schema":[],
+"lineage":[],
+"filters":[],
+"warnings":[]}
+
+-- AlterTable::OptimizeIndex: ALTER TABLE t OPTIMIZE INDEX i
+{"schema_version":"krishiv.analyze.v1",
+"statement_class":"DDL",
+"explain":null,
+"partial":false,
+"securables":[{"kind":"table","name":["spark_catalog","default","t"],"display":"table `spark_catalog`.`default`.`t`","privilege":"MODIFY","columns":[]}],
+"output_schema":[],
+"lineage":[],
+"filters":[],
+"warnings":[]}
+
 -- AlterView::SetQuery: ALTER VIEW v AS SELECT 1
 {"schema_version":"krishiv.analyze.v1",
 "statement_class":"DDL",
@@ -2053,6 +2086,17 @@ error KRISHIV_UNSUPPORTED_FEATURE
 "explain":null,
 "partial":false,
 "securables":[{"kind":"namespace","name":["spark_catalog","c","s"],"display":"namespace `spark_catalog`.`c`.`s`","privilege":"BROWSE","columns":[]}],
+"output_schema":[],
+"lineage":[],
+"filters":[],
+"warnings":[]}
+
+-- ShowIndexes: SHOW INDEXES FROM c.s.t
+{"schema_version":"krishiv.analyze.v1",
+"statement_class":"READ",
+"explain":null,
+"partial":false,
+"securables":[{"kind":"table","name":["spark_catalog","c","s","t"],"display":"table `spark_catalog`.`c`.`s`.`t`","privilege":"SELECT","columns":[]}],
 "output_schema":[],
 "lineage":[],
 "filters":[],

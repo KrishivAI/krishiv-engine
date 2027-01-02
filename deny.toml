@@ -74,6 +74,7 @@ exceptions = [
     { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
     { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
     { crate = "libbz2-rs-sys", allow = ["bzip2-1.0.6"] },
+    # Lance's hash of dictionary and cache keys (ADR 0028 update 2026-12-22).
     { crate = "xxhash-rust", allow = ["BSL-1.0"] },
 ]
 
@@ -242,6 +243,7 @@ deny = [
         "kube-client",
         "kube-core",
         "krishiv-format-vortex",
+        "lance-jsonb",
         "vortex-array",
         "vortex-error",
     ], reason = "one jiff (V1 note D8)" },
@@ -253,17 +255,26 @@ deny = [
 # C Data Interface values 58 -> 60. Remove that crate when iceberg-rust is on
 # the workspace major (apache/iceberg-rust#3257). The iceberg skip-tree below
 # covers the duplicate versions.
+#
+# EXCEPTION (ADR 0028 and ADR 0029 updates 2026-12-22): Arrow 59, the major Lance
+# 15 and Vortex 0.93 (ADR 0088 update 2026-12-31) are on, beside the workspace's Arrow 60, for
+# krishiv-connectors-lance, krishiv-format-vortex and the bridge. Remove when both pinned releases use the workspace's Arrow major.
 skip = [
     { crate = "jiff@0.2.38", reason = "kube's and Vortex 0.93's jiff (the jiff@0.2 ban above holds it there)" },
-    # Arrow 59 beside the workspace's 60: Vortex 0.93 is on it; krishiv-arrow-bridge
-    # moves batches between the two. Remove when the pinned Vortex uses the workspace major.
-    { crate = "arrow-array@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31)" },
-    { crate = "arrow-buffer@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31)" },
-    { crate = "arrow-cast@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31)" },
-    { crate = "arrow-data@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31)" },
-    { crate = "arrow-ord@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31)" },
-    { crate = "arrow-schema@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31)" },
-    { crate = "arrow-select@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31)" },
+    # Arrow 59 beside the workspace's 60: Vortex 0.93 and Lance 15 are on it; krishiv-arrow-bridge
+    # moves batches between the two. Remove when the pinned Vortex and Lance use the workspace major.
+    { crate = "arrow-array@59.3.3", reason = "krishiv-format-vortex and Lance: Arrow 59 (ADR 0088 update 2026-12-31)" },
+    { crate = "arrow-buffer@59.3.3", reason = "krishiv-format-vortex and Lance: Arrow 59 (ADR 0088 update 2026-12-31)" },
+    { crate = "arrow-cast@59.3.3", reason = "krishiv-format-vortex and Lance: Arrow 59 (ADR 0088 update 2026-12-31)" },
+    { crate = "arrow-data@59.3.3", reason = "krishiv-format-vortex and Lance: Arrow 59 (ADR 0088 update 2026-12-31)" },
+    { crate = "arrow-ord@59.3.3", reason = "krishiv-format-vortex and Lance: Arrow 59 (ADR 0088 update 2026-12-31)" },
+    { crate = "arrow-schema@59.3.3", reason = "krishiv-format-vortex and Lance: Arrow 59 (ADR 0088 update 2026-12-31)" },
+    { crate = "arrow-select@59.3.3", reason = "krishiv-format-vortex and Lance: Arrow 59 (ADR 0088 update 2026-12-31)" },
+    { crate = "arrow-arith@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
+    { crate = "arrow-ipc@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
+    { crate = "arrow-row@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
+    { crate = "arrow-string@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
+    { crate = "arrow-json@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
 ]
 #
 # EXCEPTION (ADR 0028 update 2026-10-17 and 2026-11-06): the iceberg 0.11 subtree,
