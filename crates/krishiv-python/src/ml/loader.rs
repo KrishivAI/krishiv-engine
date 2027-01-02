@@ -8,7 +8,6 @@ use arrow_array::ArrayRef;
 use krishiv_common::error::{KrishivError, KrishivMlLoaderInvalidState};
 use krishiv_exec::loader::{
     EpochOrder, LoaderPosition, LoaderState, MemoryBound, RankLoader, RankShape, Step, Steps,
-    bind_units,
 };
 use krishiv_session::{LoaderFrame, Session};
 use pyo3::prelude::*;
@@ -302,8 +301,7 @@ async fn open_units(
     plan: &PyMlLoaderPlan,
     place: Place,
 ) -> Result<(Open, Vec<String>)> {
-    let frame = open_frame(session, plan).await?;
-    let (units, new_files) = bind_units(&plan.plan.units, frame.files())?;
+    let (frame, units, new_files) = open_frame(session, plan).await?;
     let mut warnings = Vec::new();
     if new_files > 0 {
         warnings.push(format!(

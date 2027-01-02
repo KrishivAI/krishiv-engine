@@ -948,6 +948,13 @@ impl Resolver {
                 };
                 Ok(Some((Conv::List(Box::new(elem)), whole)))
             }
+            // Vectors of one length, kept as such; files name and mark their elements differently.
+            (DataType::FixedSizeList(te, n), DataType::FixedSizeList(fe, m)) if n == m => {
+                let Some((elem, _)) = self.resolve(te, fe, at, false)? else {
+                    return Ok(None);
+                };
+                Ok(Some((Conv::List(Box::new(elem)), whole)))
+            }
             (DataType::Map(te, _), DataType::Map(fe, _)) => {
                 let (DataType::Struct(tkv), DataType::Struct(fkv)) =
                     (te.data_type(), fe.data_type())
@@ -1373,6 +1380,22 @@ fn convert(array: &ArrayRef, conv: &Conv, target: &DataType) -> Result<ArrayRef>
                     .map_err(arrow_internal)?,
                 ))
             }
+            DataType::FixedSizeList(field, n) => {
+                let vectors = array
+                    .as_fixed_size_list_opt()
+                    .filter(|v| v.value_length() == *n)
+                    .ok_or_else(|| internal("vector conversion of other than such vectors"))?;
+                let values = convert(vectors.values(), elem, field.data_type())?;
+                Ok(Arc::new(
+                    arrow_array::FixedSizeListArray::try_new(
+                        Arc::clone(field),
+                        *n,
+                        values,
+                        vectors.nulls().cloned(),
+                    )
+                    .map_err(arrow_internal)?,
+                ))
+            }
             _ => Err(internal("list conversion to a non-list type")),
         },
         Conv::Map(k, v) => {
@@ -1409,7 +1432,11 @@ fn convert(array: &ArrayRef, conv: &Conv, target: &DataType) -> Result<ArrayRef>
 fn is_nested(dt: &DataType) -> bool {
     matches!(
         dt,
-        DataType::Struct(_) | DataType::List(_) | DataType::LargeList(_) | DataType::Map(..)
+        DataType::Struct(_)
+            | DataType::List(_)
+            | DataType::LargeList(_)
+            | DataType::FixedSizeList(..)
+            | DataType::Map(..)
     )
 }
 
@@ -1423,7 +1450,7 @@ fn same_conv(dt: &DataType) -> Conv {
                 .map(|(i, f)| Plan::Take(i, same_conv(f.data_type())))
                 .collect(),
         ),
-        DataType::List(f) | DataType::LargeList(f) => {
+        DataType::List(f) | DataType::LargeList(f) | DataType::FixedSizeList(f, _) => {
             Conv::List(Box::new(same_conv(f.data_type())))
         }
         DataType::Map(entries, _) => match entries.data_type() {

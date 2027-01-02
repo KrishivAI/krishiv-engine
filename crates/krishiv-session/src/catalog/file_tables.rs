@@ -5,7 +5,6 @@
 //! follow ([`super::ndv_sampling`]).
 
 use std::collections::BTreeMap;
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 
 use arrow_schema::{Schema, SchemaRef};
@@ -17,7 +16,7 @@ use krishiv_plan::{LogicalPlan, ReadSource, Scan, TimeTravel};
 use krishiv_types::StructType;
 
 use super::scans::collect_scans;
-use super::{FileScans, FilesKey, QueryCatalog, TempTable, run_on};
+use super::{FileScans, FilesKey, QueryCatalog, TempTable, VectorsOf, run_on};
 
 /// A scan of files in an analyzed plan: what it reads, the table's columns,
 /// the scan's column ids with their names, and a permanent table's
@@ -191,10 +190,11 @@ impl QueryCatalog {
             .with_partition_columns(listing.partition_columns.to_vec())
             .with_path_roots(listing.path_roots.clone())
             .with_column_widths(self.stored_widths(key));
-            let opened = if self.keep_vectors.load(Ordering::Relaxed) {
-                opened.with_vectors()
-            } else {
-                opened
+            let opened = match self.keep_vectors.get() {
+                Some(VectorsOf::AllFiles) => opened.with_vectors(|_| true),
+                Some(VectorsOf::Files(read)) => opened
+                    .with_vectors(|f| read.contains(&(f.store.to_string(), f.path.to_string()))),
+                None => opened,
             };
             self.opened
                 .lock()

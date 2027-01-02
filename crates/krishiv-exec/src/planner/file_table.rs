@@ -85,7 +85,7 @@ pub struct FileTable {
     key_outcomes: Arc<Mutex<Vec<super::key_count::KeyOutcome>>>,
     /// The footers [`Self::open`] read.
     footers: Arc<Mutex<Footers>>,
-    /// The array columns every file stores as vectors of one length ([`Self::with_vectors`]).
+    /// What each file stores the array columns as ([`Self::with_vectors`]).
     vectors: VectorColumns,
 }
 
@@ -374,10 +374,13 @@ impl FileTable {
     /// The same table with each `array<float>` or `array<double>` column that every file stores as
     /// vectors of one length (Arrow's `FixedSizeList`, design P3-T075) read as those vectors, not
     /// as plain lists: for a reader that needs the length, as the ML loader does to make a matrix.
-    /// A column whose files differ stays a list.
+    /// A column whose files differ stays a list. Files without rows do not count, nor do files
+    /// `reads` refuses: those the reader will not read.
     #[must_use]
-    pub fn with_vectors(mut self) -> Self {
-        if let Some(table) = self.vectors.apply(&self.table) {
+    pub fn with_vectors(mut self, reads: impl Fn(&FileRef) -> bool) -> Self {
+        let files = self.scan.files();
+        let counts = |at: usize| files.get(at).is_some_and(&reads);
+        if let Some(table) = self.vectors.apply(&self.table, counts) {
             self.table = Arc::clone(&table);
             self.scan = self.scan.with_table_schema(table);
         }

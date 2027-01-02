@@ -8,14 +8,14 @@ use arrow_schema::{DataType as ArrowType, Schema, SchemaRef};
 use krishiv_io::FileMetadata;
 use krishiv_types::arrow::is_vector_carrier;
 
-/// What the files read so far store a column as.
-#[derive(Debug, Clone, PartialEq)]
+/// What one file stores a column as.
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Stored {
-    /// No file read yet.
-    Unread,
-    /// Every file stores vectors of this one type.
-    Vectors(ArrowType),
-    /// A file stores something else, or lacks the column.
+    /// The file has no row, so it says nothing.
+    Nothing,
+    /// Vectors of this length, of the table's element type.
+    Vectors(i32),
+    /// Something else, or the file lacks the column.
     Other,
 }
 
@@ -23,8 +23,8 @@ enum Stored {
 #[derive(Debug, Clone)]
 pub(super) struct VectorColumns {
     case_sensitive: bool,
-    /// Each such column's place in the table.
-    columns: Vec<(usize, Stored)>,
+    /// Each such column's place in the table, and what each file stores it as, in file order.
+    columns: Vec<(usize, Vec<Stored>)>,
 }
 
 impl VectorColumns {
@@ -35,7 +35,7 @@ impl VectorColumns {
             .iter()
             .enumerate()
             .filter(|(_, f)| element(f.data_type()).is_some())
-            .map(|(i, _)| (i, Stored::Unread))
+            .map(|(i, _)| (i, Vec::new()))
             .collect();
         Self {
             case_sensitive,
@@ -43,34 +43,50 @@ impl VectorColumns {
         }
     }
 
-    /// Adds a file of the table `table`.
+    /// Adds the next file of the table `table`.
     pub(super) fn file(&mut self, table: &Schema, meta: &dyn FileMetadata) {
-        if self.columns.iter().all(|(_, s)| *s == Stored::Other) {
+        if self.columns.is_empty() {
             return;
         }
         let file = meta.schema();
-        let case_sensitive = self.case_sensitive;
-        for (i, stored) in &mut self.columns {
+        let empty = meta.statistics().rows.exact() == Some(&0);
+        for (i, files) in &mut self.columns {
             let column = table.field(*i);
-            let found = stored_as(&file, column.name(), case_sensitive);
-            let vectors =
-                found.filter(|t| is_vector_carrier(t) && element(t) == element(column.data_type()));
-            *stored = match (&*stored, vectors) {
-                (Stored::Unread, Some(t)) => Stored::Vectors(t.clone()),
-                (Stored::Vectors(known), Some(t)) if known == t => continue,
+            let found = stored_as(&file, column.name(), self.case_sensitive)
+                .filter(|t| is_vector_carrier(t) && element(t) == element(column.data_type()));
+            files.push(match found {
+                _ if empty => Stored::Nothing,
+                Some(ArrowType::FixedSizeList(_, n)) => Stored::Vectors(*n),
                 _ => Stored::Other,
-            };
+            });
         }
     }
 
-    /// `table` with the vector types of the columns every file stores as such; `None` when there
-    /// is no such column.
-    pub(super) fn apply(&self, table: &SchemaRef) -> Option<SchemaRef> {
+    /// `table` with a vector type for each column that the files `counts` accepts (by their place)
+    /// all store as vectors of one length; `None` when there is no such column. The vectors'
+    /// elements are the table's: files name them differently (`item`, `element`).
+    pub(super) fn apply(
+        &self,
+        table: &SchemaRef,
+        counts: impl Fn(usize) -> bool,
+    ) -> Option<SchemaRef> {
         let mut fields = table.fields().to_vec();
         let mut changed = false;
-        for (i, stored) in &self.columns {
-            if let (Stored::Vectors(t), Some(field)) = (stored, fields.get_mut(*i)) {
-                *field = Arc::new(field.as_ref().clone().with_data_type(t.clone()));
+        for (i, files) in &self.columns {
+            let mut stored = files
+                .iter()
+                .enumerate()
+                .filter(|(at, s)| **s != Stored::Nothing && counts(*at))
+                .map(|(_, s)| *s);
+            let Some(Stored::Vectors(n)) = stored.next() else {
+                continue;
+            };
+            if let Some(field) = fields.get_mut(*i)
+                && let ArrowType::List(child) = field.data_type()
+                && stored.all(|s| s == Stored::Vectors(n))
+            {
+                let vectors = ArrowType::FixedSizeList(Arc::clone(child), n);
+                *field = Arc::new(field.as_ref().clone().with_data_type(vectors));
                 changed = true;
             }
         }

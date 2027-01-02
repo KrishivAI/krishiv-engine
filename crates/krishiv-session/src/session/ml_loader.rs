@@ -25,6 +25,7 @@ use krishiv_plan::analyzer::AnalyzedPlan;
 use object_store::path::Path;
 
 use super::Session;
+use crate::catalog::VectorsOf;
 use crate::dataframe::DataFrame;
 
 /// A frame opened for the ML data loader: analyzed, planned, its files listed.
@@ -161,6 +162,28 @@ impl DataFrame {
     /// # Errors
     /// Analysis errors; `KRISHIV_UNSUPPORTED_FEATURE` for a query the loader does not read.
     pub async fn loader_frame(&self) -> Result<LoaderFrame, KrishivError> {
+        self.loader_frame_of(VectorsOf::AllFiles).await
+    }
+
+    /// As [`Self::loader_frame`], for a loader plan that reads `units`: its columns have the types
+    /// they had when the plan was made, whatever files were added since. The frame still lists
+    /// every file.
+    ///
+    /// # Errors
+    /// Those of [`Self::loader_frame`].
+    pub async fn planned_loader_frame(
+        &self,
+        units: &[LoaderUnit],
+    ) -> Result<LoaderFrame, KrishivError> {
+        let files = units
+            .chunk_by(|a, b| a.file == b.file)
+            .filter_map(|of_file| of_file.first())
+            .map(|unit| (unit.file.store.to_string(), unit.file.path.to_string()))
+            .collect();
+        self.loader_frame_of(VectorsOf::Files(files)).await
+    }
+
+    async fn loader_frame_of(&self, vectors: VectorsOf) -> Result<LoaderFrame, KrishivError> {
         let df = self.clone();
         let session = self.session.clone();
         session
@@ -173,7 +196,7 @@ impl DataFrame {
                     .authorize_shown_definer_reads(&analysis.analyzed)
                     .await?;
                 check_query(analysis.analyzed.plan.root())?;
-                session.open_loader_frame(&analysis).await
+                session.open_loader_frame(&analysis, vectors).await
             })
             .await
     }
@@ -183,9 +206,10 @@ impl Session {
     async fn open_loader_frame(
         self,
         analysis: &crate::dataframe::Analysis,
+        vectors: VectorsOf,
     ) -> Result<LoaderFrame, KrishivError> {
         let env = &analysis.env;
-        env.catalog.keep_vectors();
+        env.catalog.keep_vectors(vectors);
         let (_, planned) = self.physical(&analysis.analyzed, env).await?;
         let (plan, footers) = planned.into_parts();
         let scan = only_scan(&plan)?;

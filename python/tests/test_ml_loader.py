@@ -206,6 +206,36 @@ def test_vectors_become_rows_of_a_matrix_and_strings_stay_arrow(spark, table):
     assert batch["name"].to_pylist() == [f"n{i}" for i in ids]
 
 
+def test_a_file_with_other_vectors_added_later_does_not_stop_the_run(spark, table):
+    df = spark.read.parquet(str(table)).select("id", "v")
+    tensors = loader_plan(df, global_batch_size=64, lanes=4, window_units=2)
+    arrays = loader_plan(df, global_batch_size=64, lanes=4, window_units=2, keep_arrow=["v"])
+    running = _open(tensors)
+    vectors = pa.FixedSizeListArray.from_arrays(pa.array(np.zeros(20, np.float32)), 2)
+    rows = pa.table({"id": np.arange(10), "x": np.zeros(10), "v": vectors, "name": ["new"] * 10})
+    pq.write_table(rows, table / "a-new.parquet")
+
+    warnings = running.set_epoch(1)
+    assert any("1 files were added" in w for w in warnings)
+    for loader in (running, _open(tensors)):
+        batch = loader.next_batch(loader.begin())
+        assert _array(batch["v"]).shape == (64, 3)
+    loader = _open(arrays)
+    assert loader.next_batch(loader.begin())["v"].type.list_size == 3
+
+
+def test_a_file_written_again_with_other_vectors_is_named(spark, table):
+    df = spark.read.parquet(str(table)).select("id", "v")
+    plan = loader_plan(df, global_batch_size=64, lanes=4, window_units=2)
+    for part in table.iterdir():
+        ids = pq.read_table(part)["id"]
+        vectors = pa.FixedSizeListArray.from_arrays(pa.array(np.zeros(2 * len(ids), np.float32)), 2)
+        rows = pa.table({"id": ids, "x": np.zeros(len(ids)), "v": vectors, "name": ["n"] * len(ids)})
+        pq.write_table(rows, part, row_group_size=GROUP)
+    with pytest.raises(Exception, match="UNIT_CHANGED"):
+        _open(plan)
+
+
 def test_a_tensor_outlives_its_loader(spark, table):
     loader = _open(_plan(spark, table))
     batch = loader.next_batch(loader.begin())

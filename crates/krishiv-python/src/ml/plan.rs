@@ -7,7 +7,7 @@ use std::sync::Arc;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::loader::{
     DEFAULT_SPREAD, EpochEnd, EpochOrder, LoaderPlan, LoaderUnit, MAX_ROW_LOSS, MemoryBound,
-    OrderSettings, RankShape, UnitSize, WindowCap, default_lanes, default_window_units,
+    OrderSettings, RankShape, UnitSize, WindowCap, bind_units, default_lanes, default_window_units,
     expected_spread, plan_hash, read_hashes, row_loss,
 };
 use krishiv_plan::Plan;
@@ -440,14 +440,23 @@ fn describe(plan: &LoaderPlan) -> Result<String> {
 }
 
 /// The frame of a stored plan, opened as the current user and checked against
-/// what the plan was made for.
-pub(crate) async fn open_frame(session: &Session, plan: &PyMlLoaderPlan) -> Result<LoaderFrame> {
-    let frame = session.from_plan(&plan.query).loader_frame().await?;
+/// what the plan was made for, with the units to read and the number of files
+/// that are new since.
+pub(crate) async fn open_frame(
+    session: &Session,
+    plan: &PyMlLoaderPlan,
+) -> Result<(LoaderFrame, Arc<[LoaderUnit]>, usize)> {
+    let frame = session
+        .from_plan(&plan.query)
+        .planned_loader_frame(&plan.plan.units)
+        .await?;
     let schema = schema_json(&frame);
     let now = read_hashes(frame.analyzed(), &plan.plan.table, &schema);
     plan.plan.check_current(&now, frame.settings())?;
+    // Before the columns: a file written again may hold other vectors.
+    let (units, new_files) = bind_units(&plan.plan.units, frame.files())?;
     check_columns(frame.schema(), &plan.plan.keep_arrow)?;
-    Ok(frame)
+    Ok((frame, units, new_files))
 }
 
 /// The sizes a memory bound takes.

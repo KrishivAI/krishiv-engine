@@ -15,10 +15,10 @@
 //! optimizer its statistics.
 
 use self::streaming_leaves::streaming_leaves;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use crate::store::{CatalogStore, CatalogTable, InMemoryCatalogStore, ViewDef, Warehouse};
 use krishiv_common::config::Config;
@@ -432,8 +432,22 @@ pub(crate) struct QueryCatalog {
     /// The estimate of the query's optimized plan, kept for the admission request when the
     /// controller asked for one (`AdmissionController::uses_estimate`).
     estimate: Mutex<Option<crate::explain::Estimate>>,
-    /// Whether file tables keep the vectors their files store ([`Self::keep_vectors`]).
-    keep_vectors: AtomicBool,
+    /// Which files decide whether a file table keeps the vectors they store
+    /// ([`Self::keep_vectors`]); unset, it reads them as lists.
+    keep_vectors: OnceLock<VectorsOf>,
+}
+
+/// The files whose vectors must have one length for a table to keep them.
+#[derive(Debug)]
+#[cfg_attr(
+    not(feature = "unstable-ir"),
+    expect(dead_code, reason = "only the ML loader keeps vectors")
+)]
+pub(crate) enum VectorsOf {
+    /// Every file listed.
+    AllFiles,
+    /// These files, by store and path, both as text: those a loader plan reads.
+    Files(HashSet<(String, String)>),
 }
 
 /// The kinds of table a query's scans read (set when each scan's provider is resolved).
@@ -497,15 +511,16 @@ impl QueryCatalog {
             system,
             scanned: Scanned::default(),
             estimate: Mutex::new(None),
-            keep_vectors: AtomicBool::new(false),
+            keep_vectors: OnceLock::new(),
         }
     }
 
     /// From now on, file tables this query opens keep the vectors their files store
-    /// ([`FileTable::with_vectors`]): the ML loader's reads, whose tensors need the length.
+    /// ([`FileTable::with_vectors`]) where the files of `of` agree: the ML loader's reads, whose
+    /// tensors need the length. The first call holds.
     #[cfg(feature = "unstable-ir")]
-    pub(crate) fn keep_vectors(&self) {
-        self.keep_vectors.store(true, Ordering::Relaxed);
+    pub(crate) fn keep_vectors(&self, of: VectorsOf) {
+        let _ = self.keep_vectors.set(of);
     }
 
     /// Whether the planned scans and `plan`'s leaves read `system.*` tables and nothing else

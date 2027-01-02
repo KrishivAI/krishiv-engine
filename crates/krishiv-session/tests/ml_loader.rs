@@ -10,7 +10,7 @@ use std::sync::Arc;
 use arrow_array::cast::AsArray as _;
 use arrow_array::types::{Float32Type, Float64Type, Int64Type};
 use arrow_array::{Array as _, ArrayRef, FixedSizeListArray, Int64Array, RecordBatch};
-use arrow_schema::DataType;
+use arrow_schema::{DataType, Field};
 use futures::StreamExt as _;
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
@@ -561,6 +561,11 @@ fn the_settings_have_what_decides_the_size_of_a_read() {
 /// Writes rows `id` from `first` with `v`, a vector of `n` floats equal to `id`, as the file
 /// `name` of `dir`, in the Arrow types pyarrow stores (`FixedSizeList`).
 fn write_vectors(dir: &Path, name: &str, first: i64, n: i32) {
+    write_vectors_of(dir, name, first, n, "item");
+}
+
+/// As [`write_vectors`], the vectors' child field named `child`.
+fn write_vectors_of(dir: &Path, name: &str, first: i64, n: i32, child: &str) {
     std::fs::create_dir_all(dir).unwrap();
     let ids: Vec<i64> = (first..first + 4).collect();
     let vectors = FixedSizeListArray::from_iter_primitive::<Float32Type, _, _>(
@@ -572,6 +577,9 @@ fn write_vectors(dir: &Path, name: &str, first: i64, n: i32) {
         }),
         n,
     );
+    let element = Field::new(child, DataType::Float32, child == "item");
+    let (_, _, values, nulls) = vectors.into_parts();
+    let vectors = FixedSizeListArray::try_new(Arc::new(element), n, values, nulls).unwrap();
     let batch = RecordBatch::try_from_iter([
         ("id", Arc::new(Int64Array::from(ids)) as ArrayRef),
         ("v", Arc::new(vectors) as ArrayRef),
@@ -699,4 +707,44 @@ fn files_with_vectors_of_different_lengths_read_as_arrays() {
     write_vectors(&dir, "b.parquet", 4, 2);
     let df = read(&session(), &dir);
     assert!(matches!(loaded_type(&df), DataType::List(_)));
+}
+
+/// Writers name the child of a vector differently (`item`, `element`) and may say it holds no
+/// null; the vectors are the same.
+#[test]
+fn files_that_name_the_numbers_of_a_vector_differently_agree() {
+    for (first, second) in [("item", "element"), ("element", "item")] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("t");
+        write_vectors_of(&dir, "a.parquet", 0, 3, first);
+        write_vectors_of(&dir, "b.parquet", 4, 3, second);
+        let df = read(&session(), &dir);
+        let DataType::FixedSizeList(child, 3) = loaded_type(&df) else {
+            panic!("not vectors of 3: {:?}", loaded_type(&df));
+        };
+        assert!(child.is_nullable(), "one file allows nulls");
+        let query = vectors_by_id(&block_on(df.collect()).unwrap());
+        assert_eq!(query.len(), 8);
+        assert_eq!(vectors_by_id(&rows(&df)), query);
+    }
+}
+
+/// A plan reads its own files only, so a file added later does not change its columns; a new plan
+/// sees it. A file without rows never counts: no plan has units of it.
+#[test]
+fn a_file_added_after_the_plan_does_not_change_its_vectors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    let s = session();
+    write_vectors(&dir, "b.parquet", 0, 3);
+    write_vectors(&dir, "c.parquet", 4, 3);
+    let frame = block_on(read(&s, &dir).loader_frame()).unwrap();
+    let units = block_on(frame.units(false, 1)).unwrap();
+
+    write_vectors(&dir, "a.parquet", 8, 2);
+    assert!(matches!(loaded_type(&read(&s, &dir)), DataType::List(_)));
+    let frame = block_on(read(&s, &dir).planned_loader_frame(&units)).unwrap();
+    assert_eq!(frame.files().len(), 3);
+    let (_, v) = frame.schema().column_with_name("v").unwrap();
+    assert!(matches!(v.data_type(), DataType::FixedSizeList(_, 3)));
 }

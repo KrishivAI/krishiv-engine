@@ -112,7 +112,7 @@ A table with fewer row groups than ranks is refused. Write it with smaller row g
 | a vector column (fixed-size list of numbers) | two dimensions |
 
 Other types are refused when the plan is made, and the message names the cast to use. A null in a tensor column is an
-error that names the column: filter the rows or use `coalesce`. Vectors need the same length in every file; where
+error that names the column: filter the rows or use `coalesce`. Vectors need the same length in every file that has rows; where
 files differ, the column reads as an array, which is refused like other types. Name string and other columns in
 `keep_arrow` to get them as `pyarrow` arrays:
 
@@ -139,7 +139,7 @@ before the rank opens the plan.
 
 The plan is checked each time a rank opens it and at each `set_epoch`:
 
-- New files are left out, with a warning.
+- New files are left out, with a warning. Vectors of another length in them do not change the plan's columns.
 - A missing or rewritten file is an error. Do not rewrite or compact the table while a run reads it.
 - A changed schema, or a session setting that changes results, is an error.
 - So is another value of a setting that decides how much one read takes, because the memory limits are calculated with
