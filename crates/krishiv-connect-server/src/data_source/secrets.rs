@@ -52,8 +52,10 @@ impl SourceSecrets {
             // is sensitive where `dbpwd` is not.
             let sensitive = matches!(value, OptionValue::Secret(_)) || is_sensitive_key(name);
             found.value(value, sensitive);
+            // `paths` is a secret as a whole for the credentials of one of its URLs; its other paths are not.
+            let each = sensitive && !name.eq_ignore_ascii_case("paths");
             if let Ok(text) = super::option_text(value) {
-                found.json(&text, sensitive, MAX_NESTED);
+                found.json(&text, each, MAX_NESTED);
             }
         }
         Self {

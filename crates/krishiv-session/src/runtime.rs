@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak};
 use krishiv_common::config::{Config, SYSTEM_QUERIES_CAPACITY, lookup};
 use krishiv_common::error::{CannotModifyStaticConfig, KrishivError};
 use krishiv_exec::{
-    Executor, ExecutorConfig, MetricsRegistry, QueryContext, QueryRunner, TokioExecutor,
+    Executor, ExecutorConfig, MetricsRegistry, QueryContext, QueryRunner, Scheduler, TokioExecutor,
     WorkloadClass,
 };
 use krishiv_io::{FormatRegistry, IoConfig, IoScheduler, StoreId};
@@ -70,7 +70,12 @@ pub struct EngineRuntime {
     /// and the configuration a child session starts from.
     pub(crate) config: Arc<Config>,
     pub(crate) executor: Arc<dyn Executor>,
-    pub(crate) runner: QueryRunner,
+    /// Where the session's queries are submitted: the in-process
+    /// [`QueryRunner`] unless a test
+    /// installs another [`Scheduler`] (`EngineRuntimeBuilder::scheduler`).
+    /// Planning masks the optimizations its [`Scheduler::reader_features`]
+    /// lacks (ADR 0040).
+    pub(crate) scheduler: Arc<dyn Scheduler>,
     /// The memory root: `krishiv.memory.limit` bounds the whole process.
     pub(crate) memory_tree: Arc<TreePool>,
     /// The engine's metrics registry: one scrape per process.
@@ -246,6 +251,8 @@ pub struct EngineRuntimeBuilder {
     executor: Option<Arc<dyn Executor>>,
     catalogs: Option<crate::catalog_registry::CatalogSetup>,
     sinks: Vec<Arc<dyn crate::events::EventSink>>,
+    #[cfg(test)]
+    scheduler: Option<Arc<dyn Scheduler>>,
     secret_providers: Vec<Arc<dyn crate::secrets::SecretProviderFactory>>,
     #[cfg(feature = "streaming")]
     stream_sources: Vec<Arc<dyn crate::stream_sources::StreamSourceFactory>>,
@@ -335,6 +342,14 @@ impl EngineRuntimeBuilder {
         factory: Arc<dyn crate::stream_sources::StreamSourceFactory>,
     ) -> Self {
         self.stream_sources.push(factory);
+        self
+    }
+
+    /// Runs every query of the runtime through `scheduler` instead of the
+    /// in-process runner (tests of a distributed scheduler's feature mask).
+    #[cfg(test)]
+    pub(crate) fn scheduler(mut self, scheduler: Arc<dyn Scheduler>) -> Self {
+        self.scheduler = Some(scheduler);
         self
     }
 
@@ -441,6 +456,8 @@ impl EngineRuntime {
             executor: None,
             catalogs: None,
             sinks: Vec::new(),
+            #[cfg(test)]
+            scheduler: None,
             secret_providers: Vec::new(),
             #[cfg(feature = "streaming")]
             stream_sources: Vec::new(),
@@ -521,6 +538,8 @@ impl EngineRuntime {
             executor,
             catalogs,
             sinks,
+            #[cfg(test)]
+            scheduler,
             secret_providers,
             #[cfg(feature = "streaming")]
             stream_sources,
@@ -687,10 +706,17 @@ impl EngineRuntime {
         let history = Arc::new(QueryHistory::new(capacity).with_events(events));
         let sampler = interval.and_then(|d| crate::progress::Sampler::start(&history, d));
         let work = Arc::new(crate::work_clock::WorkClock::default());
+        #[cfg(test)]
+        let scheduler: Arc<dyn Scheduler> = match scheduler {
+            Some(scheduler) => scheduler,
+            None => Arc::new(QueryRunner::new(Arc::clone(&executor))),
+        };
+        #[cfg(not(test))]
+        let scheduler: Arc<dyn Scheduler> = Arc::new(QueryRunner::new(Arc::clone(&executor)));
         let runtime = Self {
             pairs,
             config: Arc::new(config),
-            runner: QueryRunner::new(Arc::clone(&executor)),
+            scheduler,
             executor,
             memory_tree,
             metrics,

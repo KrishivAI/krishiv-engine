@@ -239,7 +239,7 @@ pub(crate) fn check_partition(
 /// shape: `<partition>-<task>-<write id>-<n>.<ext>`, the numbers zero-padded
 /// to five digits as Java's). `ext` is the file's format, which
 /// [`written_format`] reads back.
-pub(crate) fn file_name(partition: u32, task: u64, write_id: &str, n: u32, ext: &str) -> String {
+pub(crate) fn file_name(partition: u64, task: u64, write_id: &str, n: u32, ext: &str) -> String {
     format!("{partition:05}-{task}-{write_id}-{n:05}.{ext}")
 }
 
@@ -247,7 +247,7 @@ pub(crate) fn file_name(partition: u32, task: u64, write_id: &str, n: u32, ext: 
 /// `write_id` wrote: Java's delete `OutputFileFactory` (`.suffix("deletes")`,
 /// a counter of its own), `<partition>-<task>-<write id>-<n>-deletes.<ext>`.
 pub(crate) fn delete_file_name(
-    partition: u32,
+    partition: u64,
     task: u64,
     write_id: &str,
     n: u32,

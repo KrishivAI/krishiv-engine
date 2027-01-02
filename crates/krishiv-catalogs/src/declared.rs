@@ -463,6 +463,12 @@ mod iceberg_read;
 mod metastore;
 mod metric_views;
 mod rest_views;
+#[cfg(any(
+    feature = "hive-session",
+    feature = "glue-session",
+    feature = "unity-session"
+))]
+mod scan_io;
 #[cfg(feature = "sqlite")]
 mod sql;
 #[cfg(feature = "sqlite")]

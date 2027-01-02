@@ -47,6 +47,9 @@ pub enum Request {
         /// The job.
         job: u64,
     },
+    /// The plan features the worker reads (ADR 0040), answered by a `Done`
+    /// of their ids, one per line.
+    Features,
 }
 
 /// A worker's answer.
@@ -56,14 +59,17 @@ pub enum Reply {
     /// filter partials its exchange collected ([`crate::task`]'s
     /// `encode_partials`) and the bytes it read from storage, which the
     /// coordinator charges to the query's `krishiv.query.maxScanBytes`
-    /// budget; empty and zero for a `Release`.
+    /// budget; empty and zero for a `Release`. A `Features` request is
+    /// answered with the feature ids, one a line, in `partials` and zero
+    /// bytes read.
     Done {
-        /// The encoded filter partials.
+        /// The encoded filter partials (the feature ids for `Features`).
         partials: Vec<u8>,
         /// Bytes the task read from storage.
         bytes_read: u64,
     },
-    /// The request failed: the error's class and message.
+    /// The request failed: the error's class and message. A request of a
+    /// kind the worker does not know (one newer than its build) fails too.
     Failed(String),
     /// One batch of a fetched partition, as an Arrow IPC body.
     Frame(Vec<u8>),
@@ -150,6 +156,7 @@ impl Request {
                 .await
             }
             Self::Release { job } => send(out, 3, &[&job.to_le_bytes()]).await,
+            Self::Features => send(out, 4, &[]).await,
             Self::Fetch {
                 job,
                 exchange,
@@ -199,6 +206,7 @@ impl Request {
             3 if body.len() == 8 => Ok(Self::Release {
                 job: u64_at(&body, 0)?,
             }),
+            4 if body.is_empty() => Ok(Self::Features),
             other => Err(internal(format!("a request of kind {other}"))),
         }
     }
@@ -267,6 +275,7 @@ mod tests {
                 task: Vec::new(),
             },
             Request::Release { job: u64::MAX },
+            Request::Features,
             Request::Fetch {
                 job: 5,
                 exchange: u64::MAX,

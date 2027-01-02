@@ -30,12 +30,19 @@ fn same(name: &str, bytes: &[u8]) {
 }
 
 /// The files of a folder after `starts` starts. Of `last`, which is 1 MiB of
-/// nothing between two slots, only the slots.
+/// nothing between two slots, only the slots. A name has `-` between the
+/// folder and the file.
 fn files(starts: u8, roll: u64) -> Vec<(String, Vec<u8>)> {
     let names = Disk::names();
     let mut files = Vec::new();
     for (path, bytes) in Disk::after(starts, roll).files() {
-        let name = path.strip_prefix(&names.dir).unwrap().to_str().unwrap();
+        let name = path
+            .strip_prefix(&names.dir)
+            .unwrap()
+            .iter()
+            .map(|part| part.to_str().unwrap())
+            .collect::<Vec<_>>()
+            .join("-");
         if path == names.last() {
             for (slot, offset) in LAST_SLOTS.iter().enumerate() {
                 let offset = usize::try_from(*offset).unwrap();
@@ -44,7 +51,7 @@ fn files(starts: u8, roll: u64) -> Vec<(String, Vec<u8>)> {
                 }
             }
         } else {
-            files.push((name.to_owned(), bytes));
+            files.push((name, bytes));
         }
     }
     files
@@ -58,7 +65,7 @@ fn the_files_have_not_changed() {
         ("two-segments", 2, 1),
     ] {
         for (name, bytes) in files(starts, roll) {
-            same(&format!("{folder}/{}.bin", name.replace('/', "-")), &bytes);
+            same(&format!("{folder}/{name}.bin"), &bytes);
         }
     }
 }
