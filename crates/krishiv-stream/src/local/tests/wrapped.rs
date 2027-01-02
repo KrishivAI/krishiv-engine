@@ -15,7 +15,7 @@ use crate::sources::memory::MemorySource;
 /// A memory source with other answers to what a run asks of its source.
 #[derive(Debug)]
 pub(crate) struct Wrapped {
-    source: Arc<MemorySource>,
+    pub(crate) source: Arc<MemorySource>,
     pub(crate) refuses_bounded_triggers: bool,
     pub(crate) may_lose: bool,
 }
