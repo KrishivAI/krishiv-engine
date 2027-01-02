@@ -16,7 +16,7 @@ use krishiv_common::error::{KrishivError, StreamingCheckpointMissingMetadataFile
 use krishiv_types::stream::{EpochId, EpochRecord, SourceSplit};
 
 use crate::checkpoint_file::{CheckpointFileError, WriterId, concurrent_update};
-use crate::checkpoint_root::CheckpointRoot;
+use crate::checkpoint_root::{CheckpointRoot, FoundFile};
 use crate::coordinator::retention::Inherited;
 use crate::generation::{self, GenerationEnd, GenerationFiles, GenerationRestore, GenerationStart};
 use crate::log_entry::{
@@ -116,7 +116,7 @@ impl CheckpointLog {
     ///
     /// # Errors
     /// The store's error.
-    pub async fn found(&self) -> Result<Vec<String>, KrishivError> {
+    pub async fn found(&self) -> Result<Vec<FoundFile>, KrishivError> {
         self.root.found().await
     }
 
@@ -128,18 +128,18 @@ impl CheckpointLog {
     /// The store's error.
     pub async fn sync_all_found(
         &self,
-        found: Vec<String>,
+        found: Vec<FoundFile>,
         synced: bool,
     ) -> Result<bool, KrishivError> {
         self.root.sync_all_found(found, !synced).await
     }
 
-    /// For a further attempt of a start ([`CheckpointRoot::sync_added`]).
+    /// Makes those of the `found` files durable that came since ([`CheckpointRoot::sync_added`]).
     ///
     /// # Errors
     /// The store's error.
-    pub async fn sync_added(&self, added: Vec<String>) -> Result<(), KrishivError> {
-        self.root.sync_added(added).await
+    pub async fn sync_added(&self, found: &[FoundFile]) -> Result<(), KrishivError> {
+        self.root.sync_added(found).await
     }
 
     /// The entries' slots from `from` on (`None`: all of them), ascending. Other names in `log/`
