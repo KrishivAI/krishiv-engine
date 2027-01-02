@@ -788,6 +788,12 @@ impl<'k, 'a> Encoder<'k, 'a> {
                     self.u8(6);
                     self.strs(subset);
                 }
+                crate::ColumnNamesOp::DeduplicateAll => self.u8(7),
+                crate::ColumnNamesOp::DeduplicateWithinWatermark { subset } => {
+                    self.u8(8);
+                    self.u8(u8::from(subset.is_some()));
+                    self.strs(subset.as_deref().unwrap_or_default());
+                }
                 crate::ColumnNamesOp::DropNa {
                     subset,
                     min_non_nulls,
@@ -816,6 +822,20 @@ impl<'k, 'a> Encoder<'k, 'a> {
             PlanNode::CollectMetrics { name, metrics, .. } => {
                 self.str(name);
                 self.exprs(metrics);
+            }
+            PlanNode::StreamDeduplicate {
+                keys,
+                within_watermark,
+                ..
+            } => {
+                self.u8(u8::from(*within_watermark));
+                self.exprs(keys);
+            }
+            PlanNode::EventTimeWatermark {
+                column, delay_ms, ..
+            } => {
+                self.i64(*delay_ms);
+                self.exprs(std::slice::from_ref(column));
             }
             PlanNode::MetricViewRead {
                 name,

@@ -112,6 +112,7 @@ fn kept_order(node: &PhysNode, order: &[OrderKey], layout: &[AttrId]) -> Vec<Ord
         | PhysNode::Limit { .. }
         | PhysNode::Sample { .. }
         | PhysNode::CollectMetrics { .. }
+        | PhysNode::StreamWatermark(_)
         | PhysNode::Window { .. }
         | PhysNode::WindowGroupLimit { .. } => order
             .iter()
@@ -252,6 +253,8 @@ pub(crate) struct Planner<'a> {
     /// Nesting depth of the relations whose rows are never read (under a
     /// `LIMIT 0`): `observe` plans no node there.
     pub(super) unobserved: u32,
+    /// How many watermarks the plan has so far: the id of the next one.
+    pub(super) watermarks: u32,
     /// The rank the next observing node takes (`PhysNode::CollectMetrics::instance`), in plan
     /// order.
     pub(super) observers: u32,
@@ -270,7 +273,7 @@ pub(crate) struct Planner<'a> {
 }
 
 impl<'a> Planner<'a> {
-    fn new(cx: &'a PlanningContext, root: &Arc<LogicalPlan>) -> Self {
+    pub(super) fn new(cx: &'a PlanningContext, root: &Arc<LogicalPlan>) -> Self {
         let next_id = max_id(root).saturating_add(1).max(1 << 62);
         let mut env = EvalEnv::new(&cx.config, Arc::clone(&cx.user));
         env.kernels = env.kernels.with_spark_version(cx.spark_version);
@@ -310,6 +313,7 @@ impl<'a> Planner<'a> {
             moves: super::build_project::Moves::default(),
             unseeded_samples: 0,
             unobserved: 0,
+            watermarks: 0,
             observers: 0,
             shared_reads: super::observe::SharedReads::default(),
             referenced: referenced_attrs(root),
@@ -559,6 +563,16 @@ impl<'a> Planner<'a> {
                 name,
                 metrics,
             } => self.collect_metrics(input, name, metrics),
+            PlanNode::EventTimeWatermark {
+                input,
+                column,
+                delay_ms,
+            } => self.event_time_watermark(input, column, *delay_ms),
+            PlanNode::StreamDeduplicate {
+                input,
+                keys,
+                within_watermark,
+            } => self.stream_deduplicate(input, keys, *within_watermark),
             PlanNode::Offset { input, offset } => self.limit(input, limit_value(offset)?, u64::MAX),
             PlanNode::Tail { input, limit } => self.tail(input, limit_value(limit)?),
             PlanNode::Sort {

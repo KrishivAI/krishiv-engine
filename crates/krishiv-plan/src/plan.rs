@@ -2,18 +2,19 @@
 //! Relation nodes, unresolved and resolved, and the versioned [`Plan`].
 
 use std::collections::BTreeMap;
-use std::fmt;
 use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
 
-use crate::dag::{self, Memo};
+use crate::dag::Memo;
 use crate::walk::{self, Node};
 use crate::{AttrId, BoundColumn, Expr, Origin, PythonUdfRef, SortOrder};
 
 mod asof;
+mod compare;
 mod generator;
 mod keep;
+mod rebuild;
 pub use asof::{AsOfDirection, AsOfMatch};
 pub use generator::{GeneratorKind, generator_arg};
 mod pin;
@@ -21,6 +22,7 @@ pub use pin::{Canonical, Pin, TableRead, WriteBranchRequest};
 mod source;
 
 use keep::KeepAlive;
+use rebuild::rebuild;
 pub(crate) use source::GENERATED_METADATA_KEY;
 pub use source::{
     ReadSource, Scan, StreamScan, TableVersion, TableVersionSpec, TimeTravel, TimeTravelOption,
@@ -167,6 +169,15 @@ pub enum ColumnNamesOp {
     Deduplicate {
         /// The key columns.
         subset: Vec<String>,
+    },
+    /// `dropDuplicates()` and `DataFrame.distinct()`: [`ColumnNamesOp::Deduplicate`] with every column a key.
+    DeduplicateAll,
+    /// `dropDuplicatesWithinWatermark(subset)`: over a stream, rows with equal keys within the
+    /// watermark delay of the first one are dropped (Spark's `DeduplicateWithinWatermark`). A
+    /// batch query with it is refused when it runs.
+    DeduplicateWithinWatermark {
+        /// The key columns; `None` is every column.
+        subset: Option<Vec<String>>,
     },
     /// `na.fill`: a NULL (and a NaN, in a float or double column) becomes the value, in the
     /// columns whose type the value's matches (Spark's `DataFrameNaFunctions.fillValue`: a
@@ -430,6 +441,34 @@ pub enum PlanNode {
         name: String,
         /// The metric expressions (aliased once resolved).
         metrics: Vec<Arc<Expr>>,
+    },
+    /// `dropDuplicates` and `dropDuplicatesWithinWatermark` over a streaming input (Spark's
+    /// `Deduplicate` and `DeduplicateWithinWatermark`): the first row of each key passes, over
+    /// the whole life of the query. Rows and attributes are the input's. Only resolution makes
+    /// it: over a batch input `dropDuplicates` is an aggregate, and the other form is kept for
+    /// [`crate::analyzer::check_batch`] to refuse.
+    StreamDeduplicate {
+        /// Input.
+        input: Arc<LogicalPlan>,
+        /// The key columns: bare columns of the input.
+        keys: Vec<Arc<Expr>>,
+        /// Whether a key is forgotten once the watermark passes its first row's event time plus
+        /// the delay (`dropDuplicatesWithinWatermark`).
+        within_watermark: bool,
+    },
+    /// `Dataset.withWatermark(column, delay)` (Spark's
+    /// `EventTimeWatermark`): `column` is the event time of a streaming
+    /// input and its watermark trails the greatest value seen by
+    /// `delay_ms`. Rows and attributes are the input's. Which columns above
+    /// the node carry the watermark: [`crate::event_time`]. Resolution drops
+    /// the node over a batch input.
+    EventTimeWatermark {
+        /// Input.
+        input: Arc<LogicalPlan>,
+        /// The event-time column: a bare column once resolved.
+        column: Arc<Expr>,
+        /// The delay in milliseconds, never negative.
+        delay_ms: i64,
     },
     /// A join strategy hint on a relation (Spark's `ResolvedHint`): a join
     /// this relation is a side of prefers `strategy`. Rows pass through.
@@ -1237,6 +1276,8 @@ impl LogicalPlan {
             | PlanNode::PipeOperator { input }
             | PlanNode::Repartition { input, .. }
             | PlanNode::CollectMetrics { input, .. }
+            | PlanNode::EventTimeWatermark { input, .. }
+            | PlanNode::StreamDeduplicate { input, .. }
             | PlanNode::SecurityBarrier { input, .. }
             | PlanNode::MetricViewRead { input, .. }
             | PlanNode::JoinHint { input, .. }
@@ -1310,6 +1351,8 @@ impl LogicalPlan {
             | PlanNode::PipeOperator { input }
             | PlanNode::Repartition { input, .. }
             | PlanNode::CollectMetrics { input, .. }
+            | PlanNode::EventTimeWatermark { input, .. }
+            | PlanNode::StreamDeduplicate { input, .. }
             | PlanNode::SecurityBarrier { input, .. }
             | PlanNode::MetricViewRead { input, .. }
             | PlanNode::JoinHint { input, .. }
@@ -1381,6 +1424,7 @@ impl LogicalPlan {
             } => {
                 params.iter().for_each(f);
             }
+            PlanNode::EventTimeWatermark { column, .. } => f(column),
             PlanNode::ColumnNames { op, .. } => match op {
                 ColumnNamesOp::FillNa { values, .. } => values.iter().for_each(f),
                 ColumnNamesOp::Replace { pairs, .. } => pairs.iter().for_each(f),
@@ -1388,7 +1432,9 @@ impl LogicalPlan {
                 | ColumnNamesOp::Rename(_)
                 | ColumnNamesOp::Drop { .. }
                 | ColumnNamesOp::DropNa { .. }
-                | ColumnNamesOp::Deduplicate { .. } => {}
+                | ColumnNamesOp::Deduplicate { .. }
+                | ColumnNamesOp::DeduplicateAll
+                | ColumnNamesOp::DeduplicateWithinWatermark { .. } => {}
             },
             PlanNode::Sql { args, .. } => match args {
                 SqlArgs::None => {}
@@ -1451,7 +1497,9 @@ impl LogicalPlan {
                 .for_each(f),
             PlanNode::InlineTable { rows, .. } => rows.iter().flatten().for_each(f),
             PlanNode::TableFunction { args, .. } => args.iter().for_each(f),
-            PlanNode::GroupMap { keys, .. } => keys.iter().for_each(f),
+            PlanNode::GroupMap { keys, .. } | PlanNode::StreamDeduplicate { keys, .. } => {
+                keys.iter().for_each(f);
+            }
             PlanNode::CoGroupMap {
                 left_keys,
                 right_keys,
@@ -1509,6 +1557,7 @@ impl LogicalPlan {
             } => {
                 params.iter_mut().for_each(f);
             }
+            PlanNode::EventTimeWatermark { column, .. } => f(column),
             PlanNode::ColumnNames { op, .. } => match op {
                 ColumnNamesOp::FillNa { values, .. } => values.iter_mut().for_each(f),
                 ColumnNamesOp::Replace { pairs, .. } => pairs.iter_mut().for_each(f),
@@ -1516,7 +1565,9 @@ impl LogicalPlan {
                 | ColumnNamesOp::Rename(_)
                 | ColumnNamesOp::Drop { .. }
                 | ColumnNamesOp::DropNa { .. }
-                | ColumnNamesOp::Deduplicate { .. } => {}
+                | ColumnNamesOp::Deduplicate { .. }
+                | ColumnNamesOp::DeduplicateAll
+                | ColumnNamesOp::DeduplicateWithinWatermark { .. } => {}
             },
             PlanNode::Sql { args, .. } => match args {
                 SqlArgs::None => {}
@@ -1591,7 +1642,9 @@ impl LogicalPlan {
             PlanNode::TableFunction { args, .. } => {
                 args.iter_mut().for_each(f);
             }
-            PlanNode::GroupMap { keys, .. } => keys.iter_mut().for_each(f),
+            PlanNode::GroupMap { keys, .. } | PlanNode::StreamDeduplicate { keys, .. } => {
+                keys.iter_mut().for_each(f);
+            }
             PlanNode::CoGroupMap {
                 left_keys,
                 right_keys,
@@ -1643,6 +1696,8 @@ impl LogicalPlan {
                 | PlanNode::Repartition { input, .. }
                 | PlanNode::Sample { input, .. }
                 | PlanNode::CollectMetrics { input, .. }
+                | PlanNode::EventTimeWatermark { input, .. }
+                | PlanNode::StreamDeduplicate { input, .. }
                 | PlanNode::Distinct { input }
                 | PlanNode::ReplicateRows { input, .. } => p = input,
                 PlanNode::SetOp {
@@ -1914,75 +1969,6 @@ impl LogicalPlan {
         done.insert(Arc::as_ptr(&self), (self, Arc::clone(&out)));
         Ok(out)
     }
-}
-
-impl PartialEq for LogicalPlan {
-    fn eq(&self, other: &Self) -> bool {
-        dag::eq(Node::Plan(self), Node::Plan(other), || {
-            self.origin == other.origin
-                && std::mem::discriminant(&self.node) == std::mem::discriminant(&other.node)
-                && children_eq(self, other)
-                && self.node == other.node
-        })
-    }
-}
-
-/// Whether the children of two nodes of one kind are equal, pair by pair.
-/// Compared before the nodes' fields, so the derived `PlanNode` comparison
-/// (a large frame in an unoptimised build) finds each child pair already
-/// equal in the walk's memo instead of recursing: a chain of
-/// [`MAX_DEPTH`](crate::MAX_DEPTH) nodes needs only this small frame per
-/// level.
-fn children_eq(a: &LogicalPlan, b: &LogicalPlan) -> bool {
-    let mut left = Vec::new();
-    a.for_each_child(&mut |c| left.push(c));
-    let mut right = Vec::new();
-    b.for_each_child(&mut |c| right.push(c));
-    left.len() == right.len() && left.iter().zip(&right).all(|(l, r)| l == r)
-}
-
-impl Eq for LogicalPlan {}
-
-impl fmt::Debug for LogicalPlan {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        dag::debug(Node::Plan(self), f, "LogicalPlan", |f, name| {
-            f.debug_struct(name)
-                .field("node", &self.node)
-                .field("origin", &self.origin)
-                .finish()
-        })
-    }
-}
-
-/// Visits a node's `Arc` slots of one kind (children or expressions).
-type Slots<T> = fn(&mut LogicalPlan, &mut dyn FnMut(&mut Arc<T>));
-
-/// Maps `old` (the current slots, in visiting order) through `f` and writes
-/// the results back with `slots` when any changed.
-fn rebuild<T, E>(
-    plan: Arc<LogicalPlan>,
-    old: Vec<Arc<T>>,
-    f: &mut impl FnMut(Arc<T>) -> Result<Arc<T>, E>,
-    slots: Slots<T>,
-) -> Result<Arc<LogicalPlan>, E> {
-    let mut new = Vec::with_capacity(old.len());
-    let mut changed = false;
-    for item in old {
-        let next = f(Arc::clone(&item))?;
-        changed |= !Arc::ptr_eq(&next, &item);
-        new.push(next);
-    }
-    if !changed {
-        return Ok(plan);
-    }
-    let mut plan = Arc::unwrap_or_clone(plan);
-    let mut new = new.into_iter();
-    slots(&mut plan, &mut |slot| {
-        if let Some(next) = new.next() {
-            *slot = next;
-        }
-    });
-    Ok(Arc::new(plan))
 }
 
 fn arcs(exprs: Vec<Expr>) -> Vec<Arc<Expr>> {

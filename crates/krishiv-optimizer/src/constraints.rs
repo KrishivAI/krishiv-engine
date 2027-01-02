@@ -915,6 +915,8 @@ impl Memo {
             | PlanNode::JoinHint { input, .. }
             | PlanNode::Repartition { input, .. }
             | PlanNode::CollectMetrics { input, .. }
+            | PlanNode::EventTimeWatermark { input, .. }
+            | PlanNode::StreamDeduplicate { input, .. }
             | PlanNode::ReplicateRows { input, .. }
             | PlanNode::Sample { input, .. }
             | PlanNode::SubqueryAlias { input, .. }

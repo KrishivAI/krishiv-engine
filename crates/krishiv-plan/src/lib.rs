@@ -85,6 +85,8 @@
 //! | `PlanNode::ColumnNames` | U | - | - |
 //! | `PlanNode::Repartition` | U, R | - | - |
 //! | `PlanNode::CollectMetrics` | U, R | - | `observe` |
+//! | `PlanNode::EventTimeWatermark` | U, R | - | `withWatermark` |
+//! | `PlanNode::StreamDeduplicate` | R | - | `dropDuplicates`, `dropDuplicatesWithinWatermark` |
 //! | `PlanNode::MetricViewRead` | U, R | - | - |
 //! | `PlanNode::JoinHint` | R | - | - |
 //! | `PlanNode::SecurityBarrier` | R | - | - |
@@ -141,6 +143,7 @@ pub mod cache;
 mod dag;
 mod display;
 mod encode;
+pub mod event_time;
 mod expr;
 mod fingerprint;
 pub mod function;
@@ -204,7 +207,8 @@ pub(crate) fn written_parts(name: &[String]) -> &[String] {
 
 pub use barrier::PolicyRef;
 pub use cache::{
-    CacheKey, normalized_plan_hash, normalized_subtree_hash, plan_shape_hash, semantic_plan_hash,
+    CacheKey, DefinitionHasher, normalized_plan_hash, normalized_subtree_hash, plan_shape_hash,
+    semantic_plan_hash,
 };
 pub use display::Annotated;
 #[doc(hidden)]
