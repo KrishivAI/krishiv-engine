@@ -1166,7 +1166,11 @@ fn warehouse(dir: &Path) -> Arc<EngineRuntime> {
 }
 
 /// The session of the user `name`.
-fn user_of(runtime: &Arc<EngineRuntime>, policy: &Arc<impl AccessPolicy>, name: &str) -> Session {
+fn user_of(
+    runtime: &Arc<EngineRuntime>,
+    policy: &Arc<impl AccessPolicy + 'static>,
+    name: &str,
+) -> Session {
     Session::builder()
         .runtime(Arc::clone(runtime))
         .principal(Principal::new(name, PrincipalKind::User))

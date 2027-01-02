@@ -338,7 +338,7 @@ impl JoinMeta {
         Some(Self {
             buckets,
             evicted_us: i64::from_be_bytes(*evicted_us),
-            matched: MatchedRows::read(&[matched])?,
+            matched: MatchedRows::read(&[*matched])?,
             gone,
         })
     }

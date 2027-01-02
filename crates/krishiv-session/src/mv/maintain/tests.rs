@@ -407,7 +407,7 @@ fn a_refresh_replaces_the_cached_rows_of_the_view() {
         let w = World::new();
         w.create(clauses, GROUPED);
         let other = Session::builder()
-            .runtime(w.session.runtime().clone())
+            .runtime(std::sync::Arc::clone(w.session.runtime()))
             .build()
             .unwrap();
         for session in [&w.session, &other] {
