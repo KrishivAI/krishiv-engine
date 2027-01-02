@@ -9,7 +9,7 @@ the server's descriptor limit where that call is missing (some CPython builds im
 loop over every number, minutes for ``2**31``). Only then does it put ``DIR`` on ``sys.path`` and call
 :func:`main`. ``DIR`` holds this package under a stub ``krishiv/__init__.py`` (``_host``).
 
-Wire ``krishiv.udf.wire.v2`` over the control socket (``AF_UNIX``/``SOCK_SEQPACKET``, the worker's stdin): one
+Wire ``krishiv.udf.wire.v3`` over the control socket (``AF_UNIX``/``SOCK_SEQPACKET``, the worker's stdin): one
 message is one JSON object, ``t`` naming its kind, with any descriptors attached as ``SCM_RIGHTS``. Data never
 crosses the socket: an Arrow IPC stream in a memfd does.
 
@@ -26,7 +26,12 @@ crosses the socket: an Arrow IPC stream in a memfd does.
   memfd holding one record batch, ``end_group`` or ``end``. The worker sends ``result`` ``{len}`` + a memfd
   holding one record batch of the declared columns whenever it has rows, and ``done`` when the UDF finished
   (also before ``end``, when the UDF stopped reading: the server drops the frames left), or ``error``. The
-  server writes only after a ``want``, so neither side ever blocks on a full socket while the other writes.
+  server answers each ``result`` with ``next`` ``{}`` once the rows were taken from it. The worker goes on without
+  waiting for it, but reads it before it sends anything else, ``done`` and ``error`` included. So a task has at
+  most one result the server did not take, and its descriptor is the only one the worker has in flight: the
+  kernel refuses more (``ETOOMANYREFS``) once a user's descriptors in flight pass the sender's open file limit.
+  The server writes only after a ``want`` or a ``result``, one short message for each, so neither side ever
+  blocks on a full socket while the other writes.
 - a UDTF's ``task`` (eval types 300, 301, 302) also carries ``udtf_len`` + a sealed memfd holding its call as
   JSON (``udtf.UdtfCall``: the argument offsets, the partition child indexes, the declared return type as Spark's
   JSON and ``analyze``'s pickled result as hex); its ``udf`` command is the cloudpickled UDTF class alone, as
@@ -67,6 +72,7 @@ crosses the socket: an Arrow IPC stream in a memfd does.
   the worker asks ``want_state`` ``{from}``, answered by ``states`` ``{len}`` + a sealed memfd holding the
   pickled states of the keys from that one on (at least one of them, a null where there is none), and sends
   ``state`` ``{len}`` + a memfd holding the states changed (``key``, ``change``, ``value``, ``timeout``).
+  ``result`` and ``state`` are answered by ``next`` as a relation task's ``result`` is.
   ``finished`` ends a call: its rows left unread are dropped. ``error`` ends the task.
 - EOF on the socket: the worker exits 0.
 
@@ -78,27 +84,45 @@ classes it knows); ``protocol`` is a message the worker cannot read (a server bu
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import json
 import os
 import socket
 import sys
+import time
 import traceback
+from collections.abc import Generator
 from typing import Any
 
 #: The wire version; the server refuses a ``hello`` with another.
-WIRE = 2
+WIRE = 3
 #: The largest control message either side sends (the server's receive buffer is larger).
 MAX_MESSAGE = 1 << 17
 #: A traceback longer than this is cut, keeping its end (the exception line).
 MAX_TRACEBACK = 96 * 1024
+#: How long a message with a descriptor is tried again while the user has too many descriptors in flight.
+IN_FLIGHT_WAIT = 30.0
 
 
 def _send(sock: socket.socket, msg: dict[str, Any], fds: list[int] | None = None) -> None:
     data = json.dumps(msg, separators=(",", ":")).encode()
-    if fds:
-        socket.send_fds(sock, [data], fds)
-    else:
+    if not fds:
         sock.send(data)
+        return
+    # The kernel counts the descriptors in flight of every process of the user: other workers can fill the
+    # limit for a moment, until their server reads them.
+    pause = 0.001
+    deadline = time.monotonic() + IN_FLIGHT_WAIT
+    while True:
+        try:
+            socket.send_fds(sock, [data], fds)
+            return
+        except OSError as e:
+            if e.errno != errno.ETOOMANYREFS or time.monotonic() >= deadline:
+                raise
+        time.sleep(pause)
+        pause = min(pause * 2, 0.05)
 
 
 def _traceback(exc: BaseException) -> str:
@@ -273,6 +297,8 @@ class _Source:
 #: The most rows of an aggregate's values kept before they are sent, when the task gives no ``max_rows``
 #: (Spark's default ``spark.sql.execution.arrow.maxRecordsPerBatch``).
 DEFAULT_MAX_ROWS = 10_000
+#: The most bytes of batches joined into one result.
+MAX_JOINED_BYTES = 16 * 1024 * 1024
 
 
 class _Foreach:
@@ -340,26 +366,51 @@ def _rpc(sock: socket.socket, method: str, request: bytes) -> tuple[int, str, by
             os.close(fd)
 
 
+def _wait_next(sock: socket.socket, inside: str) -> None:
+    """Waits for the server's ``next``, its answer to a ``result`` sent ``inside`` a task or a read."""
+    data, fds, flags, _addr = socket.recv_fds(sock, MAX_MESSAGE, 1)
+    for extra in fds:
+        os.close(extra)
+    if not data:
+        raise _ProtocolError(f"the server closed the socket inside {inside}")
+    try:
+        kind = json.loads(data)["t"]
+    except (ValueError, KeyError, TypeError) as e:
+        raise _ProtocolError(f"unreadable message inside {inside}: {e}") from None
+    if kind != "next" or fds or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
+        raise _ProtocolError(f"unexpected message {kind!r} inside {inside}")
+
+
 class _Results:
-    """A task's results on their way to the server. A grouped aggregate yields one row per group, so its rows
-    are kept and sent together before the worker next asks for a frame (or ends); other kinds' batches go at
-    once, so a map's output streams while its input does.
+    """A task's results on their way to the server. With ``join``, for the kinds that yield a batch per group
+    or per input row (grouped aggregates, table functions), the rows are kept and sent together before the
+    worker next asks for a frame (or ends); other kinds' batches go at once, so a map's output streams while
+    its input does.
 
-    ``max_rows`` is only an upper bound: the values are flushed before every ``want`` anyway (one group's
-    value per frame request, in practice), so it caps the rows of one result only when a frame yields
-    more values than that."""
+    ``max_rows`` and :data:`MAX_JOINED_BYTES` bound one joined result; a single larger batch goes alone.
 
-    def __init__(self, sock: socket.socket, max_rows: int, aggregate: bool) -> None:
+    A result's descriptor stays in flight until the server reads it, so each is sent only after the server
+    answered the one before (:meth:`settle`)."""
+
+    def __init__(self, sock: socket.socket, max_rows: int, join: bool) -> None:
         self.sock = sock
         self.max_rows = max_rows if max_rows > 0 else DEFAULT_MAX_ROWS
-        self.aggregate = aggregate
+        self.join = join
         self.pending: list[Any] = []
         self.rows = 0
+        self.bytes = 0
+        #: Whether the server still has to answer the last result.
+        self.unanswered = False
 
     def add(self, batch: Any) -> None:
+        # What the stream writes: a slice's own part of its buffers, but every data buffer of a view column.
+        size = batch.nbytes
+        if self.rows + batch.num_rows > self.max_rows or self.bytes + size > MAX_JOINED_BYTES:
+            self.flush()
         self.pending.append(batch)
         self.rows += batch.num_rows
-        if not self.aggregate or self.rows >= self.max_rows:
+        self.bytes += size
+        if not self.join or self.rows >= self.max_rows or self.bytes >= MAX_JOINED_BYTES:
             self.flush()
 
     def flush(self) -> None:
@@ -370,11 +421,38 @@ class _Results:
         batch = self.pending[0] if len(self.pending) == 1 else pa.concat_batches(self.pending)
         self.pending = []
         self.rows = 0
-        result_fd, length = _write_batch(batch)
+        self.bytes = 0
+        self.send("result", batch)
+
+    def send(self, kind: str, batch: Any) -> None:
+        """Sends ``batch`` once the server took the one before; does not wait for its own answer."""
+        fd, length = _write_batch(batch)
         try:
-            _send(self.sock, {"t": "result", "len": length}, [result_fd])
+            self.settle()
+            _send(self.sock, {"t": kind, "len": length}, [fd])
         finally:
-            os.close(result_fd)
+            os.close(fd)
+        self.unanswered = True
+
+    def settle(self) -> None:
+        """Reads the server's answer to the last result, if it is still to come."""
+        if self.unanswered:
+            self.unanswered = False
+            _wait_next(self.sock, "a task")
+
+    @contextlib.contextmanager
+    def task(self) -> Generator[None]:
+        """Runs a task's body: its last results are sent and answered at the end, and after an error of the
+        UDF the last answer is read, so that the worker stays in step."""
+        try:
+            yield
+            self.flush()
+        except _ProtocolError:
+            raise
+        except BaseException:
+            self.settle()
+            raise
+        self.settle()
 
 
 class _Frames:
@@ -389,6 +467,7 @@ class _Frames:
         if self.ended:
             raise _ProtocolError("a frame asked for after the end")
         self.results.flush()
+        self.results.settle()
         kind, msg, batch = _ask(self.sock, {"t": "want"})
         if kind == "frame" and batch is not None:
             return ("batch", int(msg["side"]), batch)
@@ -426,9 +505,10 @@ class _Calls:
 
     def __init__(self, sock: socket.socket, max_rows: int) -> None:
         self.sock = sock
-        self.results = _Results(sock, max_rows, aggregate=True)
+        self.results = _Results(sock, max_rows, join=True)
 
     def next_call(self) -> dict[str, Any] | None:
+        self.results.settle()
         kind, call, keys = _ask(self.sock, {"t": "want"})
         if kind == "end" and keys is None:
             return None
@@ -439,6 +519,7 @@ class _Calls:
 
     def rows(self) -> Any | None:
         self.results.flush()
+        self.results.settle()
         kind, _msg, batch = _ask(self.sock, {"t": "want"})
         if kind == "frame" and batch is not None:
             return batch
@@ -448,6 +529,7 @@ class _Calls:
 
     def states(self, start: int) -> Any:
         self.results.flush()
+        self.results.settle()
         kind, _msg, batch = _ask(self.sock, {"t": "want_state", "from": start})
         if kind != "states" or batch is None:
             raise _ProtocolError(f"unexpected frame {kind!r} for group states")
@@ -455,17 +537,14 @@ class _Calls:
 
     def changes(self, batch: Any) -> None:
         self.results.flush()
-        fd, length = _write_batch(batch)
-        try:
-            _send(self.sock, {"t": "state", "len": length}, [fd])
-        finally:
-            os.close(fd)
+        self.results.send("state", batch)
 
     def result(self, batch: Any) -> None:
         self.results.add(batch)
 
     def finished(self) -> None:
         self.results.flush()
+        self.results.settle()
         _send(self.sock, {"t": "finished"})
 
 
@@ -536,7 +615,7 @@ class _Worker:
         from krishiv._udf._host import set_runner_conf
         from krishiv._udf.foreach_batch import ForeachBatch
         from krishiv._udf.relations import AGGREGATE_EVAL_TYPES
-        from krishiv._udf.udtf import UdtfCall, make_udtf_runner
+        from krishiv._udf.udtf import UDTF_EVAL_TYPES, UdtfCall, make_udtf_runner
 
         relation = self.udfs[int(msg["udf"])]
         if isinstance(relation, ForeachBatch):
@@ -552,9 +631,9 @@ class _Worker:
             conf = dict(msg.get("conf") or {})
             batch_id = str(conf.pop("streaming.sql.batchId", ""))
             set_runner_conf(conf)
-            results = _Results(self.sock, 0, False)
-            relation.run(_Frames(self.sock, results), batch_id)
-            results.flush()
+            results = _Results(self.sock, 0, join=False)
+            with results.task():
+                relation.run(_Frames(self.sock, results), batch_id)
             _send(self.sock, {"t": "done"})
             return
         if isinstance(relation, _Udtf):
@@ -576,11 +655,12 @@ class _Worker:
         if fd is not None and not isinstance(relation, _Udtf):
             raise _ProtocolError("a task with a UDTF call for a UDF that is not a table function")
         set_runner_conf(dict(msg.get("conf") or {}))
-        results = _Results(self.sock, int(msg.get("max_rows") or 0), eval_type in AGGREGATE_EVAL_TYPES)
+        join = eval_type in AGGREGATE_EVAL_TYPES or eval_type in UDTF_EVAL_TYPES
+        results = _Results(self.sock, int(msg.get("max_rows") or 0), join)
         frames = _Frames(self.sock, results)
-        for batch in runner(frames, int(msg["key_count"]), int(msg["arity"])):
-            results.add(batch)
-        results.flush()
+        with results.task():
+            for batch in runner(frames, int(msg["key_count"]), int(msg["arity"])):
+                results.add(batch)
         _send(self.sock, {"t": "done"})
 
     def run_stateful(self, msg: dict[str, Any], spec_fd: int, state_fd: int) -> None:
@@ -599,7 +679,9 @@ class _Worker:
             raise _ProtocolError("a stateful task that is not a JSON object")
         set_runner_conf(dict(msg.get("conf") or {}))
         max_rows = int(msg.get("max_rows") or 0)
-        stateful.run(udf, spec, state_fd, _Calls(self.sock, max_rows), max_rows)
+        calls = _Calls(self.sock, max_rows)
+        with calls.results.task():
+            stateful.run(udf, spec, state_fd, calls, max_rows)
         _send(self.sock, {"t": "done"})
 
     def analyze(self, msg: dict[str, Any], fd: int) -> tuple[int, int]:
@@ -695,17 +777,7 @@ class _Worker:
             _send(self.sock, {"t": "result", "len": length}, [result_fd])
         finally:
             os.close(result_fd)
-        data, fds, flags, _addr = socket.recv_fds(self.sock, MAX_MESSAGE, 1)
-        for extra in fds:
-            os.close(extra)
-        if not data:
-            raise _ProtocolError("the server closed the socket inside a read")
-        try:
-            kind = json.loads(data)["t"]
-        except (ValueError, KeyError, TypeError) as e:
-            raise _ProtocolError(f"unreadable message inside a read: {e}") from None
-        if kind != "next" or fds or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
-            raise _ProtocolError(f"unexpected message {kind!r} inside a read")
+        _wait_next(self.sock, "a read")
 
     def serve_source(self, msg: dict[str, Any], fd: int) -> bool:
         """Answers a ``source`` message; whether the worker can go on."""

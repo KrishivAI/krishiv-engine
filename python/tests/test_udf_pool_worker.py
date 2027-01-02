@@ -11,6 +11,7 @@ pair with real memfds, as the server drives it; the wheel's test environment has
 
 from __future__ import annotations
 
+import errno
 import importlib.util
 import json
 import os
@@ -528,6 +529,11 @@ def _frame(sock: socket.socket, values: list[int | None], side: int = 0) -> None
     _send(sock, {"t": "frame", "side": side, "len": header["len"]}, data)
 
 
+def _taken(sock: socket.socket) -> None:
+    """The server's answer to a result: its rows were taken."""
+    _send(sock, {"t": "next"})
+
+
 def _collect(sock: socket.socket) -> list[tuple[dict[str, Any], list[Any]]]:
     """Every message the worker sent, up to EOF, with the rows of each ``result``."""
     sock.setblocking(False)
@@ -568,7 +574,9 @@ def test_a_map_task_streams_its_results_as_frames_arrive(
     _send(server, *_relation_udf(_double, MAP_ARROW))
     _send(server, _task())
     _frame(server, [1, 2])
+    _taken(server)
     _frame(server, [3])
+    _taken(server)
     _send(server, {"t": "end"})
     sent = _serve(worker, server)
     kinds = [m["t"] for m, _ in sent]
@@ -583,6 +591,7 @@ def test_a_task_whose_udf_stops_reading_is_done_before_the_end(
     _send(server, *_relation_udf(_first_batch_only, MAP_ARROW))
     _send(server, _task())
     _frame(server, [1, 2])
+    _taken(server)
     sent = _serve(worker, server)
     assert [m["t"] for m, _ in sent] == ["ready", "want", "result", "done"]
     assert sent[2][1] == [1, 2]
@@ -596,8 +605,10 @@ def test_an_aggregate_task_sends_a_group_value_per_want(
     _send(server, _task(arity=1))
     _frame(server, [1, 2])
     _send(server, {"t": "end_group"})
+    _taken(server)
     _frame(server, [10])
     _send(server, {"t": "end_group"})
+    _taken(server)
     _send(server, {"t": "end"})
     sent = _serve(worker, server)
     assert [rows for m, rows in sent if m["t"] == "result"] == [[3], [10]]
@@ -612,6 +623,7 @@ def test_an_aggregate_task_with_a_row_cap_sends_each_value_at_once(
     _send(server, _task(arity=1, max_rows=1))
     _frame(server, [4])
     _send(server, {"t": "end_group"})
+    _taken(server)
     _send(server, {"t": "end"})
     kinds = [m["t"] for m, _ in _serve(worker, server)]
     # the cap flushes the value as soon as the runner yields it, before the next want
@@ -620,7 +632,7 @@ def test_an_aggregate_task_with_a_row_cap_sends_each_value_at_once(
 
 def test_results_wait_to_be_sent_together_up_to_the_row_cap(pair: tuple[socket.socket, socket.socket]) -> None:
     server, worker = pair
-    results = pool_worker._Results(worker, 0, aggregate=True)
+    results = pool_worker._Results(worker, 0, join=True)
     assert results.max_rows == pool_worker.DEFAULT_MAX_ROWS
     results.flush()  # nothing pending: nothing sent
     results.add(pa.record_batch([pa.array([1])], names=["_0"]))
@@ -630,7 +642,140 @@ def test_results_wait_to_be_sent_together_up_to_the_row_cap(pair: tuple[socket.s
         server.recv(1)
     results.flush()
     assert [rows for _m, rows in _collect(server)] == [[1, 2, 3]]
-    assert (results.pending, results.rows) == ([], 0)
+    assert (results.pending, results.rows, results.bytes) == ([], 0, 0)
+
+
+def test_joined_results_stay_within_the_rows_and_the_bytes(
+    monkeypatch: pytest.MonkeyPatch, pair: tuple[socket.socket, socket.socket]
+) -> None:
+    def longs(*values: int) -> Any:
+        return pa.record_batch([pa.array(values, pa.int64())], names=["_0"])
+
+    server, worker = pair
+    for _ in range(8):
+        _taken(server)
+    with (rows := pool_worker._Results(worker, 3, join=True)).task():
+        for batch in (longs(1, 2), longs(3, 4), longs(5), longs(6, 7, 8, 9)):
+            rows.add(batch)
+    # A batch that does not fit starts the next result; one over the cap goes alone.
+    assert [r for _m, r in _collect(server)] == [[1, 2], [3, 4, 5], [6, 7, 8, 9]]
+
+    monkeypatch.setattr(pool_worker, "MAX_JOINED_BYTES", 2 * longs(1).nbytes)
+    with (sized := pool_worker._Results(worker, 0, join=True)).task():
+        for i in range(5):
+            sized.add(longs(i))
+    assert [r for _m, r in _collect(server)] == [[0, 1], [2, 3], [4]]
+
+
+def test_a_result_is_sent_only_after_the_one_before_was_taken(
+    pair: tuple[socket.socket, socket.socket],
+) -> None:
+    server, worker = pair
+    results = pool_worker._Results(worker, 0, join=False)
+    batch = pa.record_batch([pa.array([1])], names=["_0"])
+    results.add(batch)  # does not wait
+    assert results.unanswered
+    worker.settimeout(0.05)
+    with pytest.raises(TimeoutError):
+        results.add(batch)
+    assert len(_collect(server)) == 1
+
+    _send(server, {"t": "end"})  # not the answer to a result
+    results.unanswered = True
+    with pytest.raises(pool_worker._ProtocolError, match="unexpected message 'end' inside a task"):
+        results.settle()
+
+
+def _many_small_batches(batches: Any) -> Any:
+    for batch in batches:
+        for i in range(batch.num_rows):
+            yield batch.slice(i, 1)
+
+
+def test_a_map_task_with_many_small_batches_keeps_one_result_in_flight(
+    fake_pyspark: types.ModuleType, relation_conf: None, pair: tuple[socket.socket, socket.socket]
+) -> None:
+    import threading
+
+    server, worker = pair
+    _send(server, *_relation_udf(_many_small_batches, MAP_ARROW))
+    _send(server, _task())
+    thread = threading.Thread(target=lambda: pool_worker._Worker(worker).serve(), daemon=True)
+    thread.start()
+    values: list[int] = []
+    wants = 0
+    while True:
+        msg, fds = _recv(server)
+        if msg["t"] == "want":
+            wants += 1
+            _frame(server, list(range(600))) if wants == 1 else _send(server, {"t": "end"})
+        elif msg["t"] == "result":
+            # Nothing else comes until the result is answered.
+            server.settimeout(0.02 if len(values) % 200 == 0 else 0)
+            with pytest.raises((BlockingIOError, TimeoutError)):
+                server.recv(1, socket.MSG_PEEK)
+            server.settimeout(30)
+            with os.fdopen(fds[0], "rb") as file:
+                file.seek(0)
+                values += pa.ipc.open_stream(file.read()).read_all().column(0).to_pylist()
+            _taken(server)
+        elif msg["t"] == "done":
+            break
+        else:
+            assert msg["t"] == "ready"
+    assert values == list(range(600))
+    server.shutdown(socket.SHUT_WR)
+    thread.join(30)
+    assert not thread.is_alive()
+
+
+def _result_then_error(batches: Any) -> Any:
+    yield next(iter(batches))
+    raise ValueError("kaboom")
+
+
+def test_an_error_after_a_result_reads_its_answer_first(
+    fake_pyspark: types.ModuleType, relation_conf: None, pair: tuple[socket.socket, socket.socket]
+) -> None:
+    server, worker = pair
+    _send(server, *_relation_udf(_result_then_error, MAP_ARROW))
+    for _ in range(2):  # the worker is in step for the second task
+        _send(server, _task())
+        _frame(server, [1])
+        _taken(server)
+    sent = _serve(worker, server)
+    assert [m["t"] for m, _ in sent] == ["ready", *["want", "result", "error"] * 2]
+    assert all(m["kind"] == "python" for m, _ in sent if m["t"] == "error")
+
+
+def test_a_descriptor_is_sent_again_while_the_user_has_too_many_in_flight(
+    monkeypatch: pytest.MonkeyPatch, pair: tuple[socket.socket, socket.socket]
+) -> None:
+    server, worker = pair
+    real = socket.send_fds
+    refusals = [errno.ETOOMANYREFS] * 3
+
+    def send_fds(*args: Any) -> int:
+        if refusals:
+            raise OSError(refusals.pop(), "refused")
+        return real(*args)
+
+    monkeypatch.setattr(socket, "send_fds", send_fds)
+    results = pool_worker._Results(worker, 0, join=False)
+    results.add(pa.record_batch([pa.array([1])], names=["_0"]))
+    assert [rows for _m, rows in _collect(server)] == [[1]]
+
+    fd = _memfd(b"x")
+    try:
+        refusals = [errno.EPIPE]
+        with pytest.raises(OSError, match="refused"):  # another error is not tried again
+            pool_worker._send(worker, {"t": "result"}, [fd])
+        refusals = [errno.ETOOMANYREFS] * 2
+        monkeypatch.setattr(pool_worker, "IN_FLIGHT_WAIT", 0.0)
+        with pytest.raises(OSError, match="refused"):  # nor one that lasts
+            pool_worker._send(worker, {"t": "result"}, [fd])
+    finally:
+        os.close(fd)
 
 
 def test_a_udf_error_in_a_task_keeps_the_worker(
@@ -700,7 +845,7 @@ def test_frames_the_worker_cannot_read_are_protocol_errors(
     pair: tuple[socket.socket, socket.socket], replies: list[bytes], text: str
 ) -> None:
     server, worker = pair
-    results = pool_worker._Results(worker, 0, aggregate=False)
+    results = pool_worker._Results(worker, 0, join=False)
     frames = pool_worker._Frames(worker, results)
     if replies == [b""]:
         server.shutdown(socket.SHUT_WR)
@@ -713,7 +858,7 @@ def test_frames_the_worker_cannot_read_are_protocol_errors(
 
 def test_a_frame_is_read_once_and_nothing_follows_the_end(pair: tuple[socket.socket, socket.socket]) -> None:
     server, worker = pair
-    frames = pool_worker._Frames(worker, pool_worker._Results(worker, 0, aggregate=False))
+    frames = pool_worker._Frames(worker, pool_worker._Results(worker, 0, join=False))
     _frame(server, [5], side=1)
     _send(server, {"t": "end_group"})
     _send(server, {"t": "end"})
@@ -747,6 +892,7 @@ def test_a_grouped_aggregate_udf_runs_as_the_window_kind_its_task_names(
         _send(server, {**_task(arity=1), "eval_type": WINDOW_AGG_PANDAS})
         _frame(server, [1, 2])
         _send(server, {"t": "end_group"})
+        _taken(server)
         _send(server, {"t": "end"})
     sent = _serve(worker, server)
     # One value per row of the partition, sent together.
@@ -775,7 +921,9 @@ def test_a_scalar_iterator_task_yields_a_value_per_row(
     _send(server, udf, command)
     _send(server, _task(arity=1))
     _frame(server, [1, 2])
+    _taken(server)
     _frame(server, [3])
+    _taken(server)
     _send(server, {"t": "end"})
     sent = _serve(worker, server)
     assert [rows for m, rows in sent if m["t"] == "result"] == [[2, 3], [4]]
@@ -881,12 +1029,31 @@ def test_a_udtf_task_runs_eval_per_row_and_terminate(
     _send(server, *_udtf(_Pairs))
     _send(server, *_udtf_task())
     _frame(server, [1, 2])
+    _taken(server)
     _send(server, {"t": "end"})
+    _taken(server)
     sent = _serve(worker, server)
     assert sent[0][0]["t"] == "ready"
     assert sent[-1][0]["t"] == "done"
-    # `_collect` reads each result's first column.
-    assert [v for rows in _result_rows(sent) for v in rows] == [1, 2, -1]
+    # `_collect` reads each result's first column. The rows of a frame travel together.
+    assert _result_rows(sent) == [[1, 2], [-1]]
+
+
+def test_the_rows_of_many_input_rows_travel_in_few_results(
+    fake_pyspark: types.ModuleType, relation_conf: None, pair: tuple[socket.socket, socket.socket]
+) -> None:
+    server, worker = pair
+    _send(server, *_udtf(_Pairs))
+    task, data = _udtf_task()
+    _send(server, {**task, "max_rows": 1000}, data)
+    _frame(server, list(range(2500)))
+    for _ in range(3):
+        _taken(server)
+    _send(server, {"t": "end"})
+    _taken(server)
+    results = _result_rows(_serve(worker, server))
+    assert [len(rows) for rows in results] == [1000, 1000, 500, 1]
+    assert [v for rows in results for v in rows] == [*range(2500), -1]
 
 
 def test_a_udtf_task_of_another_kind_or_without_its_call_is_a_protocol_error(
