@@ -47,6 +47,25 @@ fn class(e: &KrishivError) -> ErrorClass {
     e.error_class()
 }
 
+/// A catalog may answer 404 for a warehouse this user has no right to, so the message names both causes.
+#[test]
+fn a_warehouse_the_catalog_does_not_show_is_named_as_such() {
+    let server = serve(|_| {
+        Reply::Json(
+            404,
+            r#"{"error": {"message": "hidden text", "type": "NoSuchWarehouseException", "code": 404}}"#
+                .into(),
+        )
+    });
+    let e = client_with(config_for(&server))
+        .list_namespaces(&[])
+        .unwrap_err();
+    assert_eq!(class(&e), ErrorClass::KrishivCatalogFailure);
+    let text = e.to_string();
+    assert!(text.contains("no right to it"), "{text}");
+    assert!(!text.contains("hidden text"), "{text}");
+}
+
 #[test]
 fn config_then_listings_and_load_use_the_prefix_separator_and_token() {
     let server = serve(|r| match path(r) {

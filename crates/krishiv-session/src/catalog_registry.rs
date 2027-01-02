@@ -1676,8 +1676,8 @@ fn check_secrets(decl: &CatalogDecl) -> Result<(), KrishivError> {
         CatalogAuth::ClientCredentials { client_secret, .. } => {
             drop(client_secret.resolve(&key_of(&decl.name, "clientSecret"))?);
         }
-        CatalogAuth::Delegated { actor, .. } => {
-            if let Some(a) = actor {
+        CatalogAuth::Delegated { actor, client, .. } => {
+            for a in actor.iter().chain(client) {
                 drop(
                     a.client_secret
                         .resolve(&key_of(&decl.name, "clientSecret"))?,
