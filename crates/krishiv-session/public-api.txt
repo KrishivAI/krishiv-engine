@@ -209,10 +209,12 @@ pub krishiv_session::auth::Denial::Chained
 pub krishiv_session::auth::Denial::Expired
 pub krishiv_session::auth::Denial::Malformed
 pub krishiv_session::auth::Denial::MetadataMismatch
+pub krishiv_session::auth::Denial::NoImpersonation
 pub krishiv_session::auth::Denial::NoPrivilege
 pub krishiv_session::auth::Denial::NotAllowed
 pub krishiv_session::auth::Denial::OtherTenant
 pub krishiv_session::auth::Denial::Revoked
+pub krishiv_session::auth::Denial::TagNotAllowed
 pub krishiv_session::auth::Denial::UntrustedChannel
 impl krishiv_session::auth::Denial
 pub fn krishiv_session::auth::Denial::as_str(self) -> &'static str
@@ -280,6 +282,24 @@ impl core::hash::Hash for krishiv_session::auth::Method
 pub fn krishiv_session::auth::Method::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::Copy for krishiv_session::auth::Method
 impl core::marker::StructuralPartialEq for krishiv_session::auth::Method
+#[non_exhaustive] pub enum krishiv_session::auth::PlatformTagRequest
+pub krishiv_session::auth::PlatformTagRequest::Malformed
+pub krishiv_session::auth::PlatformTagRequest::None
+pub krishiv_session::auth::PlatformTagRequest::Tag(krishiv_session::auth::PlatformTags)
+impl krishiv_session::auth::PlatformTagRequest
+pub fn krishiv_session::auth::PlatformTagRequest::audit_key(&self) -> core::option::Option<&'static str>
+pub fn krishiv_session::auth::PlatformTagRequest::from_headers<'a>(impl core::iter::traits::collect::IntoIterator<Item = &'a [u8]>) -> Self
+pub fn krishiv_session::auth::PlatformTagRequest::is_some(&self) -> bool
+impl core::clone::Clone for krishiv_session::auth::PlatformTagRequest
+pub fn krishiv_session::auth::PlatformTagRequest::clone(&self) -> krishiv_session::auth::PlatformTagRequest
+impl core::cmp::Eq for krishiv_session::auth::PlatformTagRequest
+impl core::cmp::PartialEq for krishiv_session::auth::PlatformTagRequest
+pub fn krishiv_session::auth::PlatformTagRequest::eq(&self, &krishiv_session::auth::PlatformTagRequest) -> bool
+impl core::default::Default for krishiv_session::auth::PlatformTagRequest
+pub fn krishiv_session::auth::PlatformTagRequest::default() -> krishiv_session::auth::PlatformTagRequest
+impl core::fmt::Debug for krishiv_session::auth::PlatformTagRequest
+pub fn krishiv_session::auth::PlatformTagRequest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::auth::PlatformTagRequest
 #[non_exhaustive] pub enum krishiv_session::auth::PrincipalFrom
 pub krishiv_session::auth::PrincipalFrom::Cn
 pub krishiv_session::auth::PrincipalFrom::SanDns
@@ -506,6 +526,7 @@ pub krishiv_session::auth::Authenticated::credential: core::option::Option<krish
 pub krishiv_session::auth::Authenticated::data_only: bool
 pub krishiv_session::auth::Authenticated::method: krishiv_session::auth::Method
 pub krishiv_session::auth::Authenticated::no_paths: bool
+pub krishiv_session::auth::Authenticated::platform_tags: krishiv_session::auth::PlatformTags
 pub krishiv_session::auth::Authenticated::principal: krishiv_common::principal::Principal
 pub krishiv_session::auth::Authenticated::program: core::option::Option<krishiv_session::auth::ConfirmedProgram>
 pub krishiv_session::auth::Authenticated::read_only: bool
@@ -516,6 +537,7 @@ pub fn krishiv_session::auth::Authenticated::new(krishiv_common::principal::Prin
 pub fn krishiv_session::auth::Authenticated::with_credential(self, core::option::Option<krishiv_session::auth::InboundCredential>) -> Self
 pub fn krishiv_session::auth::Authenticated::with_data_only(self, bool) -> Self
 pub fn krishiv_session::auth::Authenticated::with_no_paths(self, bool) -> Self
+pub fn krishiv_session::auth::Authenticated::with_platform_tags(self, krishiv_session::auth::PlatformTags) -> Self
 pub fn krishiv_session::auth::Authenticated::with_program(self, krishiv_session::auth::ConfirmedProgram) -> Self
 pub fn krishiv_session::auth::Authenticated::with_read_only(self, bool) -> Self
 pub fn krishiv_session::auth::Authenticated::with_token_id(self, core::option::Option<alloc::string::String>) -> Self
@@ -719,11 +741,31 @@ pub fn krishiv_session::auth::OidcConfig::default() -> Self
 impl core::fmt::Debug for krishiv_session::auth::OidcConfig
 pub fn krishiv_session::auth::OidcConfig::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::auth::OidcConfig
+#[non_exhaustive] pub struct krishiv_session::auth::PlatformTags
+impl krishiv_session::auth::PlatformTags
+pub fn krishiv_session::auth::PlatformTags::admits(&self, &Self) -> bool
+pub fn krishiv_session::auth::PlatformTags::is_empty(&self) -> bool
+pub fn krishiv_session::auth::PlatformTags::iter(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&'static str, &str)>
+pub fn krishiv_session::auth::PlatformTags::space(&str) -> core::option::Option<Self>
+pub fn krishiv_session::auth::PlatformTags::to_map(&self) -> alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
+impl core::clone::Clone for krishiv_session::auth::PlatformTags
+pub fn krishiv_session::auth::PlatformTags::clone(&self) -> krishiv_session::auth::PlatformTags
+impl core::cmp::Eq for krishiv_session::auth::PlatformTags
+impl core::cmp::PartialEq for krishiv_session::auth::PlatformTags
+pub fn krishiv_session::auth::PlatformTags::eq(&self, &krishiv_session::auth::PlatformTags) -> bool
+impl core::default::Default for krishiv_session::auth::PlatformTags
+pub fn krishiv_session::auth::PlatformTags::default() -> krishiv_session::auth::PlatformTags
+impl core::fmt::Debug for krishiv_session::auth::PlatformTags
+pub fn krishiv_session::auth::PlatformTags::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for krishiv_session::auth::PlatformTags
+pub fn krishiv_session::auth::PlatformTags::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for krishiv_session::auth::PlatformTags
 #[non_exhaustive] pub struct krishiv_session::auth::PrincipalRights
 pub krishiv_session::auth::PrincipalRights::expires: core::option::Option<std::time::SystemTime>
 pub krishiv_session::auth::PrincipalRights::impersonates: alloc::vec::Vec<krishiv_session::auth::ImpersonationTarget>
 pub krishiv_session::auth::PrincipalRights::impersonation_data_only: core::option::Option<bool>
 pub krishiv_session::auth::PrincipalRights::impersonation_role: core::option::Option<krishiv_session::auth::Role>
+pub krishiv_session::auth::PrincipalRights::platform_tags: alloc::vec::Vec<alloc::string::String>
 pub krishiv_session::auth::PrincipalRights::privileges: alloc::vec::Vec<krishiv_session::auth::PrincipalPrivilege>
 impl krishiv_session::auth::PrincipalRights
 pub fn krishiv_session::auth::PrincipalRights::expired_at(&self, std::time::SystemTime) -> bool
@@ -837,8 +879,8 @@ impl krishiv_session::auth::ServerAuth
 pub fn krishiv_session::auth::ServerAuth::authenticate_at(&self, &krishiv_session::auth::Credentials<'_>, std::time::Instant) -> core::result::Result<krishiv_session::auth::Authenticated, krishiv_session::auth::AuthFailure>
 pub fn krishiv_session::auth::ServerAuth::denials(&self) -> alloc::sync::Arc<krishiv_session::auth::DeniedCounts>
 pub fn krishiv_session::auth::ServerAuth::failure_counts(&self) -> alloc::vec::Vec<krishiv_session::auth::FailureCount>
-pub fn krishiv_session::auth::ServerAuth::impersonate(&self, &krishiv_session::auth::Authenticated, krishiv_session::auth::Surface, core::net::socket_addr::SocketAddr, &krishiv_session::auth::ActAs) -> core::result::Result<krishiv_session::auth::Authenticated, krishiv_common::error::KrishivError>
-pub async fn krishiv_session::auth::ServerAuth::impersonate_signed(&self, &krishiv_session::auth::Authenticated, krishiv_session::auth::Surface, core::net::socket_addr::SocketAddr, &str, &krishiv_session::auth::ActAsHint) -> core::result::Result<(krishiv_session::auth::ActAs, krishiv_session::auth::Authenticated), krishiv_common::error::KrishivError>
+pub fn krishiv_session::auth::ServerAuth::impersonate(&self, &krishiv_session::auth::Authenticated, krishiv_session::auth::Surface, core::net::socket_addr::SocketAddr, &krishiv_session::auth::ActAs, &krishiv_session::auth::PlatformTagRequest) -> core::result::Result<krishiv_session::auth::Authenticated, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::auth::ServerAuth::impersonate_signed(&self, &krishiv_session::auth::Authenticated, krishiv_session::auth::Surface, core::net::socket_addr::SocketAddr, &str, &krishiv_session::auth::ActAsHint, &krishiv_session::auth::PlatformTagRequest) -> core::result::Result<(krishiv_session::auth::ActAs, krishiv_session::auth::Authenticated), krishiv_common::error::KrishivError>
 pub fn krishiv_session::auth::ServerAuth::impersonation_counts(&self) -> krishiv_session::auth::ImpersonationCount
 pub fn krishiv_session::auth::ServerAuth::is_enabled(&self) -> bool
 pub fn krishiv_session::auth::ServerAuth::jwks_ready(&self) -> core::option::Option<core::result::Result<(), alloc::string::String>>
@@ -846,7 +888,7 @@ pub fn krishiv_session::auth::ServerAuth::lift(&self, &[krishiv_session::auth::R
 pub fn krishiv_session::auth::ServerAuth::may_check_statement(&self, &krishiv_session::auth::Authenticated) -> core::result::Result<(), krishiv_session::auth::Denial>
 pub fn krishiv_session::auth::ServerAuth::metrics(&self) -> krishiv_exec::metrics::registry::MetricsSnapshot
 pub fn krishiv_session::auth::ServerAuth::new(&krishiv_session::auth::AuthConfig) -> core::result::Result<Self, krishiv_common::error::KrishivError>
-pub fn krishiv_session::auth::ServerAuth::refuse_impersonation(&self, &krishiv_session::auth::Authenticated, krishiv_session::auth::Surface, core::net::socket_addr::SocketAddr, krishiv_session::auth::Denial) -> krishiv_common::error::KrishivError
+pub fn krishiv_session::auth::ServerAuth::refuse_impersonation(&self, &krishiv_session::auth::Authenticated, krishiv_session::auth::Surface, core::net::socket_addr::SocketAddr, krishiv_session::auth::Denial, &krishiv_session::auth::PlatformTagRequest) -> krishiv_common::error::KrishivError
 pub fn krishiv_session::auth::ServerAuth::revocations(&self, core::option::Option<(krishiv_session::auth::RevokedKind, &str)>, usize) -> alloc::vec::Vec<krishiv_session::auth::RevokedEntry>
 pub fn krishiv_session::auth::ServerAuth::revoke(&self, &[krishiv_session::auth::Revoke<'_>], core::option::Option<u64>) -> core::result::Result<(), krishiv_session::auth::RevokeError>
 pub fn krishiv_session::auth::ServerAuth::send_events_to(&self, alloc::sync::Arc<krishiv_session::events::EventBus>) -> bool
@@ -913,6 +955,7 @@ pub fn krishiv_session::auth::TokenSpec::eq(&self, &krishiv_session::auth::Token
 impl core::fmt::Debug for krishiv_session::auth::TokenSpec
 pub fn krishiv_session::auth::TokenSpec::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::auth::TokenSpec
+pub const krishiv_session::auth::PLATFORM_TAG_HEADER: &str
 pub trait krishiv_session::auth::Authenticator: core::marker::Send + core::marker::Sync
 pub fn krishiv_session::auth::Authenticator::authenticate<'a>(&'a self, &'a krishiv_session::auth::Credentials<'a>) -> futures_core::future::BoxFuture<'a, core::result::Result<krishiv_session::auth::Authenticated, krishiv_session::auth::AuthFailure>>
 impl krishiv_session::auth::Authenticator for krishiv_session::auth::ServerAuth
@@ -922,6 +965,8 @@ pub fn krishiv_session::auth::bearer_token(&str) -> core::option::Option<&str>
 pub fn krishiv_session::auth::check_listener(core::net::socket_addr::SocketAddr, &krishiv_session::auth::AuthConfig, &krishiv_session::auth::TlsConfig) -> core::result::Result<(), krishiv_common::error::KrishivError>
 pub fn krishiv_session::auth::is_auth_key(&str) -> bool
 pub fn krishiv_session::auth::is_name(&str) -> bool
+pub fn krishiv_session::auth::is_platform_reserved(&str) -> bool
+pub fn krishiv_session::auth::refuse_other_tag(&krishiv_session::auth::Authenticated, krishiv_session::auth::Surface) -> krishiv_common::error::KrishivError
 pub mod krishiv_session::catalog_decl
 pub enum krishiv_session::catalog_decl::CatalogAuth
 pub krishiv_session::catalog_decl::CatalogAuth::ClientCredentials
@@ -1490,6 +1535,7 @@ pub krishiv_session::events::QueryRef::client_span_id: core::option::Option<allo
 pub krishiv_session::events::QueryRef::client_trace_id: core::option::Option<alloc::string::String>
 pub krishiv_session::events::QueryRef::compute_id: alloc::string::String
 pub krishiv_session::events::QueryRef::delegated_by: core::option::Option<alloc::string::String>
+pub krishiv_session::events::QueryRef::platform_tags: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub krishiv_session::events::QueryRef::principal: alloc::string::String
 pub krishiv_session::events::QueryRef::query_id: alloc::string::String
 pub krishiv_session::events::QueryRef::session_id: alloc::string::String
@@ -1557,6 +1603,7 @@ pub krishiv_session::events::UsageRecord::files_written: core::option::Option<i6
 pub krishiv_session::events::UsageRecord::kind: krishiv_session::events::UsageKind
 pub krishiv_session::events::UsageRecord::peak_memory_bytes: core::option::Option<i64>
 pub krishiv_session::events::UsageRecord::planning_ns: core::option::Option<i64>
+pub krishiv_session::events::UsageRecord::platform_tags: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub krishiv_session::events::UsageRecord::principal: alloc::string::String
 pub krishiv_session::events::UsageRecord::queued_ns: core::option::Option<i64>
 pub krishiv_session::events::UsageRecord::record_id: krishiv_session::events::UsageRecordId
@@ -4848,12 +4895,14 @@ pub fn krishiv_session::QueryInfo::fmt(&self, &mut core::fmt::Formatter<'_>) -> 
 impl core::marker::StructuralPartialEq for krishiv_session::QueryInfo
 #[non_exhaustive] pub struct krishiv_session::QueryOptions
 impl krishiv_session::QueryOptions
+pub fn krishiv_session::QueryOptions::accepted_platform_tags(&self) -> &krishiv_session::auth::PlatformTags
 pub fn krishiv_session::QueryOptions::admitted_before_drain(self) -> Self
 pub fn krishiv_session::QueryOptions::deadline(self, core::time::Duration) -> Self
 pub fn krishiv_session::QueryOptions::inbound_credential(self, krishiv_session::auth::Method, core::option::Option<krishiv_session::auth::InboundCredential>) -> Self
 pub fn krishiv_session::QueryOptions::inbound_trace(self, core::option::Option<&str>, core::option::Option<&str>) -> Self
 pub fn krishiv_session::QueryOptions::new() -> Self
 pub fn krishiv_session::QueryOptions::operation_id(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn krishiv_session::QueryOptions::platform_tags(self, krishiv_session::auth::PlatformTags) -> Self
 pub fn krishiv_session::QueryOptions::query_start(self, i64) -> Self
 pub fn krishiv_session::QueryOptions::tags<I, T>(self, I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = T>, T: core::convert::AsRef<str>
 impl core::clone::Clone for krishiv_session::QueryOptions

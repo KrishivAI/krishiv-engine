@@ -131,6 +131,7 @@ pub krishiv_jose::Identity::exp: u64
 pub krishiv_jose::Identity::groups: alloc::vec::Vec<alloc::string::String>
 pub krishiv_jose::Identity::iat: core::option::Option<f64>
 pub krishiv_jose::Identity::principal: alloc::string::String
+pub krishiv_jose::Identity::space_id: core::option::Option<serde_json::value::Value>
 pub krishiv_jose::Identity::token_id: core::option::Option<alloc::string::String>
 impl core::clone::Clone for krishiv_jose::Identity
 pub fn krishiv_jose::Identity::clone(&self) -> krishiv_jose::Identity
