@@ -410,6 +410,7 @@ async fn look<C: StartChecks + Sync>(
     }
     let (slot, generation) = view.next_start().map_err(KrishivError::from)?;
     config.claim.check_head(&view)?;
+    config.claim.check_request(log, &mut view).await?;
     let head = view.head().map_err(KrishivError::from)?;
     let header = EntryHeader::start(head, config.claim.token, generation);
     let header = config.claim.named(log, &mut view, header, slot).await?;
