@@ -165,6 +165,7 @@ async fn a_source_that_is_a_view_the_caller_sees_has_that_views_name() {
             primary_key: Vec::new(),
             every: None,
             incremental: "auto".to_owned(),
+            settings: std::collections::BTreeMap::default(),
         }
     };
     let base = f.dir.path().join("base");
