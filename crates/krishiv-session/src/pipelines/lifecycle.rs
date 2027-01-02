@@ -7,8 +7,9 @@
 use std::collections::BTreeMap;
 
 use krishiv_common::error::{
-    KrishivError, KrishivPipelineAwaitingOwner, KrishivPipelineNotFound, KrishivPipelinePaused,
-    KrishivPipelineUserCodeRequiresOwner,
+    KrishivError, KrishivPipelineAwaitingOwner, KrishivPipelineConcurrentDeploy,
+    KrishivPipelineNotFound, KrishivPipelinePaused, KrishivPipelineUserCodeRequiresOwner,
+    KrishivPipelineWriterInvalidRequestExpired, KrishivPipelineWriterInvalidRequestInUse,
 };
 use krishiv_plan::analyzer::{Privilege, Securable};
 
@@ -270,6 +271,17 @@ pub(super) fn refusal(refused: LifecycleRefused, shown: &str) -> KrishivError {
         LifecycleRefused::NotActive(state) => KrishivPipelinePaused {
             pipeline,
             state: LifecycleState::from(state).as_str().to_owned(),
+        }
+        .into(),
+        LifecycleRefused::RequestInUse(request_id) => {
+            KrishivPipelineWriterInvalidRequestInUse { request_id }.into()
+        }
+        LifecycleRefused::RequestExpired(request_id) => {
+            KrishivPipelineWriterInvalidRequestExpired { request_id }.into()
+        }
+        LifecycleRefused::Redeployed(version) => KrishivPipelineConcurrentDeploy {
+            pipeline,
+            version: version.to_string(),
         }
         .into(),
         LifecycleRefused::AwaitingOwner => KrishivPipelineAwaitingOwner { pipeline }.into(),

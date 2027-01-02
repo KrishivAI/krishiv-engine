@@ -136,9 +136,10 @@ fn an_aggregate_without_a_location_keeps_its_groups_across_epochs() {
     .unwrap();
 }
 
-/// In update mode Spark drops the late rows of such a key and removes its groups once the watermark passes them.
+/// An event time, or a window of one, as the grouping key. What the watermark drops and removes is in the goldens of
+/// `streaming_aggregation_goldens.rs`.
 #[test]
-fn an_update_mode_aggregate_grouped_by_an_event_time_with_a_watermark_is_refused() {
+fn an_aggregate_grouped_by_an_event_time_runs_in_update_and_complete_mode() {
     let s = Session::new().unwrap();
     let start = |keys: &str, watermark: bool, mode: &str| {
         let mut rows = ticks(&s);
@@ -155,11 +156,7 @@ fn an_update_mode_aggregate_grouped_by_an_event_time_with_a_watermark_is_refused
     };
     let window = "window(timestamp, '10 seconds') AS k";
     for keys in ["timestamp AS k", window] {
-        let error = start(keys, true, "update").unwrap_err();
-        assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
-        let text = error.to_string();
-        assert!(text.contains("an event time with a watermark"), "{text}");
-        // Spark keeps every group, and every row, in these.
+        start(keys, true, "update").unwrap();
         start(keys, true, "complete").unwrap();
         start(keys, false, "update").unwrap();
     }
