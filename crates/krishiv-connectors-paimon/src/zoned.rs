@@ -6,9 +6,11 @@
 //! needs such a conversion is refused by name, and so is a write while the library's zone is not
 //! the one Spark would use.
 
+use std::sync::Arc;
+
 use jiff::tz::TimeZone;
 use krishiv_common::error::KrishivError;
-use paimon::spec::{DataField, DataType, FileKind, Manifest, ManifestList, Snapshot};
+use paimon::spec::{DataField, DataType, FileKind, Manifest, ManifestList, Snapshot, TableSchema};
 use paimon::table::{DataSplit, Table};
 
 use crate::error::{from_paimon, unsupported};
@@ -29,7 +31,7 @@ pub(crate) async fn check_read(
         .collect();
     older.sort_unstable();
     older.dedup();
-    check_schemas(table, older, name).await
+    check_schemas(table, older, table.schema(), name).await
 }
 
 /// Refuses the files that `snapshot` added when one has a column that the library would convert:
@@ -50,27 +52,37 @@ pub(crate) async fn check_added(
         let added = added.iter().filter(|entry| *entry.kind() == FileKind::Add);
         older.extend(added.map(|entry| entry.file().schema_id));
     }
-    older.retain(|id| *id != table.schema().id());
+    let current = current_schema(table, name).await?;
+    older.retain(|id| *id != current.id());
     older.sort_unstable();
     older.dedup();
-    check_schemas(table, older, name).await
+    check_schemas(table, older, &current, name).await
 }
 
 /// Refuses a table that any of its older schemas would have converted in the library's zone, for
 /// a compaction, which reads whatever files there are.
 pub(crate) async fn check_history(table: &Table, name: &str) -> Result<(), KrishivError> {
-    check_schemas(table, 0..table.schema().id(), name).await
+    let current = current_schema(table, name).await?;
+    check_schemas(table, 0..current.id(), &current, name).await
+}
+
+/// The schema the library compacts with: the latest one, not the one `table` was planned with.
+async fn current_schema(table: &Table, name: &str) -> Result<Arc<TableSchema>, KrishivError> {
+    let latest = table.schema_manager().latest().await;
+    let latest = latest.map_err(|e| from_paimon(&e, name))?;
+    Ok(latest.unwrap_or_else(|| Arc::new(table.schema().clone())))
 }
 
 async fn check_schemas(
     table: &Table,
     ids: impl IntoIterator<Item = i64>,
+    current: &TableSchema,
     name: &str,
 ) -> Result<(), KrishivError> {
     for id in ids {
         let stored = table.schema_manager().schema(id).await;
         let stored = stored.map_err(|e| from_paimon(&e, name))?;
-        if let Some((column, from, to)) = changed(stored.fields(), table.schema().fields()) {
+        if let Some((column, from, to)) = changed(stored.fields(), current.fields()) {
             let what = format!(
                 "reading a Paimon data file whose column `{column}` changed from {from} to {to}, \
                  a conversion that depends on the time zone"

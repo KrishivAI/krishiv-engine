@@ -14,6 +14,7 @@ use krishiv_exec::{GlobalState, LocalState, Sink, TaskContext};
 use tokio::runtime::Handle;
 
 use super::*;
+use crate::zoned::{check_added, check_history};
 
 struct Nothing;
 
@@ -669,6 +670,27 @@ async fn a_repeated_empty_overwrite_succeeds() {
     let stored = files(&folder);
     write().await.unwrap();
     assert_eq!(files(&folder), stored);
+}
+
+/// The library compacts with the latest schema, also for a write planned before it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_after_the_plan_is_seen() {
+    let (_dir, folder) = fresh(&[]);
+    store(&folder, WriteMode::Append, vec![kv(0..10, "a")])
+        .await
+        .unwrap();
+    let planned = latest(&folder).await.inner.table.clone();
+    let snapshots = planned.snapshot_manager();
+    let snapshot = snapshots.get_snapshot(1).await.unwrap();
+    let now = std::fs::read_to_string(folder.join("schema/schema-0")).unwrap();
+    let next = now.replace(r#""id": 0, "fields""#, r#""id": 1, "fields""#);
+    let next = next.replace(r#""STRING""#, r#""TIMESTAMP(6) WITH LOCAL TIME ZONE""#);
+    std::fs::write(folder.join("schema/schema-1"), next).unwrap();
+    let history = check_history(&planned, "t").await.unwrap_err();
+    let added = check_added(&planned, &snapshot, "t").await.unwrap_err();
+    for error in [history, added] {
+        assert!(error.to_string().contains("column `v`"), "{error}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
