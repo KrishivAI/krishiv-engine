@@ -386,7 +386,7 @@ fn the_sessions_writer_settings_reach_the_start() {
                 ("krishiv.stream.stateFormatUpgrade", choice),
             ],
         );
-        let claim = start_config(&s.state.conf.snapshot(), 5).claim;
+        let claim = start_config(&s.state.conf.snapshot(), 5, 1).claim;
         assert_eq!(
             claim,
             WriterClaim {

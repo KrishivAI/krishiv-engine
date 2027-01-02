@@ -173,12 +173,43 @@ fn another_column_of_a_side_changes_the_detail() {
         for edit in ["another", "more"] {
             let mut sides = [left.clone(), right.clone()];
             match edit {
-                "another" => sides[side].columns[2] ^= 1,
-                _ => sides[side].columns.push(1),
+                "another" => {
+                    sides[side].columns[2] = sides[side].columns[2].map(|hash| hash ^ 1);
+                }
+                _ => sides[side].columns.push(Column::of(1)),
             }
             let hashes = Definition::join(&sides[0], &sides[1], &plan()).unwrap().0;
             assert_eq!(hashes.lineage, first.lineage, "{side} {edit}");
             assert_ne!(hashes.detail, first.detail, "{side} {edit}");
+        }
+    }
+}
+
+/// As for the other operators: the size of a tumbling window in a stored column, a key, or a filter below is in the
+/// detail alone, and an operator above the join still has the same input.
+#[test]
+fn a_tumbling_window_of_another_size_changes_the_detail_alone() {
+    let (left, right) = (source(&["a", "b"], false), source(&["a", "c"], false));
+    let sized = |column: Column, size: u128| Column {
+        exact: column.hash ^ size,
+        ..column
+    };
+    let edits: [fn(&mut Definition) -> &mut Column; 3] = [
+        |d| &mut d.columns[0],
+        |d| &mut d.columns[1],
+        |d| &mut d.rows,
+    ];
+    for side in 0..2 {
+        for (at, edit) in edits.iter().enumerate() {
+            let [ten, twenty] = [10, 20].map(|size| {
+                let mut sides = [left.clone(), right.clone()];
+                let column = edit(&mut sides[side]);
+                *column = sized(*column, size);
+                Definition::join(&sides[0], &sides[1], &plan()).unwrap()
+            });
+            assert_eq!(ten.0.lineage, twenty.0.lineage, "{side} {at}");
+            assert_ne!(ten.0.detail, twenty.0.detail, "{side} {at}");
+            assert_eq!(ten.1.rows, twenty.1.rows, "{side} {at}: the rows above");
         }
     }
 }
