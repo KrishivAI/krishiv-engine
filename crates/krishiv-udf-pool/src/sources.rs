@@ -35,7 +35,7 @@ use serde_json::{Value, json};
 
 use crate::artifacts::ArtifactSet;
 use crate::pool::{Owner, Pool};
-use crate::runtime::{CallState, CancelOnDrop, NEXT_PAYLOAD, Registered, with_worker};
+use crate::runtime::{CallState, CancelOnDrop, NEXT_PAYLOAD, Registered, SessionUdfs, with_worker};
 use crate::source_read::{PartitionRead, SpillTo, partition_read};
 use crate::worker::{PythonPayload, Worker};
 
@@ -232,6 +232,17 @@ impl SourceClass {
 }
 
 impl SourceInstance {
+    /// The same instance, its steps run by `session`'s workers with that session's files: for a session
+    /// copied from the one the instance was made in, which may end first. The class and the
+    /// configuration it was loaded with stay.
+    #[must_use]
+    pub fn for_session(&self, session: &SessionUdfs) -> Self {
+        Self {
+            host: Arc::new(session.host_of(&self.host)),
+            ..self.clone()
+        }
+    }
+
     /// The schema of the rows a read gives.
     #[must_use]
     pub fn schema(&self) -> &StructType {
@@ -296,6 +307,15 @@ impl SourceInstance {
 }
 
 impl SourceRead {
+    /// The same planned read on `session`'s workers ([`SourceInstance::for_session`]).
+    #[must_use]
+    pub fn for_session(&self, session: &SessionUdfs) -> Self {
+        Self {
+            instance: self.instance.for_session(session),
+            ..self.clone()
+        }
+    }
+
     /// How many partitions there are; at least one (a reader without partitions is read once, as in Spark).
     #[must_use]
     pub fn count(&self) -> usize {
@@ -388,6 +408,7 @@ impl SourceInstance {
                     &host.registered,
                     &host.artifacts,
                     &call,
+                    None,
                     |worker| {
                         worker.start_source_read(&host.registered, step, &blob, &request)?;
                         while let Some(batch) = worker.source_batch(max)? {
@@ -475,6 +496,7 @@ impl Host {
                     &host.registered,
                     &host.artifacts,
                     &call,
+                    None,
                     |worker| body(worker, &host, &request),
                 );
                 let _ = done.send(answer);

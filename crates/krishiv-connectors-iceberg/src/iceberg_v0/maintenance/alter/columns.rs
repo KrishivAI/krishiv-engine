@@ -23,7 +23,7 @@ use krishiv_common::names::quote_parts;
 use krishiv_plan::analyzer::{ColumnPosition, TableChange, can_up_cast};
 use krishiv_types::{DataType, equals_ignore_case};
 
-use super::super::super::types::{spark_schema, spark_type};
+use super::super::super::types::{later_primitive, spark_schema, spark_type};
 use super::mapping::{Mapped, MappingEdits};
 use super::{METRICS_COLUMN, unsupported, unsupported_change};
 
@@ -516,7 +516,7 @@ impl<'a> Columns<'a> {
                     )),
                 )
             }
-            other => Node::Primitive(primitive(other).ok_or_else(|| {
+            other => Node::Primitive(primitive(other)?.ok_or_else(|| {
                 unsupported(
                     self.table,
                     format!("Not a supported type: {}", other.simple_string()),
@@ -673,7 +673,7 @@ impl<'a> Columns<'a> {
         if from == *to {
             return Ok(());
         }
-        let Some(new) = primitive(to) else {
+        let Some(new) = primitive(to)? else {
             return Err(unsupported(
                 self.table,
                 format!("Not a supported type: {}", to.simple_string()),
@@ -1005,8 +1005,11 @@ fn find_below<'a>(node: &'a Node, id: i32) -> Option<&'a Field> {
 }
 
 /// Iceberg's type for a Spark type without fields (its `SparkTypeToType`).
-fn primitive(ty: &DataType) -> Option<PrimitiveType> {
-    Some(match ty {
+///
+/// # Errors
+/// As [`later_primitive`].
+fn primitive(ty: &DataType) -> Result<Option<PrimitiveType>, KrishivError> {
+    Ok(Some(match ty {
         DataType::Boolean => PrimitiveType::Boolean,
         DataType::Byte | DataType::Short | DataType::Integer => PrimitiveType::Int,
         DataType::Long => PrimitiveType::Long,
@@ -1021,8 +1024,8 @@ fn primitive(ty: &DataType) -> Option<PrimitiveType> {
         DataType::TimestampNtz => PrimitiveType::Timestamp,
         DataType::String => PrimitiveType::String,
         DataType::Binary => PrimitiveType::Binary,
-        _ => return None,
-    })
+        other => return later_primitive(other),
+    }))
 }
 
 /// Iceberg's `TypeUtil.isPromotionAllowed`, for two different types.
@@ -1062,6 +1065,8 @@ fn primitive_text(ty: &PrimitiveType) -> String {
         PrimitiveType::String => "string",
         PrimitiveType::Uuid => "uuid",
         PrimitiveType::Binary => "binary",
+        // `unknown`, `geometry(C)` and `geography(C, A)`.
+        other => return other.to_string(),
     }
     .to_owned()
 }

@@ -106,6 +106,14 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     #[cfg(feature = "jdbc")]
     let mut request = request;
     let session = df.session.clone();
+    // DP-E2, before anything is opened: an app writes rows to tables, never to a folder of its choice.
+    if request.checkpoint.is_some() {
+        session.refuse_app(
+            krishiv_sql::StatementClass::Write,
+            "a checkpoint to a directory",
+        )?;
+    }
+    session.refuse_app_schema_options(&request.options)?;
     let reads: Arc<OnceLock<Vec<SecurableUse>>> = Arc::default();
     // The policy version is recorded before the analysis asks the policy, so a change in between is seen.
     let rights = Rights::of(&session.state, recheck(&df, &reads));

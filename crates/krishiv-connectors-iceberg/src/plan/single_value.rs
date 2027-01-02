@@ -22,9 +22,10 @@ pub(crate) fn partition_value(v: &Value, ty: Option<&IcebergType>) -> Option<Par
         return Some(PartitionValue::Null);
     }
     match ty {
-        None | Some(T::Time | T::TimestampNs | T::TimestamptzNs) => {
-            Some(PartitionValue::Unreadable)
-        }
+        None
+        | Some(
+            T::Time | T::TimestampNs | T::TimestamptzNs | T::Unknown | T::Geometry | T::Geography,
+        ) => Some(PartitionValue::Unreadable),
         Some(ty) => Some(PartitionValue::Value(encode(&scalar(v, ty)?, ty)?)),
     }
 }
@@ -87,7 +88,9 @@ fn scalar(v: &Value, ty: &IcebergType) -> Option<ScalarValue> {
             ScalarValue::Binary(bytes)
         }
         T::Binary => ScalarValue::Binary(hex(v.as_str()?)?),
-        T::Time | T::TimestampNs | T::TimestamptzNs => return None,
+        T::Time | T::TimestampNs | T::TimestamptzNs | T::Unknown | T::Geometry | T::Geography => {
+            return None;
+        }
     })
 }
 
@@ -346,6 +349,20 @@ mod tests {
             of(json!("10:00:00"), Some(&IcebergType::Time)),
             Some(PartitionValue::Unreadable)
         );
+        // The v3 types that are never compared. A catalog may write their bounds as text, hex or an
+        // object: none is a bound.
+        for ty in &[
+            IcebergType::Unknown,
+            IcebergType::Geometry,
+            IcebergType::Geography,
+        ] {
+            assert_eq!(of(json!(null), Some(ty)), Some(PartitionValue::Null));
+            for v in [json!("POINT (1 2)"), json!("0101"), json!({ "x": 1.0 })] {
+                let value = of(v.clone(), Some(ty));
+                assert_eq!(value, Some(PartitionValue::Unreadable), "{v}");
+                assert_eq!(bound(&v, ty), None, "{v}");
+            }
+        }
     }
 
     #[test]

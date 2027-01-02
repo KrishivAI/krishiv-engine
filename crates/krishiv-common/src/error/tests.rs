@@ -933,6 +933,33 @@ fn a_redacted_value_leaves_every_parameter_and_the_message() {
 }
 
 #[test]
+fn several_values_are_hidden_together_and_in_the_cause() {
+    let with = |text: &str| -> KrishivError {
+        InvalidConfValueTimeZone {
+            conf_name: "k".to_owned(),
+            conf_value: text.to_owned(),
+        }
+        .into()
+    };
+    // "abcd" and "cdef" overlap: hiding one after the other would leave "ef".
+    let hidden = with("x abcdef y")
+        .with_cause(with("cdef!"))
+        .with_values_redacted(&["abcd", "", "cdef"]);
+    assert_eq!(
+        hidden.message_parameters()[0],
+        ("confValue", "x *********(redacted) y".to_owned())
+    );
+    let mut source = std::error::Error::source(&hidden);
+    let mut causes = 0;
+    while let Some(cause) = source {
+        causes += 1;
+        assert!(!cause.to_string().contains("cdef"), "{cause}");
+        source = cause.source();
+    }
+    assert_eq!(causes, 1);
+}
+
+#[test]
 fn a_redacted_value_inside_the_key_keeps_the_key() {
     // `SET krishiv.foo.token = o`: the value is part of the key, which stays readable.
     let key = "krishiv.foo.token";
@@ -1053,4 +1080,26 @@ fn a_missing_table_names_no_search_path_before_spark_4_2() {
         other.clone().without_search_path().to_string(),
         other.to_string()
     );
+}
+
+#[test]
+fn a_text_for_the_client_only_is_replaced_for_others() {
+    let error: KrishivError = InvalidConfValueTimeZone {
+        conf_name: "k".to_owned(),
+        conf_value: "boom".to_owned(),
+    }
+    .into();
+    assert_eq!(error.text_for_others(), None);
+    let marked = error.clone().for_its_client_only("mine");
+    assert!(marked.to_string().contains("boom"));
+    assert_eq!(marked.to_string(), error.to_string());
+    let text = "[INVALID_CONF_VALUE.TIME_ZONE] data source `mine`: the message is shown to the client only";
+    for e in [
+        &marked,
+        &marked.redacted(),
+        marked.for_client().error(),
+        &error.with_cause(marked.clone()),
+    ] {
+        assert_eq!(e.text_for_others().as_deref(), Some(text));
+    }
 }
