@@ -11,6 +11,7 @@
 
 use std::collections::BTreeSet;
 
+use bytes::Bytes;
 use futures::StreamExt as _;
 use krishiv_common::error::{KrishivError, StreamingCheckpointMissingMetadataFile};
 use krishiv_types::stream::{EpochId, EpochRecord, SourceSplit};
@@ -36,6 +37,9 @@ const LISTINGS: usize = 16;
 
 /// How many slots [`CheckpointLog::slots`] looks up by name at most; over a wider gap it lists again.
 const LOOKED_UP: u64 = 64;
+
+/// How many slots [`CheckpointLog::above`] looks up by name when no listing shows an entry.
+const NAMED: u64 = 8;
 
 pub(crate) fn hint_path(slot: u64) -> String {
     format!("{HINT_DIR}/{slot:020}")
@@ -232,9 +236,9 @@ impl CheckpointLog {
     /// entries that came after it. An entry that is gone again still stood above the start.
     ///
     /// A query that retains one checkpoint may replace it during each listing, so that none shows
-    /// it. When both show nothing, the newest hint answers: a query creates a checkpoint's hint
-    /// before it deletes an older entry, and keeps the two newest hints. A hint alone is no proof,
-    /// as a copied root can have one without its entry: [`above_hint`](Self::above_hint).
+    /// it. When both show nothing, [`NAMED`] slots are looked up by name
+    /// ([`above_by_name`](Self::above_by_name)). Only a query that writes a checkpoint during each of
+    /// those look-ups and never a hint stays unseen.
     ///
     /// # Errors
     /// When the store fails.
@@ -245,43 +249,52 @@ impl CheckpointLog {
     ) -> Result<Option<Above>, KrishivError> {
         let mut slots: BTreeSet<u64> = self.list_slots(Some(slot)).await?.into_iter().collect();
         slots.extend(self.list_slots(Some(slot)).await?);
+        let what = |slot: u64, bytes: Option<&Bytes>| match bytes.map(|b| decode_entry(b)) {
+            Some(Ok(e)) if e.kind != EntryKind::Checkpoint && e.header.token >= token => {
+                Above::Replaced {
+                    slot,
+                    token: e.header.token,
+                }
+            }
+            _ => Above::Other { slot },
+        };
         let mut other = None;
         for s in slots.into_iter().rev().filter(|s| *s > slot) {
-            let entry = self
-                .root
-                .get(&entry_path(s))
-                .await?
-                .map(|b| decode_entry(&b));
-            if let Some(Ok(e)) = entry
-                && e.kind != EntryKind::Checkpoint
-                && e.header.token >= token
-            {
-                return Ok(Some(Above::Replaced {
-                    slot: s,
-                    token: e.header.token,
-                }));
-            }
-            other.get_or_insert(Above::Other { slot: s });
+            let entry = self.root.get(&entry_path(s)).await?;
+            match what(s, entry.as_ref()) {
+                replaced @ Above::Replaced { .. } => return Ok(Some(replaced)),
+                found @ Above::Other { .. } => other.get_or_insert(found),
+            };
         }
         if other.is_none() {
-            other = self.above_hint(slot).await?;
+            let named = self.above_by_name(slot).await?;
+            other = named.map(|(slot, bytes)| what(slot, bytes.as_ref()));
         }
         Ok(other)
     }
 
-    /// Whether the hints show a checkpoint above `slot`: the newest one's entry is there, or a
-    /// newer hint came after that entry was found missing. An entry that is missing while its hint
-    /// stays the newest was not deleted by a query's retention: such a hint is left over.
-    /// This narrows the race and does not close it: a local listing can miss the newer hint too.
-    async fn above_hint(&self, slot: u64) -> Result<Option<Above>, KrishivError> {
-        let Some(hint) = self.hint().await?.filter(|hint| *hint > slot) else {
-            return Ok(None);
-        };
-        if self.root.get(&entry_path(hint)).await?.is_some() {
-            return Ok(Some(Above::Other { slot: hint }));
+    /// The first entry above `slot` that is found by name, and its bytes when it was read.
+    ///
+    /// Entries take the next slot each, and retention deletes one only when a newer one is there. So
+    /// a look-up that finds a deleted entry's slot empty tells that the query is past it, and the
+    /// look-ups go up from there until they meet its newest entry. They start at the newest hint, or
+    /// right above `slot` when no hint is higher: a hint may fail to be written. Where no query
+    /// writes, all of them find nothing, also above a hint that a copied root has without its entry: that usual case
+    /// costs two listings of the hints and [`NAMED`] reads.
+    async fn above_by_name(&self, slot: u64) -> Result<Option<(u64, Option<Bytes>)>, KrishivError> {
+        let hint = self.hint().await?.filter(|hint| *hint > slot);
+        let from = hint.unwrap_or(slot.saturating_add(1));
+        for at in from..from.saturating_add(NAMED) {
+            if let Some(bytes) = self.root.get(&entry_path(at)).await? {
+                return Ok(Some((at, Some(bytes))));
+            }
         }
-        let newer = self.hint().await?.filter(|newer| *newer > hint);
-        Ok(newer.map(|slot| Above::Other { slot }))
+        // The query may be further ahead than that.
+        let newer = self
+            .hint()
+            .await?
+            .filter(|newer| *newer > hint.unwrap_or(slot));
+        Ok(newer.map(|slot| (slot, None)))
     }
 
     /// The writers that have a `start` entry in this root. Those entries are never deleted and a

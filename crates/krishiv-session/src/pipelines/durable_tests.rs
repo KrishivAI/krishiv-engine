@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use arrow_array::RecordBatch;
 use krishiv_plan::analyzer::{Principal, PrincipalKind};
 
 use super::*;
@@ -109,7 +110,7 @@ async fn an_idle_server_notices_that_another_one_took_over() {
     let shown = async |session: &Session| {
         let frame = session.sql("SELECT * FROM system.pipelines").await.unwrap();
         let batches = frame.collect().await.unwrap();
-        batches.iter().map(|batch| batch.num_rows()).sum::<usize>()
+        batches.iter().map(RecordBatch::num_rows).sum::<usize>()
     };
     assert_eq!(shown(&old).await, 1);
 
@@ -245,7 +246,7 @@ async fn no_session_reaches_the_files_through_a_link() {
         let read = async |path: &str| {
             let text = format!("SELECT * FROM text.`{}/{path}`", data.display());
             let rows = session.sql(&text).await?.collect().await?;
-            Ok::<_, KrishivError>(rows.iter().map(|batch| batch.num_rows()).sum::<usize>())
+            Ok::<_, KrishivError>(rows.iter().map(RecordBatch::num_rows).sum::<usize>())
         };
         for path in [
             "named/link",
@@ -289,7 +290,7 @@ async fn a_glob_reads_what_lies_beside_the_catalog() {
     assert!(heads(&dir) > 0);
     let text = format!("SELECT * FROM text.`{}/logs-*`", dir.display());
     let rows = session.sql(&text).await.unwrap().collect().await.unwrap();
-    assert_eq!(rows.iter().map(|batch| batch.num_rows()).sum::<usize>(), 1);
+    assert_eq!(rows.iter().map(RecordBatch::num_rows).sum::<usize>(), 1);
 }
 
 /// The parts of one server, over files whose creates can be made to fail.

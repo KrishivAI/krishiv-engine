@@ -893,7 +893,7 @@ impl Ends<'_> {
         move |catalog| {
             for (end, refreshed) in &ends {
                 if let Some(def) = refreshed {
-                    catalog.mark_refreshed(&pipeline, &end.member, version, def.clone());
+                    catalog.mark_refreshed(&pipeline, &end.member, version, *def);
                 }
                 catalog.record_member(&pipeline, &run_id, end.clone());
             }
