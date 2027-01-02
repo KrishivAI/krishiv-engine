@@ -4,7 +4,7 @@
 //! A checkpoint is durable only if a completed write survives a power loss. An object service
 //! promises that; `object_store`'s local file system does so only with fsync on, which is off by
 //! default and cannot be read back from the store. So the backend takes this type and not an
-//! `Arc<dyn ObjectStore>`: a directory always gets a store built here with fsync, and any other
+//! `Arc<dyn ObjectStore>`: a directory always gets a store with fsync set here, and any other
 //! store must come from the engine's store registry for a remote scheme.
 
 use std::fmt;
@@ -18,6 +18,7 @@ use object_store::local::LocalFileSystem;
 use object_store::path::Path;
 
 use super::failed_err;
+use super::local_store::LocalStore;
 use crate::backend::Result;
 use crate::confined::{Confined, SyncFile};
 
@@ -47,7 +48,7 @@ impl StateStore {
             .map_err(|e| failed_err(&format!("directory {}", dir.display()), &e))?
             .with_fsync(true);
         Ok(Self {
-            store: Arc::new(store),
+            store: Arc::new(LocalStore::new(Arc::new(store))),
             prefix: Path::default(),
             sync: None,
         })

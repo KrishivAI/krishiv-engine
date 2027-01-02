@@ -183,7 +183,7 @@ fn build(root: &Arc<LogicalPlan>) -> Result<Result<IvmPlan, NonIncrementalOp>, K
                 PlanNode::Scan(scan) => done.push(IvmPlan::try_new(
                     IvmOp::DeltaScan {
                         from: None,
-                        to: scan.version,
+                        to: scan.version.map(|pin| pin.version),
                     },
                     Arc::clone(p),
                     Vec::new(),
@@ -410,10 +410,10 @@ fn join_leaves(top: &Arc<LogicalPlan>) -> Option<Vec<Leaf<'_>>> {
 }
 
 /// An inner or cross join's left and right inputs and the conjuncts of its condition.
-type InnerJoin<'a> = (&'a Arc<LogicalPlan>, &'a Arc<LogicalPlan>, Vec<Arc<Expr>>);
+pub(super) type InnerJoin<'a> = (&'a Arc<LogicalPlan>, &'a Arc<LogicalPlan>, Vec<Arc<Expr>>);
 
 /// An inner or cross join's inputs and the conjuncts of its condition.
-fn inner_join(p: &LogicalPlan) -> Option<InnerJoin<'_>> {
+pub(super) fn inner_join(p: &LogicalPlan) -> Option<InnerJoin<'_>> {
     let PlanNode::Join {
         left,
         right,
@@ -426,7 +426,7 @@ fn inner_join(p: &LogicalPlan) -> Option<InnerJoin<'_>> {
     Some((left, right, join_conjuncts(condition)))
 }
 
-fn join_conjuncts(condition: &JoinCondition) -> Vec<Arc<Expr>> {
+pub(super) fn join_conjuncts(condition: &JoinCondition) -> Vec<Arc<Expr>> {
     match condition {
         JoinCondition::On(on) => expr::conjuncts(on),
         _ => Vec::new(),
@@ -449,7 +449,7 @@ fn arrange<'a>(
 
 /// The equality conjuncts of `conds` joining `left` to `right`, each as (left side, right side). `None` when an
 /// output is unresolved.
-fn equi_pairs(
+pub(super) fn equi_pairs(
     left: &LogicalPlan,
     right: &LogicalPlan,
     conds: &[Arc<Expr>],
@@ -477,12 +477,15 @@ fn equi_pairs(
 }
 
 /// The two sides of a child join's equalities.
-type KeySides = (Vec<Arc<Expr>>, Vec<Arc<Expr>>);
+pub(super) type KeySides = (Vec<Arc<Expr>>, Vec<Arc<Expr>>);
 
 /// The child join's equalities `child` as (left keys, right keys) in the order of the parent's slots, when the
 /// parent's key on the child's side, `mine` (one expression per slot), is the child's own key tuple: as many
 /// equalities, each parent key one side of a distinct child equality. `None` when it is another key.
-fn same_key_tuple(mine: &[Arc<Expr>], mut child: Vec<(Arc<Expr>, Arc<Expr>)>) -> Option<KeySides> {
+pub(super) fn same_key_tuple(
+    mine: &[Arc<Expr>],
+    mut child: Vec<(Arc<Expr>, Arc<Expr>)>,
+) -> Option<KeySides> {
     if mine.len() != child.len() {
         return None;
     }
@@ -497,7 +500,7 @@ fn same_key_tuple(mine: &[Arc<Expr>], mut child: Vec<(Arc<Expr>, Arc<Expr>)>) ->
         .map(|pairs| pairs.into_iter().unzip())
 }
 
-fn internal(message: &str) -> KrishivError {
+pub(super) fn internal(message: &str) -> KrishivError {
     InternalError {
         message: format!("IVM rewrite: {message}"),
     }

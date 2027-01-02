@@ -266,6 +266,7 @@ impl QueryFunctions {
                     parser: views.parser,
                     binding_enabled: binding,
                     outside_session: self.outside_session,
+                    zone: self.zone,
                     // A body's definer views are not trusted by identity (no `DefinerTexts`).
                     cte_precedence: krishiv_plan::analyzer::CtePrecedencePolicy::Corrected,
                     path: if def.path.is_empty() {
@@ -278,6 +279,8 @@ impl QueryFunctions {
                     qualify_table: Some(&qualify_table),
                     stored_body: stored_in.is_some(),
                     declared: None,
+                    // A body does not read a declared catalog's views.
+                    catalog_views: None,
                     file_format: None,
                     namespace: stored_in
                         .clone()

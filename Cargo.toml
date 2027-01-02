@@ -223,6 +223,8 @@ sarathi = { git = "https://github.com/KrishivAI/sarathi", rev = "10ef773c1145be7
 futures-core = { version = "0.3.34", default-features = false }
 roaring = { version = "0.11", default-features = false }
 smallvec = { version = "1.16", default-features = false }
+# Half-precision floats (Zarr `float16`); already linked through the Arrow crates.
+half = { version = "2.7", default-features = false }
 lz4_flex = { version = "0.14", default-features = false }
 # Hadoop text codecs of the CSV, JSON and text sources (T081a). flate2 and snap are
 # already built for parquet; bzip2 default feature = pure-Rust libbz2-rs-sys (no C; do not enable bzip2-sys).
@@ -230,6 +232,9 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 snap = { version = "1", default-features = false }
 bzip2 = { version = "0.6", default-features = true }
 zstd = { version = "0.14", default-features = false }
+# HDF5 files (ADR 0028, update of 2026-12-22): pinned exactly, for krishiv-format-arrays only. `rayon` stays off:
+# our tasks own the threads.
+hdf5-reader = { version = "=0.13.0", default-features = false }
 # MCAP (F2 and B7, preview): the sans-IO readers and the writer, pinned exactly. No default features, so its C `lz4`
 # stays out; reads decompress through lz4_flex and zstd above (krishiv-io `mcap/codec.rs`), writes compress through
 # the `zstd` feature (the same zstd crate, with no worker threads).
@@ -271,7 +276,7 @@ unicode-segmentation = { version = "1.13", default-features = false }
 # State backend (ADR 0019, 0.18.1 per its 2026-12-10 update). Exact pins: a SlateDB minor changes its on-disk
 # format and API.
 slatedb = { version = "=0.18.1", default-features = false }
-# The clock trait of slatedb's builders, which slatedb does not re-export (krishiv-state `test-slatedb`); same version as slatedb.
+# What slatedb does not re-export: the mark that ends its retries, and the clock trait of its builders (krishiv-state `test-slatedb`); same version as slatedb.
 slatedb-common = { version = "=0.18.1", default-features = false }
 # Lock-step pin: the connector uses `internal-api` items, which are unstable across
 # minors (P3-T021 design note section 7); a bump reviews the items listed in the
@@ -310,6 +315,7 @@ async-nats = { version = "=0.53.0", default-features = false }
 rustls-native-certs = { version = "0.8.4", default-features = false }
 # Server TLS on the listeners (P3-T002 design §3.5): the async acceptor over `rustls`.
 tokio-rustls = { version = "0.26.6", default-features = false }
+# The system's certificate authorities for the TLS of the queue connectors; already in the tree through reqwest.
 # OIDC JWT signatures (krishiv-session `oidc`); already in the tree as rustls's crypto provider.
 aws-lc-rs = { version = "1.18.2", default-features = false, features = ["aws-lc-sys"] }
 # The Kubernetes operator only (`krishiv-cluster-operator`, never linked by `krishiv`): the API client over
@@ -428,6 +434,16 @@ rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f"
 upstream = "https://github.com/apache/arrow-rs/pull/12664"
 until = "2027-03-31"
 
+# iceberg 0.11.0 with the V3 types `unknown` (apache/iceberg-rust#2773), `geometry` and `geography`
+# (#2933): tag v0.11.0 plus those two commits, on the KrishivAI fork (ADR 0028 update 2026-12-31).
+# A crate built from crates.io gets the plain 0.11.0, so Krishiv code never names the new variants.
+# Remove this row and the two entries below at the first iceberg release with both changes.
+[[workspace.metadata.patches]]
+git = "https://github.com/KrishivAI/iceberg-rust"
+rev = "d59c91432c2431e0fa2583d4b210443a638760f9"
+upstream = "https://github.com/apache/iceberg-rust/pull/2933"
+until = "2027-03-31"
+
 # parquet 60.2.0 with one change: `Vec<T>::pad_nulls` moves a run of valid values with one copy.
 # Tag 60.2.0 plus that commit, on the KrishivAI fork (ADR 0028 updates 2026-11-22 and 2026-12-25).
 # The Arrow 60.2.0 crates come from the same commit, which holds their 60.2.0 sources unchanged,
@@ -447,4 +463,6 @@ arrow-row = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e797
 arrow-schema = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }
 arrow-select = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }
 arrow-string = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }
+iceberg = { git = "https://github.com/KrishivAI/iceberg-rust", rev = "d59c91432c2431e0fa2583d4b210443a638760f9" }
+iceberg-property-macro = { git = "https://github.com/KrishivAI/iceberg-rust", rev = "d59c91432c2431e0fa2583d4b210443a638760f9" }
 parquet = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }

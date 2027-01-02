@@ -20,9 +20,13 @@
 //!    state than they do.
 //! 3. Only then does the backend list the older generations' files and remove the ones not named.
 
+use std::future::Future;
+use std::pin::pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use futures::future::{Either, select};
 use krishiv_common::error::KrishivError;
 use krishiv_memory::{Clock, MemoryError};
 use krishiv_state::{StateBackend, StateSnapshot, SweepReport};
@@ -36,6 +40,9 @@ pub const SWEEP_PERIOD: Duration = Duration::from_secs(600);
 
 /// The time between two looks for this generation's first manifest.
 pub const FIRST_MANIFEST_POLL: Duration = Duration::from_secs(10);
+
+/// The longest a finished run waits for its last sweep (`RunSweep::last`).
+pub const LAST_SWEEP_LIMIT: Duration = Duration::from_secs(30);
 
 /// What one [`Sweeper::sweep`] came to.
 #[derive(Debug)]
@@ -174,6 +181,95 @@ impl Sweeper {
                 None => Named::Snapshots(snapshots),
                 Some(_) => Named::Not(SweepOutcome::Superseded),
             });
+        }
+    }
+}
+
+impl SweepOutcome {
+    /// What the query's log says about it, for an outcome someone should look at.
+    fn warning(&self) -> Option<String> {
+        match self {
+            Self::Swept(report) if report.failed > 0 => Some(format!(
+                "old state was not removed from {} places and is tried again later: {}",
+                report.failed,
+                report.first_failure.as_deref().unwrap_or("unknown")
+            )),
+            Self::UnreadableManifest(path) => Some(format!(
+                "no old state is removed while the checkpoint file {path} cannot be read"
+            )),
+            Self::Failed(e) => Some(format!("old state was not removed: {e}")),
+            Self::Swept(_) | Self::NoManifestYet | Self::Superseded => None,
+        }
+    }
+}
+
+/// The sweeps of one run of a query: next to its epochs while they run, and once more after a run
+/// that was too short for one.
+pub(crate) struct RunSweep<'a> {
+    sweeper: Option<Sweeper>,
+    clock: &'a dyn Clock,
+    warn: &'a (dyn Fn(&str) + Send + Sync),
+    /// A sweep of this run reached the backend, or is no longer this run's to make.
+    done: AtomicBool,
+}
+
+impl<'a> RunSweep<'a> {
+    /// The sweeps by `sweeper`; none without one. What goes wrong is told to `warn`.
+    pub(crate) fn new(
+        sweeper: Option<Sweeper>,
+        clock: &'a dyn Clock,
+        warn: &'a (dyn Fn(&str) + Send + Sync),
+    ) -> Self {
+        Self {
+            sweeper,
+            clock,
+            warn,
+            done: AtomicBool::new(false),
+        }
+    }
+
+    fn report(&self, outcome: &SweepOutcome) {
+        if let Some(warning) = outcome.warning() {
+            (self.warn)(&warning);
+        }
+        if matches!(outcome, SweepOutcome::Swept(_) | SweepOutcome::Superseded) {
+            self.done.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Runs `epochs` to their end, sweeping next to them. A sweep still going then is dropped: the
+    /// next one finishes it.
+    pub(crate) async fn beside<T>(&self, epochs: impl Future<Output = T>) -> T {
+        let Some(sweeper) = &self.sweeper else {
+            return epochs.await;
+        };
+        let sweeps = pin!(sweeper.run(self.clock, |outcome| self.report(outcome)));
+        match select(pin!(epochs), sweeps).await {
+            Either::Left((result, _)) => result,
+            Either::Right((ended, epochs)) => {
+                if let Err(e) = ended {
+                    (self.warn)(&format!("old state is no longer removed in this run: {e}"));
+                }
+                epochs.await
+            }
+        }
+    }
+
+    /// The sweep of a run that finished before one was made, for at most [`LAST_SWEEP_LIMIT`]. A
+    /// query started again and again with a bounded trigger would never sweep without it.
+    pub(crate) async fn last(&self) {
+        let Some(sweeper) = &self.sweeper else {
+            return;
+        };
+        if self.done.load(Ordering::Relaxed) {
+            return;
+        }
+        let limit = match self.clock.sleep_until(self.clock.now() + LAST_SWEEP_LIMIT) {
+            Ok(limit) => limit,
+            Err(e) => return (self.warn)(&format!("old state was not removed: {e}")),
+        };
+        if let Either::Left((outcome, _)) = select(pin!(sweeper.sweep()), limit).await {
+            self.report(&outcome);
         }
     }
 }

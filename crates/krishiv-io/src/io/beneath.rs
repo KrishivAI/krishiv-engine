@@ -12,10 +12,13 @@
 //! `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`; elsewhere a component walk with
 //! `O_NOFOLLOW`), so no link on the way can lead out of the anchor.
 //!
-//! Whole-object writes, multipart writes, reads (whole or a range), deletes
-//! and listings exist; copies are `NotImplemented`. Writes are not synced to
-//! disk unless the store is [`BeneathStore::durable`] (`beneath/sync.rs`), which also
-//! overwrites a file only if it is still the one that was read (`beneath/replace.rs`).
+//! A read with a range reads only that range. A copy reads its source and
+//! writes its target as a read and a put do: a link is refused, the target
+//! appears whole.
+//!
+//! A completed write is in the page cache only, unless the store is
+//! [`BeneathStore::durable`] (`beneath/sync.rs`), which also overwrites a file only
+//! if it is still the one that was read (`beneath/replace.rs`).
 //!
 //! **Residual case (not closed):** a process that can write both inside the
 //! root and in a directory `D` of the same file system can `rename(2)` a
@@ -40,8 +43,8 @@ use futures::FutureExt;
 use futures::stream::{BoxStream, StreamExt};
 use object_store::path::Path;
 use object_store::{
-    CopyOptions, GetOptions, GetResult, GetResultPayload, ListResult, MultipartUpload, ObjectMeta,
-    ObjectStore, PutMode, PutMultipartOptions, PutOptions, PutPayload, PutResult,
+    CopyMode, CopyOptions, GetOptions, GetResult, GetResultPayload, ListResult, MultipartUpload,
+    ObjectMeta, ObjectStore, PutMode, PutMultipartOptions, PutOptions, PutPayload, PutResult,
     Result as StoreResult, UploadPart,
 };
 use rustix::fs::{
@@ -680,6 +683,34 @@ impl super::staging::StagingSweep for BeneathStore {
     }
 }
 
+/// Opens the object `name` in `parent` for its bytes; `location` is for errors. No link is
+/// followed, and only a regular file has a body (a directory is no object; a FIFO or a device
+/// would block or never end). Non-blocking, so a FIFO is not waited on.
+fn open_body(parent: &OwnedFd, name: &str, location: &Path) -> StoreResult<(File, Stat)> {
+    let fd = openat(
+        parent,
+        name,
+        OFlags::RDONLY
+            .union(OFlags::NOFOLLOW)
+            .union(OFlags::NONBLOCK)
+            .union(OFlags::CLOEXEC),
+        Mode::empty(),
+    )
+    .map_err(|e| match e {
+        // A link (`ELOOP`, or `EMLINK` on some systems) is not read through.
+        Errno::LOOP | Errno::MLINK => violation(location, "a link is not read through"),
+        e => errno(location, e),
+    })?;
+    let st = rustix::fs::fstat(&fd).map_err(|e| errno(location, e))?;
+    if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+        return Err(object_store::Error::NotFound {
+            path: location.to_string(),
+            source: Box::new(std::io::Error::other("not a regular file")),
+        });
+    }
+    Ok((File::from(fd), st))
+}
+
 #[async_trait]
 impl ObjectStore for BeneathStore {
     async fn put_opts(
@@ -747,57 +778,27 @@ impl ObjectStore for BeneathStore {
                     extensions: Default::default(),
                 });
             }
-            // A body: one descriptor for the metadata, the preconditions and the bytes, without
-            // following a link, so a concurrent publish cannot pair the old file's metadata with
-            // the new bytes. Non-blocking, so a FIFO is not waited on.
-            let fd = openat(
-                &parent,
-                name.as_str(),
-                OFlags::RDONLY
-                    .union(OFlags::NOFOLLOW)
-                    .union(OFlags::NONBLOCK)
-                    .union(OFlags::CLOEXEC),
-                Mode::empty(),
-            )
-            .map_err(|e| match e {
-                // A link (`ELOOP`, or `EMLINK` on some systems) is not read through.
-                Errno::LOOP | Errno::MLINK => violation(&location, "a link is not read through"),
-                e => errno(&location, e),
-            })?;
-            let st = rustix::fs::fstat(&fd).map_err(|e| errno(&location, e))?;
-            // A directory is not an object; only a regular file has a body (a FIFO or a device
-            // would block or never end).
-            if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
-                return Err(object_store::Error::NotFound {
-                    path: location.to_string(),
-                    source: Box::new(std::io::Error::other("not a regular file")),
-                });
-            }
+            // A body: one descriptor for the metadata, the preconditions and the bytes, so a
+            // concurrent publish cannot pair the old file's metadata with the new bytes.
+            let (mut file, st) = open_body(&parent, &name, &location)?;
             let meta = meta_of(location.clone(), &st);
             options.check_preconditions(&meta)?;
-            let file = File::from(fd);
-            let (body, span) = match range {
-                // To the end, also when the file grew since its size was read.
-                None => {
-                    let mut body = Vec::new();
-                    std::io::Read::read_to_end(&mut &file, &mut body).map_err(io_err)?;
-                    let size = body.len() as u64;
-                    (body, 0..size)
-                }
-                // Only the bytes asked for.
-                Some(r) => {
-                    let span = r
-                        .as_range(meta.size)
-                        .map_err(|e| object_store::Error::Generic {
-                            store: STORE,
-                            source: Box::new(e),
-                        })?;
-                    let len = usize::try_from(span.end - span.start)
-                        .map_err(|e| io_err(std::io::Error::other(e)))?;
-                    let mut body = vec![0; len];
-                    file.read_exact_at(&mut body, span.start).map_err(io_err)?;
-                    (body, span)
-                }
+            let mut body = Vec::new();
+            let span = if let Some(r) = range {
+                let span = r
+                    .as_range(meta.size)
+                    .map_err(|e| object_store::Error::Generic {
+                        store: STORE,
+                        source: Box::new(e),
+                    })?;
+                let len = usize::try_from(span.end - span.start)
+                    .map_err(|e| io_err(std::io::Error::other(e)))?;
+                body.resize(len, 0);
+                file.read_exact_at(&mut body, span.start).map_err(io_err)?;
+                span
+            } else {
+                std::io::Read::read_to_end(&mut file, &mut body).map_err(io_err)?;
+                0..body.len() as u64
             };
             let bytes = bytes::Bytes::from(body);
             Ok(GetResult {
@@ -857,11 +858,24 @@ impl ObjectStore for BeneathStore {
         blocking(move || store.list_one_level(&prefix)).await
     }
 
-    async fn copy_opts(&self, _from: &Path, _to: &Path, _options: CopyOptions) -> StoreResult<()> {
-        Err(object_store::Error::NotImplemented {
-            operation: "copy".to_owned(),
-            implementer: STORE.to_owned(),
+    async fn copy_opts(&self, from: &Path, to: &Path, options: CopyOptions) -> StoreResult<()> {
+        let create = matches!(options.mode, CopyMode::Create);
+        let store = self.clone();
+        let (from, to) = (from.clone(), to.clone());
+        blocking(move || {
+            // The source first: a missing one leaves no directory of the target behind.
+            let (parent, name) = store.parent_and_name(&from, false)?;
+            let (mut source, _) = open_body(&parent, &name, &from)?;
+            let staged = store.staged(&to)?;
+            std::io::copy(&mut source, &mut &staged.file).map_err(io_err)?;
+            let how = if create {
+                Publish::Create
+            } else {
+                Publish::Replace
+            };
+            staged.publish(how).map(|_| ())
         })
+        .await
     }
 }
 

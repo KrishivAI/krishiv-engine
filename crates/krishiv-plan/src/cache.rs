@@ -22,6 +22,7 @@
 //! store that one and later releases compare it, so the walk writes the
 //! spelled tags of `stable` and never a `Debug` text.
 
+mod definition;
 pub(crate) mod stable;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -30,10 +31,12 @@ use std::sync::Arc;
 use krishiv_common::secret::{OptionValue, SecretValue, UrlPart};
 use twox_hash::XxHash3_128;
 
-use crate::analyzer::{PolicyVersion, TableIdent};
+pub use definition::DefinitionHasher;
+
+use crate::analyzer::{PinKey, PolicyVersion};
 use crate::{
     AttrId, BoundColumn, Expr, ExprNode, FieldOp, Grouping, JoinCondition, LogicalPlan, Plan,
-    PlanNode, ReadSource, ResolvedExpr, SqlArgs, TableVersion,
+    PlanNode, ReadSource, ResolvedExpr, SqlArgs,
 };
 
 /// A cache key: the normalized hash, the pinned table versions, who runs
@@ -42,8 +45,8 @@ use crate::{
 pub struct CacheKey {
     /// [`normalized_plan_hash`] of the resolved plan.
     pub plan: u128,
-    /// The pinned version per table.
-    pub pins: BTreeMap<TableIdent, TableVersion>,
+    /// What was pinned per table and version read.
+    pub pins: BTreeMap<PinKey, crate::Pin>,
     /// [`Principal::id`](crate::analyzer::Principal::id).
     pub principal: String,
     /// The access-policy version.
@@ -193,6 +196,18 @@ struct Encoder {
     fingerprint: bool,
     /// The raw ids of the scan and CTE reference columns a fingerprint keeps; `None` keeps all.
     keep: Option<HashSet<u64>>,
+    /// [`DefinitionHasher`]'s mode.
+    definition: Option<Definition>,
+}
+
+/// What [`DefinitionHasher::expr`] adds to an [`Encoder`]: columns are written as the hash of what
+/// they hold, and nullability and output names are left out.
+#[derive(Debug)]
+struct Definition {
+    /// What each input column holds, by raw attribute id.
+    columns: HashMap<u64, u128>,
+    /// Whether the expression read a column `columns` lacks.
+    unknown: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -254,6 +269,25 @@ impl Encoder {
         }
     }
 
+    /// A nullability, which is no part of a definition: a tighter analysis changes no result.
+    fn nullability(&mut self, v: bool) {
+        if self.definition.is_none() {
+            self.flag(v);
+        }
+    }
+
+    /// In a definition, writes what the column `c` holds and says so.
+    fn definition_column(&mut self, c: &BoundColumn) -> bool {
+        let Some(definition) = &mut self.definition else {
+            return false;
+        };
+        let held = definition.columns.get(&c.id.0).copied();
+        definition.unknown |= held.is_none();
+        let held = held.unwrap_or_default();
+        self.out.extend_from_slice(&held.to_le_bytes());
+        true
+    }
+
     fn bound(&mut self, c: &BoundColumn, bias: u64) {
         let id = self.remap(c.id, bias);
         self.num(id);
@@ -261,7 +295,7 @@ impl Encoder {
             self.text(&c.name);
         }
         self.data_type(&c.data_type);
-        self.flag(c.nullable);
+        self.nullability(c.nullable);
     }
 
     fn attr(&mut self, id: AttrId, bias: u64) {
@@ -407,6 +441,10 @@ impl Encoder {
                 self.expr(e, bias);
             }
             Some(crate::TimeTravel::Unlowered) => self.tag("time_travel_unlowered"),
+            Some(crate::TimeTravel::Resolved(c)) => {
+                self.tag("time_travel_resolved");
+                self.canonical(c);
+            }
         }
     }
 
@@ -419,6 +457,11 @@ impl Encoder {
 
     /// Writes `e` as the digest of its encoding, computed once per node.
     fn expr(&mut self, e: &Expr, bias: u64) {
+        let e = if self.definition.is_some() {
+            definition::unaliased(e)
+        } else {
+            e
+        };
         let key = (NodeKind::Expr, std::ptr::from_ref(e) as usize, bias);
         let digest = match self.seen.get(&key) {
             Some(d) => *d,
@@ -718,18 +761,22 @@ impl Encoder {
         }
         self.within_group(&f.within_group, bias);
         self.data_type(&f.data_type);
-        self.flag(f.nullable);
+        self.nullability(f.nullable);
     }
 
     fn resolved(&mut self, r: &ResolvedExpr, bias: u64) {
         match r {
             ResolvedExpr::Column(c) => {
                 self.tag("rcolumn");
-                self.bound(c, bias);
+                if !self.definition_column(c) {
+                    self.bound(c, bias);
+                }
             }
             ResolvedExpr::OuterColumn(c) => {
                 self.tag("router");
-                self.bound(c, bias);
+                if !self.definition_column(c) {
+                    self.bound(c, bias);
+                }
             }
             ResolvedExpr::LambdaVar(c) => {
                 self.tag("rlambda");
@@ -761,7 +808,7 @@ impl Encoder {
                 self.num(*ordinal as u64);
                 self.text(name);
                 self.data_type(data_type);
-                self.flag(*nullable);
+                self.nullability(*nullable);
             }
             ResolvedExpr::StateInput { columns, raw_type } => {
                 self.tag("rstate");
@@ -782,7 +829,7 @@ impl Encoder {
                 self.tag("revalmode");
                 self.flag(*ansi);
                 self.data_type(data_type);
-                self.flag(*nullable);
+                self.nullability(*nullable);
                 self.expr(expr, bias);
             }
         }
@@ -896,7 +943,11 @@ impl Encoder {
                 if !self.unversioned {
                     self.flag(s.version.is_some());
                     if let Some(v) = &s.version {
-                        self.inum(v.0);
+                        self.inum(v.version.0);
+                        if let Some(id) = v.schema_id {
+                            self.tag("schema_id");
+                            self.inum(i64::from(id));
+                        }
                     }
                 }
             }
@@ -1191,6 +1242,16 @@ impl Encoder {
                             self.text(n);
                         }
                     }
+                    crate::ColumnNamesOp::DeduplicateAll => self.num(7),
+                    crate::ColumnNamesOp::DeduplicateWithinWatermark { subset } => {
+                        self.num(8);
+                        self.num(u64::from(subset.is_some()));
+                        let names = subset.as_deref().unwrap_or_default();
+                        self.num(names.len() as u64);
+                        for n in names {
+                            self.text(n);
+                        }
+                    }
                     crate::ColumnNamesOp::DropNa {
                         subset,
                         min_non_nulls,
@@ -1234,6 +1295,26 @@ impl Encoder {
                 self.tag("CollectMetrics");
                 self.text(name);
                 self.exprs(metrics, bias);
+                self.plan(input, bias);
+            }
+            PlanNode::StreamDeduplicate {
+                input,
+                keys,
+                within_watermark,
+            } => {
+                self.tag("StreamDeduplicate");
+                self.num(u64::from(*within_watermark));
+                self.exprs(keys, bias);
+                self.plan(input, bias);
+            }
+            PlanNode::EventTimeWatermark {
+                input,
+                column,
+                delay_ms,
+            } => {
+                self.tag("EventTimeWatermark");
+                self.inum(*delay_ms);
+                self.exprs(std::slice::from_ref(column), bias);
                 self.plan(input, bias);
             }
             PlanNode::MetricViewRead {

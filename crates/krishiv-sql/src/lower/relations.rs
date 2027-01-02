@@ -725,14 +725,21 @@ impl Lowerer {
                 options,
             } => {
                 let mut opts = BTreeMap::new();
-                // No table reads an older version yet. Spark raises the error where the
-                // relation resolves (a missing table is `TABLE_OR_VIEW_NOT_FOUND` first), so
-                // the clause rides on the read for the session to refuse then.
+                // The clause rides on the read: the catalog that has the table answers it or
+                // refuses it where the relation resolves, as Spark does (a missing table is
+                // `TABLE_OR_VIEW_NOT_FOUND` first).
                 let travel = temporal.as_ref().map(|t| self.time_travel(t));
                 for o in options {
                     let key: Vec<&str> = o.key.parts.iter().map(|p| p.value.as_str()).collect();
                     let key = key.join(".");
                     let value = match o.value.as_ref().map(|v| &v.kind) {
+                        Some(ExprKind::Function(f)) => {
+                            let Some((scope, name)) = secret_reference(f) else {
+                                return Err(unsupported("this table option value", o.span));
+                            };
+                            opts.insert(key, OptionValue::reference(scope, name));
+                            continue;
+                        }
                         Some(ExprKind::Literal(Literal::String(s))) => s.clone(),
                         Some(ExprKind::Literal(Literal::Number { text, .. })) => text.clone(),
                         Some(ExprKind::Literal(Literal::Boolean(b))) => b.to_string(),
@@ -1270,6 +1277,35 @@ fn json_table_text(t: &crate::ast::JsonTable) -> String {
         columns.join(", "),
         if t.error_on_error { "ERROR" } else { "NULL" }
     )
+}
+
+/// The scope and key of a plain `secret('scope', 'key')` call, the only call the parser takes as
+/// a table option's value; `None` for any clause or postfix around it.
+fn secret_reference(f: &crate::ast::Function) -> Option<(&str, &str)> {
+    let [name] = &f.name.parts[..] else {
+        return None;
+    };
+    let plain = f.quantifier.is_none()
+        && f.within_group.is_empty()
+        && f.filter.is_none()
+        && f.null_treatment.is_none()
+        && f.over.is_none()
+        && f.dynamic_name.is_none();
+    if !plain || name.quoted || !name.value.eq_ignore_ascii_case("secret") {
+        return None;
+    }
+    match &f.args[..] {
+        [scope, key] if scope.name.is_none() && key.name.is_none() => {
+            match (&scope.expr.kind, &key.expr.kind) {
+                (
+                    ExprKind::Literal(Literal::String(scope)),
+                    ExprKind::Literal(Literal::String(key)),
+                ) => Some((scope, key)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]

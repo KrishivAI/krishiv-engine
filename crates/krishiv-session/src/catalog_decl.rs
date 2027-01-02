@@ -22,7 +22,7 @@
 //! krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
 //! krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 //! krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
-//! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue; default false: read-only)
+//! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue: writes; sql: views; default false: read-only)
 //! krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
 //! krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
 //!                                                                                  principal's name only: for a catalog that binds each session's user itself;
@@ -63,7 +63,7 @@ pub const DEFAULT_CATALOG_KEY: &str = "krishiv.catalog.default";
 /// `key` after `prefix`, the prefix matched in any ASCII letter case: the one prefix match of
 /// [`is_catalog_key`] and [`CatalogDeclarations::parse`], so no key one routes to the
 /// declarations is missed by the other (review 58a2 B1).
-fn strip_prefix_ci<'a>(key: &'a str, prefix: &str) -> Option<&'a str> {
+pub(crate) fn strip_prefix_ci<'a>(key: &'a str, prefix: &str) -> Option<&'a str> {
     let head = key.get(..prefix.len())?;
     head.eq_ignore_ascii_case(prefix)
         .then(|| key.get(prefix.len()..))
@@ -193,7 +193,7 @@ impl CatalogType {
                 "glue.skip-archive",
             ],
             Self::Unity => &["write"],
-            Self::Sqlite => &["catalogName"],
+            Self::Sqlite => &["catalogName", "write"],
             Self::Memory => &[],
         }
     }
