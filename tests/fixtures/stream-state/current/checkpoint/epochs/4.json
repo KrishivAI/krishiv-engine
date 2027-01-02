@@ -1,2 +1,2 @@
-{"kind":"epoch_record","format_version":1,"length":323,"writer":"01010101010101010101010101010101","start_slot":0,"record_id":"bfa636676e9646d7a5d773e966d4443b","prev_epoch":3,"crc32c":"424a82db","header_crc32c":"048d306f"}
+{"kind":"epoch_record","format_version":1,"length":323,"writer":"01010101010101010101010101010101","start_slot":0,"record_id":"6e14cdf89308480faaa4a8d0a699b398","prev_epoch":3,"crc32c":"424a82db","header_crc32c":"61a340c7"}
 {"epoch":4,"batch_timestamp_us":5,"watermark_for_late_events_us":1700000009000000,"watermark_for_eviction_us":1700000009000000,"sources":[{"id":0}],"end_offsets":[{"source":0,"split":"s0","version":1,"bytes":"0000000000000005"}],"start_offsets":[],"static_versions":[],"checkpoint":true,"conf":[],"profile":"epoch_batched"}
