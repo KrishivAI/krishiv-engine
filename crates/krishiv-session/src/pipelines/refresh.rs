@@ -88,7 +88,7 @@ async fn refresh(job: RefreshJob<'_>) -> Result<String, KrishivError> {
     };
     let dataset = spec.name.join(".");
     // From the record: the request made from it has only what the analysis reads.
-    let checks = checks::checks_from_properties(&dataset, &member.options.table_properties, false)?;
+    let checks = checks::declared(&dataset, &member.options.table_properties, false)?;
     // A session of its own: the settings and temporary views of one member are not the next's.
     let session = owner.deploy_session(
         Arc::clone(&owner.state.runtime.catalog_store),
@@ -178,9 +178,6 @@ async fn may_modify(owner: &crate::Session, member: &Member) -> Result<(), Krish
     super::deploy::require(owner, &table, Privilege::Modify).await
 }
 
-/// The temporary view the checks read the rows under, in the refresh's own session.
-const CHECKED_ROWS: &str = "__pipeline_checked_rows";
-
 /// The rows of `df` that the dataset's checks let through, as [`rows`] gives them.
 ///
 /// The query runs once and the checks read the rows it gave, so the rows that are written are the
@@ -202,8 +199,10 @@ async fn checked_rows(
     if checks.is_empty() {
         return Ok((schema, found, reservation));
     }
-    session.register_batches(CHECKED_ROWS, Arc::clone(&schema), found.clone())?;
-    let input = session.table(CHECKED_ROWS).refreshing().internal();
+    let input = session
+        .batches_frame(Arc::clone(&schema), &found)?
+        .refreshing()
+        .internal();
     match checks::apply_held(input, context, checks).await? {
         Checked::Failed(failed) => {
             log_checks(context, &failed.checks);
@@ -211,11 +210,15 @@ async fn checked_rows(
         }
         Checked::Passed(passed) => {
             log_checks(context, &passed.checks);
-            if passed.checks.iter().any(CheckRun::leaves_rows_out) {
-                rows(&passed.rows, None, sensitive, memory).await
-            } else {
-                Ok((schema, found, reservation))
+            if !passed.checks.iter().any(CheckRun::leaves_rows_out) {
+                return Ok((schema, found, reservation));
             }
+            let kept = rows(&passed.rows, None, sensitive, memory).await?;
+            // The rows the query gave are charged until both copies of them are freed.
+            drop(passed);
+            drop(found);
+            drop(reservation);
+            Ok(kept)
         }
     }
 }

@@ -181,6 +181,135 @@ fn quarantine_appends_failing_rows_once_per_run() {
     });
 }
 
+/// The checks and the rows read one run of the query.
+#[test]
+fn the_rows_returned_are_the_rows_checked() {
+    futures::executor::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(dir.path());
+        let checks = [CheckDef::new("low", "id < 50", CheckAction::Drop)];
+        for _ in 0..8 {
+            let query = "SELECT CAST(rand() * 100 AS INT) AS id FROM range(64)";
+            let rows = s.sql(query).await.unwrap();
+            let checked = apply(rows, CheckContext::new("d", "r1"), &checks)
+                .await
+                .unwrap();
+            let Checked::Passed(passed) = checked else {
+                panic!("no fail check");
+            };
+            let found = ids(&passed.rows).await;
+            assert!(found.iter().all(|id| *id < 50), "{found:?}");
+            assert_eq!(found.len() as u64, passed.checks[0].passed);
+            assert_eq!(found, ids(&passed.rows).await);
+            passed.release().await.unwrap();
+        }
+    });
+}
+
+#[cfg(feature = "delta")]
+#[test]
+fn a_source_changed_after_the_checks_changes_no_row() {
+    futures::executor::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(dir.path());
+        for text in [
+            "CREATE TABLE src (id INT) USING delta",
+            "INSERT INTO src VALUES (1), (2)",
+        ] {
+            s.sql(text).await.unwrap().collect().await.unwrap();
+        }
+        let checks = [CheckDef::new("small", "id < 10", CheckAction::Drop)];
+        let rows = s.sql("SELECT id FROM src").await.unwrap();
+        let checked = apply(rows, CheckContext::new("d", "r1"), &checks)
+            .await
+            .unwrap();
+        let Checked::Passed(passed) = checked else {
+            panic!("no fail check");
+        };
+        let more = s.sql("INSERT INTO src VALUES (3), (30)").await.unwrap();
+        more.collect().await.unwrap();
+        assert_eq!(ids(&passed.rows).await, [1, 2]);
+        passed.release().await.unwrap();
+    });
+}
+
+/// `release` frees what `apply` holds and nothing the caller cached.
+#[test]
+fn release_keeps_the_callers_cache() {
+    futures::executor::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(dir.path());
+        let query = "SELECT CAST(rand() * 1000000 AS INT) AS id FROM range(16)";
+        let rows = s.sql(query).await.unwrap();
+        let rows = rows.cache();
+        let before = ids(&rows).await;
+        let checks = [CheckDef::new("has_id", "id IS NOT NULL", CheckAction::Warn)];
+        let checked = apply(rows.clone(), CheckContext::new("d", "r1"), &checks)
+            .await
+            .unwrap();
+        let Checked::Passed(passed) = checked else {
+            panic!("no fail check");
+        };
+        assert_eq!(ids(&passed.rows).await, before);
+        passed.release().await.unwrap();
+        assert_eq!(ids(&rows).await, before);
+    });
+}
+
+#[test]
+fn a_check_is_a_boolean_expression_over_one_row() {
+    futures::executor::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(dir.path());
+        for text in [
+            "missing > 0",
+            "no_such_function(id)",
+            "id",
+            "*",
+            "count(*) > 1",
+            "sum(id) OVER () > 1",
+            "explode(array(true))",
+            "EXISTS (SELECT 1)",
+            "rand() < 2",
+            "TIMESTAMP 'now' IS NOT NULL",
+            "DATE 'today' IS NOT NULL",
+            "CURRENT_TIMESTAMP IS NOT NULL",
+            "CURRENT_DATE > DATE '2020-01-01'",
+            "to_unix_timestamp() > 0",
+        ] {
+            let checks = [CheckDef::new("c", text, CheckAction::Warn)];
+            let error = apply(input(&s).await, CheckContext::new("d", "r1"), &checks)
+                .await
+                .expect_err(text);
+            assert_eq!(
+                error.error_class(),
+                ErrorClass::KrishivPipelineCheckInvalid,
+                "{text}: {error}"
+            );
+        }
+    });
+}
+
+#[test]
+fn quarantine_refuses_a_dataset_with_its_own_columns() {
+    futures::executor::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(dir.path());
+        for column in ["_failed_checks", "_RUN_ID"] {
+            let query = format!("SELECT 1 AS id, 'mine' AS {column}");
+            for (action, refused) in [(CheckAction::Quarantine, true), (CheckAction::Drop, false)] {
+                let checks = [CheckDef::new("c", "id > 1", action)];
+                let rows = s.sql(&query).await.unwrap();
+                let checked = apply(rows, CheckContext::new("d", "r1"), &checks).await;
+                assert_eq!(checked.is_err(), refused, "{column} {action:?}");
+                if let Err(error) = checked {
+                    assert_eq!(error.error_class(), ErrorClass::KrishivPipelineCheckInvalid);
+                }
+            }
+        }
+    });
+}
+
 #[test]
 fn table_properties_declare_checks() {
     let properties = |pairs: &[(&str, &str)]| {

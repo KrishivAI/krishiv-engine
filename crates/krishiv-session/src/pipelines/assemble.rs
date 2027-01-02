@@ -15,9 +15,16 @@ use super::record::{
 };
 use super::store::DeployNames;
 use super::{
-    DatasetName, Decision, DeployPlan, DeployRequest, Effect, MemberClass, MemberPlan, MemberSpec,
-    PipelineKey,
+    DatasetName, Decision, DeployPlan, DeployRequest, Effect, MemberClass, MemberKind, MemberPlan,
+    MemberSpec, PipelineKey,
 };
+
+/// Whether a run refreshes datasets of this kind and name, and so applies their checks. A run that
+/// cannot refresh one for another reason (`refresh::check`) is refused and writes no row.
+fn refreshed(name: &DatasetName, kind: MemberKind) -> bool {
+    kind == MemberKind::MaterializedView
+        && name.first().is_some_and(|c| c != crate::catalog::CATALOG)
+}
 
 /// What the owner's analysis found about one member.
 pub(super) struct Analysed {
@@ -209,8 +216,8 @@ pub(super) fn plan(
                 .cloned()
                 .unwrap_or_else(Facts::unknown);
             if member.class != MemberClass::Removed
-                && facts.kind == super::MemberKind::StreamingTable
                 && !facts.check_actions.is_empty()
+                && !refreshed(&member.name, facts.kind)
             {
                 lints.push(CHECKS_NOT_EVALUATED.to_owned());
             }

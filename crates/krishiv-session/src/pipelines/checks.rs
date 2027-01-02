@@ -4,7 +4,8 @@
 //! that applies them to the rows a run is about to write.
 //!
 //! A row passes a check only when the expression is TRUE: FALSE and NULL do not pass. [`apply`]
-//! counts passed and failed rows per check over the whole input, then:
+//! runs the query once, holds its rows in memory and counts passed and failed rows per check over
+//! all of them, then:
 //! - any failed `fail` check: nothing is written; [`Checked::Failed`] has the error, the counts and
 //!   a sample of failing rows;
 //! - otherwise rows failing a `quarantine` check are appended to `<dataset>__quarantine`, rows
@@ -12,19 +13,28 @@
 //!
 //! The quarantine table is committed before the caller writes the dataset, under an idempotency key
 //! made of the run and the dataset, so a retried run appends the quarantined rows once.
+//!
+//! [`resolve`] analyses each expression over the dataset's columns before any row is read: a deploy
+//! calls it as the deployer and as the owner, a refresh as the owner. It admits an expression over
+//! the columns of one row and nothing else, so a check reads no table of its own.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use arrow_array::{Array, Int64Array, RecordBatch};
+use futures::StreamExt as _;
 use krishiv_common::error::{
     InternalError, KrishivError, KrishivPipelineCheckFailed, KrishivPipelineCheckInvalid,
 };
 use krishiv_exec::planner::IDEMPOTENCY_KEY_OPTION;
-use krishiv_plan::{Expr, ExprNode};
+use krishiv_plan::analyzer::SecurableUse;
+use krishiv_plan::{Expr, ExprNode, LogicalPlan, PlanNode, ResolvedExpr};
+use krishiv_sql::ParserOptions;
+use krishiv_types::DataType;
 
 use super::plan_fields::check_property;
-use crate::functions::{array, array_compact, coalesce, count, count_if, expr, lit, when};
+use crate::functions::{array, array_compact, coalesce, count, count_if, expr_with, lit, when};
+use crate::rows_reservation::RowsReservation;
 use crate::{Column, DataFrame};
 
 /// The prefix of the table properties that declare checks.
@@ -158,20 +168,22 @@ pub struct PassedRows {
     pub rows: DataFrame,
     /// The counts per check, in declaration order.
     pub checks: Vec<CheckRun>,
-    /// The input [`apply`] cached.
-    cached: Option<DataFrame>,
+    /// The charge of the input [`apply`] holds in memory, which `rows` reads.
+    held: Option<RowsReservation>,
 }
 
 impl PassedRows {
-    /// Releases the cached input. Call it after writing [`rows`](Self::rows).
+    /// Frees the input [`apply`] holds in memory. Call it after writing [`rows`](Self::rows). What
+    /// the caller cached stays cached.
     ///
     /// # Errors
-    /// The error of releasing the cache.
+    /// None at present.
     pub async fn release(self) -> Result<(), KrishivError> {
-        match self.cached {
-            Some(input) => input.unpersist().await.map(|_| ()),
-            None => Ok(()),
-        }
+        let Self { rows, held, .. } = self;
+        // The rows go before their charge does.
+        drop(rows);
+        drop(held);
+        Ok(())
     }
 }
 
@@ -203,8 +215,23 @@ fn invalid(dataset: &str, check: &str, reason: impl Into<String>) -> KrishivErro
 /// # Errors
 /// `KRISHIV_PIPELINE_CHECK_INVALID`: an unknown property or action, a check without an expression or
 /// an action, an expression that does not parse or is not deterministic, or an action the target
-/// does not take.
+/// does not take. The expression is parsed with the default settings and its columns are not
+/// looked up: [`apply`] does that.
 pub fn checks_from_properties(
+    dataset: &str,
+    properties: &BTreeMap<String, String>,
+    cdc: bool,
+) -> Result<Vec<CheckDef>, KrishivError> {
+    let checks = declared(dataset, properties, cdc)?;
+    for check in &checks {
+        parsed(dataset, check, &ParserOptions::default())?;
+    }
+    Ok(checks)
+}
+
+/// [`checks_from_properties`] with the expressions as they are written. Their syntax depends on the
+/// settings of the dataset's definition, which [`resolve`] parses them with.
+pub(super) fn declared(
     dataset: &str,
     properties: &BTreeMap<String, String>,
     cdc: bool,
@@ -257,11 +284,16 @@ pub fn checks_from_properties(
                     "an Auto CDC target takes only warn and fail",
                 ));
             }
-            let check = CheckDef::new(name, text, action);
-            passes(dataset, &check)?;
-            Ok(check)
+            Ok(CheckDef::new(name, text, action))
         })
         .collect()
+}
+
+/// Whether the function `name`, in lower case, called with `args` arguments can give another value
+/// for the same row.
+fn changes(name: &str, args: usize) -> bool {
+    NON_DETERMINISTIC.contains(&name)
+        || (args == 0 && matches!(name, "unix_timestamp" | "to_unix_timestamp"))
 }
 
 /// The name of a non-deterministic function or a subquery in `e`.
@@ -269,9 +301,7 @@ fn non_deterministic(e: &Expr) -> Option<String> {
     match &e.node {
         ExprNode::Function(f) => {
             let name = f.name.to_ascii_lowercase();
-            if NON_DETERMINISTIC.contains(&name.as_str())
-                || (name == "unix_timestamp" && f.args.is_empty())
-            {
+            if changes(&name, f.args.len()) {
                 return Some(name);
             }
         }
@@ -287,18 +317,161 @@ fn non_deterministic(e: &Expr) -> Option<String> {
     found
 }
 
-/// The expression of `check` that is TRUE for a passing row and FALSE for every other.
-fn passes(dataset: &str, check: &CheckDef) -> Result<Column, KrishivError> {
-    let column = expr(&check.expr)
+/// The expression of `check`, parsed with `options`.
+fn parsed(
+    dataset: &str,
+    check: &CheckDef,
+    options: &ParserOptions,
+) -> Result<Column, KrishivError> {
+    let column = expr_with(&check.expr, options)
         .map_err(|_| invalid(dataset, &check.name, "the expression does not parse"))?;
-    if let Some(what) = non_deterministic(&column.expr) {
-        return Err(invalid(
-            dataset,
-            &check.name,
-            format!("the expression is not deterministic: {what}"),
-        ));
+    match non_deterministic(&column.expr) {
+        Some(what) => Err(not_deterministic(dataset, check, &what)),
+        None => Ok(column),
     }
-    Ok(coalesce([column, lit(false)]))
+}
+
+fn not_deterministic(dataset: &str, check: &CheckDef, what: &str) -> KrishivError {
+    invalid(
+        dataset,
+        &check.name,
+        format!("the expression is not deterministic: {what}"),
+    )
+}
+
+/// The checks of a dataset, analysed over its columns.
+#[derive(Default)]
+pub(super) struct Resolved<'a> {
+    /// Each check with the expression that is TRUE for a passing row and FALSE for every other.
+    pub(super) passing: Vec<(&'a CheckDef, Column)>,
+    /// What the expressions use, such as the functions they call.
+    pub(super) securables: Vec<SecurableUse>,
+    /// Whether an expression runs code a user wrote.
+    pub(super) user_code: bool,
+}
+
+/// Analyses `checks` over the columns of `input`, a frame over rows in memory, in its session: the
+/// principal, settings and catalog are those of the session. No row is read.
+///
+/// # Errors
+/// `KRISHIV_PIPELINE_CHECK_INVALID`: an expression that does not parse with `options`, does not
+/// resolve, is not BOOLEAN, is not deterministic or is more than an expression over one row's
+/// columns; a `quarantine` check of a dataset with a column of the quarantine table's own. The
+/// denial of something an expression uses is returned as it is.
+pub(super) async fn resolve<'a>(
+    input: &DataFrame,
+    dataset: &str,
+    checks: &'a [CheckDef],
+    options: &ParserOptions,
+) -> Result<Resolved<'a>, KrishivError> {
+    let mut found = Resolved::default();
+    if let Some(check) = checks.iter().find(|c| c.action == CheckAction::Quarantine) {
+        let schema = input.schema().await?;
+        for column in [FAILED_CHECKS_COLUMN, RUN_ID_COLUMN] {
+            if schema
+                .fields()
+                .iter()
+                .any(|f| f.name().eq_ignore_ascii_case(column))
+            {
+                return Err(invalid(
+                    dataset,
+                    &check.name,
+                    format!("the dataset has a column {column}, which the quarantine table adds"),
+                ));
+            }
+        }
+    }
+    for check in checks {
+        let refused = |reason: &str| invalid(dataset, &check.name, reason);
+        let raw = parsed(dataset, check, options)?;
+        let passes = coalesce([raw.clone(), lit(false)]);
+        let analysis = input
+            .select([raw, passes.clone()])
+            .action_analysis()
+            .await
+            .map_err(|e| {
+                if e.sql_state() == Some(INSUFFICIENT_PRIVILEGE) {
+                    e
+                } else {
+                    refused(&format!("the expression cannot be analysed: {e}"))
+                }
+            })?;
+        let analyzed = &analysis.analyzed;
+        let [first, _] = analyzed.output.as_slice() else {
+            return Err(refused("the expression is not one column"));
+        };
+        if first.data_type != DataType::Boolean {
+            return Err(refused(&format!(
+                "the expression is {} and not BOOLEAN",
+                first.data_type
+            )));
+        }
+        let plan = analyzed.plan.root();
+        match not_of_one_row(plan) {
+            Some(Found::Clock(what)) => return Err(not_deterministic(dataset, check, &what)),
+            Some(Found::Relation) => {
+                return Err(refused(
+                    "the expression is not one over the columns of a single row",
+                ));
+            }
+            None if !krishiv_plan::plan_is_deterministic(plan) => {
+                return Err(refused("the expression is not deterministic"));
+            }
+            None => {}
+        }
+        found.securables.extend(analyzed.securables.iter().cloned());
+        found.user_code |=
+            krishiv_plan::user_function(plan).is_some() || analysis.env.catalog.loaded_user_code();
+        found.passing.push((check, passes));
+    }
+    Ok(found)
+}
+
+/// The SQLSTATE of a refused privilege.
+const INSUFFICIENT_PRIVILEGE: &str = "42501";
+
+/// What an analysed check must not hold.
+enum Found {
+    /// A function whose value can differ between two runs over the same row.
+    Clock(String),
+    /// A subquery, an aggregate, a window, a generator or another relation.
+    Relation,
+}
+
+/// What `plan`, an analysed projection of a check over its dataset, holds besides an expression
+/// over one row's columns. Names are not enough: analysis turns `TIMESTAMP 'now'` and a bare
+/// `CURRENT_TIMESTAMP` into clock calls and a SQL function into its body.
+fn not_of_one_row(plan: &Arc<LogicalPlan>) -> Option<Found> {
+    let mut exprs: Vec<&Arc<Expr>> = Vec::new();
+    let mut plans = vec![plan];
+    while let Some(p) = plans.pop() {
+        // Each of these has at most one input, so the one leaf is the dataset itself.
+        match &p.node {
+            PlanNode::Project { .. } | PlanNode::SubqueryAlias { .. } => {}
+            PlanNode::Read(_) | PlanNode::Scan(_) => continue,
+            _ => return Some(Found::Relation),
+        }
+        p.for_each_expr(&mut |e| exprs.push(e));
+        p.for_each_child(&mut |c| plans.push(c));
+    }
+    let mut seen = HashSet::new();
+    while let Some(e) = exprs.pop() {
+        if !seen.insert(Arc::as_ptr(e).addr()) {
+            continue;
+        }
+        match &e.node {
+            ExprNode::Subquery { .. } => return Some(Found::Relation),
+            ExprNode::Resolved(ResolvedExpr::Function(f)) => {
+                let name = f.id.name().to_ascii_lowercase();
+                if changes(&name, f.args.len()) {
+                    return Some(Found::Clock(name));
+                }
+            }
+            _ => {}
+        }
+        e.for_each_child(&mut |c| exprs.push(c));
+    }
+    None
 }
 
 /// TRUE for a row that passes every one of `checks` with one of `actions`.
@@ -330,56 +503,66 @@ fn counts(batches: &[RecordBatch], width: usize) -> Result<Vec<u64>, KrishivErro
         .collect()
 }
 
-/// Applies `checks` to `rows`, the rows a run is about to write to `context.dataset`. The rows are
-/// cached, so the query runs once.
+/// Applies `checks` to `rows`, the rows a run is about to write to `context.dataset`. The query runs
+/// once: its rows are held in memory, charged to the session's pool, until the result is dropped or
+/// [released](PassedRows::release), and both the checks and [`PassedRows::rows`] read those. What a
+/// source changes meanwhile is not seen. Without checks the rows are returned as they are.
 ///
 /// # Errors
 /// `KRISHIV_PIPELINE_CHECK_INVALID` for a check that cannot be applied, and the errors of running
-/// the query and of writing the quarantine table. A failed `fail` check is not an error here: it is
-/// [`Checked::Failed`].
+/// the query, also at the memory limit, and of writing the quarantine table. A failed `fail` check
+/// is not an error here: it is [`Checked::Failed`].
 pub async fn apply(
     rows: DataFrame,
     context: CheckContext<'_>,
     checks: &[CheckDef],
 ) -> Result<Checked, KrishivError> {
-    let passing = passing(context, checks)?;
-    let input = rows.persist(crate::StorageLevel::MEMORY_AND_DISK);
-    match apply_to(&input, context, &passing).await {
-        Ok(Checked::Passed(mut passed)) => {
-            passed.cached = Some(input);
-            Ok(Checked::Passed(passed))
-        }
-        Ok(failed) => {
-            input.unpersist().await?;
-            Ok(failed)
-        }
-        Err(e) => {
-            // The first error is the one to report.
-            let _ = input.unpersist().await;
-            Err(e)
-        }
+    if checks.is_empty() {
+        return Ok(Checked::Passed(Box::new(PassedRows {
+            rows,
+            checks: Vec::new(),
+            held: None,
+        })));
     }
+    let schema = rows.schema().await?;
+    let session = rows.session.clone();
+    // Before the query runs, so that a check that cannot be applied costs nothing.
+    resolve(
+        &session.batches_frame(Arc::clone(&schema), &[])?,
+        context.dataset,
+        checks,
+        &session.parser_options(),
+    )
+    .await?;
+    let mut held = RowsReservation::new(&session.state.memory);
+    let mut batches = Vec::new();
+    let mut stream = rows.internal().execute_stream().await?;
+    while let Some(batch) = stream.next().await {
+        let batch = batch?;
+        held.reserve(batch.get_array_memory_size())?;
+        batches.push(batch);
+    }
+    drop(stream);
+    let input = session.batches_frame(schema, &batches)?;
+    // The frame has its own copy.
+    drop(batches);
+    let mut checked = apply_held(input, context, checks).await?;
+    if let Checked::Passed(passed) = &mut checked {
+        passed.held = Some(held);
+    }
+    Ok(checked)
 }
 
-/// [`apply`] for rows that every read gives the same, such as rows in memory: nothing is cached. A
-/// frame that reads no cache ([`DataFrame::refreshing`]) needs this one.
+/// [`apply`] for a frame over rows in memory, which every read gives the same. The caller holds
+/// their charge.
 pub(super) async fn apply_held(
     rows: DataFrame,
     context: CheckContext<'_>,
     checks: &[CheckDef],
 ) -> Result<Checked, KrishivError> {
-    apply_to(&rows, context, &passing(context, checks)?).await
-}
-
-/// Each check with the expression that is TRUE for a passing row.
-fn passing<'a>(
-    context: CheckContext<'_>,
-    checks: &'a [CheckDef],
-) -> Result<Vec<(&'a CheckDef, Column)>, KrishivError> {
-    checks
-        .iter()
-        .map(|c| Ok((c, passes(context.dataset, c)?)))
-        .collect()
+    let options = rows.session.parser_options();
+    let found = resolve(&rows, context.dataset, checks, &options).await?;
+    apply_to(&rows, context, &found.passing).await
 }
 
 async fn apply_to(
@@ -402,7 +585,7 @@ async fn apply_to(
     Ok(Checked::Passed(Box::new(PassedRows {
         rows,
         checks,
-        cached: None,
+        held: None,
     })))
 }
 

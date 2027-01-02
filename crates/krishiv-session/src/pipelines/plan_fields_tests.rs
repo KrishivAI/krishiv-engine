@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use krishiv_common::secret::OptionValue;
-use krishiv_plan::analyzer::{BuiltinFunctions, FunctionLookup, FunctionRegistry, SparkProfile};
+use krishiv_plan::analyzer::{
+    BuiltinFunctions, FunctionLookup, FunctionRegistry, Privilege, SparkProfile,
+};
 use krishiv_plan::{FunctionId, LogicalPlan, PlanNode, ReadSource};
 
 use super::{CHECKS_NOT_EVALUATED, Facts, connections};
@@ -207,8 +209,44 @@ async fn only_checks_no_run_applies_are_said_not_to_be_evaluated() {
         lints.iter().any(|lint| lint == CHECKS_NOT_EVALUATED)
     };
     assert!(said("stream"));
-    assert!(!said("view"));
+    // A run refuses a materialized view of the session catalog.
+    assert!(said("view"));
     assert!(!said("plain"));
+}
+
+/// A check's expression is analysed as the deployer, as the dataset's query is.
+#[tokio::test]
+async fn a_check_uses_only_what_the_deployer_may() {
+    let f = Fixture::new().await;
+    f.session
+        .sql("CREATE FUNCTION guarded(x BIGINT) RETURNS BOOLEAN RETURN x > 0")
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let graph = |name: &str, check: &str| {
+        vec![with_properties(
+            mv(name, "SELECT CAST(k AS BIGINT) AS k FROM src"),
+            &[
+                ("krishiv.check.c.expr", check),
+                ("krishiv.check.c.action", "drop"),
+            ],
+        )]
+    };
+    let user = f.as_user("bob", &[("guarded", Privilege::Select)]);
+    let pipelines = user.pipelines();
+    let error = pipelines
+        .deploy(f.request("p", graph("m", "guarded(k)")))
+        .await
+        .unwrap_err();
+    assert_eq!(error.sql_state(), Some("42501"), "{error}");
+    pipelines
+        .deploy(f.request("p", graph("m", "k > 0")))
+        .await
+        .unwrap();
+    // One who may call it may use it.
+    deploy(&f.session, f.request("q", graph("other", "guarded(k)"))).await;
 }
 
 #[tokio::test]

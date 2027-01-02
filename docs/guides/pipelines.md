@@ -103,12 +103,14 @@ passes when the expression is true; false and NULL fail. A run tests the rows it
 | `fail` | ends the dataset's refresh with `KRISHIV_PIPELINE_CHECK_FAILED`; the table keeps its last snapshot |
 | `quarantine` | not available for a table of a declared catalog yet: the deploy is refused |
 
-The expression reads the dataset's columns. A deploy refuses a check with a missing half, an unknown action, an
-expression that does not parse, a subquery or a function that is not deterministic, such as `rand()` or
-`current_timestamp()`, and a check on a temporary view or a sink.
+The expression is a BOOLEAN expression over the columns of one row of the dataset, read with the settings of the
+dataset's query. You need the same privileges for what it uses, such as a function, as for the query. A deploy refuses
+a check with a missing half, an unknown action or an expression that does not resolve; a subquery, also one inside a SQL
+function; an aggregate, window or generator function; a function that is not deterministic, such as `rand()`,
+`current_timestamp()` or `TIMESTAMP 'now'`; and a check on a temporary view or a sink.
 
-A run does not refresh a streaming table of a pipeline yet, so the checks of one are not evaluated. The plan of a deploy
-says so for each streaming table that declares checks.
+A run does not refresh a streaming table or a dataset of the session catalog yet, so the checks of those are not
+evaluated. The plan of a deploy says so for each of them that declares checks.
 
 A pipeline can also be defined in code:
 

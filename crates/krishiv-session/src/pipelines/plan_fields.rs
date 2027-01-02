@@ -16,7 +16,7 @@ use super::{DatasetName, Definition, MemberKind, MemberSpec};
 /// Stands for a value a record or a caller leaves out.
 pub(super) const UNKNOWN: &str = "unknown";
 
-/// The lint of a streaming table that declares checks: a run does not refresh it yet.
+/// The lint of a dataset that declares checks and that no run refreshes yet: see `refresh::check`.
 pub(super) const CHECKS_NOT_EVALUATED: &str = "the declared checks are not evaluated";
 
 /// What a plan says of one member that does not come from the comparison.

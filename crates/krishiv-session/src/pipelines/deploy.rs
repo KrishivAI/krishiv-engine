@@ -367,10 +367,11 @@ fn check_member(
     }
 }
 
-/// Refuses a member whose checks are not valid, or cannot be applied where the member is.
+/// Refuses a member whose checks are not declared in full, or cannot be applied where the member is.
+/// Their expressions are analysed with the graph (`analysis::analyse_graph`).
 pub(super) fn check_member_checks(member: &MemberSpec, declared: bool) -> Result<(), KrishivError> {
     let dataset = member.name.join(".");
-    let found = checks::checks_from_properties(&dataset, &member.table_properties, false)?;
+    let found = checks::declared(&dataset, &member.table_properties, false)?;
     if let (false, Some(check)) = (persisted(member), found.first()) {
         return Err(KrishivPipelineCheckInvalid {
             check: check.name.clone(),

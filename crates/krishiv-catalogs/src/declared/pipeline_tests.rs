@@ -392,6 +392,42 @@ fn a_check_that_cannot_run_is_refused_at_deploy() {
         let error = deploy_checked(&s, "SELECT 1L AS id, 'a' AS name", &checks).unwrap_err();
         assert_eq!(error.error_class().name(), class, "{action}: {error}");
     }
+    sql(
+        &s,
+        "CREATE FUNCTION known(x BIGINT) RETURNS BOOLEAN RETURN EXISTS (SELECT 1 WHERE x > 0)",
+    );
+    for text in [
+        "missing > 0",
+        "count(*) > 1",
+        "id",
+        "known(id)",
+        "TIMESTAMP 'now' IS NOT NULL",
+        "CURRENT_TIMESTAMP IS NOT NULL",
+    ] {
+        let checks = [("c", text, "warn")];
+        let error = deploy_checked(&s, "SELECT 1L AS id, 'a' AS name", &checks).unwrap_err();
+        let class = error.error_class().name();
+        assert_eq!(class, "KRISHIV_PIPELINE_CHECK_INVALID", "{text}: {error}");
+    }
+}
+
+/// A check is read with the settings its dataset's query is read with.
+#[test]
+fn a_check_is_parsed_with_the_settings_of_its_dataset() {
+    let dir = tempfile::tempdir().unwrap();
+    let warehouse = tempfile::tempdir().unwrap();
+    let (server, _lake) = catalog(&optional_table(dir.path()), &[]);
+    let quoted = [
+        ("spark.sql.ansi.enabled", "true"),
+        ("spark.sql.ansi.doubleQuotedIdentifiers", "true"),
+    ];
+    let s = session_with(&server, warehouse.path(), "true", &quoted);
+    let query =
+        "SELECT CAST(id AS BIGINT) AS id, name FROM VALUES (1, 'a'), (2, 'b') AS t(id, name)";
+    // As a string, "name" equals 'b' in no row.
+    deploy_checked(&s, query, &[("b", "\"name\" = 'b'", "drop")]).unwrap();
+    run(&s).unwrap();
+    assert_eq!(rows(&s, TARGET), pairs(&[(2, "b")]));
 }
 
 /// The checks read the rows the run writes, not a second run of the query: every run that commits
