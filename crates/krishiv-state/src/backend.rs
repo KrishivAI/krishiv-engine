@@ -210,7 +210,9 @@ pub trait StateHandle: Send + Sync {
     ///
     /// Returns the snapshot whose state the closed instance holds exactly, for a later
     /// [`Restore::in_place`]. `None` when there is none or it is not certain: a write after the last
-    /// commit, a failure, or a backend that always restores into a copy (the default).
+    /// commit, a failure, a newer writer in the same instance, or a backend that always restores into a copy (the
+    /// default). A writer that opens the instance after this close is not seen: the caller's record of the runs must
+    /// tell that.
     fn close(self: Box<Self>) -> BoxFuture<'static, Option<StateSnapshot>> {
         drop(self);
         Box::pin(std::future::ready(None))

@@ -65,6 +65,23 @@ fn warns_once_per_crossing() {
     assert_eq!(at(&mut sizes, 120), (120, true), "a new crossing");
 }
 
+/// Half of an odd limit is not a whole number of bytes: everything below it counts.
+#[test]
+fn an_odd_limit_warns_again_from_just_below_half() {
+    for (limit, below) in [(101, 50), (1, 0)] {
+        let mut sizes = StateSizes::default();
+        sizes.set_limit(Some(limit));
+        assert!(at(&mut sizes, limit).1, "{limit}");
+        assert!(!at(&mut sizes, below).1, "{limit}");
+        assert!(at(&mut sizes, limit).1, "{limit}: a new crossing");
+    }
+    let mut sizes = StateSizes::default();
+    sizes.set_limit(Some(101));
+    assert!(at(&mut sizes, 101).1);
+    assert!(!at(&mut sizes, 51).1);
+    assert!(!at(&mut sizes, 101).1, "51 is not below half");
+}
+
 #[test]
 fn the_warning_names_the_setting_and_the_largest_operator() {
     let mut sizes = StateSizes::default();

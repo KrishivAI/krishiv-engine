@@ -240,6 +240,9 @@ async fn run_generation(
     let mut settings = run.settings.clone();
     settings.extend(conf.iter().map(|(k, v)| (k.clone(), v.clone())));
 
+    // A bad value refuses the start, before the sink or the caller hears of it.
+    let state_size_warning = state_size_warn_bytes(&settings)?;
+
     let start = local_start(restored, &run.sink_id);
     // No task runs yet and no transaction of an older run is kept: this drops the rows that a
     // failed run of the same sink object staged, before their epochs are replayed.
@@ -342,7 +345,7 @@ async fn run_generation(
         .with_retention(
             Retention::read(log, min_epochs_to_retain(&settings)?, started.start_slot).await?,
         )
-        .with_state_size_warning(state_size_warn_bytes(&settings)?)
+        .with_state_size_warning(state_size_warning)
         .resume(stored.resume(&io, restored, &started.replay).await?)?;
 
         let result = run_epochs(&mut epochs, &io, run, profile, &settings, env).await;

@@ -204,8 +204,9 @@ pub struct Restore<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct InPlace {
     /// How deep to check the files the instance reads beyond those of the checkpoint: a compaction after the last
-    /// commit makes such files, and the check of the checkpoint does not see them.
-    pub verify: VerifyDepth,
+    /// commit makes such files, and the check of the checkpoint does not see them. `None`: not at all, so a copy
+    /// is made where there are any. That is for a start that checks the files of the checkpoint in full only later.
+    pub verify: Option<VerifyDepth>,
     /// The ancestry limit a copy must keep, where the backend makes one after all; 0 is no limit. The caller checked
     /// its limit for a start without a copy.
     pub max_ancestors: u32,
@@ -229,7 +230,7 @@ impl<'a> Restore<'a> {
     pub fn in_place_for_tests(snapshots: &'a [StateSnapshot]) -> Option<Self> {
         Self::for_tests(snapshots).map(|r| Self {
             in_place: Some(InPlace {
-                verify: VerifyDepth::Structure,
+                verify: Some(VerifyDepth::Structure),
                 max_ancestors: 0,
             }),
             ..r

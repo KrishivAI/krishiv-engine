@@ -7,7 +7,9 @@ use futures::TryStreamExt as _;
 
 use super::durable::durable;
 use super::*;
-use crate::generation::{EndReason, GenerationEnd, GenerationStart, VerifyOutcome};
+use crate::generation::{
+    EndReason, GenerationEnd, GenerationStart, OnCorruptCheckpoint, VerifyOutcome,
+};
 use crate::recovery::Started;
 
 /// One query: its log, its state and what it may take.
@@ -32,10 +34,14 @@ impl Query {
     }
 
     async fn start(&self) -> (Started, OpenState) {
+        self.start_with(OnCorruptCheckpoint::Previous).await
+    }
+
+    async fn start_with(&self, on_corrupt: OnCorruptCheckpoint) -> (Started, OpenState) {
         let checks = starting(&self.state, plan(2), &self.budget, &self.pool);
-        let started = start(&self.log, &config(&self.state), &checks)
-            .await
-            .unwrap();
+        let mut config = config(&self.state);
+        config.on_corrupt_checkpoint = on_corrupt;
+        let started = start(&self.log, &config, &checks).await.unwrap();
         let open = checks.open(&started).await.unwrap();
         (started, open)
     }
@@ -67,6 +73,31 @@ impl Query {
         let (claim, closed_at) = open.close_at(Some(&m)).await;
         drop(claim);
         (started, closed_at)
+    }
+
+    /// How many files of the state have `part` in their path.
+    async fn files(&self, part: &str) -> usize {
+        let files = self.store.list(Some(&Path::from("q/state")));
+        let files: Vec<_> = files.try_collect().await.unwrap();
+        (files.iter())
+            .filter(|f| f.location.as_ref().contains(part))
+            .count()
+    }
+
+    /// Whether a compaction ended within two seconds: it writes its files, then a manifest that names them.
+    async fn compacted(&self) -> bool {
+        let tables = self.files("/compacted/").await;
+        let mut manifests = None;
+        for _ in 0..200 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            let now = self.files("/manifest/").await;
+            match manifests {
+                Some(before) if now > before => return true,
+                None if self.files("/compacted/").await > tables => manifests = Some(now),
+                _ => {}
+            }
+        }
+        false
     }
 
     /// The instances there are, as their directories.
@@ -117,6 +148,42 @@ async fn runs_after_clean_ends_go_on_in_the_same_instances() {
         q.end(&started, closed_at).await;
         assert_eq!(q.instances().await, first);
     }
+}
+
+/// A compaction after the last checkpoint leaves files that only the instance names. The check that a start owes in the
+/// background reads the files of the checkpoint, so such a start clones; one that owes none checks them itself.
+#[tokio::test]
+async fn files_that_the_background_check_never_reads_are_not_gone_on_with() {
+    let q = Query::new().await;
+    let (started, mut open) = q.start().await;
+    let mut epoch = 0;
+    let newest = loop {
+        epoch += 1;
+        assert!(epoch < 40, "no compaction after a checkpoint");
+        let m = q.checkpoint(&started, &mut open, epoch).await;
+        if epoch >= 4 && q.compacted().await {
+            break m;
+        }
+    };
+    let (claim, closed_at) = open.close_at(Some(&newest)).await;
+    drop(claim);
+    assert_eq!(closed_at, Some(epoch));
+    q.end(&started, closed_at).await;
+    let first = q.instances().await;
+
+    let (started, open) = q.start_with(OnCorruptCheckpoint::Fail).await;
+    assert!(started.reopen && started.background.is_none());
+    assert_eq!(rows(&open, epoch).await, expected(2, epoch));
+    assert_eq!(q.instances().await, first);
+    let (claim, closed_at) = open.close_at(Some(&newest)).await;
+    drop(claim);
+    assert_eq!(closed_at, Some(epoch));
+    q.end(&started, closed_at).await;
+
+    let (started, open) = q.start().await;
+    assert!(started.reopen && started.background.is_some());
+    assert_eq!(rows(&open, epoch).await, expected(2, epoch));
+    assert!(q.instances().await.len() > first.len());
 }
 
 /// A run without a commit leaves the instances as it found them: the one after it may go on as well.

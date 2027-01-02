@@ -163,15 +163,14 @@ impl SlateDbBackend {
         Ok(files_in(root, &manifest))
     }
 
-    /// Checks at `depth` each file the instance at `root` reads by `manifest` but not by the checkpoint of `handle`,
-    /// which the check of the snapshot covers.
-    pub(super) async fn check_later_files(
+    /// The files the instance at `root` reads by `manifest` but not by the checkpoint of `handle`, which the check
+    /// of the snapshot covers.
+    pub(super) async fn later_files(
         &self,
         root: Path,
         manifest: &VersionedManifest,
         handle: &SlateHandle,
-        depth: VerifyDepth,
-    ) -> Result<(), VerifyError> {
+    ) -> Result<Vec<SnapshotFile>, VerifyError> {
         let mut later = files_in(root, manifest);
         let known: HashSet<Path> = self
             .snapshot_files(handle)
@@ -180,7 +179,16 @@ impl SlateDbBackend {
             .map(|f| f.path)
             .collect();
         later.retain(|f| !known.contains(&f.path));
-        stream::iter(later)
+        Ok(later)
+    }
+
+    /// Checks each of `files` at `depth`.
+    pub(super) async fn check_files(
+        &self,
+        files: Vec<SnapshotFile>,
+        depth: VerifyDepth,
+    ) -> Result<(), VerifyError> {
+        stream::iter(files)
             .map(|file| async move { self.check_file(&file, depth).await })
             .buffer_unordered(FILE_CONCURRENCY)
             .try_collect()

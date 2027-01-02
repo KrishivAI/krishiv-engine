@@ -56,7 +56,8 @@ impl SlateDbBackend {
     }
 
     /// The handle that goes on at `epoch` in the instance that wrote `snapshot` (decoded: `src`), or `None` where only
-    /// a clone will do. `verify`: how deep to check the files the checkpoint does not name.
+    /// a clone will do. `verify`: how deep to check the files the checkpoint does not name; with `None` there
+    /// may be none.
     #[expect(
         clippy::too_many_arguments,
         reason = "the parts of one `open` call, already checked there"
@@ -69,7 +70,7 @@ impl SlateDbBackend {
         epoch: EpochId,
         src: &SlateHandle,
         snapshot: &StateSnapshot,
-        verify: VerifyDepth,
+        verify: Option<VerifyDepth>,
     ) -> Option<SlateDbHandle> {
         if src.groups != *groups || snapshot.format_version != SLATEDB_FORMAT_VERSION {
             return None;
@@ -81,9 +82,13 @@ impl SlateDbBackend {
         if !self.goes_on(&found, src.checkpoint) {
             return None;
         }
-        self.check_later_files(self.full(&rel), &found, src, verify)
-            .await
-            .ok()?;
+        let later = self.later_files(self.full(&rel), &found, src);
+        let later = later.await.ok()?;
+        match verify {
+            Some(depth) => self.check_files(later, depth).await.ok()?,
+            None if later.is_empty() => {}
+            None => return None,
+        }
         let db = self.open_writer(&rel).await.ok()?;
         // And after: a later run may have removed the instance in between. This one is then empty, never the state.
         let opened = db.manifest();

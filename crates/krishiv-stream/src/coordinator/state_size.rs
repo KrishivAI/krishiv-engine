@@ -83,7 +83,7 @@ impl StateSizes {
                      operator {largest}.",
                     STREAM_STATE_SIZE_WARN_BYTES.key
                 ));
-            } else if bytes < limit / 2 {
+            } else if bytes < limit.div_ceil(2) {
                 self.warned = false;
             }
         }

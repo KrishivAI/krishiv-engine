@@ -20,7 +20,7 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
 - `backend.rs`: `StateBackend` (`open(ns, generation, groups, slots: &StateSlots, from: Option<Restore>)`, the only
   restore path (`Restore` = the checkpoint's epoch, the snapshots it names and `in_place`: the caller's proof that the
   run before ended with exactly this state, so the backend may go on in its instance, with the verify depth for files the
-  checkpoint does not name and the ancestry limit of a copy made after all (`InPlace`); `None` for a new query);
+  checkpoint does not name (`None`: a copy where there are any) and the ancestry limit of a copy made after all (`InPlace`); `None` for a new query);
   one handle holds every state of an operator over its key groups, told apart by their slots; `slots`
   names the live ones and the retired ones, whose rows the first commit after the open deletes (a range per key group
   and slot, made as it is deleted, never buffered);
@@ -56,11 +56,11 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   with a pool then keeps nothing until the next claim (databases may still be closing). `stats()` counts hits and misses.
 - `verify.rs`: `VerifyDepth` and `VerifyError`, what `StateBackend::verify` checks before a restore and why it refuses.
 - `StateHandle::close` waits until the handle's background work has stopped and returns the snapshot whose state the
-  closed instance holds exactly (`None` after an uncommitted write, a failure or a fence SlateDB noticed); a drop closes without waiting.
+  closed instance holds exactly (`None` after an uncommitted write, a failure or when a newer writer has the instance, which the close asks the store, for at most ten seconds); a drop closes without waiting.
 - `slate/` (feature `slatedb`, default on; dependents take it off until a binary needs durable state):
   `SlateDbBackend` over SlateDB 0.18.1, WAL off (ADR 0019 update 2026-12-10). One instance per open handle, but for a
   reopen in place (`reopen.rs`: same key groups, one source, checkpoint still there, no parent outside the root, files of
-  a compaction after the checkpoint whole;
+  a compaction after the checkpoint whole, or none when the caller checks the checkpoint's files only later;
   else a clone), at a new path `state/<op>/<start>-<end>/g<generation>-<uuid>` under the backend root (a clone into an existing clone's path returns
   it as it is, so a fixed path would let a replacement task read a dead attempt's flushed writes). Writes buffer in
   the handle; `flush` writes them into the instance; reads use the SlateDB snapshot of the last commit (the newest

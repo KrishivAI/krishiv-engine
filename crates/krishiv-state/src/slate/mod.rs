@@ -151,6 +151,9 @@ const DELETE_SCAN_CONCURRENCY: usize = 16;
 /// that many files.
 const L0_MAX_SSTS: usize = 64;
 
+/// How long a close waits for the newest manifest, which tells whether another writer has the instance.
+const CLOSE_READ: Duration = Duration::from_secs(10);
+
 /// How often the compactor looks for work, and its worker for a job. At SlateDB's default of 5 s, commits every second
 /// leave five files or more before a compaction can even start. The price is more requests of the store, also from an
 /// instance that does nothing.
@@ -1279,14 +1282,24 @@ impl StateHandle for SlateDbHandle {
                 && self.buffer.is_empty()
                 && self.invalid.is_none()
                 && self.broken.is_none();
+            // The writer epoch this instance was opened with: a newer writer has a higher one.
+            let own = db.manifest().writer_epoch();
             // An error leaves nothing to undo: a later open then never reuses this instance. A close
             // cancelled half way leaves `closed` false, so the drop starts it again.
             let closed = db.close().await;
             self.closed = true;
-            // A close also returns `Ok` after a newer writer fenced this one, and then it stored nothing. One that
-            // SlateDB has not noticed yet looks clean here; the caller's record of the runs tells those.
+            // A close also returns `Ok` after a newer writer fenced this one, and then it stored nothing.
             let whole = closed.is_ok() && db.status().close_reason == Some(CloseReason::Clean);
-            self.stored.take().filter(|_| clean && whole)
+            if !(clean && whole) {
+                return None;
+            }
+            // SlateDB may not have noticed the newer writer, so ask the store. One that opens after this read is for
+            // the caller's record of the runs.
+            // With the store down the read would try for ever, and without an answer there is no proof.
+            let newest = self.admin.read_manifest(None);
+            let newest = tokio::time::timeout(CLOSE_READ, newest).await;
+            let newest = newest.ok()?.ok()??;
+            self.stored.take().filter(|_| newest.writer_epoch() == own)
         })
     }
 }

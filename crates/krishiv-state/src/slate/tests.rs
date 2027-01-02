@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use bytes::Bytes;
 use futures::stream::BoxStream;
@@ -620,6 +620,8 @@ async fn an_old_writer_compacting_after_a_clone_does_not_change_the_clones_reads
 struct HoldStore {
     inner: InMemory,
     held: tokio::sync::watch::Sender<bool>,
+    /// Reads and lists get no answer while this is set.
+    silent: AtomicBool,
     /// How long each read and each write of a data file takes.
     latency: std::time::Duration,
     reading: AtomicUsize,
@@ -642,6 +644,7 @@ impl HoldStore {
         Self {
             inner: InMemory::new(),
             held: tokio::sync::watch::channel(false).0,
+            silent: AtomicBool::new(false),
             latency,
             reading: AtomicUsize::new(0),
             most: AtomicUsize::new(0),
@@ -702,6 +705,9 @@ impl ObjectStore for HoldStore {
         location: &Path,
         options: object_store::GetOptions,
     ) -> object_store::Result<object_store::GetResult> {
+        if self.silent.load(Ordering::SeqCst) {
+            return futures::future::pending().await;
+        }
         self.paths
             .lock()
             .unwrap_or_else(|e| panic!("{e}"))
@@ -727,6 +733,9 @@ impl ObjectStore for HoldStore {
         &self,
         prefix: Option<&Path>,
     ) -> BoxStream<'static, object_store::Result<object_store::ObjectMeta>> {
+        if self.silent.load(Ordering::SeqCst) {
+            return futures::stream::pending().boxed();
+        }
         self.inner.list(prefix)
     }
 
@@ -1197,6 +1206,29 @@ async fn cold(store: &Arc<HoldStore>) -> Box<dyn StateHandle> {
         .open(&ns(), 1, 0..64, &slots(), Restore::for_tests(&[snapshot]))
         .await
         .unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// A close asks the store who has the instance. Without an answer it ends all the same, and proves nothing.
+#[tokio::test]
+async fn a_close_ends_when_the_store_does_not_answer() {
+    for silent in [false, true] {
+        let store = Arc::new(HoldStore::new(std::time::Duration::ZERO));
+        let mut h = over_store(&store)
+            .open(&ns(), 1, 0..16, &slots(), None)
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        h.put(key(1, "a"), Bytes::from_static(b"v"));
+        let snapshot = h
+            .commit_epoch(EpochId(1))
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        store.silent.store(silent, Ordering::SeqCst);
+        tokio::time::pause();
+        let closed = tokio::time::timeout(CLOSE_READ * 6, h.close()).await;
+        tokio::time::resume();
+        let closed = closed.unwrap_or_else(|_| panic!("the close still waits"));
+        assert_eq!(closed, (!silent).then_some(snapshot), "{silent}");
+    }
 }
 
 /// How many rows the 64 groups of a [`cold`] handle hold at `at`.

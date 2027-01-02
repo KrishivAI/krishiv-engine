@@ -694,7 +694,8 @@ impl StateStart {
                             epoch: m.epoch,
                             snapshots: o.from.map_or(&[], std::slice::from_ref),
                             in_place: started.reopen.then_some(InPlace {
-                                verify: started.verify,
+                                // The check in the background reads the checkpoint's files only.
+                                verify: (started.background.is_none()).then_some(started.verify),
                                 max_ancestors: started.max_ancestors,
                             }),
                         }),

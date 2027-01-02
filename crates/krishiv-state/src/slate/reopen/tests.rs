@@ -366,7 +366,7 @@ async fn a_copied_clone_is_never_written_in_place() {
                 EpochId(2),
                 &src,
                 &s2,
-                VerifyDepth::Structure,
+                Some(VerifyDepth::Structure),
             )
             .await
             .is_some()
@@ -403,7 +403,7 @@ async fn later_files(b: &SlateDbBackend, snapshot: &StateSnapshot) -> Vec<Path> 
 }
 
 /// A compaction after the last commit gives the instance files that the check of the checkpoint never saw. With one of
-/// them damaged, the start takes a copy of the checkpoint, which still has every row.
+/// them damaged, or with no check of them allowed, the start takes a copy of the checkpoint, which still has every row.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_damaged_file_of_a_later_compaction_is_never_read() {
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -413,10 +413,12 @@ async fn a_damaged_file_of_a_later_compaction_is_never_read() {
         Flipped,
     }
     for (later, verify) in [
-        (Later::Whole, VerifyDepth::Structure),
-        (Later::Whole, VerifyDepth::Full),
-        (Later::Gone, VerifyDepth::Structure),
-        (Later::Flipped, VerifyDepth::Full),
+        (Later::Whole, Some(VerifyDepth::Structure)),
+        (Later::Whole, Some(VerifyDepth::Full)),
+        (Later::Whole, None),
+        (Later::Gone, Some(VerifyDepth::Structure)),
+        (Later::Flipped, Some(VerifyDepth::Full)),
+        (Later::Flipped, None),
     ] {
         let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
         let b = over(&store, "q1").with_tuning(small_and_busy);
@@ -468,7 +470,8 @@ async fn a_damaged_file_of_a_later_compaction_is_never_read() {
         let rows = has(&*h, last.epoch.0, &names).await;
         assert_eq!(rows, vec![true; names.len()], "{later:?} {verify:?}");
         let cloned = generations(&b).await.contains(&2);
-        assert_eq!(cloned, later != Later::Whole, "{later:?} {verify:?}");
+        let goes_on = later == Later::Whole && verify.is_some();
+        assert_eq!(cloned, !goes_on, "{later:?} {verify:?}");
     }
 }
 
@@ -480,7 +483,7 @@ async fn a_writer_that_was_fenced_proves_nothing_at_its_close() {
     let s1 = commit(&mut h, 1, "a").await;
     drop(h.close().await);
     let src = handle_of(&s1);
-    let verify = VerifyDepth::Structure;
+    let verify = Some(VerifyDepth::Structure);
     let old = b
         .reopen(&ns(), &(0..16), &slots(), EpochId(1), &src, &s1, verify)
         .await
@@ -495,6 +498,17 @@ async fn a_writer_that_was_fenced_proves_nothing_at_its_close() {
         .await
         .unwrap_or_else(|_| panic!("the old writer never noticed"));
     assert_eq!(Box::new(old).close().await, None);
+    assert_eq!(new.close().await, Some(s1));
+}
+
+/// The same before `SlateDB` has told the old writer: its close asks the store who has the instance.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_writer_that_does_not_know_it_was_fenced_proves_nothing_at_its_close() {
+    let b = backend();
+    let mut old = open(&b, 1, 0..16, None).await;
+    let s1 = commit(&mut old, 1, "a").await;
+    let new = go_on(&b, 2, &s1).await;
+    assert_eq!(old.close().await, None);
     assert_eq!(new.close().await, Some(s1));
 }
 
@@ -516,7 +530,7 @@ async fn a_copy_in_place_of_a_reopen_keeps_the_ancestry_limit() {
             epoch: EpochId(2),
             snapshots: std::slice::from_ref(&s2),
             in_place: Some(InPlace {
-                verify: VerifyDepth::Structure,
+                verify: Some(VerifyDepth::Structure),
                 max_ancestors,
             }),
         })
