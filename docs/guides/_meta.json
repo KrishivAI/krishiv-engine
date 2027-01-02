@@ -9,6 +9,7 @@
   "statement-api": "The SQL statement API over HTTP",
   "tokio-console": "Task diagnostics with tokio-console",
   "data-sources": "Data sources (moved)",
+  "secret-scopes": "Secret scopes",
   "notebooks-and-datasets": "Notebooks and sample data",
   "python-udf-sandbox": "Python UDFs in the server: the sandbox",
   "collations-and-icu": "Collations and ICU",
