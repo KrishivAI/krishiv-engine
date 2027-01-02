@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tests of the session manager and its limits.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -1003,6 +1004,39 @@ async fn statements_wait_only_for_the_aliases_they_share() {
             .await
             .expect("all freed"),
     );
+}
+
+#[test]
+fn a_graph_starts_again_only_for_the_writer_that_started_it() {
+    use krishiv_session::pipeline_graph::{NameScope, PipelineGraphBuilder};
+    use krishiv_session::pipelines::RunWriter;
+
+    let graph = || {
+        let scope = NameScope {
+            catalog: "spark_catalog".to_owned(),
+            database: "default".to_owned(),
+        };
+        super::HeldGraph::new(PipelineGraphBuilder::new(scope, BTreeMap::new()))
+    };
+    let writer = |token, request: &str| {
+        RunWriter::from_parts(Some(token), Some("p".to_owned()), Some(request.to_owned()))
+            .unwrap()
+            .unwrap()
+    };
+    let held = graph();
+    let first = writer(1, "q1");
+    assert!(held.start(Some(&first)));
+    assert!(held.start(Some(&first)), "the same start sent again");
+    assert!(!held.start(Some(&writer(1, "q2"))));
+    assert!(!held.start(Some(&writer(2, "q1"))));
+    assert!(!held.start(None));
+    assert!(held.start(Some(&first)), "a refused start changes nothing");
+
+    // A start without a writer, or a dry run, is never repeated.
+    let held = graph();
+    assert!(held.start(None));
+    assert!(!held.start(None));
+    assert!(!held.start(Some(&first)));
 }
 
 /// MCP-E3: the manager asks its session-open gate once per new session, never for an existing one,
