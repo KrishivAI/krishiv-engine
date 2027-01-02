@@ -102,7 +102,7 @@ impl CheckpointLog {
 
     /// The entries' slots from `from` on (`None`: all of them), ascending. Other names in `log/`
     /// are ignored. Every entry there was when this was called is in it, and no entry below its
-    /// newest one is missing.
+    /// newest one is missing, except those that retention deleted since.
     ///
     /// A local directory's listing is not one moment's: it can show an entry and miss the one
     /// before it. So the log is listed twice, and the second list counts up to the newest entry of
@@ -195,6 +195,10 @@ impl CheckpointLog {
     /// newest `start`, `fence` or `sealed` entry with an equal or higher token, or only other
     /// entries (checkpoints, lower tokens, unreadable headers) there.
     ///
+    /// Two listings, as in [`slots`](Self::slots), but an entry that either of them shows counts:
+    /// retention may delete the newest entry of the first before the second, which then shows only
+    /// entries that came after it. An entry that is gone again still stood above the start.
+    ///
     /// # Errors
     /// When the store fails.
     pub async fn above(
@@ -202,14 +206,10 @@ impl CheckpointLog {
         slot: u64,
         token: Option<u64>,
     ) -> Result<Option<Above>, KrishivError> {
+        let mut slots: BTreeSet<u64> = self.list_slots(Some(slot)).await?.into_iter().collect();
+        slots.extend(self.list_slots(Some(slot)).await?);
         let mut other = None;
-        for s in self
-            .slots(Some(slot))
-            .await?
-            .into_iter()
-            .rev()
-            .filter(|s| *s > slot)
-        {
+        for s in slots.into_iter().rev().filter(|s| *s > slot) {
             let entry = self
                 .root
                 .get(&entry_path(s))

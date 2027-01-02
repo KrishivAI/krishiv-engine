@@ -8,12 +8,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use krishiv_common::config::{lookup, resolve_alternative};
+use krishiv_common::config::{Config, lookup, resolve_alternative};
 use krishiv_common::error::{KrishivError, KrishivPipelineGraphInvalid};
 use krishiv_common::principal::Principal;
 use krishiv_common::redact::RedactedSql;
-use krishiv_plan::analyzer::{AccessPolicy, SecurableUse};
+use krishiv_plan::analyzer::{AccessPolicy, SecurableUse, SparkProfile};
 use krishiv_plan::{LogicalPlan, SourceId, SqlArgs, key_fingerprint, plan_fingerprint};
+use krishiv_sql::ParserOptions;
 use krishiv_types::{StructField, StructType};
 
 use super::conf::check_plan;
@@ -47,6 +48,11 @@ pub(crate) fn case_sensitivity(conf: &BTreeMap<String, String>) -> Option<bool> 
     conf.iter()
         .find(|(key, _)| registered(key) == wanted || key.eq_ignore_ascii_case(CASE_SENSITIVE))
         .map(|(_, value)| value.trim().eq_ignore_ascii_case("true"))
+}
+
+/// Whether names are case sensitive in the server's `config`.
+pub(super) fn configured_case(config: &Config) -> bool {
+    crate::conf::get(config, CASE_SENSITIVE).is_some_and(|value| value.eq_ignore_ascii_case("true"))
 }
 
 const CASE_SENSITIVE: &str = "spark.sql.caseSensitive";
@@ -165,16 +171,15 @@ async fn apply(
     Ok(())
 }
 
-/// The plan of the one query `sql` is, as `session` parses it.
+/// The plan of the one query `sql` is, parsed with `parser`.
 fn lower_text(
-    session: &Session,
+    parser: &ParserOptions,
     sql: &str,
 ) -> Result<(Arc<LogicalPlan>, RedactedSql), KrishivError> {
-    let env = session.query_env();
     let redacted = krishiv_sql::redact_sql(sql);
     let context =
         |e: krishiv_sql::ParseError| sql_context(e.error, &redacted, e.span.start, e.span.end);
-    let statement = krishiv_sql::parse_statement(sql, &env.parser).map_err(context)?;
+    let statement = krishiv_sql::parse_statement(sql, parser).map_err(context)?;
     let queries = krishiv_sql::statement_reads(&statement).unwrap_or_default();
     // A command that reads (`INSERT INTO .. SELECT`) lists its query too, and is no definition.
     let [query] = queries.as_slice() else {
@@ -198,66 +203,121 @@ pub(super) async fn lower_graph(
     request: &DeployRequest,
     case_sensitive: bool,
 ) -> Result<Graph, KrishivError> {
-    let members = &request.graph.members;
-    let views: BTreeSet<&str> = members
-        .iter()
-        .filter(|m| m.kind == MemberKind::TemporaryView)
-        .filter_map(|m| m.name.first().map(String::as_str))
-        .collect();
     let mut definitions = Vec::new();
     let mut applied: Option<AnalysisInputs> = None;
-    for (index, member) in members.iter().enumerate() {
+    for (index, member) in request.graph.members.iter().enumerate() {
         for (definition, own) in member_definitions(member) {
-            let Definition::Sql(sql) = definition else {
-                return Err(super::unsupported(
-                    "a pipeline definition given as a Spark Connect relation",
-                ));
-            };
             let inputs = effective_inputs(&request.analysis, own);
             apply(session, applied.as_ref(), &inputs).await?;
             applied = Some(inputs.clone());
-            let (plan, text) = lower_text(session, sql)?;
-            let nested = |sql: &str, args: &SqlArgs| match args {
-                SqlArgs::None => lower_text(session, sql).map(|(plan, _)| plan),
-                _ => Err(super::unsupported(
-                    "SQL parameters in a pipeline definition",
-                )),
-            };
-            check_plan(&quoted(&member.name), &plan, &nested)?;
-            // A definition may name things by a case rule of its own.
-            let sensitive = case_sensitivity(&inputs.conf).unwrap_or(case_sensitive);
-            let found = names(&plan, sensitive, &nested)?;
-            let mut reads = BTreeSet::new();
-            let mut unqualified = BTreeSet::new();
-            for table in &found.tables {
-                let parts: Vec<String> = table.iter().map(|p| folded(p, sensitive)).collect();
-                if let [name] = parts.as_slice() {
-                    let view = views.iter().find(|view| same(view, name, sensitive));
-                    if let Some(view) = view {
-                        reads.insert(vec![(*view).to_owned()]);
-                        continue;
-                    }
-                    unqualified.insert(name.clone());
-                }
-                let name = qualified(parts, &inputs, sensitive);
-                // Cycles and order are found by the members' own spelling.
-                let member = members.iter().map(|m| &m.name).find(|member| {
-                    member.len() == name.len()
-                        && member.iter().zip(&name).all(|(a, b)| same(a, b, sensitive))
-                });
-                reads.insert(member.cloned().unwrap_or(name));
-            }
-            definitions.push(Lowered {
-                member: index,
+            let parser = session.query_env().parser;
+            definitions.push(lower_one(
+                &parser,
+                request,
+                index,
+                definition,
                 inputs,
-                plan,
-                text,
-                reads,
-                unqualified,
-                code: found.code,
-            });
+                case_sensitive,
+            )?);
         }
     }
+    ordered(request, definitions)
+}
+
+/// The graph of a stored request without a session: what the definitions read, under the server's `config` and their own
+/// settings. For a start of the server, which has no caller yet.
+pub(super) fn stored_graph(
+    config: &Config,
+    request: &DeployRequest,
+    case_sensitive: bool,
+) -> Result<Graph, KrishivError> {
+    let mut definitions = Vec::new();
+    for (index, member) in request.graph.members.iter().enumerate() {
+        for (definition, own) in member_definitions(member) {
+            let inputs = effective_inputs(&request.analysis, own);
+            let mut config = config.clone();
+            for (key, value) in &inputs.conf {
+                config.set(key, value)?;
+            }
+            let parser = crate::session::parser_options(&config, SparkProfile::default());
+            definitions.push(lower_one(
+                &parser,
+                request,
+                index,
+                definition,
+                inputs,
+                case_sensitive,
+            )?);
+        }
+    }
+    ordered(request, definitions)
+}
+
+/// Lowers one definition of the member at `index`, parsed with `parser`.
+fn lower_one(
+    parser: &ParserOptions,
+    request: &DeployRequest,
+    index: usize,
+    definition: &Definition,
+    inputs: AnalysisInputs,
+    case_sensitive: bool,
+) -> Result<Lowered, KrishivError> {
+    let members = &request.graph.members;
+    let Definition::Sql(sql) = definition else {
+        return Err(super::unsupported(
+            "a pipeline definition given as a Spark Connect relation",
+        ));
+    };
+    let (plan, text) = lower_text(parser, sql)?;
+    let nested = |sql: &str, args: &SqlArgs| match args {
+        SqlArgs::None => lower_text(parser, sql).map(|(plan, _)| plan),
+        _ => Err(super::unsupported(
+            "SQL parameters in a pipeline definition",
+        )),
+    };
+    let shown = members.get(index).map(|member| quoted(&member.name));
+    check_plan(&shown.unwrap_or_default(), &plan, &nested)?;
+    // A definition may name things by a case rule of its own.
+    let sensitive = case_sensitivity(&inputs.conf).unwrap_or(case_sensitive);
+    let found = names(&plan, sensitive, &nested)?;
+    let mut reads = BTreeSet::new();
+    let mut unqualified = BTreeSet::new();
+    for table in &found.tables {
+        let parts: Vec<String> = table.iter().map(|p| folded(p, sensitive)).collect();
+        if let [name] = parts.as_slice() {
+            let view = members
+                .iter()
+                .filter(|m| m.kind == MemberKind::TemporaryView)
+                .filter_map(|m| m.name.first())
+                .find(|view| same(view, name, sensitive));
+            if let Some(view) = view {
+                reads.insert(vec![view.clone()]);
+                continue;
+            }
+            unqualified.insert(name.clone());
+        }
+        let name = qualified(parts, &inputs, sensitive);
+        // Cycles and order are found by the members' own spelling.
+        let member = members.iter().map(|m| &m.name).find(|member| {
+            member.len() == name.len()
+                && member.iter().zip(&name).all(|(a, b)| same(a, b, sensitive))
+        });
+        reads.insert(member.cloned().unwrap_or(name));
+    }
+    Ok(Lowered {
+        member: index,
+        inputs,
+        plan,
+        text,
+        reads,
+        unqualified,
+        code: found.code,
+    })
+}
+
+/// The graph of the lowered `definitions`, its members in the order they depend on each other.
+fn ordered(request: &DeployRequest, definitions: Vec<Lowered>) -> Result<Graph, KrishivError> {
+    let members = &request.graph.members;
     let mut reads = vec![BTreeSet::new(); members.len()];
     for definition in &definitions {
         if let Some(all) = reads.get_mut(definition.member) {

@@ -343,10 +343,14 @@ impl PipelineCatalog {
 
     /// Fails the open runs `instance` left behind, and returns how many there were. The caller has evidence that the
     /// instance is gone: its own restart, or its absence from the registry; a run's age is none.
+    ///
+    /// A run that was running may have refreshed a member and not said so. `reached` gives the members it may have
+    /// refreshed; those the pipeline still has are out of step until the next epoch.
     pub(crate) fn abandon_runs(
         &mut self,
         instance: &str,
         error: impl Fn(&PipelineImage, &RunRecord) -> RunError,
+        reached: impl Fn(&PipelineImage, &RunRecord) -> BTreeSet<DatasetName>,
         now: i64,
     ) -> usize {
         let mut abandoned = 0;
@@ -356,11 +360,13 @@ impl PipelineCatalog {
                 continue;
             }
             let before = Arc::clone(pipeline);
-            for run in Arc::make_mut(pipeline)
-                .runs
-                .iter_mut()
-                .filter(|run| left(run))
-            {
+            let pipeline = Arc::make_mut(pipeline);
+            for run in pipeline.runs.iter_mut().filter(|run| left(run)) {
+                if run.status == RunStatus::Running {
+                    let mut reached = reached(&before, run);
+                    reached.retain(|member| before.still_has(member, run.version));
+                    pipeline.out_of_step.append(&mut reached);
+                }
                 run.error = Some(error(&before, run));
                 run.status = RunStatus::Failed;
                 run.ended_at = Some(now);
@@ -624,11 +630,7 @@ impl PipelineCatalog {
         let Some(pipeline) = self.pipeline_mut(pipeline_id) else {
             return;
         };
-        if pipeline
-            .removed_at
-            .get(member)
-            .is_some_and(|at| *at > version)
-        {
+        if pipeline.removed_since(member, version) {
             return;
         }
         pipeline.refreshed_defs.insert(member.clone(), def);

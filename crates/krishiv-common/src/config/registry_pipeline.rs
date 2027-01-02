@@ -80,8 +80,9 @@ pub static PIPELINE_CATALOG_LOCATION: ConfigEntry = ConfigEntry {
     value_type: ValueType::String,
     default: None,
     doc: "A URI such as s3://bucket/krishiv/pipelines or file:///var/lib/krishiv/pipelines, where \
-          the server keeps its pipelines: ids, deployed versions and runs. Unset, they are in \
-          memory only and a restart loses them. One server uses a location at a time: a server \
+          the server keeps its pipelines: ids, deployed versions and runs. A file: location works \
+          on Unix only: elsewhere the server does not start with one, use an object store. Unset, \
+          they are in memory only and a restart loses them. One server uses a location at a time: a server \
           started on it replaces the one before, which then refuses every pipeline call. The \
           server reads and writes it with its own fs.* settings; no session can read or write it, \
           whatever its rights. It must not contain, equal or lie under \
