@@ -31,8 +31,6 @@ const KNOWN_GAPS: &[&str] = &[
     "basic#30",
     "basic#31",
     "basic#34",
-    // `to_avro` of an untyped NULL (`NullType`) is not bound.
-    "basic#23",
     // A `timestamp-millis` target schema for a timestamp value is not written yet.
     "basic#52",
     // A SQL string holding bytes that are not UTF-8 (`cast(X'ff' as string)`): strings here are always valid UTF-8.

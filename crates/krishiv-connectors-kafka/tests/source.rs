@@ -1129,18 +1129,28 @@ async fn a_partition_without_initial_offsets_is_data_loss() {
 ///
 /// A fetch answered `FencedLeaderEpoch` makes the client check its position against the epoch of
 /// the records it read. A real broker also reports the cut on the fetch itself; the fake one does
-/// not, so a client that checked before the cut and has new metadata since would never see it.
-/// Fetches therefore stay fenced until the client has checked its position after the refill.
+/// not, and the client also fetches a position it has not checked yet, so a fetch passes only
+/// after an accepted check. A check made with metadata from before the cut is refused, and one
+/// made before the client asks for metadata again may or may not be. Checks are therefore refused
+/// here until the client has asked for metadata after the refill: a refusal makes it ask.
 async fn cut_and_refill(broker: &FakeBroker, reader: &mut Box<dyn SplitReader>, written: usize) {
     const CUTTING: u8 = 0;
     const REFILLED: u8 = 1;
-    const CHECKED: u8 = 2;
+    const REFRESHED: u8 = 2;
+    const CHECKED: u8 = 3;
     let stage = Arc::new(AtomicU8::new(CUTTING));
+    let metadata = Arc::clone(&stage);
+    broker.inject(Fault::new(ApiKey::Metadata).then_with(move |_| {
+        let _ = metadata.compare_exchange(REFILLED, REFRESHED, Ordering::SeqCst, Ordering::SeqCst);
+        Control::Pass
+    }));
     let checks = Arc::clone(&stage);
     broker.inject(
         Fault::new(ApiKey::OffsetForLeaderEpoch).then_with(move |_| {
-            let _ = checks.compare_exchange(REFILLED, CHECKED, Ordering::SeqCst, Ordering::SeqCst);
-            Control::Pass
+            match checks.compare_exchange(REFRESHED, CHECKED, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) | Err(CHECKED) => Control::Pass,
+                Err(_) => Control::Error(ErrorCode::FencedLeaderEpoch),
+            }
         }),
     );
     let now = Arc::clone(&stage);
