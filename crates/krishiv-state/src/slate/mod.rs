@@ -137,6 +137,10 @@ const L0_MAX_SSTS: usize = 64;
 /// instance that does nothing.
 const COMPACTOR_POLL: Duration = Duration::from_millis(500);
 
+/// The longest a commit waits for the manifest of its own checkpoint. SlateDB repeats a failed read without end, and the
+/// commit has a safe answer without it.
+const MANIFEST_READ_LIMIT: Duration = Duration::from_secs(5);
+
 /// The provider named by `CANNOT_WRITE_STATE_STORE`.
 const PROVIDER: &str = "krishiv.state.SlateDbBackend";
 
@@ -508,6 +512,15 @@ fn to_usize(bytes: u64) -> usize {
 /// `depth` capped by `still_read`, the number of other instances whose files are still read (design D3).
 fn capped_depth(depth: u16, still_read: usize) -> u16 {
     depth.min(u16::try_from(still_read).unwrap_or(u16::MAX))
+}
+
+/// The manifest `id` of an instance; `None` when it is gone, unreadable or not read within [`MANIFEST_READ_LIMIT`].
+async fn stored_manifest(admin: &Admin, id: u64) -> Option<VersionedManifest> {
+    let read = admin.read_manifest(Some(id));
+    tokio::time::timeout(MANIFEST_READ_LIMIT, read)
+        .await
+        .ok()?
+        .ok()?
 }
 
 /// The key range `[start, end)` of the key groups `groups`.
@@ -917,9 +930,9 @@ impl SlateDbHandle {
         }
         // The checkpoint stands whether or not this read works; the depth at open is the safe side for
         // `maxAncestors` (design D3).
-        match self.admin.read_manifest(Some(id)).await {
-            Ok(Some(stored)) => self.depth_in(&stored),
-            _ => self.depth,
+        match stored_manifest(&self.admin, id).await {
+            Some(stored) => self.depth_in(&stored),
+            None => self.depth,
         }
     }
 

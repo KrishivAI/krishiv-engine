@@ -231,11 +231,11 @@ fn to_csv(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
                 "\"{}\"",
                 other.map_or_else(|| "VOID".to_owned(), DataType::sql)
             );
-            // Spark 3.5 has the general check of an argument's type here.
+            // Spark 3.5 has the general check of an argument's type here, and numbers the parameter.
             if c.profile() == SparkProfile::V3_5 {
                 return Err(DatatypeMismatchUnexpectedInputType {
                     sql_expr,
-                    param_index: "first".to_owned(),
+                    param_index: "1".to_owned(),
                     required_type: "\"STRUCT\"".to_owned(),
                     input_sql: format!("\"{}\"", sql(0)),
                     input_type: data_type,

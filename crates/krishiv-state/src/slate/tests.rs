@@ -815,6 +815,26 @@ fn depth_is_capped_by_the_instances_still_read() {
     assert_eq!(capped_depth(u16::MAX, usize::MAX), u16::MAX);
 }
 
+/// A commit reads its checkpoint's manifest only to record a lower depth, so a store that does not answer must not
+/// hold it. The clock is tokio's paused one: no real waiting.
+#[tokio::test(start_paused = true)]
+async fn a_manifest_the_store_does_not_answer_for_is_given_up() {
+    let read = |latency| async move {
+        let store = Arc::new(HoldStore::new(latency));
+        let path = Path::from("db");
+        let admin = Admin::builder(path, store as Arc<dyn ObjectStore>).build();
+        let start = tokio::time::Instant::now();
+        assert!(stored_manifest(&admin, 1).await.is_none());
+        start.elapsed()
+    };
+    let limit = MANIFEST_READ_LIMIT;
+    let missing = read(Duration::ZERO).await;
+    assert!(missing < limit, "a missing manifest: {missing:?}");
+    let stalled = read(Duration::from_secs(3_600)).await;
+    assert!(stalled >= limit, "{stalled:?}");
+    assert!(stalled < limit * 2, "{stalled:?}");
+}
+
 /// `small_and_busy`, and a size-tiered compactor that merges two similar runs but never a run four
 /// times larger than the smallest: the large first run stays where it is.
 fn merges_small_runs(s: &mut Settings) {

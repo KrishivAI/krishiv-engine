@@ -785,6 +785,8 @@ fn from_to_csv_signatures() {
         err.error_class(),
         ErrorClass::DatatypeMismatchUnexpectedInputType
     );
+    // As Spark 3.5.9 answers `SELECT to_csv(1)`; later versions write "first".
+    assert!(err.to_string().contains("The 1 parameter"), "{err}");
     let got = result(
         "to_csv",
         &[ArgType::new(
