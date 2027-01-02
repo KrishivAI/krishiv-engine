@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Join binding (USING and NATURAL, hidden columns, widening) and subquery aliases.
 
+use super::super::dedup::{all_columns, dedup_keys};
 use super::*;
 
 impl Resolver<'_> {
@@ -806,27 +807,12 @@ impl Resolver<'_> {
                 // Spark's `Deduplicate` does: every column with a subset name is a key
                 // (ResolveDeduplicate filters, it does not `find`). A name that matches
                 // nothing is `UNRESOLVED_COLUMN_AMONG_FIELD_NAMES`.
-                let mut key_ids = Vec::new();
-                let mut keys: Vec<Arc<Expr>> = Vec::new();
-                for k in subset {
-                    let before = key_ids.len();
-                    for a in c.out.iter().filter(|a| same(&a.col.name, k)) {
-                        if !key_ids.contains(&a.col.id) {
-                            key_ids.push(a.col.id);
-                            keys.push(self.pass_expr(&a.col));
-                        }
-                    }
-                    if key_ids.len() == before && !c.out.iter().any(|a| same(&a.col.name, k)) {
-                        let fields: Vec<&str> = c.out.iter().map(|a| a.col.name.as_str()).collect();
-                        return Err(AnalysisError::new(
-                            krishiv_common::error::UnresolvedColumnAmongFieldNames {
-                                col_name: k.clone(),
-                                field_names: fields.join(", "),
-                            },
-                            p.origin,
-                        ));
-                    }
+                let key_cols = dedup_keys(&c, subset, cs, p.origin)?;
+                if self.streams(&c.plan) {
+                    return self.stream_dedup_rel(p.origin, &c, &key_cols, false);
                 }
+                let key_ids: Vec<_> = key_cols.iter().map(|k| k.id).collect();
+                let keys: Vec<Arc<Expr>> = key_cols.iter().map(|k| self.pass_expr(k)).collect();
                 let items: Vec<Arc<Expr>> = c
                     .out
                     .iter()
@@ -852,6 +838,20 @@ impl Resolver<'_> {
                     })
                     .collect();
                 self.aggregate(p, input, &crate::Grouping::GroupBy(keys), &items, env)
+            }
+            ColumnNamesOp::DeduplicateAll => {
+                if self.streams(&c.plan) {
+                    let keys = all_columns(&c);
+                    return self.stream_dedup_rel(p.origin, &c, &keys, false);
+                }
+                self.distinct(p, input, env)
+            }
+            ColumnNamesOp::DeduplicateWithinWatermark { subset } => {
+                let keys = match subset {
+                    Some(names) => dedup_keys(&c, names, cs, p.origin)?,
+                    None => all_columns(&c),
+                };
+                self.stream_dedup_rel(p.origin, &c, &keys, true)
             }
             ColumnNamesOp::DropNa {
                 subset,

@@ -8,7 +8,7 @@
 //! A scan of any other table opens what `unity_scan.rs` says it can; `storage = vended` (UC-3) reads with the
 //! table's `temporary-table-credentials` (`unity_vended.rs`), asked for at the first open; `REFRESH
 //! TABLE` drops them. With `option.write = true` (UC-6, default `false`) an `EXTERNAL` Delta table
-//! opened as a write target writes (the session routes no `INSERT` to declared tables yet, so only the write-open path is reachable), with a `READ_WRITE` answer under `storage = vended`. Error classes stay the client's `KRISHIV_CATALOG_*` until goldens from Spark
+//! opened as a write target (`INSERT INTO`) writes, with a `READ_WRITE` answer under `storage = vended`. Error classes stay the client's `KRISHIV_CATALOG_*` until goldens from Spark
 //! with Unity Catalog's connector say otherwise.
 
 use std::sync::Arc;
@@ -166,7 +166,7 @@ impl UnityDeclared {
     ) -> Option<VendedRead> {
         (self.storage == CatalogStorage::Vended).then(|| {
             // Per caller on a delegated catalog, per catalog otherwise (as Iceberg REST's, §3.5).
-            let identity = cache_identity(&caller.identity, &self.name, self.delegated);
+            let identity = cache_identity(caller, &self.name, self.delegated);
             VendedRead {
                 cache: Arc::clone(&self.vended),
                 key: (

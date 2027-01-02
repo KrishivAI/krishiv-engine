@@ -107,6 +107,7 @@ use krishiv_io::{Encoder, FileFormat, FormatOptions, IoContext, PinnedStore, Sca
 use krishiv_memory::Reservation;
 
 use super::data_file::{DataLocations, WrittenDataFile, file_name, partition_tuple};
+use super::geo_bounds::GeoBounds;
 use super::lineage;
 use super::scan::{iceberg_type, plan_transform, schema_fields, variant_fields};
 use super::statistics_file::{TaskSketches, task_dropped};
@@ -186,6 +187,8 @@ struct OpenFile {
     encoder: Box<dyn Encoder>,
     upload: Upload,
     rows: u64,
+    /// The bounds of its geometry and geography columns.
+    geo: GeoBounds,
 }
 
 struct Finished {
@@ -595,9 +598,11 @@ impl DataFileWriter {
             let n = usize::try_from(room)
                 .unwrap_or(usize::MAX)
                 .min(batch.num_rows() - offset);
+            let rows = batch.slice(offset, n);
             f.encoder
-                .write(&batch.slice(offset, n))
+                .write(&rows)
                 .map_err(|e| e.into_error(&f.at.display))?;
+            f.geo.add(&rows);
             f.rows += n as u64;
             offset += n;
             drain(f).await?;
@@ -669,6 +674,7 @@ impl DataFileWriter {
             encoder,
             upload,
             rows: 0,
+            geo: GeoBounds::new(&self.columns, |id| self.metrics.mode(id)),
         });
         Ok(self.open.len() - 1)
     }
@@ -685,6 +691,7 @@ impl DataFileWriter {
             encoder,
             mut upload,
             rows,
+            geo,
             ..
         } = f;
         let done = encoder.finish().map_err(|e| e.into_error(&at.display))?;
@@ -694,6 +701,7 @@ impl DataFileWriter {
             let mode = |id| self.metrics.mode(id);
             let mut m = file_metrics(&done.statistics, &self.columns, mode);
             variant_metrics(&mut m, &done.statistics, &self.variants, mode);
+            geo.write_to(&mut m);
             m
         } else {
             FileMetrics::default()

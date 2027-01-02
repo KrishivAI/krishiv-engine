@@ -12,7 +12,8 @@
 //!   (`table/plan.rs`) and no manifest is read; a write, a procedure or an `ALTER TABLE` is refused.
 //! - **Table `config`.** No key of it reaches a store: the reads use the server's store
 //!   configuration, or (`storage = vended`) only the vended credential keys; an `s3.endpoint` it
-//!   names is not used, which a read logs when the server has no `fs.s3a.endpoint` (SK3 E2). A catalog-supplied
+//!   names is not used, which a read logs when the server has no `fs.s3a.endpoint` (SK3 E2); vended keys
+//!   for a store that is not AWS are then refused (`vended.rs`). A catalog-supplied
 //!   `token` is kept only with a vended answer, as the bearer of that table's `loadCredentials` and
 //!   reload (`vended.rs`) and of its signing requests; otherwise it is dropped (and the RFC 8693 token-type keys beside it
 //!   always are); refresh-endpoint keys are dropped and never followed. A response asking for remote signing
@@ -22,9 +23,9 @@
 //!   With no signer (another storage, a signer off the catalog's origin) the table is refused
 //!   (`KRISHIV_UNSUPPORTED_FEATURE`). The commit itself is an ordinary catalog request, not signed.
 //! - **Metadata cache (§3.5).** A `loadTable` answer is kept [`METADATA_TTL`] per table and
-//!   identity key (the caller's on a `delegated` catalog, the catalog's otherwise), so a revoked
-//!   grant is seen within the TTL; `REFRESH TABLE` drops the table's entries for every identity
-//!   and moves the catalog's epoch.
+//!   cache identity (the caller's and its token's claims on a `delegated` catalog, the catalog's
+//!   otherwise; `cache_identity`), so a revoked grant is seen within the TTL; `REFRESH TABLE`
+//!   drops the table's entries for every identity and moves the catalog's epoch.
 //! - **Reads.** `storage = allowed-prefixes`: the query's I/O and path placement (confined by the
 //!   session in server mode). `storage = vended`: only the vended credentials, only under their prefixes
 //!   (`vended.rs`); no ambient fallback is tried.
@@ -73,7 +74,7 @@ use krishiv_plan::{TableFormatIdentity, TableIdentity, TableRead, TableStorage};
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogStorage};
 use krishiv_session::catalog_registry::{
     CallerCatalog, CallerSqlViews, CallerViews, CallerWrite, CatalogCaller, DeclaredTable,
-    IdentityKey, LoadedDeclared, ScanInputs,
+    LoadedDeclared, ScanInputs,
 };
 
 use krishiv_store::CredentialScope;
@@ -85,7 +86,8 @@ use super::iceberg_read::{
 };
 use super::rest_views::{self, RestViewWrite};
 use super::vended::{
-    Instance, Refetch, VendedAnswer, VendedCache, VendedOp, VendedRead, cache_identity, cache_scope,
+    CacheIdentity, Instance, Refetch, VendedAnswer, VendedCache, VendedOp, VendedRead,
+    cache_identity, cache_scope,
 };
 use super::{quoted, rest_caller};
 use crate::iceberg_rest::signer::{RestSigner, SignerKeys};
@@ -160,9 +162,9 @@ mod create;
 mod ddl;
 mod plan;
 
-/// A `loadTable` cache key: the identity, the namespace and the table as asked, and whether only
-/// metadata was asked for (such an answer has no vended part, so a query never takes it).
-type Key = (IdentityKey, Vec<String>, String, bool);
+/// A `loadTable` cache key: the cache identity, the namespace and the table as asked, and whether
+/// only metadata was asked for (such an answer has no vended part, so a query never takes it).
+type Key = (CacheIdentity, Vec<String>, String, bool);
 
 /// The `loadTable` cache, shared with the commit endpoints of the tables it served.
 type SharedCache = Arc<Mutex<HashMap<Key, (Instant, Arc<Loaded>)>>>;
@@ -189,7 +191,7 @@ pub(crate) struct RestCatalog {
 
 impl RestCatalog {
     /// `per_user`: the catalog answers per user (`delegated`, or `option.actAsUser`), so a
-    /// `loadTable` answer is cached per identity key, never shared between users.
+    /// `loadTable` answer is cached per cache identity, never shared between users.
     pub(crate) fn new(
         decl: &CatalogDecl,
         per_user: bool,
@@ -217,7 +219,7 @@ impl RestCatalog {
     /// The cache key of `caller`'s load of `namespace.name`: per caller on a delegated
     /// catalog, per catalog otherwise (§3.5).
     fn key(&self, caller: &CatalogCaller, namespace: &[String], name: &str) -> Key {
-        let identity = cache_identity(&caller.identity, &self.name, self.delegated);
+        let identity = cache_identity(caller, &self.name, self.delegated);
         (
             identity,
             namespace.to_vec(),
@@ -553,7 +555,7 @@ pub(super) fn asks_for_signing(t: &LoadedTable) -> bool {
 }
 
 /// The table `config` key of the S3 endpoint a catalog names for the table's files.
-const S3_ENDPOINT_KEY: &str = "s3.endpoint";
+pub(super) const S3_ENDPOINT_KEY: &str = "s3.endpoint";
 
 /// The host of the S3 endpoint a `loadTable` answer names, in its table `config` or a storage
 /// credential's: only the host, never a path or user info.

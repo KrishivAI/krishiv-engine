@@ -24,7 +24,9 @@ use krishiv_common::secret::OptionValue;
 use krishiv_connectors_delta::engine::pool::LogPool;
 use krishiv_connectors_delta::engine::{DeltaEngine, DeltaLimits};
 use krishiv_connectors_delta::table::{DeltaTable, OpenOptions};
+use krishiv_exec::change_source::ChangeSource;
 use krishiv_exec::files::{FileReads, KnownPartitions, PathLocator, native_path};
+use krishiv_exec::physical::ScanNode;
 use krishiv_exec::planner::{FileTable, TableProvider};
 use krishiv_exec::{CancellationToken, ScanPushdown};
 use krishiv_io::FormatRegistry;
@@ -302,6 +304,13 @@ impl TableProvider for ReadOnly {
         self.0.identity()
     }
 
+    fn change_source(
+        &self,
+        scan: &ScanNode,
+    ) -> krishiv_exec::Result<Option<Arc<dyn ChangeSource>>> {
+        self.0.change_source(scan)
+    }
+
     fn statistics(&self) -> Option<TableStats> {
         self.0.statistics()
     }
@@ -371,5 +380,82 @@ impl Drop for CancelOnDrop {
         if self.armed {
             self.token.cancel();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures::future::BoxFuture as Read;
+    use krishiv_exec::change_source::{ChangeReader, ChangeUnit};
+    use krishiv_exec::physical::ScanId;
+    use krishiv_plan::{ReadSource, Scan, TableVersion};
+
+    use super::*;
+
+    /// A table with changes of the schema it holds.
+    #[derive(Debug)]
+    struct Changing(SchemaRef);
+
+    impl TableProvider for Changing {
+        fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
+            unreachable!("the test asks for changes only")
+        }
+
+        fn change_source(
+            &self,
+            _: &ScanNode,
+        ) -> krishiv_exec::Result<Option<Arc<dyn ChangeSource>>> {
+            Ok(Some(Arc::new(Self(Arc::clone(&self.0)))))
+        }
+    }
+
+    impl ChangeSource for Changing {
+        fn schema(&self) -> SchemaRef {
+            Arc::clone(&self.0)
+        }
+
+        fn filters_exactly(&self) -> bool {
+            true
+        }
+
+        fn units(
+            &self,
+            _: Option<TableVersion>,
+            _: TableVersion,
+        ) -> Read<'_, krishiv_exec::Result<Vec<ChangeUnit>>> {
+            unreachable!("the test reads no changes")
+        }
+
+        fn reader(&self, _: ChangeUnit) -> Read<'_, krishiv_exec::Result<Box<dyn ChangeReader>>> {
+            unreachable!("the test reads no changes")
+        }
+    }
+
+    /// Without it a materialized view over a Unity table would be recomputed at every refresh.
+    #[test]
+    fn a_table_opened_for_a_read_still_tells_its_changes() {
+        let schema: SchemaRef = Arc::new(Schema::empty());
+        let scan = ScanNode {
+            id: ScanId(0),
+            scan: Scan {
+                source: ReadSource::Table {
+                    name: vec!["t".to_owned()],
+                    options: BTreeMap::new(),
+                    time_travel: None,
+                },
+                output: Vec::new(),
+                version: None,
+                variant_requests: Vec::new(),
+            },
+            projection: Vec::new(),
+            filter: None,
+            runtime_filters: Vec::new(),
+            row_stage: krishiv_exec::RowStageSettings::default(),
+            row_id: false,
+            decided: None,
+        };
+        let table = ReadOnly(Arc::new(Changing(Arc::clone(&schema))));
+        let changes = table.change_source(&scan).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&changes.schema(), &schema));
     }
 }

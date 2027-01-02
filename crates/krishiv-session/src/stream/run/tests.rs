@@ -16,6 +16,7 @@ use krishiv_exec::planner::{ExplainNode, MemoryTables};
 use krishiv_plan::{AttrId, BoundColumn, ReadSource};
 use krishiv_stream::lower::{SourceBinding, lower};
 use krishiv_stream::sinks::foreach::ForeachBatchSink;
+use krishiv_stream::sinks::memory::OutputMode;
 use krishiv_stream::sources::memory::MemorySource;
 use krishiv_types::DataType;
 use krishiv_types::stream::SourceId;
@@ -75,7 +76,7 @@ fn lowered(source: Arc<MemorySource>) -> LoweredQuery {
         env,
     );
     let worker = WorkerContext::new(Arc::new(MemoryTables::new()));
-    lower(&plan, &worker, |_| {
+    lower(&plan, &worker, OutputMode::Append, |_| {
         Ok(SourceBinding {
             source,
             columns: vec![0],
@@ -161,7 +162,10 @@ fn temporary(s: &Session) -> Vec<PathBuf> {
 
 fn at(dir: &tempfile::TempDir) -> Checkpoint {
     let store = LocalFileSystem::new_with_prefix(dir.path()).unwrap();
-    Checkpoint::At(CheckpointRoot::new(Arc::new(store), Path::default()))
+    Checkpoint::At(
+        CheckpointRoot::new(Arc::new(store), Path::default()),
+        CheckpointLocation::Directory(dir.path().to_owned()),
+    )
 }
 
 const EVERY_10_MS: StreamTrigger = StreamTrigger::ProcessingTime { interval_ms: 10 };

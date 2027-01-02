@@ -32,6 +32,8 @@ Paths are relative to this crate.
 - `tests/stream_backpressure.rs` (0.4 S3) a `krishiv_stream::task::StreamTask` source sending to a slow sink host: the source runs at the sink's pace and its time is backpressured, the rows held between the tasks stay within the receiver's credit plus one frame, the source's unsent batch is charged to its in-flight reservation, cancelling a stalled source ends it and the sink frees its memory
 - `tests/state_crash_sweep.rs` (0.4 DS-1) SlateDB state killed at every await and before and after every object-store
   request: a new process restores every published epoch and nothing later; each process is one paused tokio runtime; the seed is `STATE_CRASH_SEED` (nightly: the date)
+- `tests/stream_session_kill.rs` (Unix only) a streaming aggregate started through the session API over a checkpoint
+  location, killed with SIGKILL in a real child process and restarted; its memory table must equal the answer computed here
 - `tests/stream_kill.rs` (+ `stream_kill/{kill,sink,store,query,child}.rs`; CHAOS-1, Unix only) a streaming query in
   a real child process (this test binary again), stopped at a named point of its epoch or restart, killed with SIGKILL
   and restarted on the same directory; the sink's committed files must equal the output computed without the engine;
@@ -65,7 +67,7 @@ Paths are relative to this crate.
 - Memory pressure: `HostSetup::task_memory` plus spill scopes from `HostSetup::worker` (`tpch_sim.rs` `Tight`); the client's root stage takes the pool and context the test passes.
 
 ## Invariants
-- Every run is reproducible from its seed: hosts use `TokioExecutor::deterministic` on turmoil's current-thread runtimes and memory pools on `TokioClock`; no wall clock, threads or ambient randomness. Exception: `tests/stream_kill.rs` runs real processes on real files; its seed fixes the kill plan, not the schedule.
+- Every run is reproducible from its seed: hosts use `TokioExecutor::deterministic` on turmoil's current-thread runtimes and memory pools on `TokioClock`; no wall clock, threads or ambient randomness. Exception: `tests/stream_kill.rs` runs real processes on real files; its seed fixes the kill plan, not the schedule. `tests/stream_session_kill.rs` does too, without a seed.
 - Nothing live crosses a host: plans as codec bytes, tasks as descriptors, rows as IPC frames.
 - `#![forbid(unsafe_code)]`.
 

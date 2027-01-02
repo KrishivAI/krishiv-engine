@@ -13,9 +13,10 @@ use krishiv_exec::physical::{
     StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
     StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
     StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
-    StreamWindowOutput, StreamWindowPlan,
+    StreamWatermarkPlan, StreamWindowOutput, StreamWindowPlan,
 };
 use krishiv_plan::TableVersion;
+use krishiv_types::stream::WatermarkId;
 
 use crate::arrow::schema_from;
 use crate::decode::{
@@ -257,6 +258,20 @@ impl Decoder<'_> {
             input: self.boxed(l.input)?,
             limit: l.limit,
         }))
+    }
+
+    /// A stream's watermark ([`StreamWatermarkPlan::fault`] says which are corrupt).
+    pub(crate) fn stream_watermark(&mut self, w: &pb::StreamWatermarkNode) -> Result<PhysNode> {
+        let plan = StreamWatermarkPlan {
+            id: WatermarkId(w.id),
+            input: self.boxed(w.input)?,
+            column: position(w.column)?,
+            delay_us: w.delay_us,
+        };
+        match plan.fault() {
+            Some(fault) => Err(corrupt(fault)),
+            None => Ok(PhysNode::StreamWatermark(plan)),
+        }
     }
 
     /// A stream top-N ([`StreamTopNPlan::fault`] says which are corrupt).

@@ -26,6 +26,7 @@ pub(crate) mod deletes;
 pub(crate) mod dynamic;
 pub(crate) mod eq_deletes;
 pub(crate) mod filter;
+mod geo_bounds;
 pub(crate) mod lazy;
 pub(crate) mod lineage;
 pub(crate) mod maintenance;

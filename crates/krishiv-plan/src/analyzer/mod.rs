@@ -82,6 +82,8 @@ mod char_varchar;
 mod coerce;
 #[cfg(any(test, feature = "testing"))]
 pub mod contract;
+mod dedup;
+mod event_time;
 mod exprs;
 mod field_transform;
 mod table_change;
