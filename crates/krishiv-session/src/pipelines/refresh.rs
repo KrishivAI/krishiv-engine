@@ -168,12 +168,16 @@ impl Opened {
                 }
                 .into())
             }
-            // Also a newer server's commit found at the end. This server was replaced then and cannot record the refresh
-            // either, so nothing more is told of it.
-            other => Err(internal(format!(
-                "the refresh of {} was not committed: {other:?}",
-                quoted(&member.ident)
-            ))),
+            other => {
+                // A newer server's commit is found here too, as a replay or as a newer epoch: then this server was replaced.
+                if let Some(tenure) = session.state.runtime.catalog_store.pipeline_tenure() {
+                    tenure.check().await?;
+                }
+                Err(internal(format!(
+                    "the refresh of {} was not committed: {other:?}",
+                    quoted(&member.ident)
+                )))
+            }
         }
     }
 }
