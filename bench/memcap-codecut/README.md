@@ -25,7 +25,7 @@ Krishiv, `COPY ... TO` in DuckDB, `sink_parquet` in Polars lazy), so no engine h
 `run_matrix.py` starts one container per run: `docker run --rm --memory=<cap> --memory-swap=<cap>` (no swap), 8 CPUs,
 data read-only, spill in `/work`, result in `/out`. Caps 6, 4, 3, 2.5, 2, 1.5 and 1 GB; 3 runs per cell (a cell whose
 first run is killed or fails is not repeated). Krishiv is the release `krishiv` CLI with `krishiv.memory.limit` set to
-the cap (`--limit-fraction` sets it lower); DuckDB 2.0.0 and Polars 2.2.0 come from `Dockerfile`.
+the cap (`--limit-fraction` sets it lower); DuckDB 2.0.0 and Polars 2.2.0 come from `requirements.txt`.
 
 Per run: wall time, peak resident memory of the container (anonymous + shared + mapped file pages sampled from the
 cgroup's `memory.stat`; the cgroup `memory.peak`, which includes page cache, is kept too), peak bytes under `/work`
