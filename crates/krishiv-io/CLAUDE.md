@@ -20,7 +20,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `constants.rs` `FileConstants` and `scalar_column`
 - `stats.rs` statistics and sound `prune`
 - `options.rs` OptionSchema/FormatOptions, `onBadRecord`
-- `schema_map.rs` SchemaMapper; `changed_types.rs` the type changes of `FieldMapping::ByNameChangedTypes` (Hudi)
+- `schema_map.rs` SchemaMapper; `schema_map/rescue.rs` rescued data of Parquet and Avro; `changed_types.rs` the type changes of `FieldMapping::ByNameChangedTypes` (Hudi)
+- `rescued.rs` `RescuedData`, the column that keeps what the table schema could not hold; one `rescue.rs` per format
 - `split.rs` Spark split planning
 - `scan.rs` ScanStream; `unknown_columns.rs` the opt-in failure at a file column the table schema lacks
 - `take.rs` rows by position for a late fetch: `take`, `TakeRequest`, `TakeStream`, `RowFile`
@@ -56,6 +57,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/key_bounds.rs` `key_bounds`: units' integer key ranges when exact statistics prove them disjoint but for shared ends
 - `src/scan.rs` `ScanStream`; `src/write.rs` `FileWriter`
 - `src/io/mod.rs` `IoContext` and `IoScheduler`, the only path to object stores; `src/io/listing.rs` listings, counted in the query's memory; `src/io/held.rs` `Held<T>`, a value with its reservation
+- `src/io/cached_secrets.rs` `CachedSecrets`, the secrets one query resolved, and `SecretRefresh`, when it asks again
 - `src/io/retry.rs` the retry policy of one store request
 - `src/io/location.rs` `LocationBytes`, a query's bytes per store with its cloud and region
 - `src/io/inferred.rs` `InferredSchemas`: the schemas formats inferred, per format, parsed options and file keys, next to the metadata cache

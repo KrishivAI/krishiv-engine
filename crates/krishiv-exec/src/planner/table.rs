@@ -293,7 +293,8 @@ pub trait TableProviderResolver: Send + Sync + fmt::Debug {
     ) -> Result<crate::operators::BoundScanId> {
         let _ = bound;
         Err(KrishivUnsupportedFeature {
-            feature: "a Python data source in this planning context".to_owned(),
+            feature: "a Python data source, or a table its catalog plans, in this planning context"
+                .to_owned(),
         }
         .into())
     }

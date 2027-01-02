@@ -901,7 +901,8 @@ impl Encoder {
     pub(crate) fn scan(&mut self, node: &ScanNode) -> Result<pb::ScanNode> {
         if node.decided.is_some() {
             return Err(CodecError::Unsupported(
-                "a Python data source in a distributed plan".to_owned(),
+                "a Python data source, or a table its catalog plans, in a distributed plan"
+                    .to_owned(),
             ));
         }
         let Scan {

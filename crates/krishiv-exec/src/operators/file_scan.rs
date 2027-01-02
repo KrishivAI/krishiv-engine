@@ -984,23 +984,17 @@ fn table_request(scan: &FileScan, p: &ScanPushdowns) -> Result<TableRequest> {
     request.variant_requests.clone_from(&p.variant_requests);
     request.variant_predicates.clone_from(&p.variant_predicates);
     request.metadata_cols.row_index |= p.row_id;
-    request.mapping = match (&p.mapping, scan.changed_types) {
-        (
-            krishiv_io::FieldMapping::ByName {
-                case_sensitive: false,
+    request.mapping = match &p.mapping {
+        // A pushdown that names no mapping takes the scan's rule for changed types, or the session's case rule.
+        krishiv_io::FieldMapping::ByName {
+            case_sensitive: false,
+        } => match scan.changed_types {
+            Some(case_sensitive) => krishiv_io::FieldMapping::ByNameChangedTypes { case_sensitive },
+            None => krishiv_io::FieldMapping::ByName {
+                case_sensitive: scan.case_sensitive,
             },
-            Some(case_sensitive),
-        ) => krishiv_io::FieldMapping::ByNameChangedTypes { case_sensitive },
-        // A pushdown that names no mapping takes the session's case rule.
-        (
-            krishiv_io::FieldMapping::ByName {
-                case_sensitive: false,
-            },
-            None,
-        ) if scan.case_sensitive => krishiv_io::FieldMapping::ByName {
-            case_sensitive: true,
         },
-        (other, _) => other.clone(),
+        other => other.clone(),
     };
     let decoded = Arc::clone(SchemaMapper::new(&request, data_table, "")?.output_schema());
     let (mapped, layout) = if partition_fields.is_empty() {
@@ -1308,9 +1302,16 @@ impl FileScanSource {
                 } else {
                     Arc::clone(&req.table_schema)
                 };
-                let file_req = SchemaMapper::new(&req, file_schema, "")
-                    .ok()?
-                    .file_request(&req);
+                let file_req = SchemaMapper::for_read(
+                    self.format.as_ref(),
+                    &req,
+                    Arc::clone(&file_schema),
+                    file_schema,
+                    "",
+                    &self.format_options,
+                )
+                .ok()?
+                .file_request(&req);
                 let plan = self
                     .format
                     .plan_units(meta.as_ref(), &s.range, &file_req)

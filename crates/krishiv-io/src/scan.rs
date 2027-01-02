@@ -412,8 +412,11 @@ impl ScanStream {
             let table = std::sync::Arc::clone(&req.table_schema);
             (std::sync::Arc::clone(&table), table)
         };
-        let mapper =
-            SchemaMapper::typed(req, decoded, typed, &path, capabilities.dates_as_numbers)?;
+        // Decoders do not know their file, which each rescued object names.
+        let named = (o.rescued_data())
+            .map(|r| (o.clone()).with_rescued_data(Some(r.clone().for_file(&path))));
+        let o = named.as_ref().unwrap_or(o);
+        let mapper = SchemaMapper::for_read(format, req, decoded, typed, &path, o)?;
         let file_req = mapper.file_request(req);
         if file_req.projection.is_empty() {
             check_unchanged(self.io.clone(), self.file.clone(), &path).await?;

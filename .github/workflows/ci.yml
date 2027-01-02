@@ -1802,7 +1802,8 @@ jobs:
           # skips its tests (with a notice) instead of failing the leg.
           # Versions come from python/ci-interop-constraints.txt (pinned).
           # pandas and numpy: the pandas_udf tests (T059, review 2c I3) and toPandas. plotly: DataFrame.plot.
-          for dep in "pyarrow" "polars" "duckdb" "pandas" "numpy" "plotly"; do
+          # rerun-sdk: python/tests/test_rerun.py (krishiv.rerun); it publishes no free-threaded wheel.
+          for dep in "pyarrow" "polars" "duckdb" "pandas" "numpy" "plotly" "rerun-sdk"; do
             if ! uv pip install --python "$RUNNER_TEMP/venv/bin/python" --only-binary :all: \
                 --constraint "$GITHUB_WORKSPACE/python/ci-interop-constraints.txt" "$dep"; then
               if [ "$COVERAGE" = "true" ]; then exit 1; fi

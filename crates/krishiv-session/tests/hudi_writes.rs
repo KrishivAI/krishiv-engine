@@ -1066,8 +1066,27 @@ fn a_declaration_that_could_be_for_two_columns_is_refused() {
     let (path, row) = (tmp.path().join("parts"), "SELECT 1 AS id, 2 AS AB, 3 AS ab");
     let field = "hoodie.datasource.write.partitionpath.field";
     let key = ("hoodie.datasource.write.recordkey.field", "id");
-    save(&sensitive, &path, row, "append", &[key, (field, "AB")]).unwrap_err();
-    save(&sensitive, &path, row, "append", &[key, (field, "ab")]).unwrap();
+    let name = ("hoodie.table.name", "parts");
+    let e = save(
+        &sensitive,
+        &path,
+        row,
+        "append",
+        &[name, key, (field, "AB")],
+    )
+    .unwrap_err();
+    assert!(
+        e.to_string().contains("hoodie.table.partition.fields"),
+        "{e}"
+    );
+    save(
+        &sensitive,
+        &path,
+        row,
+        "append",
+        &[name, key, (field, "ab")],
+    )
+    .unwrap();
     assert!(path.join("ab=3").is_dir() || path.join("3").is_dir());
     let s = session();
     let e = create(&s, "two", "t", "id INT, Ab INT DEFAULT 1", "").unwrap_err();

@@ -145,7 +145,7 @@ impl Rule<'_> {
 }
 
 /// Whether the mapper takes `a` and `b` for the same name.
-fn same(a: &str, b: &str, exact: bool) -> bool {
+pub(crate) fn same(a: &str, b: &str, exact: bool) -> bool {
     a == b || (!exact && a.to_lowercase() == b.to_lowercase())
 }
 

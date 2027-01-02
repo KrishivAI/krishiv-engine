@@ -60,6 +60,7 @@ mod held_reads;
 pub mod key_bounds;
 pub mod partition;
 mod request;
+mod rescued;
 pub mod runtime_filter;
 mod scan;
 mod scan_gate;
@@ -99,8 +100,8 @@ pub use io::{
     FileRef, Held, HeldIntoIter, HeldUntilBound, InferKey, InferredSchemas, IoConfig, IoContext,
     IoCounters, IoScheduler, KeyFact, KeyFactKey, KeyFacts, LATENCY_BUCKETS, LatencyHistogram,
     LocationBytes, MAX_LOCATIONS, MetadataPins, ObjectScheme, OnExceeded, OpenedStore, ParsedUrl,
-    PinnedStore, PutIfAbsent, QueryIoMemory, ReadBudget, SampleKey, SecretResolver, SmallFile,
-    StoreId, StorePlace, StorePolicy, StoreRegistry, StoreSettings, Tail, VersionToken,
+    PinnedStore, PutIfAbsent, QueryIoMemory, ReadBudget, SampleKey, SecretRefresh, SecretResolver,
+    SmallFile, StoreId, StorePlace, StorePolicy, StoreRegistry, StoreSettings, Tail, VersionToken,
     infer_schema_cached, is_server_scoped_option, parse_object_url, query_registry, register,
     register_with_options,
 };
@@ -127,6 +128,7 @@ pub use options::{
 };
 pub use orc::{IcebergOrcCodec, IcebergOrcOptions, iceberg_orc_encoder};
 pub use registry::{FormatRegistry, SPARK_FILE_SOURCES, is_spark_file_source};
+pub use rescued::{FILE_PATH_FIELD, RescuedData};
 pub use table_files::{IcebergFiles, TableFileKind};
 pub use take::{RowFile, TakeRequest, TakeStream, take};
 

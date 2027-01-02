@@ -17,7 +17,7 @@ use krishiv_types::stream::{QueryId, SourceId};
 use krishiv_types::{DataType, StructType};
 use serde::{Deserialize, Serialize};
 
-use super::schema_evolution::merge_new_columns;
+use super::schema_evolution::{Widening, merge_new_columns};
 use crate::checkpoint_file::{self, CheckpointFileError, WriterId};
 use crate::checkpoint_root::CheckpointRoot;
 
@@ -118,53 +118,62 @@ impl SchemaLog {
             .await
     }
 
-    /// Stores the schema that lets `batch` be read again after a restart, and returns the error
-    /// the query must end with.
+    /// Stores the schema that lets `batch` be read again after a restart; the query must then end
+    /// with the error this returns.
     ///
     /// `used` is the schema the batch was read with when a task met an unknown column, and
     /// `inferred` the schema of all files of the batch, with the hints applied. The new version
-    /// is the newest one plus the new columns. When a column cannot be added nothing is stored,
-    /// and the error does not promise that a restart helps: it would fail the same way for ever.
+    /// is the newest one plus the new columns and the wider types `widening` allows.
+    ///
+    /// A column that cannot be added is left to the rescued data column when the source has one
+    /// (`rescued`). Without one nothing is stored, and the error does not promise that a restart
+    /// helps: it would fail the same way for ever.
+    ///
+    /// `Ok` means that no change of the schema helps the batch: read it with the schema it has, the
+    /// readers not failing at unknown columns. With `widening` that is also the answer for a batch
+    /// that fits its schema. The readers do not fail at a value that needs a wider type, so a
+    /// source with `widening` infers and calls this for every batch before it reads it.
+    ///
+    /// # Errors
+    /// `KRISHIV_STREAM_COLUMNS_ADDED` once the new schema is stored,
+    /// `KRISHIV_STREAM_COLUMNS_NOT_ADDABLE`, or the failure to read or write the location.
     pub async fn evolve(
         &self,
         batch: u64,
         used: &StructType,
         inferred: &StructType,
         case_sensitive: bool,
-    ) -> KrishivError {
-        match self.try_evolve(batch, used, inferred, case_sensitive).await {
-            Ok(e) | Err(e) => e,
-        }
-    }
-
-    async fn try_evolve(
-        &self,
-        batch: u64,
-        used: &StructType,
-        inferred: &StructType,
-        case_sensitive: bool,
-    ) -> Result<KrishivError> {
+        widening: Widening,
+        rescued: bool,
+    ) -> Result<()> {
         let versions = self.read_all().await?;
         let (Some(newest), Some(for_batch)) = (versions.last(), schema_for_batch(&versions, batch))
         else {
             return Err(self.broken(0, "is missing"));
         };
-        let merged = merge_new_columns(&newest.schema, inferred, case_sensitive);
-        if !merged.refused.is_empty() {
+        let merged = merge_new_columns(&newest.schema, inferred, case_sensitive, widening);
+        if !rescued && !merged.refused.is_empty() {
             let columns: Vec<String> = merged
                 .refused
                 .iter()
                 .map(|(path, reason)| format!("{path} ({reason})"))
                 .collect();
-            return Ok(KrishivStreamColumnsNotAddable {
+            return Err(KrishivStreamColumnsNotAddable {
                 source_id: self.source.to_string(),
                 batch: batch.to_string(),
                 columns: columns.join(", "),
             }
             .into());
         }
-        let added = merge_new_columns(used, &merged.schema, case_sensitive).added;
-        if added.is_empty() {
+        let change = merge_new_columns(used, &merged.schema, case_sensitive, widening);
+        let mut columns = change.added;
+        for (path, wider) in change.widened {
+            columns.push(format!("{path} (now {})", wider.sql()));
+        }
+        if columns.is_empty() {
+            if widening != Widening::Off || !merged.refused.is_empty() {
+                return Ok(());
+            }
             return Err(InternalError {
                 message: format!(
                     "batch {batch} of streaming source {} has an unknown column, but its files \
@@ -179,10 +188,10 @@ impl SchemaLog {
             let next = versions.len() as u64;
             self.create(next, batch, &merged.schema).await?;
         }
-        Ok(KrishivStreamColumnsAdded {
+        Err(KrishivStreamColumnsAdded {
             source_id: self.source.to_string(),
             batch: batch.to_string(),
-            columns: added.join(", "),
+            columns: columns.join(", "),
             location: self.location.location(),
         }
         .into())
