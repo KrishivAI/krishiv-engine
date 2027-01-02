@@ -183,3 +183,78 @@ fn result_elements_are_nullable_as_spark_types_them() {
     }
     assert!(!element_nullable("SELECT array_compact(array(1, NULL))"));
 }
+
+/// Whether an element read can be NULL, as a Spark 4.1.0 run types it: a
+/// constant index into `array(..)` has that element's nullability.
+#[test]
+fn element_reads_are_nullable_as_spark_types_them() {
+    const A: &str = "array(1, 2, 3)";
+    const N: &str = "array(1, CAST(NULL AS INT))";
+    // (expression, nullable with ANSI on, with ANSI off)
+    let cases = [
+        (format!("element_at({A}, 1)"), false, false),
+        (format!("element_at({A}, -1)"), false, false),
+        (format!("element_at({A}, 0)"), false, false),
+        (format!("element_at({A}, 5)"), false, true),
+        (
+            format!("element_at({A}, CAST(1 AS SMALLINT))"),
+            false,
+            false,
+        ),
+        (format!("element_at({N}, 1)"), false, false),
+        (format!("element_at({N}, 2)"), true, true),
+        (format!("element_at({N}, -2)"), false, false),
+        (format!("element_at({A}, 1 + 1)"), false, false),
+        (format!("element_at({A}, CAST(NULL AS INT))"), true, true),
+        (format!("element_at({N}, CAST(NULL AS INT))"), true, true),
+        (format!("try_element_at({A}, 1)"), false, false),
+        (format!("try_element_at({A}, 5)"), true, true),
+        (format!("try_element_at({A}, 0)"), false, false),
+        (format!("try_element_at({N}, 2)"), true, true),
+        (
+            format!("try_element_at({A}, CAST(NULL AS INT))"),
+            true,
+            true,
+        ),
+        ("element_at(array_repeat(1, 3), 1)".to_owned(), true, true),
+        (format!("{A}[0]"), false, false),
+        (format!("{A}[5]"), false, true),
+        (format!("get({A}, 0)"), false, false),
+        ("mask('a')".to_owned(), true, true),
+    ];
+    for ansi in [true, false] {
+        let s = session();
+        s.conf()
+            .set(
+                "spark.sql.ansi.enabled",
+                if ansi { "true" } else { "false" },
+            )
+            .unwrap();
+        for (expr, on, off) in &cases {
+            let df = block_on(s.sql(&format!("SELECT {expr}"))).unwrap();
+            let nullable = block_on(df.schema()).unwrap().field(0).is_nullable();
+            assert_eq!(
+                nullable,
+                if ansi { *on } else { *off },
+                "{expr}, ANSI {ansi}"
+            );
+        }
+    }
+}
+
+/// Spark types some reads of a NULL index "never NULL"; they still return NULL here.
+#[test]
+fn a_null_index_reads_null() {
+    let s = session();
+    s.conf().set("spark.sql.ansi.enabled", "true").unwrap();
+    for sql in [
+        "SELECT element_at(array(1, 2, 3), CAST(NULL AS INT))",
+        "SELECT element_at(array(1, 2, 3), i) FROM VALUES (CAST(NULL AS INT)) t(i)",
+        "SELECT array(1, 2, 3)[i] FROM VALUES (CAST(NULL AS INT)) t(i)",
+    ] {
+        let df = block_on(s.sql(sql)).unwrap();
+        let batches = block_on(df.collect()).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        let nulls: usize = batches.iter().map(|b| b.column(0).null_count()).sum();
+        assert_eq!(nulls, 1, "{sql}");
+    }
+}

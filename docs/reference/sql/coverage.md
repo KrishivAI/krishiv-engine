@@ -14,18 +14,18 @@ Each count is one function, argument position and argument type, run against a r
 
 | Spark | Works | Spark refuses too | Krishiv gap | Not implemented | Matching |
 |---|---:|---:|---:|---:|---:|
-| 3.5.9 | 6160 | 6923 | 281 | 147 | 96.8% |
-| 4.0.5 | 6877 | 8075 | 272 | 294 | 96.3% |
-| 4.1.4 | 7060 | 8442 | 477 | 294 | 95.2% |
-| 4.2.1 | 7106 | 8950 | 554 | 294 | 94.9% |
-| 4.3.0 | 7324 | 9535 | 611 | 294 | 94.9% |
+| 3.5.9 | 6179 | 6923 | 262 | 147 | 96.9% |
+| 4.0.5 | 6896 | 8075 | 253 | 294 | 96.4% |
+| 4.1.4 | 7079 | 8442 | 458 | 294 | 95.3% |
+| 4.2.1 | 7125 | 8950 | 535 | 294 | 95.0% |
+| 4.3.0 | 7343 | 9535 | 592 | 294 | 95.0% |
 
 ## Spark 3.5.9
 
 | Function family | Works | Spark refuses too | Krishiv gap | Not implemented | Matching |
 |---|---:|---:|---:|---:|---:|
 | agg | 27 | 297 | 5 | 0 | 98.4% |
-| array | 179 | 794 | 32 | 0 | 96.8% |
+| array | 184 | 794 | 27 | 0 | 97.3% |
 | bitwise | 127 | 207 | 0 | 0 | 100.0% |
 | collection | 63 | 80 | 4 | 0 | 97.2% |
 | conditional | 206 | 141 | 0 | 0 | 100.0% |
@@ -36,12 +36,12 @@ Each count is one function, argument position and argument type, run against a r
 | hash | 151 | 101 | 0 | 0 | 100.0% |
 | json | 37 | 248 | 8 | 0 | 97.2% |
 | lambda | 24 | 311 | 1 | 0 | 99.7% |
-| map | 86 | 346 | 8 | 0 | 98.1% |
+| map | 94 | 346 | 0 | 0 | 100.0% |
 | math | 1063 | 1034 | 5 | 0 | 99.7% |
 | misc | 212 | 247 | 1 | 126 | 78.3% |
 | operators | 91 | 52 | 4 | 0 | 97.2% |
 | predicate | 423 | 288 | 22 | 0 | 96.9% |
-| string | 2004 | 733 | 88 | 21 | 96.1% |
+| string | 2010 | 733 | 82 | 21 | 96.3% |
 | struct | 124 | 57 | 0 | 0 | 100.0% |
 | table | 27 | 33 | 3 | 0 | 95.2% |
 | url | 45 | 60 | 0 | 0 | 100.0% |
@@ -53,9 +53,9 @@ Each count is one function, argument position and argument type, run against a r
 | Function family | Works | Spark refuses too | Krishiv gap | Not implemented | Matching |
 |---|---:|---:|---:|---:|---:|
 | agg | 73 | 352 | 9 | 0 | 97.9% |
-| array | 183 | 813 | 31 | 0 | 96.9% |
+| array | 188 | 813 | 26 | 0 | 97.4% |
 | bitwise | 214 | 283 | 0 | 0 | 100.0% |
-| collection | 61 | 137 | 12 | 0 | 94.2% |
+| collection | 69 | 137 | 4 | 0 | 98.0% |
 | conditional | 242 | 170 | 0 | 0 | 100.0% |
 | conversion | 171 | 80 | 21 | 0 | 92.2% |
 | csv | 6 | 100 | 19 | 0 | 84.8% |
@@ -69,7 +69,7 @@ Each count is one function, argument position and argument type, run against a r
 | misc | 188 | 404 | 15 | 231 | 70.6% |
 | operators | 80 | 42 | 4 | 0 | 96.8% |
 | predicate | 447 | 306 | 22 | 0 | 97.1% |
-| string | 2128 | 791 | 53 | 63 | 96.1% |
+| string | 2134 | 791 | 47 | 63 | 96.3% |
 | struct | 130 | 57 | 0 | 0 | 100.0% |
 | table | 27 | 33 | 3 | 0 | 95.2% |
 | url | 72 | 117 | 0 | 0 | 100.0% |
@@ -82,9 +82,9 @@ Each count is one function, argument position and argument type, run against a r
 | Function family | Works | Spark refuses too | Krishiv gap | Not implemented | Matching |
 |---|---:|---:|---:|---:|---:|
 | agg | 109 | 483 | 10 | 0 | 98.3% |
-| array | 189 | 833 | 5 | 0 | 99.5% |
+| array | 194 | 833 | 0 | 0 | 100.0% |
 | bitwise | 214 | 283 | 0 | 0 | 100.0% |
-| collection | 61 | 137 | 12 | 0 | 94.2% |
+| collection | 69 | 137 | 4 | 0 | 98.0% |
 | conditional | 242 | 170 | 0 | 0 | 100.0% |
 | conversion | 171 | 101 | 21 | 0 | 92.8% |
 | csv | 6 | 115 | 4 | 0 | 96.8% |
@@ -99,7 +99,7 @@ Each count is one function, argument position and argument type, run against a r
 | operators | 80 | 42 | 4 | 0 | 96.8% |
 | predicate | 447 | 306 | 22 | 0 | 97.1% |
 | st | 0 | 0 | 83 | 0 | 0.0% |
-| string | 2146 | 794 | 53 | 63 | 96.2% |
+| string | 2152 | 794 | 47 | 63 | 96.4% |
 | struct | 130 | 57 | 0 | 0 | 100.0% |
 | table | 27 | 33 | 3 | 0 | 95.2% |
 | url | 72 | 117 | 0 | 0 | 100.0% |
@@ -112,10 +112,10 @@ Each count is one function, argument position and argument type, run against a r
 | Function family | Works | Spark refuses too | Krishiv gap | Not implemented | Matching |
 |---|---:|---:|---:|---:|---:|
 | agg | 129 | 555 | 44 | 0 | 93.9% |
-| array | 189 | 833 | 5 | 0 | 99.5% |
+| array | 194 | 833 | 0 | 0 | 100.0% |
 | avro | 0 | 56 | 7 | 42 | 53.3% |
 | bitwise | 214 | 283 | 0 | 0 | 100.0% |
-| collection | 62 | 137 | 11 | 0 | 94.7% |
+| collection | 70 | 137 | 3 | 0 | 98.5% |
 | conditional | 242 | 170 | 0 | 0 | 100.0% |
 | conversion | 171 | 101 | 21 | 0 | 92.8% |
 | csv | 6 | 115 | 4 | 0 | 96.8% |
@@ -132,7 +132,7 @@ Each count is one function, argument position and argument type, run against a r
 | protobuf | 0 | 119 | 7 | 0 | 94.4% |
 | sketch | 77 | 70 | 0 | 0 | 100.0% |
 | st | 14 | 117 | 37 | 0 | 77.9% |
-| string | 2146 | 794 | 53 | 63 | 96.2% |
+| string | 2152 | 794 | 47 | 63 | 96.4% |
 | struct | 130 | 57 | 0 | 0 | 100.0% |
 | table | 27 | 33 | 3 | 0 | 95.2% |
 | url | 72 | 117 | 0 | 0 | 100.0% |
@@ -146,10 +146,10 @@ Each count is one function, argument position and argument type, run against a r
 | Function family | Works | Spark refuses too | Krishiv gap | Not implemented | Matching |
 |---|---:|---:|---:|---:|---:|
 | agg | 129 | 555 | 44 | 0 | 93.9% |
-| array | 189 | 833 | 5 | 0 | 99.5% |
+| array | 194 | 833 | 0 | 0 | 100.0% |
 | avro | 0 | 56 | 7 | 42 | 53.3% |
 | bitwise | 214 | 283 | 0 | 0 | 100.0% |
-| collection | 62 | 137 | 11 | 0 | 94.7% |
+| collection | 70 | 137 | 3 | 0 | 98.5% |
 | conditional | 242 | 170 | 0 | 0 | 100.0% |
 | conversion | 171 | 101 | 21 | 0 | 92.8% |
 | csv | 6 | 115 | 4 | 0 | 96.8% |
@@ -166,7 +166,7 @@ Each count is one function, argument position and argument type, run against a r
 | protobuf | 0 | 119 | 7 | 0 | 94.4% |
 | sketch | 77 | 70 | 0 | 0 | 100.0% |
 | st | 14 | 117 | 37 | 0 | 77.9% |
-| string | 2191 | 840 | 87 | 63 | 95.2% |
+| string | 2197 | 840 | 81 | 63 | 95.4% |
 | struct | 130 | 57 | 0 | 0 | 100.0% |
 | table | 27 | 33 | 3 | 0 | 95.2% |
 | url | 72 | 117 | 0 | 0 | 100.0% |

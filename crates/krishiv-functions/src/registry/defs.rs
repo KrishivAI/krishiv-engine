@@ -466,7 +466,8 @@ fn strings() -> Vec<Spec> {
             InputType::Strict(DataType::String),
             InputType::Strict(DataType::String),
         ]),
-        string,
+        // Spark's `Mask` is always nullable.
+        super::text::nullable_string,
     ));
     out
 }

@@ -586,7 +586,8 @@ impl Resolver<'_> {
             .collect();
         let types: Vec<ArgType> = call_kids.iter().map(|k| k.ty.clone()).collect();
         let bound_sql = |i: usize| call_kids.get(i).map(|k| pretty(&k.expr, zone));
-        let call = CallTypes::new(&types, &constants)
+        let elements = self.created_element_nullability(entry, &call_kids);
+        let mut call = CallTypes::new(&types, &constants)
             .with_literals(&literals)
             .with_foldable(&foldable)
             .with_sql(&sql)
@@ -599,6 +600,9 @@ impl Resolver<'_> {
             .with_concat_binary_as_string(self.ctx.conf.concat_binary_as_string)
             .with_elt_output_as_string(self.ctx.conf.elt_output_as_string)
             .with_allow_hash_on_map(self.ctx.conf.allow_hash_on_map);
+        if let Some(elements) = &elements {
+            call = call.with_array_elements(elements);
+        }
         let ty = (entry.result)(&call).map_err(|err| {
             // An error folding an argument is Spark's, cited at the argument.
             let origin = constants
@@ -669,6 +673,45 @@ impl Resolver<'_> {
             Self::folded_sketch_constants(entry, &constants, call_kids),
             ty,
         ))
+    }
+
+    /// For an element read of an `array(..)` call, whether each element can be NULL: none when
+    /// the array holds no NULL, else every element that is not a constant with a value.
+    fn created_element_nullability(
+        &self,
+        entry: &FunctionEntry,
+        kids: &[Bound],
+    ) -> Option<Vec<bool>> {
+        if !is_builtin_entry(entry)
+            || !matches!(
+                entry.id.name(),
+                "element_at" | "try_element_at" | "get" | "__subscript"
+            )
+        {
+            return None;
+        }
+        let array = kids.first()?;
+        let ExprNode::Resolved(ResolvedExpr::Function(f)) = &array.expr.node else {
+            return None;
+        };
+        let Some(DataType::Array(ty)) = &array.ty.data_type else {
+            return None;
+        };
+        if f.id.name() != "array" {
+            return None;
+        }
+        Some(
+            f.args
+                .iter()
+                .map(|e| {
+                    ty.contains_null()
+                        && matches!(
+                            self.fold(e, self.ctx.conf.ansi),
+                            None | Some(Constant::Null | Constant::Error(_))
+                        )
+                })
+                .collect(),
+        )
     }
 
     /// Under `spark.sql.timestampType = TIMESTAMP_NTZ`, the type string argument of `from_json`,
