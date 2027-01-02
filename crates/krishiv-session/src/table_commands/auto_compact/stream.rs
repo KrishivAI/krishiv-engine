@@ -5,9 +5,9 @@
 //!
 //! The sink reports each commit in its table ([`SinkCommitObserver`]). A table that is due waits
 //! for the process's one slot and then gets one run, in a task of its own: the sink never waits
-//! for it, and a failure is counted and logged while the query goes on. A stopped query starts no
-//! run and cancels the one it has, whose staged files are then dropped; `stop()` does not wait
-//! for that.
+//! for it, and a failure is counted and logged while the query goes on. A query that was stopped,
+//! failed or finished its data starts no run and cancels the one it has, whose staged files are
+//! then dropped; `stop()` does not wait for that.
 
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,6 +21,7 @@ use tokio::sync::watch;
 use super::state::Turn;
 use super::{CLASS, Limits, Ran};
 use crate::CancelReason;
+use crate::catalog_registry::Inbound;
 use crate::runtime::EngineRuntime;
 use crate::session::{Session, SessionState};
 
@@ -92,6 +93,9 @@ pub(crate) struct CompactionPlan {
     session_number: u64,
     runtime: Weak<EngineRuntime>,
     limits: Limits,
+    /// How the request that started the query reached the `delegated` catalogs: a run uses it too,
+    /// never the credential of whatever request came last.
+    inbound: Option<Inbound>,
     counters: Arc<Counters>,
 }
 
@@ -108,8 +112,17 @@ impl CompactionPlan {
             session_number: session.state.number,
             runtime: Arc::downgrade(&session.state.runtime),
             limits: limits(&config, by_default)?,
+            inbound: session.inbound(),
             counters: Arc::clone(counters),
         })
+    }
+
+    /// The handle a run works with: signed in as the request that started the query, not as the
+    /// session's latest.
+    fn handle(&self, held: &Held) -> Option<Session> {
+        let mut session = held.session()?;
+        session.request_inbound.clone_from(&self.inbound);
+        Some(session)
     }
 
     /// For the query `query_id`, which writes the table `target` or, with a sink of many tables,
@@ -138,7 +151,7 @@ struct Inner {
 }
 
 impl StreamCompaction {
-    /// What the query's stop calls: no run starts after it, and a running one is cancelled.
+    /// What the query's stop or end calls: no run starts after it, and a running one is cancelled.
     pub(crate) fn stopper(&self) -> impl Fn() + Send + Sync + 'static {
         let inner = Arc::clone(&self.0);
         move || inner.stop()
@@ -229,7 +242,7 @@ impl Inner {
         let Some(held) = self.plan.session.upgrade().map(Held::new) else {
             return;
         };
-        let Some(session) = held.session() else {
+        let Some(session) = self.plan.handle(&held) else {
             return;
         };
         let action = session.state.runtime.actions.begin_tagged(
@@ -362,6 +375,43 @@ mod tests {
                 bytes: 15,
             }
         );
+    }
+
+    /// Later requests of the session, with other tokens or ways to sign in, change nothing for the
+    /// runs of a query that started before them.
+    #[test]
+    fn a_run_signs_in_as_the_request_that_started_the_query() {
+        use crate::auth::{CredentialKind, ExchangeClaims, InboundCredential, Method};
+        let credential = |audience: &str| {
+            Some(InboundCredential::new(
+                CredentialKind::Oidc,
+                "token".to_owned().into(),
+                ExchangeClaims::with_audiences(vec![audience.to_owned()]),
+                std::time::SystemTime::now() + std::time::Duration::from_secs(60),
+            ))
+        };
+        let session = Session::builder().build().unwrap();
+        let counters = Arc::new(Counters::default());
+        let signed_in = |plan: &CompactionPlan| {
+            let held = Held::new(Arc::clone(&session.state));
+            format!("{:?}", plan.handle(&held).unwrap().inbound())
+        };
+
+        // By a request of its own.
+        let request = session.with_inbound_credential(Method::Oidc, credential("first"));
+        let of_request = CompactionPlan::of(&request, true, &counters).unwrap();
+        // By the session's latest.
+        session.set_inbound_credential(Method::Oidc, credential("second"));
+        let of_session = CompactionPlan::of(&session, true, &counters).unwrap();
+        let (first, second) = (
+            format!("{:?}", request.inbound()),
+            format!("{:?}", session.inbound()),
+        );
+        assert_ne!(first, second);
+
+        session.set_inbound_credential(Method::Oidc, credential("third"));
+        assert_eq!(signed_in(&of_request), first);
+        assert_eq!(signed_in(&of_session), second);
     }
 
     /// A stop before the turn ends the wait and gives the place up; after it no commit queues.

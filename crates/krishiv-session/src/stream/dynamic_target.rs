@@ -141,7 +141,7 @@ impl DynamicTables {
         Box::new(move |launch, run| {
             let observer = compaction.map(|plan| {
                 let compaction = plan.of_query(catalog, run.query_id.to_string());
-                launch.on_stop(compaction.stopper());
+                launch.on_end(compaction.stopper());
                 Arc::new(compaction) as Arc<dyn SinkCommitObserver>
             });
             self.target.sink(DynamicWrite {

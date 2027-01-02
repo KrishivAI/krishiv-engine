@@ -1059,9 +1059,12 @@ fn a_changed_schema_takes_the_files_only_when_they_still_fit() {
     assert!(reason.contains("extra"), "{reason}");
 }
 
-/// What the sink reported: table, UUID, snapshot, sizes.
+/// One report of the sink: table, UUID, snapshot, sizes.
+type Report = (Option<String>, String, i64, Vec<u64>);
+
+/// What the sink reported.
 #[derive(Debug, Default)]
-struct Heard(Mutex<Vec<(Option<String>, String, i64, Vec<u64>)>>);
+struct Heard(Mutex<Vec<Report>>);
 
 impl SinkCommitObserver for Heard {
     fn committed(&self, commit: &SinkCommitted<'_>) {
@@ -1098,19 +1101,20 @@ fn the_observer_hears_of_each_commit_with_files_once() {
     assert!(heard.0.lock().unwrap().is_empty(), "nothing is committed");
     f.commit(&sink, 0, false, &first).unwrap();
     let first_head = head();
-    // No rows, no snapshot, nothing to tell.
-    let empty = f.prepare(&sink, 1, 1, (0, 0));
-    f.commit(&sink, 1, false, &[empty]).unwrap();
     // The commit lands and its answer is lost: it is told all the same.
-    let second = f.prepare(&sink, 1, 2, (12, 20));
+    let second = f.prepare(&sink, 1, 1, (12, 20));
     f.lossy.lose.store(true, Ordering::Relaxed);
-    f.commit(&sink, 2, false, std::slice::from_ref(&second))
+    f.commit(&sink, 1, false, std::slice::from_ref(&second))
         .unwrap();
     let second_head = head();
     // A restart finds the group in the table and does not count it again.
     let sink = f.sink(observed());
-    let again = f.commit(&sink, 2, true, &[second]).unwrap();
+    let again = f.commit(&sink, 1, true, &[second]).unwrap();
     assert_eq!(again, StreamCommitOutcome::NoOp);
+    // No rows, no snapshot, nothing to tell.
+    let empty = f.prepare(&sink, 2, 2, (0, 0));
+    let skipped = f.commit(&sink, 2, false, &[empty]).unwrap();
+    assert_eq!(skipped, StreamCommitOutcome::SkippedEmpty);
     let heard = heard.0.lock().unwrap();
     let uuid = f.catalog.metadata().uuid().to_string();
     let told: Vec<_> = heard

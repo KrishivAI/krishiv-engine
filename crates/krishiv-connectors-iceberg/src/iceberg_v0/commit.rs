@@ -53,7 +53,8 @@
 //!   `COMMIT_STATUS_CHECKS_MIN_WAIT_MS` (1 s), `COMMIT_STATUS_CHECKS_MAX_WAIT_MS`
 //!   (60 s). Waits are Java's `Tasks.runTaskWithRetry` backoff: after the n-th
 //!   failure `min(min-wait * 2^(n-1), max-wait)` plus a jitter below a tenth of
-//!   it. The total time counts from the first request. Once
+//!   it, and after a conflict before the table is loaded again, so that the next
+//!   attempt is built on what the load just said. The total time counts from the first request. Once
 //!   `COMMIT_TOTAL_RETRY_TIME_MS` has passed, a probe or refresh wait ends the
 //!   budget, and so does the retry wait after any request but the first: a
 //!   first failure after the timeout is still retried once, as Java's
@@ -117,6 +118,7 @@ use super::append::{
     Attempt, NewManifests, WRITE_ID_PROP, WriteIds, carries_key, check_ingest_streams,
     held_ingest_mark, prepare,
 };
+use super::commit_turn::{self, Turn};
 use super::filter::FilterError;
 use super::scan::{read_manifest_files, snapshot_refs};
 use super::statistics_file::skipped;
@@ -365,9 +367,13 @@ pub(crate) async fn commit_validated(
         unresolved: Vec::new(),
         searching: false,
         ever_unknown: false,
+        waited: false,
+        turn: None,
         last_answer: String::new(),
     };
-    match run.drive(base.clone(), new).await {
+    let done = run.drive(base.clone(), new).await;
+    run.turn = None;
+    match done {
         Ok(m) => {
             run.clean_committed(&m, new).await;
             Ok(m)
@@ -525,6 +531,12 @@ struct Loop<'a> {
     /// still land if another writer rolls the branch back to that base, so a
     /// write that then fails keeps its files (review-1 pass 2, P1).
     ever_unknown: bool,
+    /// The wait before the next request is over: after a conflict it comes before the load that
+    /// the next attempt is built on.
+    waited: bool,
+    /// This process's turn at the table (`commit_turn.rs`), held from the load an attempt is built
+    /// on to the answer of its request, and never while the loop waits.
+    turn: Option<Turn>,
     /// The last answer that was not a commit, for messages.
     last_answer: String,
 }
@@ -554,6 +566,7 @@ impl Loop<'_> {
         // attempt built on it could carry delete files the table's present version refuses. The
         // same steps as after a conflict, before any request.
         if self.validation.load_first {
+            self.take_turn().await;
             let m = self.refresh().await?;
             if self.found(&m)?.is_some() {
                 delete_all(self.cx.io, new, &[]).await;
@@ -565,6 +578,7 @@ impl Loop<'_> {
         }
         'attempts: loop {
             self.before_request().await?;
+            self.take_turn().await;
             let mut attempt = match prepare(
                 self.cx.io,
                 &current,
@@ -670,6 +684,7 @@ impl Loop<'_> {
                         self.last_answer = reason;
                     }
                     CommitOutcome::Conflict { stale, class } => {
+                        self.turn = None;
                         self.last_answer = if stale {
                             "a stale request (the table moved on another branch)".to_owned()
                         } else {
@@ -683,6 +698,14 @@ impl Loop<'_> {
                         // successful load, the write is unresolved (§7.3
                         // step 1).
                         self.searching = true;
+                        // Waited here, as Java's loop does, and not between the load and the
+                        // request: a table that changes faster than the wait would have moved
+                        // again every time. Without a request left, no wait.
+                        if self.may_request() {
+                            self.sleep(self.budget.retry, self.requests).await;
+                            self.waited = true;
+                            self.take_turn().await;
+                        }
                         let m = self.refresh().await?;
                         self.searching = false;
                         if self.found(&m)?.is_some() {
@@ -698,6 +721,7 @@ impl Loop<'_> {
                         continue 'attempts;
                     }
                 }
+                self.turn = None;
                 match self.probe(base).await? {
                     Probe::Found(m) => return Ok(m),
                     Probe::Moved(m) => {
@@ -722,14 +746,25 @@ impl Loop<'_> {
         if self.requests == 0 {
             return Ok(());
         }
-        if self.requests > self.budget.num_retries {
+        if !self.may_request() {
             return Err(End::Exhausted);
         }
-        if self.requests > 1 && self.timed_out() {
-            return Err(End::Exhausted);
+        if !std::mem::take(&mut self.waited) {
+            self.sleep(self.budget.retry, self.requests).await;
         }
-        self.sleep(self.budget.retry, self.requests).await;
         Ok(())
+    }
+
+    /// Waits for this process's turn at the table, unless the loop has it.
+    async fn take_turn(&mut self) {
+        if self.turn.is_none() {
+            self.turn = commit_turn::turn(&self.s0_uuid, self.cx.clock).await;
+        }
+    }
+
+    /// Whether the budget has room for a request after the first.
+    fn may_request(&self) -> bool {
+        self.requests <= self.budget.num_retries && (self.requests <= 1 || !self.timed_out())
     }
 
     /// Whether `COMMIT_TOTAL_RETRY_TIME_MS` has passed since the first

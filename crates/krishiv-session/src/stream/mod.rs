@@ -72,7 +72,11 @@ struct Signals {
 #[derive(Default)]
 struct StopState {
     requested: bool,
+    /// The query is over, whether it was asked to stop or not.
+    ended: bool,
     hooks: Vec<Hook>,
+    /// Run at the request to stop or at the end of the query, whichever comes first.
+    end_hooks: Vec<Hook>,
 }
 
 /// One run of a streaming query, shared by its handles, its thread and the registry.
@@ -193,14 +197,46 @@ impl Inner {
 
     /// Asks the query to stop, without waiting. Does nothing the second time.
     fn request_stop(&self) {
-        let hooks = {
+        let (hooks, end_hooks) = {
             let mut stop = lock(&self.stop);
             stop.requested = true;
-            std::mem::take(&mut stop.hooks)
+            (
+                std::mem::take(&mut stop.hooks),
+                std::mem::take(&mut stop.end_hooks),
+            )
         };
-        for hook in &hooks {
+        for hook in hooks.iter().chain(&end_hooks) {
             hook();
         }
+    }
+
+    /// The query is over: runs the end hooks a stop has not run. The others are dropped, as
+    /// nothing is left to stop: they hold the query's context.
+    fn note_end(&self) {
+        let (hooks, end_hooks) = {
+            let mut stop = lock(&self.stop);
+            stop.ended = true;
+            (
+                std::mem::take(&mut stop.hooks),
+                std::mem::take(&mut stop.end_hooks),
+            )
+        };
+        drop(hooks);
+        for hook in &end_hooks {
+            hook();
+        }
+    }
+
+    /// Runs `hook` when the query is asked to stop or ends by itself, at once if it did already.
+    fn on_end(&self, hook: Hook) {
+        {
+            let mut stop = lock(&self.stop);
+            if !stop.requested && !stop.ended {
+                stop.end_hooks.push(hook);
+                return;
+            }
+        }
+        hook();
     }
 
     /// Runs `hook` when the query is asked to stop, at once if it was already.

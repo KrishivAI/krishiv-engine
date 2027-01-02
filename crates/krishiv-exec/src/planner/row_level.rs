@@ -476,6 +476,9 @@ pub struct AutoRewrite<'a> {
     /// The snapshots this process committed since the last run, oldest first. Only partitions
     /// they added files to are planned.
     pub snapshots: &'a [i64],
+    /// Partitions the byte limit left at the last run ([`AutoRewritePlan::Planned::rest`]),
+    /// planned before those of `snapshots`.
+    pub first: &'a [Vec<String>],
 }
 
 /// The plan of an automatic compaction.
@@ -485,8 +488,9 @@ pub enum AutoRewritePlan {
     Planned {
         /// The groups, those of the partitions written longest ago first.
         groups: Vec<RewriteGroup>,
-        /// Whether the byte limit left groups for a later run.
-        more: bool,
+        /// The partitions with groups the byte limit left, for [`AutoRewrite::first`] of the
+        /// next run.
+        rest: Vec<Vec<String>>,
         /// The batch the groups are staged and committed through, in one commit.
         batch: Arc<dyn super::RewriteBatch>,
     },
@@ -600,6 +604,14 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
             reason: "the table's format has no automatic compaction",
             unexpected: false,
         })
+    }
+
+    /// The columns a group of a rewrite reads and writes unchanged besides the table's own, after
+    /// them: nullable longs that every scan of the table offers and
+    /// [`group_rewriter`](Self::group_rewriter) expects, such as the row lineage of an Iceberg v3
+    /// table.
+    fn carried_columns(&self) -> Vec<String> {
+        Vec::new()
     }
 
     /// The batch a `rewrite_data_files` call with `options` stages and commits its planned groups

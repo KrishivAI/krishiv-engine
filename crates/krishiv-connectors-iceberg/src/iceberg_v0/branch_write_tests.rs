@@ -10,7 +10,7 @@ use iceberg::TableUpdate;
 use iceberg::spec::{Snapshot, TableMetadata};
 use krishiv_common::config::Config;
 use krishiv_common::error::{ErrorClass, KrishivError};
-use krishiv_exec::planner::{RowLevelOperation, TableProvider};
+use krishiv_exec::planner::{AutoRewrite, AutoRewritePlan, RowLevelOperation, TableProvider};
 use krishiv_exec::testing::Batches;
 use krishiv_plan::WriteBranchRequest;
 use krishiv_types::batch::Batch;
@@ -445,4 +445,44 @@ fn a_wap_branch_counts_only_where_the_table_enables_it() {
             assert_eq!(chosen.as_deref(), branch, "{enabled} {dialect:?}");
         }
     }
+}
+
+/// A table opened at a branch is planned on the branch's files, and a rewrite commits to `main`:
+/// there it would delete the rows the branch lacks.
+#[test]
+fn a_table_opened_at_a_branch_is_not_rewritten() {
+    let env = env();
+    let (catalog, base) = with_dev(&env);
+    let p = open(&env, &catalog, &existing("dev")).unwrap();
+    Dml::over(&env, &p, RowLevelOperation::Delete)
+        .delete("id < 3")
+        .unwrap();
+    let dev = head_id(&catalog, "dev");
+    assert_ne!(dev, base);
+
+    let p = open(&env, &catalog, &existing("dev")).unwrap();
+    let dml = Dml::over(&env, &p, RowLevelOperation::Delete);
+    let plan = dml
+        .table
+        .plan_auto_rewrite(&AutoRewrite {
+            target_file_size: 128 << 20,
+            max_input_bytes: 1 << 30,
+            snapshots: &[base, dev],
+            first: &[],
+        })
+        .unwrap();
+    assert!(matches!(
+        plan,
+        AutoRewritePlan::Skipped { reason, unexpected: false } if reason.contains("branch")
+    ));
+    let e = dml
+        .table
+        .rewrite_batch(&std::collections::BTreeMap::new())
+        .unwrap_err();
+    assert!(e.to_string().contains("dev"), "{e}");
+    assert_eq!(
+        (head_id(&catalog, "main"), head_id(&catalog, "dev")),
+        (base, dev)
+    );
+    assert_eq!(read_back(&env, &catalog), expected(0..10));
 }

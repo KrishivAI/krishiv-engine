@@ -3,7 +3,7 @@
 //! (`krishiv.stream.sink.autoCompact.enabled`), over the loopback REST catalog of `write_tests`:
 //! the query goes on whatever becomes of a run, and every row is there once.
 
-#![expect(clippy::unwrap_used, clippy::panic, reason = "test helpers")]
+#![expect(clippy::unwrap_used, reason = "test helpers")]
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -223,6 +223,7 @@ fn the_files_of_a_long_query_stay_bounded() {
         total.unwrap().parse().unwrap()
     };
     let last = snapshots(&lake).last().map(files).unwrap();
-    assert!(compactions(&lake) > 0);
+    let sink = query.last_progress().unwrap().sink;
+    assert!(compactions(&lake) > 0, "{sink:?}");
     assert!(last < EPOCHS / 2, "{last} files after {EPOCHS} epochs");
 }

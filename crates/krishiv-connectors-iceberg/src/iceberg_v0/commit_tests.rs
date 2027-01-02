@@ -92,6 +92,8 @@ pub(super) enum When {
     BeforeRequest(usize),
     AfterRequest(usize),
     BeforeLoad(usize),
+    /// Applied by [`BusyTable`] only.
+    InWait(usize),
 }
 
 /// Why a catalog refused a request.
@@ -453,6 +455,29 @@ impl CommitClock for TestClock {
         } else {
             0
         }
+    }
+}
+
+/// [`TestClock`] over a table that other writers change while the write waits.
+struct BusyTable<'a> {
+    clock: &'a TestClock,
+    cat: &'a TestCatalog,
+}
+
+#[async_trait]
+impl CommitClock for BusyTable<'_> {
+    fn now_ms(&self) -> i64 {
+        self.clock.now_ms()
+    }
+
+    async fn sleep(&self, wait: Duration) {
+        self.clock.sleep(wait).await;
+        let n = self.clock.waits.lock().unwrap().len();
+        self.cat.foreign(When::InWait(n)).await;
+    }
+
+    fn jitter_ms(&self, bound: u64) -> u64 {
+        self.clock.jitter_ms(bound)
     }
 }
 
@@ -1080,6 +1105,38 @@ fn a_race_lost_every_time_fails_and_deletes_everything() {
     ]);
 }
 
+/// A stream that commits during every wait does not keep a write out: the table is loaded after
+/// the wait, so the next request is built on what the stream did in it.
+#[test]
+fn a_table_that_moves_during_the_wait_takes_the_next_request() {
+    let mut c = case();
+    c.cat
+        .on(When::BeforeRequest(1), c.foreign("f1.parquet", 911, "main"));
+    for n in 1..=4 {
+        let name = format!("w{n}.parquet");
+        let id = 920 + i64::try_from(n).unwrap();
+        c.cat.on(When::InWait(n), c.foreign(&name, id, "main"));
+    }
+    let io = c.env.reg.file_io();
+    let clock = BusyTable {
+        clock: &c.clock,
+        cat: &c.cat,
+    };
+    let cx = CommitContext {
+        io: &io,
+        clock: &clock,
+        max_metadata_bytes: MAX,
+    };
+    let m = c
+        .env
+        .rt
+        .block_on(commit_append(&c.cat, cx, &c.base, &mut c.new, ids(OUR_KEY)))
+        .unwrap();
+    assert_eq!(main_ancestry(&m)[..3], [OURS, 921, 911]);
+    assert_eq!(c.cat.requests(), 2);
+    assert_eq!(c.waits(), [100]);
+}
+
 /// §7.2: a stale answer to a resend leads to a rebase, but the first request
 /// may still land (the ref never moved), so when the budget runs out the
 /// write is unknown and nothing is deleted; the late apply reads back once.
@@ -1222,7 +1279,8 @@ fn a_conflict_whose_refresh_times_out_is_state_unknown() {
         ErrorClass::KrishivIcebergCommitStateUnknown,
         "{e}"
     );
-    assert_eq!(c.waits(), [1000, 2000]);
+    // The retry wait comes before the load.
+    assert_eq!(c.waits(), [100, 1000, 2000]);
     assert!(exists(&c.list(1)) && exists(&c.manifest()) && exists(&c.data()));
     c.check(&[INIT, MINE]);
 }
@@ -1237,7 +1295,7 @@ fn a_refresh_that_recovers_rebases() {
     let m = c.run().unwrap();
     assert_eq!(m.snapshot_by_id(OURS).unwrap().manifest_list(), c.list(2));
     assert_eq!(c.cat.requests(), 2);
-    assert_eq!(c.waits(), [1000, 2000, 100]);
+    assert_eq!(c.waits(), [100, 1000, 2000]);
     assert!(!exists(&c.list(1)) && exists(&c.manifest()) && exists(&c.data()));
     c.check(&[INIT, MINE]);
 }

@@ -684,6 +684,44 @@ fn a_session_closed_on_a_multi_thread_runtime_waits_for_its_queries() {
 }
 
 #[test]
+fn end_hooks_run_once_however_the_query_ends() {
+    for how in ["stopped", "finished", "failed"] {
+        let s = session(&[]);
+        let runs = Arc::new(Mutex::new((0, 0)));
+        let (ends, stops) = (Arc::clone(&runs), Arc::clone(&runs));
+        let q = block_on(launch(
+            &s.state,
+            query(&unique(), None),
+            move |l: Launch| {
+                l.on_end(move || ends.lock().unwrap().0 += 1);
+                l.on_stop(move || stops.lock().unwrap().1 += 1);
+                match how {
+                    "stopped" => until_stopped(&l),
+                    "finished" => {
+                        l.started();
+                        Ok(DriveEnd::Terminated)
+                    }
+                    _ => {
+                        l.started();
+                        Err(crate::session::internal("broken".to_owned()))
+                    }
+                }
+            },
+        ))
+        .unwrap();
+        if how == "stopped" {
+            block_on(q.stop()).unwrap();
+        }
+        // The hooks have run when the waiter learns of the end.
+        assert_eq!(block_on(q.await_termination()).is_err(), how == "failed");
+        let stopped = i32::from(how == "stopped");
+        assert_eq!(*runs.lock().unwrap(), (1, stopped), "{how}");
+        block_on(q.stop()).unwrap();
+        assert_eq!(*runs.lock().unwrap(), (1, stopped), "{how}");
+    }
+}
+
+#[test]
 fn stop_hooks_run_once() {
     let s = session(&[]);
     let runs = Arc::new(Mutex::new(0));

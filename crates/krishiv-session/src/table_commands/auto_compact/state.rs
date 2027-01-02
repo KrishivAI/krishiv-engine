@@ -4,6 +4,10 @@
 //! which row-level statements run on it now; and the one maintenance slot of the process, with
 //! the tables of streaming sinks that wait for it in the order they became due.
 //!
+//! A run and a row-level statement on one table never conflict: a run begins its commit only while
+//! no statement is listed ([`CommitGate`]), and a statement that lists itself during the commit
+//! waits for its end and reads the table anew ([`AutoCompactState::changing`]).
+//!
 //! It lives in memory only. A restart loses the counts, which delays a run and harms nothing.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -14,6 +18,9 @@ const MAX_TABLES: usize = 1024;
 /// The most commits remembered per table; past it the oldest are forgotten, and the partitions
 /// only they wrote wait for their next write.
 const MAX_SNAPSHOTS: usize = 4096;
+/// The most partitions remembered that the byte limit of a run left; past it the last ones wait
+/// for their next write.
+const MAX_REST: usize = 4096;
 /// Failed runs in a row before the threshold grows.
 const FAILURES_BEFORE_BACKOFF: u32 = 3;
 /// The threshold grows to 2 to this power times the setting.
@@ -25,6 +32,8 @@ struct Counted {
     small_files: u64,
     /// The commits whose partitions no run has taken yet, oldest first.
     snapshots: VecDeque<i64>,
+    /// The partitions the last run left at its byte limit, for the next to take first.
+    rest: Vec<Vec<String>>,
     /// Runs that failed since the last that did not.
     failures: u32,
     /// Why the table was last left alone, once that is in the log.
@@ -41,6 +50,10 @@ struct Inner {
     changing: HashMap<Arc<str>, usize>,
     /// Whether a run holds the process's slot.
     running: bool,
+    /// The table the running run commits to now.
+    committing: Option<Arc<str>>,
+    /// Runs over that had begun a commit, whatever became of it.
+    commits: u64,
     /// Tables of streaming sinks that wait for the slot, the first due first.
     #[cfg(feature = "streaming")]
     waiting: VecDeque<Arc<str>>,
@@ -50,8 +63,7 @@ struct Inner {
 #[derive(Debug, Default)]
 pub(crate) struct AutoCompactState {
     inner: Mutex<Inner>,
-    /// Told whenever a waiting table may have its turn.
-    #[cfg(feature = "streaming")]
+    /// Told whenever a waiting table may have its turn, or a waiting statement the table.
     freed: tokio::sync::Notify,
 }
 
@@ -96,13 +108,36 @@ impl AutoCompactState {
         self.lock().is_due(table, min_files)
     }
 
-    /// Lists a row-level statement on `table` until the guard is dropped.
-    pub(crate) fn changing(self: &Arc<Self>, table: &str) -> ChangeGuard {
+    /// How many runs have begun a commit and ended, for [`Self::changing`]. To be read before the
+    /// statement opens its table.
+    pub(crate) fn commits(&self) -> u64 {
+        self.lock().commits
+    }
+
+    /// Lists a row-level statement on `table` until the guard is dropped, and waits for a run that
+    /// commits to the table now. Whether a run committed since [`Self::commits`] was `seen`, so
+    /// that the statement has to open its table again: with the guard held no other run will.
+    pub(crate) async fn changing(self: &Arc<Self>, table: &str, seen: u64) -> (ChangeGuard, bool) {
         let table: Arc<str> = Arc::from(table);
         *self.lock().changing.entry(Arc::clone(&table)).or_default() += 1;
-        ChangeGuard {
+        // Made before the wait, so that a statement cancelled in it is listed no longer.
+        let guard = ChangeGuard {
             state: Arc::clone(self),
             table,
+        };
+        loop {
+            // Listening before looking, so that no wake-up between the two is missed.
+            let mut freed = std::pin::pin!(self.freed.notified());
+            freed.as_mut().enable();
+            {
+                let inner = self.lock();
+                if inner.committing.as_ref() != Some(&guard.table) {
+                    let stale = inner.commits != seen;
+                    drop(inner);
+                    return (guard, stale);
+                }
+            }
+            freed.await;
         }
     }
 
@@ -115,11 +150,11 @@ impl AutoCompactState {
     /// count kept for the next commit to ask again, while another run or a row-level statement on
     /// the table is running.
     pub(crate) fn start(self: &Arc<Self>, table: &str) -> Option<RunGuard> {
-        let snapshots = self.lock().start(table)?;
+        let taken = self.lock().start(table)?;
         Some(RunGuard {
             state: Arc::clone(self),
             table: Arc::from(table),
-            snapshots,
+            taken,
         })
     }
 
@@ -140,11 +175,17 @@ impl AutoCompactState {
         })
     }
 
-    /// Lets the waiting tables look again. Call it without the lock.
+    /// Lets the waiting tables and statements look again. Call it without the lock.
     fn wake(&self) {
-        #[cfg(feature = "streaming")]
         self.freed.notify_waiters();
     }
+}
+
+/// What a run takes of its table.
+#[derive(Debug)]
+struct Taken {
+    snapshots: Vec<i64>,
+    first: Vec<Vec<String>>,
 }
 
 impl Inner {
@@ -158,16 +199,19 @@ impl Inner {
         counted.small_files >= min_files.saturating_mul(1 << shift)
     }
 
-    /// Takes the slot for `table` and starts its count anew; the commits the run may take.
-    fn start(&mut self, table: &str) -> Option<Vec<i64>> {
+    /// Takes the slot for `table` and starts its count anew; what the run may take.
+    fn start(&mut self, table: &str) -> Option<Taken> {
         if self.running || self.changing.contains_key(table) {
             return None;
         }
         let counted = self.tables.get_mut(table)?;
         counted.small_files = 0;
-        let snapshots = counted.snapshots.iter().copied().collect();
+        let taken = Taken {
+            snapshots: counted.snapshots.iter().copied().collect(),
+            first: counted.rest.clone(),
+        };
         self.running = true;
-        Some(snapshots)
+        Some(taken)
     }
 }
 
@@ -201,13 +245,13 @@ impl Turn {
                     .iter()
                     .find(|t| !inner.changing.contains_key(*t));
                 if next == Some(&self.table)
-                    && let Some(snapshots) = inner.start(&self.table)
+                    && let Some(taken) = inner.start(&self.table)
                 {
                     drop(inner);
                     return Some(RunGuard {
                         state: Arc::clone(&self.state),
                         table: Arc::clone(&self.table),
-                        snapshots,
+                        taken,
                     });
                 }
             }
@@ -246,29 +290,63 @@ impl Drop for ChangeGuard {
 }
 
 /// How a run ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RunEnd {
     /// Everything planned was committed, or nothing was worth it.
     Done,
-    /// Committed up to the byte limit; partitions are left for the next run.
-    More,
+    /// Committed up to the byte limit; these partitions are left for the next run.
+    More(Vec<Vec<String>>),
     /// The run failed: a conflict, no memory, an error.
     Failed,
 }
 
 /// The process's maintenance slot, held for one run. Dropped without [`Self::finish`] (a
-/// cancellation) it frees the slot and leaves the run's commits for the next one.
+/// cancellation) it frees the slot and leaves what the run took for the next one.
 #[derive(Debug)]
 pub(crate) struct RunGuard {
     state: Arc<AutoCompactState>,
     table: Arc<str>,
-    snapshots: Vec<i64>,
+    taken: Taken,
+}
+
+/// Asks for a run whether it may commit ([`RunGuard::gate`]).
+#[derive(Debug)]
+pub(crate) struct CommitGate {
+    state: Arc<AutoCompactState>,
+    table: Arc<str>,
+}
+
+impl CommitGate {
+    /// Begins the run's commit, which lasts until its [`RunGuard`] is dropped: statements that
+    /// change the table wait for that. `false` when one is listed already, and the run has to
+    /// give way.
+    pub(crate) fn begin_commit(&self) -> bool {
+        let mut inner = self.state.lock();
+        if inner.changing.contains_key(&self.table) {
+            return false;
+        }
+        inner.committing = Some(Arc::clone(&self.table));
+        true
+    }
 }
 
 impl RunGuard {
     /// The commits whose partitions the run may take, oldest first.
     pub(crate) fn snapshots(&self) -> &[i64] {
-        &self.snapshots
+        &self.taken.snapshots
+    }
+
+    /// The partitions the run before left, to be taken before those of the commits.
+    pub(crate) fn first(&self) -> &[Vec<String>] {
+        &self.taken.first
+    }
+
+    /// The gate of the run's commit.
+    pub(crate) fn gate(&self) -> CommitGate {
+        CommitGate {
+            state: Arc::clone(&self.state),
+            table: Arc::clone(&self.table),
+        }
     }
 
     /// Whether a row-level statement started on the run's table.
@@ -292,22 +370,31 @@ impl RunGuard {
         let Some(counted) = inner.tables.get_mut(&self.table) else {
             return;
         };
-        match end {
-            RunEnd::Failed => counted.failures = counted.failures.saturating_add(1),
-            RunEnd::More => counted.failures = 0,
-            RunEnd::Done => {
-                counted.failures = 0;
-                // Commits made while it ran stay.
-                let taken: HashSet<i64> = self.snapshots.iter().copied().collect();
-                counted.snapshots.retain(|s| !taken.contains(s));
+        let mut rest = match end {
+            RunEnd::Failed => {
+                counted.failures = counted.failures.saturating_add(1);
+                return;
             }
-        }
+            RunEnd::More(rest) => rest,
+            RunEnd::Done => Vec::new(),
+        };
+        counted.failures = 0;
+        rest.truncate(MAX_REST);
+        counted.rest = rest;
+        // Commits made while it ran stay.
+        let taken: HashSet<i64> = self.taken.snapshots.iter().copied().collect();
+        counted.snapshots.retain(|s| !taken.contains(s));
     }
 }
 
 impl Drop for RunGuard {
     fn drop(&mut self) {
-        self.state.lock().running = false;
+        let mut inner = self.state.lock();
+        inner.running = false;
+        if inner.committing.take().is_some() {
+            inner.commits += 1;
+        }
+        drop(inner);
         self.state.wake();
     }
 }
@@ -366,37 +453,124 @@ mod tests {
         assert!(s.start("b").is_some());
     }
 
+    /// Lists a statement on `table`, which no run commits to.
+    fn changing(s: &Arc<AutoCompactState>, table: &str) -> ChangeGuard {
+        let std::task::Poll::Ready((guard, stale)) =
+            poll(std::pin::pin!(s.changing(table, s.commits())))
+        else {
+            panic!("no run commits to {table}");
+        };
+        assert!(!stale);
+        guard
+    }
+
     #[test]
     fn a_row_level_statement_holds_a_run_back() {
         let s = state();
         assert!(due(&s, "t", 1, 5));
-        let (first, second) = (s.changing("t"), s.changing("t"));
+        let (first, second) = (changing(&s, "t"), changing(&s, "t"));
         drop(first);
         assert!(s.start("t").is_none());
         drop(second);
         let run = s.start("t").unwrap();
         assert!(!run.overtaken());
-        let other = s.changing("other");
+        let other = changing(&s, "other");
         assert!(!run.overtaken());
-        let late = s.changing("t");
+        let late = changing(&s, "t");
         assert!(run.overtaken());
+        // It came between the run's last look and its commit.
+        assert!(!run.gate().begin_commit());
         drop((late, other));
         assert!(!run.overtaken());
     }
 
     #[test]
-    fn what_a_run_left_is_the_next_runs() {
-        for end in [Some(RunEnd::More), Some(RunEnd::Failed), None] {
+    fn a_statement_waits_for_a_commit_and_opens_its_table_again() {
+        let s = state();
+        assert!(due(&s, "t", 1, 5));
+        let seen = s.commits();
+        let run = s.start("t").unwrap();
+        assert!(run.gate().begin_commit());
+        // A statement on another table does not wait.
+        drop(changing(&s, "other"));
+        let mut waiting = Box::pin(s.changing("t", seen));
+        assert!(poll(waiting.as_mut()).is_pending());
+        // One that is cancelled while it waits is listed no longer.
+        let mut cancelled = Box::pin(s.changing("t", seen));
+        assert!(poll(cancelled.as_mut()).is_pending());
+        drop(cancelled);
+        assert_eq!(s.lock().changing["t"], 1);
+        run.finish(RunEnd::Done);
+        let std::task::Poll::Ready((guard, stale)) = poll(waiting.as_mut()) else {
+            panic!("the commit is over");
+        };
+        assert!(stale);
+        assert!(s.start("t").is_none(), "the statement is listed");
+        drop((guard, waiting));
+        // A run that began and ended its commit while the statement opened the table.
+        let run = s.start("t").unwrap();
+        let seen = s.commits();
+        assert!(run.gate().begin_commit());
+        drop(run);
+        let polled = poll(std::pin::pin!(s.changing("t", seen)));
+        assert!(matches!(polled, std::task::Poll::Ready((_, true))));
+        drop(polled);
+        // A run that never came to its commit changes nothing.
+        let seen = s.commits();
+        drop(s.start("t").unwrap());
+        assert_eq!(s.commits(), seen);
+    }
+
+    #[tokio::test]
+    async fn the_end_of_a_commit_wakes_the_waiting_statement() {
+        let s = state();
+        assert!(due(&s, "t", 1, 5));
+        let run = s.start("t").unwrap();
+        assert!(run.gate().begin_commit());
+        let state = Arc::clone(&s);
+        let waiting = tokio::spawn(async move { state.changing("t", 0).await.1 });
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished());
+        drop(run);
+        let stale = tokio::time::timeout(std::time::Duration::from_secs(30), waiting);
+        assert!(stale.await.unwrap().unwrap());
+    }
+
+    #[test]
+    fn what_a_run_did_not_finish_is_the_next_runs() {
+        for end in [Some(RunEnd::Failed), None] {
             let s = state();
             assert!(due(&s, "t", 1, 5));
+            s.start("t")
+                .unwrap()
+                .finish(RunEnd::More(vec![vec!["p=1".to_owned()]]));
+            assert!(due(&s, "t", 2, 5));
             let run = s.start("t").unwrap();
+            assert_eq!(run.snapshots(), [2]);
+            assert_eq!(run.first(), [["p=1"]]);
             match end {
                 Some(end) => run.finish(end),
                 None => drop(run),
             }
-            assert!(!due(&s, "t", 2, 1));
-            assert_eq!(s.start("t").unwrap().snapshots(), [1, 2]);
+            assert!(!due(&s, "t", 3, 1));
+            let run = s.start("t").unwrap();
+            assert_eq!(run.snapshots(), [2, 3]);
+            assert_eq!(run.first(), [["p=1"]]);
+            run.finish(RunEnd::Done);
+            let run = s.start("t").unwrap();
+            assert!(run.snapshots().is_empty() && run.first().is_empty());
         }
+    }
+
+    #[test]
+    fn the_partitions_a_run_left_are_bounded() {
+        let s = state();
+        assert!(due(&s, "t", 1, 5));
+        let rest = (0..=MAX_REST).map(|i| vec![i.to_string()]).collect();
+        s.start("t").unwrap().finish(RunEnd::More(rest));
+        let run = s.start("t").unwrap();
+        assert_eq!(run.first().len(), MAX_REST);
+        assert_eq!(run.first()[0], ["0"]);
     }
 
     #[test]
@@ -439,7 +613,6 @@ mod tests {
     }
 
     /// Polls `future` once.
-    #[cfg(feature = "streaming")]
     fn poll<T>(future: std::pin::Pin<&mut impl Future<Output = T>>) -> std::task::Poll<T> {
         future.poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
     }
@@ -492,7 +665,7 @@ mod tests {
         let s = state();
         assert!(due(&s, "a", 1, 5));
         assert!(due(&s, "b", 1, 5));
-        let delete = s.changing("a");
+        let delete = changing(&s, "a");
         let mut a = Box::pin(s.queue("a", 5).unwrap().wait());
         let mut b = Box::pin(s.queue("b", 5).unwrap().wait());
         assert!(poll(a.as_mut()).is_pending());

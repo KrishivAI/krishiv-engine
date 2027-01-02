@@ -18,22 +18,39 @@ use super::sink_tests::{Catalog, expected, range, read_back, rows};
 const MIB: i64 = 1024 * 1024;
 
 fn plan(dml: &Dml<'_>, snapshots: &[i64], max: i64) -> AutoRewritePlan {
+    plan_after(dml, snapshots, &[], max)
+}
+
+/// [`plan`] for the run after one that left `first`.
+fn plan_after(
+    dml: &Dml<'_>,
+    snapshots: &[i64],
+    first: &[Vec<String>],
+    max: i64,
+) -> AutoRewritePlan {
     dml.table
         .plan_auto_rewrite(&AutoRewrite {
             target_file_size: 128 * MIB,
             max_input_bytes: max,
             snapshots,
+            first,
         })
         .unwrap()
 }
 
-fn planned(p: AutoRewritePlan) -> (Vec<RewriteGroup>, bool, std::sync::Arc<dyn RewriteBatch>) {
+type Planned = (
+    Vec<RewriteGroup>,
+    Vec<Vec<String>>,
+    std::sync::Arc<dyn RewriteBatch>,
+);
+
+fn planned(p: AutoRewritePlan) -> Planned {
     match p {
         AutoRewritePlan::Planned {
             groups,
-            more,
+            rest,
             batch,
-        } => (groups, more, batch),
+        } => (groups, rest, batch),
         AutoRewritePlan::Skipped { reason: why, .. } => panic!("skipped: {why}"),
     }
 }
@@ -55,11 +72,11 @@ fn a_run_is_one_marked_replace_commit_and_no_row_changes() {
         let catalog = Catalog::new(&create(&env, version, false, &[]));
         let snapshots = six_appends(&env, &catalog);
         let dml = Dml::open(&env, &catalog, RowLevelOperation::Delete);
-        let (groups, more, batch) = planned(plan(&dml, &snapshots[5..], 100 * MIB));
+        let (groups, rest, batch) = planned(plan(&dml, &snapshots[5..], 100 * MIB));
         assert_eq!(groups.len(), 1);
         // The whole partition, the files of earlier commits with it.
         assert_eq!(groups[0].files.len(), 6);
-        assert!(!more);
+        assert!(rest.is_empty());
         assert_eq!(batch.cadence().max_concurrent, 1);
         assert!(batch.cadence().partial.is_none());
         run_group_into(&dml, &groups[0], None, |r| batch.group_sink(0, r)).unwrap();
@@ -92,10 +109,48 @@ fn only_partitions_of_the_given_commits_are_planned() {
     assert_eq!(count(&snapshots), 2);
     // Room for one partition: the one written first goes first, the other is left.
     let (all, ..) = planned(plan(&dml, &snapshots, 100 * MIB));
-    let (first, more, _) = planned(plan(&dml, &snapshots, all[0].input_bytes));
+    let (first, rest, _) = planned(plan(&dml, &snapshots, all[0].input_bytes));
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].files, all[0].files);
-    assert!(more);
+    assert_eq!(rest.len(), 1);
+    // The next run starts with it, whatever the commits since then.
+    let (next, left, _) = planned(plan_after(&dml, &snapshots[..1], &rest, all[1].input_bytes));
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].files, all[1].files);
+    assert_eq!(left.len(), 1);
+}
+
+/// The files of the remembered commits are in the group the first run took, so only the partition
+/// it left leads the second run to the others.
+#[test]
+fn what_a_run_left_of_a_partition_is_planned_without_a_new_commit() {
+    let env = env();
+    let catalog = Catalog::new(&create(&env, 2, false, &[]));
+    let snapshots: Vec<i64> = (0..12)
+        .map(|i| {
+            append(&env, &catalog, range(i * 3, i * 3 + 3));
+            catalog.metadata().current_snapshot_id().unwrap()
+        })
+        .collect();
+    let dml = Dml::open(&env, &catalog, RowLevelOperation::Delete);
+    let (all, ..) = planned(plan(&dml, &snapshots, 100 * MIB));
+    assert_eq!(all[0].files.len(), 12);
+    // Room for a little more than half of the files.
+    let max = all[0].input_bytes * 13 / 24;
+    let (groups, rest, batch) = planned(plan(&dml, &snapshots, max));
+    assert_eq!((groups.len(), rest.len()), (1, 1));
+    let left = 13 - groups[0].files.len();
+    run_group_into(&dml, &groups[0], None, |r| batch.group_sink(0, r)).unwrap();
+    env.rt.block_on(batch.commit(&[0])).unwrap();
+
+    let dml = Dml::open(&env, &catalog, RowLevelOperation::Delete);
+    let (groups, rest, batch) = planned(plan_after(&dml, &[], &rest, 100 * MIB));
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].files.len(), left);
+    assert!(rest.is_empty());
+    run_group_into(&dml, &groups[0], None, |r| batch.group_sink(0, r)).unwrap();
+    env.rt.block_on(batch.commit(&[0])).unwrap();
+    assert_eq!(read_back(&env, &catalog), expected(0..36));
 }
 
 #[test]

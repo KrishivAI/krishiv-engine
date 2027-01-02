@@ -14,6 +14,7 @@ use futures::future::BoxFuture;
 use iceberg::spec::TableMetadata;
 use krishiv_common::error::{
     ErrorClass, InternalError, KrishivError, KrishivIcebergCommitConflict,
+    KrishivUnsupportedFeature,
 };
 use krishiv_exec::planner::{
     PartialProgress, RewriteBatch, RewriteCadence, RewriteCommit, RowLevelWrite, TableWriteOutcome,
@@ -150,6 +151,17 @@ impl IcebergRewriteBatch {
         cadence: RewriteCadence,
         marks: Vec<(&'static str, String)>,
     ) -> Result<Self> {
+        // The groups were planned on the branch the table was opened at, and the commits below
+        // replace files of `main`.
+        if target.branch != super::append::MAIN_BRANCH {
+            return Err(KrishivUnsupportedFeature {
+                feature: format!(
+                    "rewriting data files of the Iceberg branch {}: only main is rewritten",
+                    target.branch
+                ),
+            }
+            .into());
+        }
         let clock = io_clock(&target.registered)?;
         Ok(Self {
             level,

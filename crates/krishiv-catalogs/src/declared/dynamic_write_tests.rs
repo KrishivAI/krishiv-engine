@@ -3,7 +3,7 @@
 //! the loopback REST catalog of `write_tests`: every row once in the table it names, also after a restart; a
 //! table that is not there; an older writer token; the refusals of a start.
 
-#![expect(clippy::unwrap_used, clippy::panic, reason = "test helpers")]
+#![expect(clippy::unwrap_used, reason = "test helpers")]
 
 use std::path::Path;
 use std::time::{Duration, Instant};

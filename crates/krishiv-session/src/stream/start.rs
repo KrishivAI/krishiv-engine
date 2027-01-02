@@ -629,7 +629,7 @@ fn table_sink(table: TableTarget, compaction: Option<CompactionPlan>) -> SinkFac
         write.on_lost_mark = options.on_lost_mark;
         write.skip_incompatible = options.skip_incompatible;
         if let Some(compaction) = compaction {
-            launch.on_stop(compaction.stopper());
+            launch.on_end(compaction.stopper());
             write.observer = Some(Arc::new(compaction));
         }
         target.sink(write)

@@ -10,7 +10,8 @@
 //!
 //! The write is done whatever becomes of the compaction: a failure or a cancellation is a warning
 //! in the log. It gives way to row-level statements of this process on the table: it does not
-//! start while one runs and drops its staged files when one started.
+//! start while one runs and drops its staged files when one started before its commit. One that
+//! comes during the commit waits for its end and then opens the table again ([`Gated`]).
 //!
 //! A table whose catalog compacts it, or turns that off, is left alone whatever the settings say
 //! (design §1, `CompactionOwner` of the connector); the log says so once per table.
@@ -26,19 +27,22 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use futures::future::BoxFuture;
 use krishiv_common::config::{
     Config, ConfigEntry, ConfigValue, ICEBERG_AUTO_COMPACT_ENABLED,
     ICEBERG_AUTO_COMPACT_MAX_BYTES_PER_RUN, ICEBERG_AUTO_COMPACT_MIN_FILES,
     ICEBERG_AUTO_COMPACT_TARGET_FILE_BYTES,
 };
 use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_exec::Sink;
 use krishiv_exec::planner::{
-    AutoRewrite, AutoRewritePlan, RewriteOrder, RewriteStrategy, TableIdentity, TableProvider,
-    TableVersion, TableWriteOutcome,
+    AutoRewrite, AutoRewritePlan, RewriteBatch, RewriteCadence, RewriteCommit, RewriteOrder,
+    RewriteStrategy, RowLevelWrite, TableIdentity, TableProvider, TableVersion, TableWriteOutcome,
 };
+use krishiv_plan::analyzer::{Privilege, Securable, table_ident};
 
 pub(crate) use self::state::{AutoCompactState, ChangeGuard};
-use self::state::{RunEnd, RunGuard};
+use self::state::{CommitGate, RunEnd, RunGuard};
 use super::row_level::rewrite_files::PlannedRewrite;
 use crate::session::{Session, internal};
 
@@ -136,12 +140,87 @@ pub(crate) fn count(state: &AutoCompactState, outcome: &TableWriteOutcome, small
     }
 }
 
+/// The batch of a run, which commits only while no row-level statement of this process is listed
+/// on the table.
+#[derive(Debug)]
+struct Gated {
+    inner: Arc<dyn RewriteBatch>,
+    gate: CommitGate,
+    /// Set when the run gave way to a statement.
+    overtaken: Arc<AtomicBool>,
+}
+
+impl Gated {
+    fn begin_commit(&self) -> Result<(), KrishivError> {
+        if self.gate.begin_commit() {
+            Ok(())
+        } else {
+            Err(give_way(&self.overtaken))
+        }
+    }
+}
+
+/// Notes in `overtaken` that the run gives way, and the error that ends it.
+fn give_way(overtaken: &AtomicBool) -> KrishivError {
+    overtaken.store(true, Ordering::Relaxed);
+    internal("a statement that changes the table started".to_owned())
+}
+
+impl RewriteBatch for Gated {
+    fn cadence(&self) -> RewriteCadence {
+        self.inner.cadence()
+    }
+
+    fn group_sink(
+        &self,
+        group: usize,
+        request: &RowLevelWrite,
+    ) -> Result<Arc<dyn Sink>, KrishivError> {
+        self.inner.group_sink(group, request)
+    }
+
+    fn commit<'a>(
+        &'a self,
+        groups: &'a [usize],
+    ) -> BoxFuture<'a, Result<RewriteCommit, KrishivError>> {
+        Box::pin(async move {
+            if let Err(e) = self.begin_commit() {
+                // After a commit, whatever its end, the caller counts nothing as staged.
+                self.inner.abort(groups).await;
+                return Err(e);
+            }
+            self.inner.commit(groups).await
+        })
+    }
+
+    fn abort<'a>(&'a self, groups: &'a [usize]) -> BoxFuture<'a, ()> {
+        self.inner.abort(groups)
+    }
+
+    fn remove_dangling_deletes(&self) -> BoxFuture<'_, Result<usize, KrishivError>> {
+        Box::pin(async move {
+            self.begin_commit()?;
+            self.inner.remove_dangling_deletes().await
+        })
+    }
+
+    fn committed_outcome(&self) -> Option<TableWriteOutcome> {
+        self.inner.committed_outcome()
+    }
+}
+
 impl Session {
     /// Lists a row-level statement on `target` until the guard is dropped, so that no automatic
-    /// compaction commits under it. `None` for a table without a UUID.
-    pub(super) fn changing_guard(&self, target: &dyn TableProvider) -> Option<ChangeGuard> {
+    /// compaction commits under it, and waits for one that commits now. Whether one did since the
+    /// process's count of them was `seen`, so that the statement has to open the table again.
+    /// `None` for a table without a UUID.
+    pub(super) async fn changing_guard(
+        &self,
+        target: &dyn TableProvider,
+        seen: u64,
+    ) -> Option<(ChangeGuard, bool)> {
         let uuid = target.identity()?.table_uuid?;
-        Some(self.state.runtime.auto_compact.changing(&uuid))
+        Some(self.state.runtime.auto_compact.changing(&uuid, seen).await)
     }
 
     /// [`Self::compact_after_write`] for a row-level statement, whose table is the one it noted.
@@ -165,10 +244,9 @@ impl Session {
         else {
             return;
         };
-        // The write went to a branch, whose files are not the main branch's.
-        if reference.is_some_and(|r| r != MAIN)
-            || super::declared_writes::wap_branch(&config).is_some()
-        {
+        // The write went to a branch, whose files are not the main branch's. With
+        // `spark.wap.branch` set the table tells too: it may ignore the setting.
+        if reference.is_some_and(|r| r != MAIN) {
             return;
         }
         let state = &self.state.runtime.auto_compact;
@@ -199,7 +277,7 @@ impl Session {
 
     /// One run, and its end told to `run`.
     async fn auto_compact(&self, quoted: &str, limits: Limits, run: RunGuard) -> Ran {
-        let overtaken = AtomicBool::new(false);
+        let overtaken = Arc::new(AtomicBool::new(false));
         match self
             .auto_compact_groups(quoted, limits, &run, &overtaken)
             .await
@@ -241,27 +319,55 @@ impl Session {
         }
     }
 
+    /// Whether the user may still change the table `quoted`: a run commits to it, maybe long after
+    /// the statement or the streaming query that asked for it was allowed to.
+    async fn may_compact(&self, quoted: &str) -> Result<bool, KrishivError> {
+        let name =
+            krishiv_sql::parse_multipart_identifier(quoted, &krishiv_sql::ParserOptions::default())
+                .map_err(|e| internal(format!("the name of a written table: {e}")))?;
+        let parts: Vec<String> = name.parts.iter().map(|p| p.value.clone()).collect();
+        let table = table_ident(&*self.query_env().analysis.catalogs, &parts)
+            .ok_or_else(|| internal("a written table without a name".to_owned()))?;
+        match self
+            .authorize_privilege(
+                &Securable::Table(table),
+                Privilege::Modify,
+                krishiv_sql::StatementClass::Write,
+            )
+            .await
+        {
+            Ok(()) => Ok(true),
+            Err(e) if e.error_class() == ErrorClass::KrishivInsufficientPermissions => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     /// How the run ended, and the bytes of the files it replaced when it committed.
     async fn auto_compact_groups(
         &self,
         quoted: &str,
         limits: Limits,
         run: &RunGuard,
-        overtaken: &AtomicBool,
+        overtaken: &Arc<AtomicBool>,
     ) -> Result<(RunEnd, Option<u64>), KrishivError> {
+        if !self.may_compact(quoted).await? {
+            left_alone(run, quoted, "the user may not change it", false);
+            return Ok((RunEnd::Done, None));
+        }
         let (table, columns) = self.rewrite_target(quoted, "automatic compaction").await?;
         let bytes = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
         let plan = table.plan_auto_rewrite(&AutoRewrite {
             target_file_size: bytes(limits.target_file_size),
             max_input_bytes: bytes(limits.max_bytes),
             snapshots: run.snapshots(),
+            first: run.first(),
         })?;
-        let (groups, more, batch) = match plan {
+        let (groups, rest, batch) = match plan {
             AutoRewritePlan::Planned {
                 groups,
-                more,
+                rest,
                 batch,
-            } => (groups, more, batch),
+            } => (groups, rest, batch),
             AutoRewritePlan::Skipped { reason, unexpected } => {
                 left_alone(run, quoted, reason, unexpected);
                 return Ok((RunEnd::Done, None));
@@ -274,10 +380,7 @@ impl Session {
                     return Err(e);
                 }
                 if run.overtaken() {
-                    overtaken.store(true, Ordering::Relaxed);
-                    return Err(internal(
-                        "a statement that changes the table started".to_owned(),
-                    ));
+                    return Err(give_way(overtaken));
                 }
                 Ok(())
             };
@@ -286,7 +389,11 @@ impl Session {
                     quoted,
                     &PlannedRewrite {
                         table: Arc::clone(&table),
-                        batch,
+                        batch: Arc::new(Gated {
+                            inner: batch,
+                            gate: run.gate(),
+                            overtaken: Arc::clone(overtaken),
+                        }),
                         groups: &groups,
                         columns: &columns,
                         order: &RewriteOrder {
@@ -302,7 +409,12 @@ impl Session {
                 .await?;
             replaced = Some(u64::try_from(outcome.rewritten_bytes).unwrap_or(0));
         }
-        Ok((if more { RunEnd::More } else { RunEnd::Done }, replaced))
+        let end = if rest.is_empty() {
+            RunEnd::Done
+        } else {
+            RunEnd::More(rest)
+        };
+        Ok((end, replaced))
     }
 }
 

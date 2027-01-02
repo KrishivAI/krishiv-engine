@@ -2,11 +2,12 @@
 //! Automatic compaction after a statement that writes a declared Iceberg table
 //! (`krishiv.iceberg.autoCompact.enabled`).
 
+use arrow_array::Array as _;
 use arrow_array::cast::AsArray;
-use krishiv_connectors_iceberg::testing::write_table;
+use krishiv_connectors_iceberg::testing::{live_files, write_table};
 
 use super::rewrite_partial_tests::{Table, sql, text};
-use super::write_tests::{Fault, catalog, fork};
+use super::write_tests::{At, Fault, catalog, fork};
 
 /// Turns it on in `t`'s session, due at `min_files`.
 fn turn_on(t: &Table, min_files: u32) {
@@ -134,11 +135,118 @@ fn a_run_stops_at_its_byte_limit() {
     insert(&t, 9..10, 0);
     assert_eq!(compactions(&t).last(), Some(&true));
     assert_eq!(t.live(), 6, "five files became one, five are left");
+    // The next run is for another partition's files, and takes what is left here too.
     sql(&t.s, "SET krishiv.iceberg.autoCompact.maxBytesPerRun=1g").unwrap();
-    insert(&t, 10..20, 0);
+    insert(&t, 10..20, 1);
     assert_eq!(compactions(&t).iter().filter(|c| **c).count(), 2);
-    assert_eq!(t.live(), 1);
+    assert!(t.live() <= 3, "{} files", t.live());
     assert_eq!(ids(&t), (0..20).collect::<Vec<_>>());
+}
+
+/// On format version 3 each row keeps its id and the number of the commit that last changed it.
+#[test]
+fn rows_of_a_v3_table_keep_their_lineage() {
+    let t = Table::after(&[""; 0]);
+    super::rewrite_position_deletes_tests::upgrade(&t);
+    turn_on(&t, 5);
+    insert(&t, 0..5, 0);
+    assert_eq!(compactions(&t).last(), Some(&true));
+    let files = live_files(&t.lake.lock().unwrap().metadata).unwrap();
+    assert_eq!(files.len(), 1);
+    let rows = sql(
+        &t.s,
+        &format!(
+            "SELECT CAST(id AS BIGINT), _row_id, _last_updated_sequence_number \
+             FROM parquet.`{}` ORDER BY id",
+            files[0].location
+        ),
+    )
+    .unwrap();
+    let column = |i: usize| -> Vec<i64> {
+        rows.iter()
+            .flat_map(|b| {
+                let values = b.column(i).as_primitive::<arrow_array::types::Int64Type>();
+                assert_eq!(values.null_count(), 0);
+                values.values().to_vec()
+            })
+            .collect()
+    };
+    assert_eq!(column(0), [0, 1, 2, 3, 4]);
+    assert_eq!(column(1), [0, 1, 2, 3, 4]);
+    assert_eq!(column(2), [1, 2, 3, 4, 5]);
+    assert_eq!(ids(&t), [0, 1, 2, 3, 4]);
+}
+
+const CHANGES: [&str; 3] = [
+    "DELETE FROM lake.db.t WHERE id = 1",
+    "UPDATE lake.db.t SET id = 11 WHERE id = 1",
+    "MERGE INTO lake.db.t t USING (SELECT 1 AS id) s ON t.id = s.id WHEN MATCHED THEN DELETE",
+];
+
+fn changed(change: &str) -> Vec<i32> {
+    if change.starts_with("UPDATE") {
+        vec![0, 2, 3, 4, 11]
+    } else {
+        vec![0, 2, 3, 4]
+    }
+}
+
+const SOON: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A statement that opened the table before a compaction's commit and lists itself after it reads
+/// the table again instead of losing to it.
+#[test]
+fn a_statement_that_opened_the_table_before_a_compaction_does_not_conflict() {
+    for change in CHANGES {
+        let t = Table::after(&[""; 0]);
+        turn_on(&t, 5);
+        insert(&t, 0..4, 0);
+        let (loaded, go_on) = t.lake.lock().unwrap().hold(At::Loaded);
+        let s = t.s.clone();
+        let statement = std::thread::spawn(move || sql(&s, change).map(|_| ()));
+        loaded.recv_timeout(SOON).unwrap();
+        insert(&t, 4..5, 0);
+        assert_eq!(compactions(&t).last(), Some(&true), "{change}");
+        go_on.send(()).unwrap();
+        statement.join().unwrap().unwrap();
+        assert_eq!(ids(&t), changed(change), "{change}");
+    }
+}
+
+/// A statement that comes while a compaction commits waits for it.
+#[test]
+fn a_statement_during_a_compactions_commit_does_not_conflict() {
+    for change in CHANGES {
+        let t = Table::after(&[""; 0]);
+        turn_on(&t, 5);
+        insert(&t, 0..4, 0);
+        let (committing, go_on) = t.lake.lock().unwrap().hold(At::Compaction);
+        let s = t.s.clone();
+        let write =
+            std::thread::spawn(move || sql(&s, "INSERT INTO lake.db.t VALUES (4, 0)").map(|_| ()));
+        committing.recv_timeout(SOON).unwrap();
+        let s = t.s.clone();
+        let statement = std::thread::spawn(move || sql(&s, change).map(|_| ()));
+        // Long enough to open the table; it has to wait for the commit.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!statement.is_finished(), "{change}");
+        go_on.send(()).unwrap();
+        write.join().unwrap().unwrap();
+        statement.join().unwrap().unwrap();
+        assert!(compactions(&t).contains(&true), "{change}");
+        assert_eq!(ids(&t), changed(change), "{change}");
+    }
+}
+
+/// `spark.wap.branch` sends the writes of a table to a branch only when the table allows it.
+#[test]
+fn a_wap_branch_the_table_ignores_keeps_no_compaction_back() {
+    let t = Table::after(&[""; 0]);
+    turn_on(&t, 5);
+    sql(&t.s, "SET spark.wap.branch=audit").unwrap();
+    insert(&t, 0..5, 0);
+    assert_eq!(compactions(&t).last(), Some(&true));
+    assert_eq!(t.live(), 1);
 }
 
 /// The run's queries are listed as their own, naming the write's.
@@ -286,6 +394,77 @@ fn a_table_the_user_may_not_read_is_not_compacted() {
             .iter()
             .all(|s| s["summary"]["krishiv.auto-compact"].is_null())
     );
+}
+
+/// Takes the right to change tables away once the table has this many snapshots.
+struct ReadOnlyFrom(
+    std::sync::Arc<std::sync::Mutex<super::write_tests::Lake>>,
+    usize,
+);
+
+impl ReadOnlyFrom {
+    fn revoked(&self) -> bool {
+        let lake = self.0.lock().unwrap();
+        lake.metadata["snapshots"].as_array().unwrap().len() >= self.1
+    }
+}
+
+impl krishiv_session::AccessPolicy for ReadOnlyFrom {
+    fn version(&self) -> krishiv_plan::analyzer::PolicyVersion {
+        krishiv_plan::analyzer::PolicyVersion(u64::from(self.revoked()))
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a krishiv_session::Principal,
+        securable: &'a krishiv_session::Securable,
+        privilege: krishiv_session::Privilege,
+    ) -> krishiv_plan::analyzer::BoxFuture<
+        'a,
+        Result<krishiv_session::AccessDecision, krishiv_common::error::KrishivError>,
+    > {
+        use krishiv_session::{AccessDecision, Privilege, Securable};
+        let denied = self.revoked()
+            && privilege == Privilege::Modify
+            && matches!(securable, Securable::Table(_));
+        Box::pin(std::future::ready(Ok(if denied {
+            AccessDecision::Deny {
+                reason: "read only".to_owned(),
+            }
+        } else {
+            AccessDecision::Allow
+        })))
+    }
+}
+
+/// A run asks for the right to change the table itself, and not only the write before it: a
+/// streaming query got its right long before its runs.
+#[test]
+fn a_right_taken_away_before_the_run_is_noticed() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    for taken_away in [false, true] {
+        let (server, lake) = catalog(&table, &[]);
+        let count = |lake: &std::sync::Mutex<super::write_tests::Lake>| {
+            let lake = lake.lock().unwrap();
+            lake.metadata["snapshots"].as_array().unwrap().len()
+        };
+        let before = count(&lake);
+        // The fifth insert makes the table due, and its commit takes the right away.
+        let limit = if taken_away { before + 5 } else { usize::MAX };
+        let policy = ReadOnlyFrom(std::sync::Arc::clone(&lake), limit);
+        let s = super::dml_tests::writable_under(&server, Some(std::sync::Arc::new(policy)));
+        for text in [
+            "SET krishiv.iceberg.autoCompact.enabled=true",
+            "SET krishiv.iceberg.autoCompact.minFiles=5",
+        ] {
+            sql(&s, text).unwrap();
+        }
+        for id in 10..15 {
+            sql(&s, &format!("INSERT INTO lake.db.t VALUES ({id}, 'x')")).unwrap();
+        }
+        assert_eq!(count(&lake), before + 5 + usize::from(!taken_away));
+    }
 }
 
 const OWNER: &str = "krishiv.maintenance.compaction";

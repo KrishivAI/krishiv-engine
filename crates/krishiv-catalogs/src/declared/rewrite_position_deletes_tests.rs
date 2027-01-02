@@ -138,7 +138,7 @@ fn check(table: &mut Table, case: &str, options: &[(&str, &str)], filter: Option
 }
 
 /// The table's metadata becomes format v3, as `ALTER TABLE … SET TBLPROPERTIES ('format-version'='3')` makes it.
-fn upgrade(table: &Table) {
+pub(super) fn upgrade(table: &Table) {
     {
         let mut lake = table.lake.lock().unwrap();
         lake.metadata["format-version"] = json!(3);

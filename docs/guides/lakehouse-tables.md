@@ -406,14 +406,17 @@ and reads at most 2 GiB for it (`krishiv.iceberg.autoCompact.maxBytesPerRun`).
   warning.
 - The count is kept in memory. Files that other programs wrote, or that were there before a restart, are not counted;
   run `rewrite_data_files` for those.
-- Branches and tables with a sort order are left alone, and so are tables you may write but not read.
+- Branches and tables with a sort order are left alone, and so are tables you may write but not read, and
+  tables you may no longer change.
 - A table that somebody else compacts is left alone. The catalog says so in the table's `config` of its `loadTable`
   answer: `krishiv.maintenance.compaction` is `catalog` when the catalog compacts the table, or `off` when nobody
   should. For a catalog that cannot send it, set `krishiv.catalog.<name>.option.maintenance.compaction` to `catalog` or
   `off` (types `iceberg-rest`, `hive` and `glue`). Either wins over `krishiv.iceberg.autoCompact.enabled`; the table's
   own `config` wins over the option. `CALL system.rewrite_data_files` works in every case.
 - A compaction does not start while a `DELETE`, `UPDATE` or `MERGE` of the same process runs on the table, and gives
-  up when one starts.
+  up when one starts. Only a compaction that is already committing goes on; the statement waits for that commit.
+- Partitions that did not fit into `maxBytesPerRun` come first in the next compaction of the table.
+- In a table of format version 3 the rows keep their row ids and the version that last changed them.
 - Old snapshots keep the small files until you run `expire_snapshots`.
 
 The commit has `krishiv.auto-compact` set to `true` in its snapshot summary. `system.queries` lists the compaction as
@@ -438,7 +441,11 @@ them are read when the query starts.
   `compacted_bytes`.
 - A `DELETE`, `UPDATE` or `MERGE` from another process can fail with a conflict when a compaction replaced the files it
   read. Run it again. In the same process the compaction gives way.
-- When the query stops, its compaction is cancelled and the files it had written are removed.
+- When the query ends, its compaction is cancelled and the files it had written are removed, whether you stopped the
+  query, it failed or it was done. A job that starts a new process for each `AvailableNow` run may therefore never
+  compact: let it call `rewrite_data_files`.
+- The compaction signs in to the catalog as the request that started the query. When that token has expired, the
+  compaction fails and is tried again later, with a longer wait each time.
 - A query in `complete` mode is not compacted, and neither is a Delta table. The points above about other owners,
   branches and old snapshots hold here too.
 

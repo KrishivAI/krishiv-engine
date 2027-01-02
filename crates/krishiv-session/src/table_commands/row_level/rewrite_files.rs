@@ -380,7 +380,15 @@ impl Session {
             one_task,
             ..
         } = plan;
-        let mut with_row_id = columns.to_vec();
+        let mut written = columns.to_vec();
+        written.extend(table.carried_columns().into_iter().map(|name| TableColumn {
+            name,
+            data_type: DataType::Long,
+            nullable: true,
+            char_varchar: None,
+        }));
+        let columns = &written;
+        let mut with_row_id = written.clone();
         with_row_id.push(TableColumn {
             name: ROW_FILE_COLUMN.to_owned(),
             data_type: DataType::Binary,

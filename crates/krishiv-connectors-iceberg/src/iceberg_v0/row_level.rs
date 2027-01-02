@@ -267,6 +267,17 @@ impl RowLevelTable for IcebergRowLevel {
         Ok(Arc::new(RowIdScan::new(inner)?))
     }
 
+    fn carried_columns(&self) -> Vec<String> {
+        if self.lineage {
+            vec![
+                super::lineage::ROW_ID.to_owned(),
+                super::lineage::LAST_UPDATED.to_owned(),
+            ]
+        } else {
+            Vec::new()
+        }
+    }
+
     fn scan_files(&self, files: &[Vec<u8>]) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
         let inner = self.provider.row_level_scan(self.lineage, Some(files))?;
         Ok(Arc::new(RowIdScan::new(inner)?))
@@ -486,6 +497,12 @@ impl RowLevelTable for IcebergRowLevel {
                 unexpected: owner == crate::compaction_owner::CompactionOwner::Unknown,
             });
         }
+        if target.branch != super::append::MAIN_BRANCH {
+            return Ok(AutoRewritePlan::Skipped {
+                reason: "it was opened at a branch other than main",
+                unexpected: false,
+            });
+        }
         // Bin-packed files would lose the order the table's readers count on.
         if !target.base.default_sort_order().is_unsorted() {
             return Ok(AutoRewritePlan::Skipped {
@@ -504,7 +521,9 @@ impl RowLevelTable for IcebergRowLevel {
             table_target,
         )?;
         let spec = target.base.default_partition_spec_id();
-        let touched = self.provider.partitions_added_by(limits.snapshots, spec);
+        // What the last run left goes first. One named twice is planned once.
+        let mut touched = limits.first.to_vec();
+        touched.extend(self.provider.partitions_added_by(limits.snapshots, spec));
         let (candidates, keys): (Vec<_>, Vec<_>) = self
             .provider
             .rewrite_candidates(spec, None)?
@@ -539,7 +558,7 @@ impl RowLevelTable for IcebergRowLevel {
         };
         Ok(AutoRewritePlan::Planned {
             groups,
-            more: !plan.rest.is_empty(),
+            rest: plan.rest,
             batch: Arc::new(super::rewrite_batch::IcebergRewriteBatch::automatic(
                 level, target, isolation,
             )?),
