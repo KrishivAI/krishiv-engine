@@ -204,7 +204,7 @@ pub use krishiv_stream::trigger::StreamTrigger as Trigger;
 pub use sessions::Transport;
 #[cfg(feature = "streaming")]
 pub use streaming::{DataStreamReader, DataStreamWriter};
-pub use streams::{DeliveryGuarantee, StreamInfo, StreamRegistry, StreamState};
+pub use streams::{DeliveryGuarantee, StateSample, StreamInfo, StreamRegistry, StreamState};
 pub use system::{capabilities, register_build_features, register_format, register_surface};
 #[cfg(feature = "delta")]
 pub use table_commands::{ChangeCommit, TableSubscription};
@@ -264,6 +264,8 @@ pub use python_udfs::{
 #[cfg(feature = "unstable-ir")]
 pub use python_udfs::{python_udf_call_name, python_udtf_call_name};
 pub use runtime::{EngineRuntime, EngineRuntimeBuilder, RunningStatements};
+pub use secrets::{SecretProvider, SecretProviderFactory, SecretReadError};
+pub use secrets::{check_server_secrets, is_secret_declaration_key};
 pub use session::{RecordBatchStream, Session, SessionBuilder};
 #[cfg(feature = "unstable-ir")]
 pub use session::{SqlOutcome, SqlQuery};

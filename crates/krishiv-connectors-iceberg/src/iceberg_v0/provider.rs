@@ -423,7 +423,12 @@ impl IcebergTableProvider {
             index,
             arrow,
             name_mapping,
-            table.registered.io.clone(),
+            // The sources of the scan read after the registration may be gone: their I/O keeps its paths, and
+            // with them the store that vended credentials were registered as.
+            table
+                .registered
+                .io
+                .keeping(Arc::clone(&table.registered.paths)),
             locate,
             config,
             worker_slots,

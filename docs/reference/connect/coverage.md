@@ -9,7 +9,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 
 ## Relation.rel_type
 
-62 arms: 28 done, 21 partial, 9 missing, 4 out of scope.
+62 arms: 30 done, 20 partial, 9 missing, 3 out of scope.
 
 | # | Arm | Status | Refused fields | IR target | Task | Group |
 |---:|---|---|---|---|---|---:|
@@ -25,7 +25,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 | 11 | local_relation | done |  | Read(ReadSource::Local) from the Arrow IPC data plus the DDL or JSON schema (createDataFrame), built by the host before translation (TranslateConf::local_relations); no data and no schema is SCHEMA_REQUIRED_FOR_LOCAL_RELATION; the inline size is bounded by the gRPC message limit | P3-T012a | 1 |
 | 12 | sample | partial | with_replacement (Poisson) and deterministic_order (randomSplit) | Sample (Bernoulli, seed or one drawn per plan, Spark's XORShiftRandom order); Poisson needs a new IR field; deterministic_order needs the per-partition sort | P3-T012 | 3 |
 | 13 | offset | done |  | Offset | P2-T091a | 0 |
-| 14 | deduplicate | partial | within_watermark | Distinct (all columns); a column subset is ColumnNames Deduplicate (analyzer: aggregate with first per non-key column); within_watermark → P4 | P3-T012 | 3 |
+| 14 | deduplicate | done |  | ColumnNames DeduplicateAll (all columns) or Deduplicate (a column subset), DeduplicateWithinWatermark with within_watermark; over a batch frame a Distinct or an aggregate with first per non-key column, over a stream StreamDeduplicate | P3-T012 | 3 |
 | 15 | range | done |  | Range | P2-T091a | 0 |
 | 16 | subquery_alias | done |  | SubqueryAlias; the qualifier and the alias are the alias parts joined by ALIAS_PART_SEP | P3-T012 | 1 |
 | 17 | repartition | partial | the partition count (spark_partition_id, getNumPartitions) | Hint(REPARTITION n \| COALESCE n): rows pass through unchanged; the count is not applied to the plan; each call adds the warning "Hint REPARTITION(n) has no effect in a single-node plan." to the plan's warnings (Spark logs nothing; whether a client sees them is not checked) | P3-T012 | 3 |
@@ -44,7 +44,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 | 30 | parse | missing |  | lowering: Project of from_json / from_csv over a string relation | P3-T012 | 4 |
 | 31 | group_map | partial | sorting_expressions, initial_input and the other stateful fields, transformWithState eval types 211-214, Scala/Java functions (56K00), additional_includes | GroupMap (applyInPandas 201/216, applyInArrow 209/215) over the PythonUdfRef the server's UdfHost names (Usage on System(udf), as for inline UDFs); nondeterministic UDF refused at analysis; runs on the session's Python workers | P3-T014 | 6 |
 | 32 | co_group_map | partial | input_sorting_expressions, other_sorting_expressions, unequal key counts, Scala/Java functions (56K00), additional_includes | CoGroupMap (cogroup applyInPandas 206, applyInArrow 210) over the PythonUdfRef the server's UdfHost names (Usage on System(udf), as for inline UDFs); nondeterministic UDF refused at analysis; runs on the session's Python workers | P3-T014 | 6 |
-| 33 | with_watermark | out of scope |  | P4 |  | 0 |
+| 33 | with_watermark | done |  | EventTimeWatermark; the delay is read when the relation is translated, the column at analysis; a batch input drops the node | P4-T004 | 0 |
 | 34 | apply_in_pandas_with_state | out of scope |  | P4 |  | 0 |
 | 35 | html_string | missing |  | the translator refuses it; the server answers a ROOT html_string itself, as show_string (an HTML table with the escaping of Dataset.htmlString) | P3-T012 | 4 |
 | 36 | cached_local_relation | done |  | Read(ReadSource::Local) through the same host request as local_relation; the host reads the session's own cache/<hash> artifact (CANNOT_FIND_CACHED_LOCAL_RELATION without one) and builds it as an inline local_relation | P3-T012 | 7 |

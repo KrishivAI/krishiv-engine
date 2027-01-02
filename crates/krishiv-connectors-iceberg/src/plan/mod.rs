@@ -16,6 +16,8 @@ pub(crate) mod entry;
 pub(crate) mod file_metrics;
 pub(crate) mod metrics;
 pub(crate) mod prune;
+pub(crate) mod residual;
+pub(crate) mod rest_filter;
 pub(crate) mod server_plan;
 #[cfg(test)]
 pub(crate) mod server_plan_tests;

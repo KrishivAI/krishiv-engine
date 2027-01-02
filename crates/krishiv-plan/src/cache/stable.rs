@@ -319,12 +319,12 @@ impl Encoder {
     }
 
     fn array_type(&mut self, a: &ArrayType) {
-        self.flag(a.contains_null());
+        self.nullability(a.contains_null());
         self.data_type(a.element_type());
     }
 
     fn map_type(&mut self, m: &MapType) {
-        self.flag(m.value_contains_null());
+        self.nullability(m.value_contains_null());
         self.data_type(m.key_type());
         self.data_type(m.value_type());
     }
@@ -333,7 +333,7 @@ impl Encoder {
         self.num(s.fields().len() as u64);
         for f in s.fields() {
             self.text(f.name());
-            self.flag(f.nullable());
+            self.nullability(f.nullable());
             let metadata = f.metadata().as_map();
             self.num(metadata.len() as u64);
             for (key, value) in metadata {

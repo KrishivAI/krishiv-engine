@@ -23,7 +23,8 @@
 //! - a word is one of `pwd`, `passwd`, `sas`, `sig`, `signature`, `jwt`; or
 //! - the words joined contain `password`, `passphrase`, `secret`, `token`,
 //!   `credential`, `accesskey`, `accountkey`, `privatekey`, `apikey`,
-//!   `keystorekey`, `sessionkey`, `jaasconfig` or `authorization`.
+//!   `keystorekey`, `sessionkey`, `jaasconfig`, `authorization` or
+//!   `connectionstring`.
 //!
 //! So `password`, `fs.s3a.access.key`, `sasl.jaas.config`, `apiKey` and
 //! `fs.azure.account.key.x` are secrets. The list errs towards hiding: an
@@ -190,6 +191,15 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     }
     let diff = a.iter().zip(b).fold(0_u8, |acc, (x, y)| acc | (x ^ y));
     std::hint::black_box(diff) == 0
+}
+
+/// Whether `scope` can name a secret scope: `[A-Za-z0-9_-]+`, compared exactly.
+#[must_use]
+pub fn is_valid_scope(scope: &str) -> bool {
+    !scope.is_empty()
+        && scope
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
 /// A secret option value. Not `non_exhaustive`: every consumer (the plan

@@ -5,6 +5,7 @@
 //! ([`unique_keys`], [`output_key`]) and the bounds of a filter over the clock ([`temporal_filter`]).
 
 mod classify;
+mod join_condition;
 mod keys;
 mod ordered;
 mod rewrite;
@@ -14,6 +15,7 @@ mod temporal;
 pub use classify::{
     AnnotatedNode, Classification, classify, classify_with, refresh_reasons, refresh_reasons_with,
 };
+pub use join_condition::{MaintainedJoinCondition, maintained_join_condition};
 pub use keys::{output_key, unique_keys};
 pub use ordered::total_order;
 pub use rewrite::{IncrementalPlan, IvmOptions, Rewrite, incrementalize};

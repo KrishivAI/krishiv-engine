@@ -46,6 +46,7 @@ impl Session {
             query_start: self.query_start,
             settings: self.settings.clone(),
             drain_exempt: self.drain_exempt,
+            unlisted: self.unlisted,
             keep_stored_views: self.keep_stored_views,
             write_open: self.write_open,
             row_level_target: self.row_level_target.clone(),

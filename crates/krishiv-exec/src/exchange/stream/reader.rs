@@ -9,11 +9,12 @@
 //! next [`recv`](StreamExchangeReader::recv), after the caller's barrier step.
 
 use std::ops::Range;
+use std::sync::Arc;
 
-use krishiv_memory::Reservation;
+use krishiv_memory::{Clock, Reservation};
 use krishiv_types::stream::EdgeId;
 
-use super::align::{EpochAligner, Step};
+use super::align::{AlignmentSpan, EpochAligner, Step};
 use super::{StreamChannel, StreamFrame, StreamReceiver};
 use crate::error::{Result, internal};
 
@@ -57,6 +58,16 @@ impl StreamExchangeReader {
         let first = inputs.start;
         let rx = channel.receiver(edge, to, inputs, memory)?;
         Ok(Self { rx, first, aligner })
+    }
+
+    /// Times the alignment of the edge's inputs by `clock` ([`EpochAligner::set_clock`]).
+    pub fn set_clock(&mut self, clock: Arc<dyn Clock>) {
+        self.aligner.set_clock(clock);
+    }
+
+    /// The span of the last aligned barrier, taken ([`EpochAligner::take_alignment`]).
+    pub fn take_alignment(&mut self) -> Option<AlignmentSpan> {
+        self.aligner.take_alignment()
     }
 
     /// The next frame of the merged stream; `None` after the `End`.

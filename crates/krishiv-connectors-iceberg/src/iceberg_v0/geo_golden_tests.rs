@@ -12,7 +12,7 @@ use arrow_array::cast::AsArray as _;
 use arrow_array::types::{Int32Type, Int64Type};
 use arrow_array::{Array, RecordBatch};
 use arrow_schema::DataType as A;
-use iceberg::spec::{FormatVersion, TableMetadata};
+use iceberg::spec::{FormatVersion, Schema, TableMetadata, Transform, UnboundPartitionSpec};
 use iceberg::{Catalog as _, NamespaceIdent, TableCreation};
 use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
 use parquet::file::reader::{FileReader as _, SerializedFileReader};
@@ -21,11 +21,12 @@ use serde_json::{Value, json};
 use super::data_file::data_file;
 use super::oracle_tests::{Oracle, open_table_in, root as fixtures};
 use super::provider_tests::{Env, Session, env};
+use super::scan::schema_fields;
 use super::type_write_tests::{committed, hex, parquet_text};
 use super::types::spark_schema;
 use super::write::{DEFAULT_MAX_OPEN_FILES, DataFileWriter, TaskIds};
 use super::write_tests::{local, write_all, writer};
-use crate::plan::VersionSpec;
+use crate::plan::{IcebergType, VersionSpec};
 
 fn root() -> PathBuf {
     fixtures().join("geo")
@@ -156,7 +157,7 @@ fn metric(file: &Value, key: &str) -> BTreeMap<i64, String> {
 }
 
 /// The rows of one-file tables written again: the file has Spark's columns and metrics, and reads back as
-/// Spark's does.
+/// Spark's does. Spark writes no bounds of a geo column; Krishiv writes the box of its values.
 #[test]
 fn written_files_are_sparks() {
     let exp = expected();
@@ -186,8 +187,18 @@ fn written_files_are_sparks() {
                 .map(|(k, v)| (i64::from(*k), v.to_string()))
                 .collect()
         };
+        // Every table's one top-level or nested value is the point (1, 2).
+        let schema = m.current_schema();
+        let geo = geo_column(schema);
+        let point = [1.0_f64.to_le_bytes(), 2.0_f64.to_le_bytes()].concat();
+        for b in [&ours.metrics.lower_bounds, &ours.metrics.upper_bounds] {
+            assert_eq!(geo.map(|id| &b[&id]), geo.map(|_| &point), "{name}");
+        }
         let bounds = |b: &BTreeMap<i32, Vec<u8>>| -> BTreeMap<i64, String> {
-            b.iter().map(|(k, v)| (i64::from(*k), hex(v))).collect()
+            b.iter()
+                .filter(|(k, _)| Some(**k) != geo)
+                .map(|(k, v)| (i64::from(*k), hex(v)))
+                .collect()
         };
         for (key, ours) in [
             ("value_counts", counts(&ours.metrics.value_counts)),
@@ -214,6 +225,99 @@ fn written_files_are_sparks() {
     }
 }
 
+/// The id of the schema's first geo column outside lists and maps.
+fn geo_column(schema: &Schema) -> Option<i32> {
+    schema_fields(schema)
+        .iter()
+        .find(|f| matches!(f.ty, IcebergType::Geometry | IcebergType::Geography))
+        .map(|f| f.id)
+}
+
+/// Each file of a partitioned write has the box of its own rows, and with the bounds in the manifest every
+/// row is found, whatever the filter.
+#[test]
+fn every_file_has_its_own_box_and_no_row_is_lost() {
+    let exp = expected();
+    for name in ["geometry_3857", "geography"] {
+        let Some(table) = exp.get(name) else {
+            panic!("no fixture {name}");
+        };
+        let o = open(name, &exp);
+        let like = o.table.table.metadata();
+        let env = env();
+        let creation = TableCreation::builder()
+            .name("t".to_owned())
+            .schema(like.current_schema().as_ref().clone())
+            .properties(like.properties().clone())
+            .partition_spec(
+                UnboundPartitionSpec::builder()
+                    .add_partition_field(1, "id", Transform::Identity)
+                    .unwrap()
+                    .build(),
+            )
+            .format_version(FormatVersion::V3)
+            .build();
+        let db = NamespaceIdent::new("db".to_owned());
+        let t = env
+            .rt
+            .block_on(env.catalog.create_table(&db, creation))
+            .unwrap();
+        let m = t.metadata().clone();
+        let ty = table["spark_types"][1][1].as_str().unwrap();
+        let (kind, srid) = ty.trim_end_matches(')').split_once('(').unwrap();
+        let from_wkb = match kind {
+            "geometry" => format!("st_setsrid(st_geomfromwkb(w), {srid})"),
+            _ => "st_geogfromwkb(w)".to_owned(),
+        };
+        let wkb = |x: f64, y: f64| {
+            let b = [&[1, 1, 0, 0, 0][..], &x.to_le_bytes(), &y.to_le_bytes()].concat();
+            hex(&b)
+        };
+        let values = [(1, 10.0, 20.0), (1, -30.0, 40.0), (2, 5.0, -6.0)];
+        let rows = values.map(|(id, x, y)| format!("({id}L, X'{}')", wkb(x, y)));
+        let batches: Vec<RecordBatch> = o
+            .session(&VersionSpec::Current)
+            .run(&format!(
+                "SELECT id, {from_wkb} AS g FROM VALUES {}, (3L, NULL) AS v(id, w)",
+                rows.join(", ")
+            ))
+            .unwrap();
+        let files = write_all(&env, writer(&env, &m, DEFAULT_MAX_OPEN_FILES), &batches);
+        let geo = geo_column(m.current_schema()).unwrap();
+        let corner = |x: f64, y: f64| [x.to_le_bytes(), y.to_le_bytes()].concat();
+        let boxes: Vec<_> = files
+            .iter()
+            .map(|f| {
+                let of = |b: &BTreeMap<i32, Vec<u8>>| b.get(&geo).cloned();
+                (of(&f.metrics.lower_bounds), of(&f.metrics.upper_bounds))
+            })
+            .collect();
+        assert_eq!(
+            boxes,
+            [
+                (Some(corner(-30.0, 20.0)), Some(corner(10.0, 40.0))),
+                (Some(corner(5.0, -6.0)), Some(corner(5.0, -6.0))),
+                (None, None),
+            ],
+            "{name}"
+        );
+        let s = committed(&env, &m, t.metadata_location().unwrap(), &files);
+        for (filter, rows) in [
+            ("true", 4),
+            ("g IS NULL", 1),
+            ("g IS NOT NULL", 3),
+            ("st_asbinary(g) IS NOT NULL", 3),
+            ("id = 1", 2),
+        ] {
+            assert_eq!(
+                s.rows(&format!("SELECT count(*) FROM t WHERE {filter}")),
+                [rows.to_string()],
+                "{name}: {filter}"
+            );
+        }
+    }
+}
+
 /// The format allows bounds of a geo column, Spark writes none: a table of an engine that does is read, and
 /// nothing is pruned by them.
 #[test]
@@ -229,13 +333,7 @@ fn a_manifest_with_geo_bounds_is_read() {
         let (m, location) = create(&env, o.table.table.metadata());
         let mut files = write_all(&env, writer(&env, &m, DEFAULT_MAX_OPEN_FILES), &batches);
         let schema = m.current_schema();
-        let geo = (1..=schema.highest_field_id())
-            .find(|id| {
-                schema
-                    .field_by_id(*id)
-                    .is_some_and(|f| f.field_type.to_string().starts_with("geo"))
-            })
-            .unwrap();
+        let geo = geo_column(schema).unwrap();
         // The corners (1, 2) and (3, 4): x and y as little-endian doubles.
         let corner = |x: f64, y: f64| [x.to_le_bytes(), y.to_le_bytes()].concat();
         for f in &mut files {
