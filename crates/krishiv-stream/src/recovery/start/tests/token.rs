@@ -584,14 +584,56 @@ async fn a_checkpoint_that_no_listing_shows_is_found_by_its_hint() {
         store.put(&path, bytes.into()).await.unwrap();
     }
     log.create_hint(slot + 1).await.unwrap();
-    let missed = [vec![slot + 1], vec![slot + 1]];
-    let (busy, log) = busy(store, VecDeque::new(), false, missed);
-    busy.blind.store(true, Ordering::Relaxed);
+    // How many listings the fence's look at the log takes, when it sees only the earlier fence.
+    let blind = |listings| {
+        let missed = vec![vec![slot + 1]; listings];
+        let (busy, log) = busy(Arc::clone(&store), VecDeque::new(), false, missed);
+        busy.blind.store(true, Ordering::Relaxed);
+        (busy, log)
+    };
+    let (probe, log) = blind(100);
+    let view = log.view().await.unwrap();
+    assert_eq!(view.head_entry().unwrap().map(|(at, _)| at), Some(slot));
+    let listings = 100 - probe.missed.lock().unwrap().len();
+
+    let (busy, log) = blind(listings);
     let above = log.above(slot, None).await.unwrap();
     assert_eq!(above, Some(Above::Other { slot: slot + 1 }));
     let fenced = crate::recovery::fence(&log, 6, None).await.unwrap();
     assert_eq!((fenced.slot, fenced.written), (slot + 2, true));
     assert!(busy.missed.lock().unwrap().is_empty());
+}
+
+/// A query may fail to write its hints. One that writes its next checkpoint and deletes the last one during every
+/// request is then found by the names of the slots.
+#[tokio::test]
+async fn a_checkpoint_that_moves_on_without_hints_is_found_by_name() {
+    for hinted in [true, false] {
+        let (store, log, slot, head) = fenced_log().await;
+        if hinted {
+            log.create_hint(slot + 1).await.unwrap();
+        }
+        let (busy, log) = busy(store, checkpoints_above(slot, head, 7), true, []);
+        busy.blind.store(true, Ordering::Relaxed);
+        let above = log.above(slot, None).await.unwrap();
+        assert_eq!(above, Some(Above::Other { slot: slot + 7 }), "{hinted}");
+        assert!(busy.next.lock().unwrap().is_empty());
+    }
+}
+
+/// The look-ups start at the newest hint: a query can be further ahead than they reach from the slot.
+#[tokio::test]
+async fn a_checkpoint_far_above_is_found_from_its_hint() {
+    let (store, log, slot, head) = fenced_log().await;
+    for (path, bytes) in checkpoints_above(slot + 19, head, 1) {
+        store.put(&path, bytes.into()).await.unwrap();
+    }
+    log.create_hint(slot + 20).await.unwrap();
+    let missed = [vec![slot + 20], vec![slot + 20]];
+    let (busy, log) = busy(store, VecDeque::new(), false, missed);
+    busy.blind.store(true, Ordering::Relaxed);
+    let above = log.above(slot, None).await.unwrap();
+    assert_eq!(above, Some(Above::Other { slot: slot + 20 }));
 }
 
 /// A hint without its entry, as in a copied root, stands for nothing, unless a newer hint comes after it.
