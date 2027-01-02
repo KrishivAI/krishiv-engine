@@ -1286,7 +1286,6 @@ impl Encoder {
                 query_selective,
             } => {
                 self.tag("SecurityBarrier");
-                self.tag(if *query_selective { "selective" } else { "" });
                 // A path as its option value, as the canonical encoding does:
                 // its display redacts secrets, so two paths that differ only
                 // in a credential would print (and key) the same.
@@ -1302,8 +1301,9 @@ impl Encoder {
                 }
                 self.text(&policy.principal.to_string());
                 // The filters and masks are in the input; the provider's version moves on
-                // every grant, which is no change to a definition.
+                // every grant, and the flag is the optimizer's: neither changes a definition.
                 if !self.fingerprint {
+                    self.flag(*query_selective);
                     self.num(policy.version);
                 }
                 self.plan(input, bias);

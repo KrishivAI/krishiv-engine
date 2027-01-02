@@ -1004,6 +1004,36 @@ fn barrier_paths_that_differ_only_in_a_credential_hash_apart() {
     assert_eq!(hash(&one), hash(&barrier("s3://u:pw1@host/x")));
 }
 
+/// The flag is part of a plan's key, but no part of a definition: a stored fingerprint of a
+/// guarded table stays as it was before the flag existed (the pinned value).
+#[test]
+fn a_barriers_flag_keys_the_plan_and_not_its_definition() {
+    let barrier = |query_selective: bool| {
+        LogicalPlan::new(PlanNode::SecurityBarrier {
+            input: Arc::new(scan(&[1], &["a"])),
+            query_selective,
+            policy: crate::PolicyRef::new(
+                crate::analyzer::Securable::Path(krishiv_common::secret::OptionValue::from_user(
+                    "path",
+                    "s3://bucket/x",
+                )),
+                krishiv_common::PrincipalKey::of(&crate::analyzer::Principal::new(
+                    "alice",
+                    crate::analyzer::PrincipalKind::User,
+                )),
+                1,
+            ),
+        })
+    };
+    assert_ne!(hash(&barrier(false)), hash(&barrier(true)));
+    let definition = |flag| fingerprint_digest(&barrier(flag), None);
+    assert_eq!(definition(false), definition(true));
+    assert_eq!(
+        definition(false),
+        76_444_693_380_964_907_783_502_779_637_442_207_499
+    );
+}
+
 fn shape(plan: &LogicalPlan) -> u128 {
     plan_shape_hash(&Plan::try_new(plan.clone()).unwrap())
 }

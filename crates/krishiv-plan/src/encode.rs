@@ -89,7 +89,7 @@ mod variant;
 pub(crate) use tags::{expr_tag, plan_tag};
 
 /// The version of the canonical encoding layout.
-pub const ENCODING_VERSION: u16 = 17;
+pub const ENCODING_VERSION: u16 = 18;
 
 /// A 128-bit structural key of a plan or subtree: XXH3-128 over the
 /// canonical encoding (see the module docs). Equal plans, ignoring origins,
