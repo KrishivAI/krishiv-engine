@@ -67,7 +67,8 @@ pub struct LoaderPlan {
     pub keep_arrow: Vec<String>,
     /// The order settings; the order version is [`ORDER_VERSION`].
     pub order: OrderSettings,
-    /// The engine settings the query was analysed with.
+    /// The engine settings the query was analysed with, and those its units'
+    /// sizes were calculated with (`krishiv.io.*`).
     pub settings: BTreeMap<String, String>,
     /// Ties a state to this plan ([`plan_hash`]). Computed when the plan is
     /// made, and never again.
@@ -80,7 +81,8 @@ pub struct LoaderPlan {
 /// their row counts, the order settings, the engine settings the query was
 /// analysed with and the canonical encoding of the unresolved query.
 ///
-/// Byte estimates are left out: they do not move a row.
+/// Byte estimates and the `krishiv.io.*` settings they were calculated with are
+/// left out: they do not move a row.
 #[must_use]
 pub fn plan_hash(
     units: &[LoaderUnit],
@@ -120,6 +122,7 @@ pub fn plan_hash(
     hash.number(order.seed);
     hash.number(u64::from(order.shuffle));
     hash.text(epoch_end_name(order.epoch_end));
+    let settings = row_settings(settings);
     hash.number(settings.len() as u64);
     for (name, value) in settings {
         hash.text(name);
@@ -127,6 +130,13 @@ pub fn plan_hash(
     }
     hash.bytes(query_encoding);
     hex(&hash.0.finalize())
+}
+
+/// The settings that can change a row. Those under `krishiv.io.` decide only how
+/// files are read.
+fn row_settings(settings: &BTreeMap<String, String>) -> Vec<(&String, &String)> {
+    let moves_a_row = |(name, _): &(&String, &String)| !name.starts_with("krishiv.io.");
+    settings.iter().filter(moves_a_row).collect()
 }
 
 /// Hashes fields so that no two lists of fields give the same input: each
@@ -171,7 +181,7 @@ impl LoaderPlan {
         if old.order != self.order {
             differs.push("the order settings");
         }
-        if old.settings != self.settings {
+        if row_settings(&old.settings) != row_settings(&self.settings) {
             differs.push("the engine settings");
         }
         if differs.is_empty() {
@@ -437,6 +447,7 @@ fn read_units(files: &[Value]) -> Result<Vec<LoaderUnit>> {
         }
         last_key = Some(key);
         let mut last_group = None;
+        let mut ranges = Vec::new();
         for group in fields.array("groups")? {
             let numbers: Option<Vec<u64>> = group
                 .as_array()
@@ -459,6 +470,7 @@ fn read_units(files: &[Value]) -> Result<Vec<LoaderUnit>> {
                 return Err(bad("a row group"));
             }
             last_group = Some(index);
+            ranges.push((start, end));
             units.push(LoaderUnit {
                 kind,
                 file: file.clone(),
@@ -471,6 +483,11 @@ fn read_units(files: &[Value]) -> Result<Vec<LoaderUnit>> {
                     decoded_bytes,
                 },
             });
+        }
+        // Two indexes over the same bytes would read their rows twice.
+        ranges.sort_unstable();
+        if ranges.windows(2).any(|w| w[0].1 > w[1].0) {
+            return Err(bad("a row group"));
         }
     }
     Ok(units)

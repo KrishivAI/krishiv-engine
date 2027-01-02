@@ -263,6 +263,45 @@ proptest! {
         prop_assert_eq!(given - total, order.repeated_rows());
     }
 
+    /// The bound holds for units that take memory besides their rows: for the
+    /// windows, and for a batch at the mean row of its windows.
+    #[test]
+    fn units_with_a_part_of_their_own_stay_within_the_bound(
+        sizes in prop::collection::vec((1_u64..60, 0_u64..20_000), 4..50),
+        share in 1_u64..100,
+        window_units in 1_u32..6,
+        epoch in 0_u64..4,
+        pad: bool,
+    ) {
+        let epoch_end = if pad { EpochEnd::Pad } else { EpochEnd::Drop };
+        let s = OrderSettings { epoch_end, shuffle: false, ..settings(share * 2, 2, window_units) };
+        let units: Vec<UnitSize> = sizes.iter()
+            .map(|(rows, own)| UnitSize { rows: *rows, bytes: rows * 8 + own, decoded_bytes: 0 })
+            .collect();
+        let rows: Vec<u64> = units.iter().map(|u| u.rows).collect();
+        let rank = RankShape { ranks: 1, decode_threads: 1, prefetch_batches: 0 };
+        let bound = MemoryBound::new(&units, &s, &rank).unwrap();
+        let order = EpochOrder::new(&rows, &s, epoch).unwrap();
+        let bytes = |lane: u32, window: usize| -> u64 {
+            order.windows(lane)[window].units.iter().map(|u| units[*u as usize].bytes).sum()
+        };
+        for lane in 0..2 {
+            for window in 0..order.windows(lane).len() {
+                prop_assert!(bytes(lane, window) * 4 <= bound.windows);
+            }
+        }
+        for step in 0..order.steps() {
+            let mut batch = 0;
+            for lane in 0..2 {
+                for slice in order.lane_step(lane, step) {
+                    let rows = u64::from(order.windows(lane)[slice.window].rows);
+                    batch += bytes(lane, slice.window) * slice.places.len() as u64 / rows;
+                }
+            }
+            prop_assert!(batch <= bound.prefetch, "{} {}", batch, bound.prefetch);
+        }
+    }
+
     /// The bound holds for the windows an epoch really builds.
     #[test]
     fn no_window_is_larger_than_the_bound(
@@ -387,12 +426,82 @@ fn memory_bound_counts_its_parts() {
     assert_eq!(bound.windows, 4 * 2 * (2_100 + 840));
     assert_eq!(bound.decode, 12_000);
     assert_eq!(bound.prefetch, 3 * 40 * 10);
+    assert_eq!(bound.places, 40 * 16);
     assert_eq!(bound.first_batch, 4 * 8_100);
-    assert_eq!(bound.total(), 23_520 + 12_000 + 1_200);
+    assert_eq!(bound.total(), 23_520 + 12_000 + 1_200 + 640);
     let mut in_order = settings(80, 8, 2);
     in_order.shuffle = false;
     let bound = MemoryBound::new(&even_units(40), &in_order, &rank).unwrap();
     assert_eq!(bound.windows, 4 * 2 * 2_100);
+}
+
+/// A group of 10 rows takes what its arrays are allocated for, which is no
+/// reason to take every row of a batch for that wide.
+#[test]
+fn a_tiny_unit_does_not_make_every_row_wide() {
+    let large = UnitSize {
+        rows: 100_000,
+        bytes: 800_000,
+        decoded_bytes: 800_000,
+    };
+    let tiny = UnitSize {
+        rows: 10,
+        bytes: 8_096,
+        decoded_bytes: 8_096,
+    };
+    let rank = RankShape {
+        ranks: 1,
+        decode_threads: 1,
+        prefetch_batches: 0,
+    };
+    let mut units = vec![large; 20];
+    let even = MemoryBound::new(&units, &settings(40_000, 4, 2), &rank).unwrap();
+    units.push(tiny);
+    for epoch_end in [EpochEnd::Drop, EpochEnd::Pad] {
+        let s = OrderSettings {
+            epoch_end,
+            ..settings(40_000, 4, 2)
+        };
+        let bound = MemoryBound::new(&units, &s, &rank).unwrap();
+        assert!(bound.prefetch >= even.prefetch);
+        // 4 lanes, and 3 units at most in a window: 16 KiB for each.
+        assert!(
+            bound.prefetch <= even.prefetch + 4 * 3 * 16_384,
+            "{bound:?}"
+        );
+        assert!(bound.windows <= even.windows * 11 / 10, "{bound:?}");
+    }
+
+    // Units that are all tiny: a batch has the rows of four, a lane.
+    let s = settings(160, 4, 1);
+    let bound = MemoryBound::new(&[tiny; 40], &s, &rank).unwrap();
+    assert!(bound.prefetch >= 16 * 8_096, "{bound:?}");
+
+    // One lane with fewer rows than a batch gives the same rows again.
+    let s = OrderSettings {
+        epoch_end: EpochEnd::Pad,
+        ..settings(1_000, 1, 1)
+    };
+    let bound = MemoryBound::new(&[tiny], &s, &rank).unwrap();
+    assert!(bound.prefetch >= 100 * 8_096, "{bound:?}");
+}
+
+#[test]
+fn the_first_batch_bound_counts_the_units_a_window_needs_for_its_rows() {
+    let one_row = UnitSize {
+        rows: 1,
+        bytes: 8,
+        decoded_bytes: 1 << 20,
+    };
+    let rank = RankShape {
+        ranks: 1,
+        decode_threads: 1,
+        prefetch_batches: 1,
+    };
+    // One lane of 1,024 rows: the first window holds all 1,024 units.
+    let units = vec![one_row; 1_024];
+    let bound = MemoryBound::new(&units, &settings(1_024, 1, 1), &rank).unwrap();
+    assert_eq!(bound.first_batch, 1_024 << 20);
 }
 
 #[test]
@@ -405,10 +514,10 @@ fn a_limit_takes_threads_first_and_never_the_window() {
         prefetch_batches: 2,
     };
     let fit = |limit| MemoryBound::fit(&units, &s, &rank, limit).map(|(t, b)| (t, b.total()));
-    assert_eq!(fit(36_720).unwrap(), (3, 36_720));
-    assert_eq!(fit(36_719).unwrap(), (2, 32_720));
-    assert_eq!(fit(28_720).unwrap(), (1, 28_720));
-    let error = fit(28_719).unwrap_err();
+    assert_eq!(fit(37_360).unwrap(), (3, 37_360));
+    assert_eq!(fit(37_359).unwrap(), (2, 33_360));
+    assert_eq!(fit(29_360).unwrap(), (1, 29_360));
+    let error = fit(29_359).unwrap_err();
     assert_eq!(class(&error), ErrorClass::KrishivMlLoaderMemory);
     assert!(error.to_string().contains("window_units=1"), "{error}");
     let error = fit(100).unwrap_err();

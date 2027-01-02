@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The rows a decided scan (a source that decided its filters once) read for one execution.
+//! The rows a decided scan (a source that decided its filters once) read for one execution, and the plan
+//! that is one scan alone.
 
 use super::*;
 
@@ -8,6 +9,14 @@ impl WorkerContext {
     #[must_use]
     pub fn with_execution_reads(mut self, reads: Arc<crate::operators::ExecutionReads>) -> Self {
         self.execution_reads = Some(reads);
+        self
+    }
+
+    /// The same context whose scans skip row groups and pages by their filter, but drop no row of the pages
+    /// they read.
+    #[must_use]
+    pub(crate) fn with_whole_pages(mut self) -> Self {
+        self.whole_pages = true;
         self
     }
 
@@ -66,4 +75,65 @@ impl Instantiation<'_> {
             None => self.worker.tables.provider(&s.scan)?.scan(),
         }
     }
+}
+
+/// The scan `id` of `plan`.
+fn scan_node(plan: &PhysicalPlan, id: ScanId) -> Result<&ScanNode> {
+    let mut stack = vec![plan.root()];
+    loop {
+        match stack.pop() {
+            Some(PhysNode::Scan(scan)) if scan.id == id => return Ok(scan),
+            Some(node) => stack.extend(node.children()),
+            None => return Err(internal(format!("the plan has no scan {}", id.0))),
+        }
+    }
+}
+
+/// The columns `scan` reads of `table`, without its filter.
+fn columns_of(scan: &ScanNode, table: &dyn crate::operators::ScanPushdown) -> ScanPushdowns {
+    ScanPushdowns {
+        projection: crate::operators::named_projection(&table.table_schema(), &scan.projection),
+        metadata: crate::operators::scan_metadata(&scan.scan),
+        variant_requests: scan.scan.variant_requests.clone(),
+        ..ScanPushdowns::default()
+    }
+}
+
+/// The request the files of the scan `id` of `plan` are read with, without its filter; `None` when it
+/// reads no files.
+///
+/// # Errors
+/// The table provider's errors; `INTERNAL_ERROR` when `plan` has no such scan.
+pub(crate) fn file_request(
+    plan: &PhysicalPlan,
+    worker: &WorkerContext,
+    id: ScanId,
+) -> Result<Option<krishiv_io::ScanRequest>> {
+    let scan = scan_node(plan, id)?;
+    let table = worker.tables.provider(&scan.scan)?.scan()?;
+    table.file_request(&columns_of(scan, table.as_ref()))
+}
+
+/// The plan that is the scan `id` of `plan` alone: every column it reads, with the filter pushed into it
+/// and without runtime filters.
+///
+/// # Errors
+/// The table provider's errors; `INTERNAL_ERROR` when `plan` has no such scan.
+pub(crate) fn scan_alone(
+    plan: &PhysicalPlan,
+    worker: &WorkerContext,
+    id: ScanId,
+) -> Result<PhysicalPlan> {
+    let scan = ScanNode {
+        runtime_filters: Vec::new(),
+        row_id: false,
+        ..scan_node(plan, id)?.clone()
+    };
+    let table = worker.tables.provider(&scan.scan)?.scan()?;
+    let schema = table.output_schema(&columns_of(&scan, table.as_ref()))?;
+    let explain = crate::planner::ExplainNode::leaf("Scan", "");
+    Ok(
+        PhysicalPlan::new(PhysNode::Scan(scan), schema, explain, plan.env().clone())
+            .with_guarded_of(plan),
+    )
 }

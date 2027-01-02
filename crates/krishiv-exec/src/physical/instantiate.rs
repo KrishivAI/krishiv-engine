@@ -86,6 +86,7 @@ mod order;
 mod python_eval;
 mod python_relation;
 mod reads;
+pub(crate) use reads::{file_request, scan_alone};
 mod stream_ops;
 mod table_write;
 mod transfer;
@@ -166,6 +167,8 @@ pub struct WorkerContext {
     /// Whether a partial and a final aggregate around an exchange run as one
     /// breaker (the default; see [`fused_aggregate`]).
     fuse_aggregates: bool,
+    /// Whether scans return every row of the pages they read ([`Self::with_whole_pages`]).
+    whole_pages: bool,
 }
 
 /// Which task of a stage instantiates a plan fragment: the stage, its
@@ -263,6 +266,7 @@ impl WorkerContext {
             exchange: None,
             broadcasts: None,
             execution_reads: None,
+            whole_pages: false,
             fuse_aggregates: true,
         }
     }
@@ -1593,7 +1597,10 @@ impl Instantiation<'_> {
         let table = factory.table_schema();
         let mut filters = Vec::new();
         if let Some(f) = &s.filter {
-            let pushed = scan_filter(&table, &f.layout, &f.predicate, &s.scan, &self.env)?;
+            let mut pushed = scan_filter(&table, &f.layout, &f.predicate, &s.scan, &self.env)?;
+            if self.worker.whole_pages {
+                pushed.rows = krishiv_io::RowLevel::Prefix(None);
+            }
             let exact = factory.filter_pushdown(&pushed) == FilterPushdown::Exact;
             if exact != f.exact {
                 return Err(internal(format!(

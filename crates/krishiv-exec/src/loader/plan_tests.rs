@@ -121,6 +121,7 @@ fn an_edited_file_is_refused_for_what_no_planner_writes() {
         ("t/a.parquet", "t/z.parquet", "not in order"),
         ("t/a.parquet", "t/b.parquet", "not in order"),
         ("[2,2004,3004", "[0,2004,3004", "a row group"),
+        ("[2,2004,3004", "[2,4,1004", "a row group"),
         ("[2,2004,3004", "[2,3004,3004", "a row group"),
         ("[2,2004,3004", "[2,2004,30040", "a row group"),
         ("[2,2004,3004", "[4294967296,2004,3004", "a row group"),
@@ -194,6 +195,8 @@ fn the_plan_hash_follows_every_part_that_moves_a_row() {
     let mut list = estimate.units.to_vec();
     list[0].size.bytes = 1;
     estimate.units = list.into();
+    let reads = "krishiv.io.coalesceBytes".to_owned();
+    estimate.settings.insert(reads, "1".to_owned());
     assert_eq!(of(&estimate, b"query"), base.plan_hash);
 }
 
@@ -202,6 +205,8 @@ fn like_keeps_the_old_hash_only_for_the_same_rows_in_the_same_order() {
     let mut old = plan();
     old.plan_hash = "from an older release".to_owned();
     let mut new = plan();
+    let reads = "krishiv.io.coalesceBytes".to_owned();
+    new.settings.insert(reads, "1".to_owned());
     assert!(new.take_hash(&old, b"q", b"q").is_empty());
     assert_eq!(new.plan_hash, old.plan_hash);
 
@@ -237,6 +242,9 @@ fn a_plan_is_outdated_when_the_query_reads_something_else() {
     let mut changed = settings;
     changed.insert("ansi".to_owned(), "false".to_owned());
     assert!(reason(&[hash(1, "ab")], &changed).contains("ansi was `true` and is now `false`"));
+    let mut reads = plan.settings.clone();
+    reads.insert("krishiv.io.coalesceBytes".to_owned(), "1".to_owned());
+    assert!(reason(&[hash(1, "ab")], &reads).contains("krishiv.io.coalesceBytes was not set"));
     changed.clear();
     assert!(reason(&[hash(1, "ab")], &changed).contains("not set"));
 }

@@ -8,9 +8,7 @@ use arrow_array::ArrayRef;
 use krishiv_common::error::{KrishivError, KrishivMlLoaderInvalidState};
 use krishiv_exec::loader::{
     EpochOrder, LoaderPosition, LoaderState, MemoryBound, RankLoader, RankShape, Step, Steps,
-    bind_units,
 };
-use krishiv_memory::Reservation;
 use krishiv_session::{LoaderFrame, Session};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -142,15 +140,13 @@ impl PyMlLoader {
         let mut steps = self.take_steps(generation).map_err(|e| to_py(py, &e))?;
         let keep = &self.plan.get().plan.keep_arrow;
         // An error or an interrupt drops `steps`, which ends the iteration.
-        let session = self.session.get().session();
         let columns = block_on(py, async {
-            match session.loader_read(steps.next()).await? {
+            match steps.next().await? {
                 Some(step) => columns_of(step, keep).map(Some),
                 None => Ok(None),
             }
         })?;
-        // The reservation is held until the Python batch is built.
-        let Some((columns, _reservation)) = columns else {
+        let Some(columns) = columns else {
             return Ok(None);
         };
         let batch = PyDict::new(py);
@@ -305,8 +301,7 @@ async fn open_units(
     plan: &PyMlLoaderPlan,
     place: Place,
 ) -> Result<(Open, Vec<String>)> {
-    let frame = open_frame(session, plan).await?;
-    let (units, new_files) = bind_units(&plan.plan.units, frame.files())?;
+    let (frame, units, new_files) = open_frame(session, plan).await?;
     let mut warnings = Vec::new();
     if new_files > 0 {
         warnings.push(format!(
@@ -344,22 +339,22 @@ async fn open_units(
 
 /// The memory one rank may use; `None` without a limit.
 fn rank_limit(frame: &LoaderFrame, place: &Place) -> Result<Option<u64>> {
-    let (limit, set_by_user) = frame.memory_limit();
-    match (limit, set_by_user, place.local_world_size) {
-        (Some(limit), false, Some(local)) => Ok(Some(limit / u64::from(local))),
-        (Some(_), false, None) if place.ranks > 1 => Err(invalid(
+    let limit = frame.memory_limit(place.local_world_size.unwrap_or(1));
+    let unknown_share = place.local_world_size.is_none() && place.ranks > 1;
+    if limit.is_some() && unknown_share && !frame.memory_limit_is_set() {
+        return Err(invalid(
             "krishiv.memory.limit",
             "with several ranks, set it to the memory of one rank, or start the ranks with \
              torchrun, which sets LOCAL_WORLD_SIZE: the default is the whole machine's memory"
                 .to_owned(),
-        )),
-        (limit, _, _) => Ok(limit),
+        ));
     }
+    Ok(limit)
 }
 
 /// Copies a step's columns out of the engine's memory; the step's reservation
 /// covers both until the copy is done.
-fn columns_of(step: Step, keep_arrow: &[String]) -> Result<(Vec<(String, Column)>, Reservation)> {
+fn columns_of(step: Step, keep_arrow: &[String]) -> Result<Vec<(String, Column)>> {
     let Step {
         batch,
         mut reservation,
@@ -377,7 +372,7 @@ fn columns_of(step: Step, keep_arrow: &[String]) -> Result<(Vec<(String, Column)
         };
         columns.push((name.clone(), value));
     }
-    Ok((columns, reservation))
+    Ok(columns)
 }
 
 /// `pyarrow.Array`, imported once.

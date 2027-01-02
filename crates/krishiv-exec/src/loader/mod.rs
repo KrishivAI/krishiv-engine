@@ -39,6 +39,12 @@ mod summary;
 #[cfg(test)]
 mod tests;
 mod units;
+#[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test-only runtime plumbing via #[tokio::test]; never runs on a compute worker"
+)]
+mod units_tests;
 
 pub use bounds::{MemoryBound, RankShape};
 pub use defaults::{
@@ -52,8 +58,8 @@ pub use plan::{LoaderPlan, PLAN_FORMAT_VERSION, ReadHash, plan_hash};
 pub use state::{LoaderPosition, LoaderState, STATE_VERSION};
 pub use summary::{READ_HASH_VERSION, loader_settings, read_hashes};
 pub use units::{
-    LoaderUnit, PlanUnitReader, QueryContexts, UnitKind, UnitReader, bind_units, count_units,
-    list_units, scan_splits,
+    LoaderUnit, PlanUnitReader, QueryContexts, UnitKind, UnitReader, bind_units, count_rows,
+    list_costs, list_units, measure_units, scan_splits,
 };
 
 use krishiv_common::error::KrishivMlLoaderInvalidArgument;
@@ -70,7 +76,8 @@ pub struct UnitSize {
     pub rows: u64,
     /// Estimated bytes of those rows, decoded.
     pub bytes: u64,
-    /// Estimated bytes of the whole unit, decoded, before the filter.
+    /// Estimated bytes decoding the whole unit takes, before the filter: of
+    /// the rows the query gives or the columns it reads, the larger.
     pub decoded_bytes: u64,
 }
 

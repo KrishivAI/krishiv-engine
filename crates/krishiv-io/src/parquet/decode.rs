@@ -43,19 +43,21 @@ use parquet::arrow::push_decoder::{
     ParquetPushDecoder, ParquetPushDecoderBuilder, RowGroupSelection,
 };
 use parquet::arrow::{ProjectionMask, RowNumber};
-use parquet::basic::Compression;
+use parquet::basic::{Compression, Encoding, LogicalType, Type as PhysicalType};
 use parquet::errors::ParquetError;
-use parquet::file::metadata::ParquetMetaDataBuilder;
-use parquet::file::metadata::page_index::PageIndexBuilder;
+use parquet::file::metadata::page_index::{PageIndex, PageIndexBuilder};
+use parquet::file::metadata::{ColumnChunkMetaData, ParquetMetaDataBuilder};
 use parquet::file::page_index::offset_index::{OffsetIndexMetaData, PageLocation};
+use parquet::file::statistics::Statistics;
 
 use super::calendar::Guard;
 use super::code_stage::CodeStage;
 use super::meta::{ParquetMetadata, spark_read_type};
 use super::page_stage::{Offsets, PageStage};
 use super::row_filter::{CACHE_BYTES, LateMaterialization, Worth};
+use super::{bloom_probe, dict_probe, index_guard};
 use crate::error::{FormatError, FormatResult};
-use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
+use crate::format::{ColumnBytes, Decoder, ScanUnitMetrics, Step, UnitPlan, UnitWeight};
 use crate::options::FormatOptions;
 use crate::request::{ColumnPath, Projector, PushdownExpr, RowFilterPolicy, ScanRequest};
 use crate::runtime_filter::ScanFilter;
@@ -1688,6 +1690,261 @@ fn sparse_bytes(sparse: &[SparseChunk]) -> usize {
         .map(|s| s.pages.capacity() * std::mem::size_of::<PageLocation>())
         .sum::<usize>()
         .saturating_add(std::mem::size_of_val(sparse))
+}
+
+/// The most heap bytes one byte of a stored offset index becomes. A page's
+/// location takes 7 bytes at least; read, it is kept twice
+/// ([`Attached::reader`] and [`SparseChunk::pages`]), 24 bytes each. The
+/// optional text size of a page adds 8 bytes and is stored in one at least.
+const OFFSET_INDEX_GROWTH: u64 = 7;
+
+/// The bytes of the values of a column besides the 16 that each has as text.
+struct Payload {
+    least: u64,
+    most: u64,
+    /// See [`ColumnBytes::inline`].
+    inline: u64,
+}
+
+/// The [`Payload`] of `col` if it is read as text or bytes. `number`: the engine
+/// reads it as a number, which takes none. `None` for text whose length the
+/// footer does not have.
+fn payload(col: &ColumnChunkMetaData, number: bool) -> Option<Payload> {
+    let values = u64::try_from(col.num_values()).ok()?;
+    let descr = col.column_descr();
+    let (least, most, mut inline) = match descr.physical_type() {
+        PhysicalType::FIXED_LEN_BYTE_ARRAY => {
+            let len = u64::try_from(descr.type_length()).ok()?;
+            let len = if len > 12 { len } else { 0 };
+            // A UUID is read as its 36 characters or its 16 bytes.
+            let uuid = descr.logical_type_ref() == Some(&LogicalType::Uuid);
+            let nulls = match col.statistics().and_then(Statistics::null_count_opt) {
+                _ if descr.max_def_level() == 0 => Some(0),
+                nulls => nulls,
+            };
+            let full = values.saturating_sub(nulls.unwrap_or(0));
+            let least = if nulls.is_some() { full } else { 0 };
+            let most = full.saturating_mul(if uuid { 36 } else { len });
+            (least.saturating_mul(len), most, 0)
+        }
+        PhysicalType::BYTE_ARRAY => {
+            // These store every value whole. A dictionary stores a repeated
+            // one once, and a delta a part that two share.
+            let whole = |e: Encoding| {
+                matches!(
+                    e,
+                    Encoding::PLAIN | Encoding::RLE | Encoding::DELTA_LENGTH_BYTE_ARRAY
+                )
+            };
+            match col.unencoded_byte_array_data_bytes() {
+                // A decimal is read without the bytes that only repeat its sign.
+                Some(bytes) if number => (0, u64::try_from(bytes).ok()?, 0),
+                Some(bytes) => {
+                    let (bytes, short) = (u64::try_from(bytes).ok()?, values.saturating_mul(12));
+                    (bytes.saturating_sub(short), bytes, bytes.min(short))
+                }
+                // The widest decimal has 16 bytes.
+                None if number => (0, values.saturating_mul(16), 0),
+                // With the headers and levels of its pages, which can be most.
+                None if col.encodings().all(whole) => {
+                    (0, u64::try_from(col.uncompressed_size()).ok()?, 0)
+                }
+                None => return None,
+            }
+        }
+        _ => (0, 0, 0),
+    };
+    if descr.max_rep_level() > 0 {
+        inline = 0;
+    }
+    Some(Payload {
+        least,
+        most,
+        inline,
+    })
+}
+
+/// The least and the most bytes the values of `col` take without their
+/// [`Payload`], each of `bits` bits, `rows` being those of its row group. Each
+/// list takes `end` bytes to say where it ends.
+fn value_bytes(col: &ColumnChunkMetaData, rows: u64, bits: u64, end: u64) -> (u64, u64) {
+    let values = u64::try_from(col.num_values()).unwrap_or(0);
+    let wide = |values: u64| values.saturating_mul(bits).div_ceil(8);
+    // A list or struct around the values can be null too.
+    let levels = u64::try_from(col.column_descr().max_def_level()).unwrap_or(0);
+    let nulls = values.div_ceil(8).saturating_mul(levels);
+    let (lists, innermost) = list_counts(col, rows);
+    let most = [nulls, lists.saturating_mul(end)]
+        .into_iter()
+        .fold(wide(values), u64::saturating_add);
+    // A list without an item counts as a value.
+    (wide(values.saturating_sub(innermost)), most)
+}
+
+/// The most lists the values of `col` are in, those in other lists too: one a
+/// row, and for each level below that as many as the footer's histogram has
+/// starts of, or without one as there are values. Also those of the last level.
+fn list_counts(col: &ColumnChunkMetaData, rows: u64) -> (u64, u64) {
+    let levels = usize::try_from(col.column_descr().max_rep_level()).unwrap_or(0);
+    let values = u64::try_from(col.num_values()).unwrap_or(0);
+    let starts = |depth: usize| {
+        // A value that repeats at a level of `depth` or more starts no list there.
+        let levels = col.repetition_level_histogram()?.values().get(..depth)?;
+        levels.iter().try_fold(0_u64, |sum, &n| {
+            Some(sum.saturating_add(u64::try_from(n).ok()?))
+        })
+    };
+    (1..=levels)
+        .map(|depth| match depth {
+            1 => rows,
+            _ => starts(depth).map_or(values, |n| n.min(values)),
+        })
+        .fold((0, 0), |(sum, _), n| (sum.saturating_add(n), n))
+}
+
+/// What the values of one leaf column become.
+#[derive(Debug, Clone, Copy)]
+struct Leaf {
+    /// The bits of each value, `None` for text, whose values differ.
+    bits: Option<u64>,
+    /// The bytes each list around it takes to say where it ends.
+    end: u64,
+}
+
+/// The leaves of the engine type `t`, in the order of the file's columns. The
+/// lists around it take `end` bytes an end.
+fn leaves_of(t: &DataType, end: u64, out: &mut Vec<Leaf>) {
+    match t {
+        DataType::Struct(fields) => {
+            for f in fields {
+                leaves_of(f.data_type(), end, out);
+            }
+        }
+        // All of a leaf's lists count as large if one is.
+        DataType::LargeList(f) => leaves_of(f.data_type(), 8, out),
+        DataType::List(f) | DataType::Map(f, _) | DataType::FixedSizeList(f, _) => {
+            leaves_of(f.data_type(), end, out);
+        }
+        other => {
+            let bits = match other {
+                DataType::Null => Some(0),
+                DataType::Boolean => Some(1),
+                DataType::FixedSizeBinary(n) => u64::try_from(*n).ok().map(|n| 8 * n),
+                other => other.primitive_width().map(|n| 8 * n as u64),
+            };
+            out.push(Leaf { bits, end });
+        }
+    }
+}
+
+/// [`FileMetadata::unit_weights`](crate::FileMetadata::unit_weights): the
+/// decoded sizes the footer gives, what [`ParquetDecoder::attached`] and
+/// [`sparse_bytes`] hold for a row group read alone, and the ranges
+/// [`PageStage::plan`] chooses from.
+pub(super) fn unit_weights(
+    meta: &ParquetMetadata,
+    columns: &[ColumnPath],
+    o: &FormatOptions,
+) -> Vec<UnitWeight> {
+    let on = |name| o.bool(name).unwrap_or(true);
+    let (page, bloom, dict) = (on("pageIndex"), on("bloomFilter"), on("dictionaryFilter"));
+    let footer = meta.reader.metadata();
+    // Each with its path, shared by the units.
+    let descr = footer.file_metadata().schema_descr();
+    let mut types = Vec::new();
+    for field in meta.schema.fields() {
+        leaves_of(field.data_type(), 4, &mut types);
+    }
+    let leaves: Vec<(usize, Arc<[String]>, Option<Leaf>)> = projection_mask(meta, columns, &[])
+        .1
+        .into_iter()
+        .map(|leaf| {
+            let path = Arc::from(descr.column(leaf).path().parts());
+            // None if the schema does not have the file's columns one by one.
+            let of = types
+                .get(leaf)
+                .filter(|_| types.len() == descr.num_columns());
+            (leaf, path, of.copied())
+        })
+        .collect();
+    // Once for the file: it walks every chunk of every row group.
+    let copy = footer.memory_size() as u64;
+    // An entry of the page index (its key with it) and of `sparse`.
+    let entry = 16
+        + std::mem::size_of::<OffsetIndexMetaData>() as u64
+        + std::mem::size_of::<SparseChunk>() as u64;
+    // The index itself, behind an `Arc`.
+    let index = 16 + std::mem::size_of::<PageIndex>() as u64;
+    footer
+        .row_groups()
+        .iter()
+        .map(|rg| {
+            let rows = u64::try_from(rg.num_rows()).unwrap_or(0);
+            let mut decoded = Some(0_u64);
+            let (mut probes, mut dictionaries) = (Vec::new(), Vec::new());
+            // Pages are skipped only if every column has an offset index.
+            let mut skipping = page.then(|| copy.saturating_add(index));
+            let mut columns = Vec::new();
+            for (leaf, path, of) in &leaves {
+                let Some(c) = rg.columns().get(*leaf) else {
+                    continue;
+                };
+                let bytes = of.and_then(|of| Some((of, payload(c, of.bits.is_some())?)));
+                decoded = decoded.zip(bytes.as_ref()).map(|(sum, (of, text))| {
+                    let (_, most) = value_bytes(c, rows, of.bits.unwrap_or(128), of.end);
+                    let text = if of.bits.is_none() { text.most } else { 0 };
+                    sum.saturating_add(most).saturating_add(text)
+                });
+                let d = c.column_descr();
+                let text = matches!(
+                    d.physical_type(),
+                    PhysicalType::BYTE_ARRAY | PhysicalType::FIXED_LEN_BYTE_ARRAY
+                );
+                if text || d.max_rep_level() > 0 {
+                    columns.extend(bytes.map(|(of, text)| {
+                        // As wide as text and the widest number, a decimal.
+                        let (least, values) = value_bytes(c, rows, 128, of.end);
+                        ColumnBytes {
+                            path: Arc::clone(path),
+                            values,
+                            text: text.most,
+                            least: least.saturating_add(text.least),
+                            inline: text.inline,
+                        }
+                    }));
+                }
+                let (start, len) = c.byte_range();
+                let declared = start
+                    .checked_add(len)
+                    .and_then(|end| index_guard::declared(c, meta.size, &(start..end)).ok());
+                let (pages, offsets, filter) = declared.map_or((None, None, None), |d| {
+                    (d.column_index, d.offset_index, d.bloom)
+                });
+                skipping = skipping.zip(offsets.as_ref()).map(|(sum, r)| {
+                    let locations = (r.end - r.start).saturating_mul(OFFSET_INDEX_GROWTH);
+                    sum.saturating_add(entry).saturating_add(locations)
+                });
+                if page {
+                    probes.extend(pages.into_iter().chain(offsets));
+                }
+                if !bloom_probe::eligible(c.column_descr()) {
+                    continue;
+                }
+                probes.extend(filter.filter(|r| bloom && bloom_probe::worth(r, len)));
+                if dict && dict_probe::all_dictionary(c) {
+                    dictionaries.extend(dict_probe::dictionary_range(c, meta.size));
+                }
+            }
+            probes.extend(dictionaries.iter().cloned());
+            UnitWeight {
+                decoded,
+                columns,
+                page_skipping: skipping.unwrap_or(0),
+                probes,
+                dictionaries,
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

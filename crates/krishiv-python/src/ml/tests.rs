@@ -299,6 +299,7 @@ fn a_stored_query_keeps_its_bytes() {
     );
     let plan = relation::decode(&query.encode_to_vec()).unwrap();
     let stored = relation::encode(plan.root()).unwrap();
+    assert_eq!(stored.bytes, query.encode_to_vec());
     let again = relation::encode(stored.plan.root()).unwrap();
     assert_eq!(stored.bytes, again.bytes);
     assert!(relation::drops_rows(stored.plan.root()).unwrap());

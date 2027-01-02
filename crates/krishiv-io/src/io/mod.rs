@@ -1159,6 +1159,33 @@ impl IoContext {
         self.plan(file, ranges).span_bytes()
     }
 
+    /// The most bytes outside `ranges` that one read of any parts of them
+    /// takes along. [`Self::request_bytes`] is for all of `ranges`; a read of
+    /// fewer can have more gaps, because its requests are cut elsewhere.
+    #[must_use]
+    pub fn gap_limit(&self, file: &FileRef, ranges: &[Range<u64>]) -> u64 {
+        let cfg = &self.sched.config;
+        let mut sorted: Vec<&Range<u64>> = ranges.iter().filter(|r| r.start < r.end).collect();
+        sorted.sort_unstable_by_key(|r| (r.start, r.end));
+        let (Some(first), Some(last)) = (sorted.first(), sorted.iter().map(|r| r.end).max()) else {
+            return 0;
+        };
+        // No request has more gap bytes, so none spans a wider gap.
+        let widest = cfg
+            .waste(&file.store)
+            .most(last - first.start)
+            .min(cfg.coalesce_bytes);
+        let (mut end, mut gaps) = (first.start, 0_u64);
+        for range in sorted {
+            let gap = range.start.saturating_sub(end);
+            if gap <= widest {
+                gaps = gaps.saturating_add(gap);
+            }
+            end = end.max(range.end);
+        }
+        gaps
+    }
+
     /// Like [`Self::get_ranges`], but owned: runs on the I/O runtime when
     /// the scheduler has one (so it progresses while the caller decodes),
     /// and is cancelled when dropped.

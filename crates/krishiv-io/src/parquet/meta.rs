@@ -36,7 +36,7 @@ use parquet::file::statistics::Statistics;
 use parquet::schema::types::ColumnDescriptor;
 
 use crate::error::{FormatError, FormatResult};
-use crate::format::FileMetadata;
+use crate::format::{FileMetadata, UnitWeight};
 use crate::io::{FileRef, IoContext};
 use crate::request::{ColumnPath, ScalarValue};
 use crate::stats::{ColumnStatistics, FileStatistics, Precision, ValueBytes};
@@ -173,6 +173,14 @@ impl FileMetadata for ParquetMetadata {
 
     fn unit_statistics(&self, index: usize) -> Option<&FileStatistics> {
         self.row_groups.get(index).map(|g| &g.statistics)
+    }
+
+    fn unit_weights(
+        &self,
+        columns: &[ColumnPath],
+        o: &crate::options::FormatOptions,
+    ) -> Vec<UnitWeight> {
+        super::decode::unit_weights(self, columns, o)
     }
 
     fn whole_file(&self) -> Option<&bytes::Bytes> {

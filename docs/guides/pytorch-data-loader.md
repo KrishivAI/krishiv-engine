@@ -31,7 +31,12 @@ plan.save("/shared/run-1.plan")
 ```
 
 `global_batch_size` is the number of rows in one step over **all** ranks. `describe()` shows the order settings, the
-rows an epoch leaves out, and for each number of ranks the peak memory and the bytes read before the first batch.
+rows an epoch leaves out, and for each number of ranks the memory limit Krishiv calculates and the bytes read before
+the first batch. Both numbers are calculated from the files' row groups; see [Not measured yet](#not-measured-yet).
+
+Making a plan reads data. With a filter the query runs once over every row group, to count its rows. Without one the
+largest row groups and those with fewer than 8,192 rows are read for their size. When the query gives text or lists, so
+are the row groups whose text is long once decoded or whose footer does not say how long it is.
 
 Make the plan once, save it where every rank can read it, and open the same file everywhere. The file holds the names
 of the table's files and the query with its literals, so protect it as you protect the table.
@@ -93,6 +98,9 @@ of lanes. Within a lane, the rows of `window_units` row groups are shuffled toge
 Krishiv chooses `lanes` and `window_units` if you do not. This is a shuffle in windows, not of the whole table: if the
 files are sorted by label or by time, shuffle the rows once when you write them.
 
+The loader fits its window and its decode threads to the smaller of `krishiv.memory.limit` and
+`krishiv.session.memoryLimit`.
+
 A table with fewer row groups than ranks is refused. Write it with smaller row groups.
 
 ## Columns and tensors
@@ -104,12 +112,12 @@ A table with fewer row groups than ranks is refused. Write it with smaller row g
 | a vector column (fixed-size list of numbers) | two dimensions |
 
 Other types are refused when the plan is made, and the message names the cast to use. A null in a tensor column is an
-error that names the column: filter the rows or use `coalesce`. Name string and other columns in `keep_arrow` to get
-them as `pyarrow` arrays:
+error that names the column: filter the rows or use `coalesce`. Vectors need the same length in every file that has rows; where
+files differ, the column reads as an array, which is refused like other types. Name string and other columns in
+`keep_arrow` to get them as `pyarrow` arrays:
 
 ```python
-titles = spark.read.parquet("/data/clicks").select("user_id", "title")
-plan = loader_plan(titles, global_batch_size=1024, keep_arrow=["title"])
+plan = loader_plan(df, global_batch_size=1024, keep_arrow=["title"])
 ```
 
 ## What a query may do
@@ -131,9 +139,13 @@ before the rank opens the plan.
 
 The plan is checked each time a rank opens it and at each `set_epoch`:
 
-- New files are left out, with a warning.
+- New files are left out, with a warning. Vectors of another length in them do not change the plan's columns.
 - A missing or rewritten file is an error. Do not rewrite or compact the table while a run reads it.
 - A changed schema, or a session setting that changes results, is an error.
+- So is another value of a setting that decides how much one read takes, because the memory limits are calculated with
+  it: `krishiv.io.coalesceBytes`, `krishiv.io.coalesceWasteBytes`, `krishiv.io.coalesceWasteDivisor`,
+  `krishiv.io.maxRequestBytes`, and for Parquet whether the page index, Bloom filters and dictionaries are used to skip
+  data. Give every rank the values of the session that made the plan.
 
 After such a change, make a new plan. `like` takes the order settings of the old one:
 
@@ -141,9 +153,24 @@ After such a change, make a new plan. `like` takes the order settings of the old
 plan = loader_plan(df, like=LoaderPlan.load(spark, "/shared/run-1.plan"))
 ```
 
-A state of the old plan does not fit the new one, so the run starts at the beginning of an epoch.
+If only a setting of how files are read changed, a state of the old plan fits the new one. After any other change it
+does not, so the run starts at the beginning of an epoch.
+
+## Not measured yet
+
+The loader is new, and these have not been measured:
+
+- its speed, also compared with other loaders;
+- the time to the first batch after a run continues;
+- the real peak memory of a rank against the calculated limit.
+
+The measurements are planned for January 2027. Until then, leave room above the calculated memory and try the loader
+with your own data first.
 
 ## MLlib
 
 `krishiv.ml` holds the data loader only. The names of `pyspark.ml`, such as `krishiv.ml.feature`, raise
 `KRISHIV_UNSUPPORTED_FEATURE`.
+
+Through a `SQL SECURITY DEFINER` view the loader needs a reader who may also read the view's sources, because the
+loader's plan shows their files.

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::loader::{
     DEFAULT_SPREAD, EpochEnd, EpochOrder, LoaderPlan, LoaderUnit, MAX_ROW_LOSS, MemoryBound,
-    OrderSettings, RankShape, UnitSize, WindowCap, default_lanes, default_window_units,
+    OrderSettings, RankShape, UnitSize, WindowCap, bind_units, default_lanes, default_window_units,
     expected_spread, plan_hash, read_hashes, row_loss,
 };
 use krishiv_plan::Plan;
@@ -242,7 +242,7 @@ async fn create(
         )?,
     };
     order.check()?;
-    if like.is_none() && asked.lanes.is_some() && order.epoch_end == EpochEnd::Drop {
+    if like.is_none() && asked.lanes.is_some() {
         warn_loss(row_loss(&rows, &order)?, order.lanes, &mut warnings);
     }
     if EpochOrder::new(&rows, &order, 0)?.steps() == 0 {
@@ -317,8 +317,7 @@ fn new_order(
         lanes
     } else {
         let choice = default_lanes(rows, global_batch, shape.ranks, seed, shuffle)?;
-        // Padding repeats rows instead of leaving any out.
-        if choice.loses_too_much() && asked.epoch_end.unwrap_or_default() == EpochEnd::Drop {
+        if choice.loses_too_much() {
             warn_loss(choice.row_loss, choice.lanes, warnings);
         }
         choice.lanes
@@ -335,15 +334,7 @@ fn new_order(
     if let Some(window) = asked.window_units {
         order.window_units = window;
     } else if shuffle {
-        let (limit, by_user) = frame.memory_limit();
-        // The default limit is the whole machine's: the ranks on it share it.
-        let limit = limit.map(|l| {
-            if by_user {
-                l
-            } else {
-                l / u64::from(local_world_size.unwrap_or(shape.ranks).max(1))
-            }
-        });
+        let limit = frame.memory_limit(local_world_size.unwrap_or(shape.ranks));
         let cap = MemoryBound::window_cap(
             &unit_sizes(units),
             &order,
@@ -427,7 +418,7 @@ fn describe(plan: &LoaderPlan) -> Result<String> {
     }
     let _ = writeln!(
         out,
-        "  per rank, all ranks on this machine, {DEFAULT_PREFETCH} batches read ahead:"
+        "  calculated, not measured; per rank, all ranks on this machine, {DEFAULT_PREFETCH} batches read ahead:"
     );
     for ranks in (1..=order.lanes).filter(|n| order.lanes.is_multiple_of(*n)) {
         let shape = RankShape {
@@ -449,14 +440,23 @@ fn describe(plan: &LoaderPlan) -> Result<String> {
 }
 
 /// The frame of a stored plan, opened as the current user and checked against
-/// what the plan was made for.
-pub(crate) async fn open_frame(session: &Session, plan: &PyMlLoaderPlan) -> Result<LoaderFrame> {
-    let frame = session.from_plan(&plan.query).loader_frame().await?;
+/// what the plan was made for, with the units to read and the number of files
+/// that are new since.
+pub(crate) async fn open_frame(
+    session: &Session,
+    plan: &PyMlLoaderPlan,
+) -> Result<(LoaderFrame, Arc<[LoaderUnit]>, usize)> {
+    let frame = session
+        .from_plan(&plan.query)
+        .planned_loader_frame(&plan.plan.units)
+        .await?;
     let schema = schema_json(&frame);
     let now = read_hashes(frame.analyzed(), &plan.plan.table, &schema);
     plan.plan.check_current(&now, frame.settings())?;
+    // Before the columns: a file written again may hold other vectors.
+    let (units, new_files) = bind_units(&plan.plan.units, frame.files())?;
     check_columns(frame.schema(), &plan.plan.keep_arrow)?;
-    Ok(frame)
+    Ok((frame, units, new_files))
 }
 
 /// The sizes a memory bound takes.

@@ -6,6 +6,8 @@
 //! + decode threads × largest unit         units being decoded, before the filter
 //! + (prefetched batches + 1) × batch     one more: the tensor copy of the batch
 //!                                       being handed out
+//! + G / N × 16 bytes                     the places of the one batch being
+//!                                       gathered: a window and a row each
 //! ```
 //!
 //! A window is its rows' bytes and, when shuffled, 4 bytes a row for their
@@ -14,11 +16,17 @@
 //! The largest window any epoch can build is the larger of its `window_units`
 //! largest units together and `G/C` rows with one more unit, plus `G/C` rows
 //! for a short last window that joined it.
+//!
+//! What `n` rows take is not `n` times the widest row: a unit of few rows holds
+//! more than its rows, once. So a unit is taken as a part of its own and its
+//! rows, and the smallest sum over some sizes of that part is the bound
+//! ([`Sizes::spread`]).
 
 use krishiv_common::error::{KrishivMlLoaderMemory, KrishivMlLoaderRanksNotDividingLanes};
 
 use super::defaults::{FIRST_BATCH_BYTES, WindowCap};
-use super::{OrderSettings, UnitSize};
+use super::gather::PLACE_BYTES;
+use super::{EpochEnd, OrderSettings, UnitSize};
 use crate::error::Result;
 
 /// The rank side of a loader: everything the bound needs that is not in the
@@ -42,6 +50,8 @@ pub struct MemoryBound {
     pub decode: u64,
     /// Batches kept ready.
     pub prefetch: u64,
+    /// Where the rows of the batch being gathered are.
+    pub places: u64,
     /// Decoded bytes read before the first batch: one window per lane.
     pub first_batch: u64,
 }
@@ -64,6 +74,7 @@ impl MemoryBound {
         self.windows
             .saturating_add(self.decode)
             .saturating_add(self.prefetch)
+            .saturating_add(self.places)
     }
 
     /// The most decode threads, up to `rank.decode_threads`, with which the
@@ -190,14 +201,32 @@ struct Sizes {
     largest_decoded: u64,
     /// `rows[w]`: rows of the `w` longest units.
     rows: Vec<u64>,
+    /// The units, fewest rows first, it takes to give `G/C` rows.
+    fill_units: usize,
     /// `G/C`.
     lane_rows: u64,
     shuffle: bool,
-    /// Bytes of `G/C` rows, at the widest rows of any unit.
+    /// The most bytes of the units that give `G/C` rows.
     share_bytes: u64,
     global_batch: u64,
-    row_bytes: u64,
+    /// A part each unit has once, and the widest row of any unit without it.
+    widths: Vec<(u64, u64)>,
+    /// No batch has a row twice.
+    no_repeats: bool,
 }
+
+/// The parts of a unit that do not grow with its rows, as tried by
+/// [`Sizes::spread`]. Each gives a bound; 0 is a unit of rows alone.
+const UNIT_PARTS: [u64; 8] = [
+    0,
+    1 << 10,
+    4 << 10,
+    16 << 10,
+    64 << 10,
+    256 << 10,
+    1 << 20,
+    4 << 20,
+];
 
 impl Sizes {
     fn new(units: &[UnitSize], settings: &OrderSettings) -> Self {
@@ -213,23 +242,56 @@ impl Sizes {
             out
         };
         let decoded = sums(&|u| u.decoded_bytes);
-        let row_bytes = units
+        let widths = UNIT_PARTS
             .iter()
-            .filter(|u| u.rows > 0)
-            .map(|u| u.bytes.div_ceil(u.rows))
-            .max()
-            .unwrap_or(0);
-        Self {
+            .map(|&part| {
+                let row = units
+                    .iter()
+                    .filter(|u| u.rows > 0)
+                    .map(|u| u.bytes.saturating_sub(part).div_ceil(u.rows))
+                    .max();
+                (part, row.unwrap_or(0))
+            })
+            .collect();
+        let rows = sums(&|u| u.rows);
+        let n = rows.len() - 1;
+        let total = top(&rows, n);
+        let fill_units = (1..=n)
+            .find(|k| total - rows[n - k] >= settings.lane_rows())
+            .unwrap_or(n);
+        // Dealing gives the lane with the fewest rows the next unit, so no lane has fewer than
+        // another by more than a unit. A lane that fills a batch repeats no row in it.
+        let all_fill = settings
+            .global_batch
+            .saturating_add(u64::from(settings.lanes - 1).saturating_mul(top(&rows, 1)));
+        let no_repeats = settings.epoch_end == EpochEnd::Drop || total >= all_fill;
+        let mut sizes = Self {
             kept: sums(&|u| u.bytes),
             largest_decoded: top(&decoded, 1),
             decoded,
-            rows: sums(&|u| u.rows),
+            rows,
+            fill_units,
             lane_rows: settings.lane_rows(),
             shuffle: settings.shuffle,
-            share_bytes: settings.lane_rows().saturating_mul(row_bytes),
+            share_bytes: 0,
             global_batch: settings.global_batch,
-            row_bytes,
-        }
+            widths,
+            no_repeats,
+        };
+        sizes.share_bytes = sizes.spread(fill_units, settings.lane_rows());
+        sizes
+    }
+
+    /// The most bytes `rows` rows take that are in at most `units` units.
+    fn spread(&self, units: usize, rows: u64) -> u64 {
+        self.widths
+            .iter()
+            .map(|(part, row)| {
+                part.saturating_mul(units as u64)
+                    .saturating_add(row.saturating_mul(rows))
+            })
+            .min()
+            .unwrap_or(0)
     }
 
     fn bound(&self, window_units: u32, lanes: u64, rank: &RankShape) -> MemoryBound {
@@ -245,8 +307,20 @@ impl Sizes {
         } else {
             0
         };
-        let batch =
-            (self.global_batch / u64::from(rank.ranks.max(1))).saturating_mul(self.row_bytes);
+        let batch_rows = self.global_batch / u64::from(rank.ranks.max(1));
+        // A window also stays open until it has `G/C` rows: after a filter that can take many
+        // more units than `window_units`, and a short rest of the lane joins it.
+        let units = (window_units as usize)
+            .max(self.fill_units)
+            .saturating_add(self.fill_units.saturating_sub(1));
+        // A batch has `G/C` rows of each lane, at the mean row of their window. Where a batch
+        // repeats rows, they can all be of one small unit.
+        let batch = if self.no_repeats {
+            self.spread(units, self.lane_rows)
+        } else {
+            self.spread(usize::MAX, self.lane_rows)
+        }
+        .saturating_mul(lanes);
         MemoryBound {
             windows: window(&self.kept)
                 .saturating_add(order)
@@ -256,7 +330,10 @@ impl Sizes {
                 .largest_decoded
                 .saturating_mul(u64::from(rank.decode_threads)),
             prefetch: batch.saturating_mul(u64::from(rank.prefetch_batches).saturating_add(1)),
-            first_batch: window(&self.decoded).saturating_mul(lanes),
+            places: batch_rows.saturating_mul(PLACE_BYTES),
+            first_batch: window(&self.decoded)
+                .max(top(&self.decoded, units))
+                .saturating_mul(lanes),
         }
     }
 }

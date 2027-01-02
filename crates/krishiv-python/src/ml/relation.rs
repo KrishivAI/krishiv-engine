@@ -394,6 +394,9 @@ fn attribute(
         by_identifier,
         metadata,
     } = column;
+    if *metadata {
+        return Err(unsupported("metadataColumn() in a loader query"));
+    }
     if *by_identifier {
         return Err(unsupported("IDENTIFIER() in a loader query"));
     }
@@ -412,7 +415,7 @@ fn attribute(
             .collect::<Vec<_>>()
             .join("."),
         plan_id,
-        is_metadata_column: metadata.then_some(true),
+        is_metadata_column: None,
     })
 }
 
