@@ -73,6 +73,10 @@ impl Spiller {
                             }
                             let n = t.state_cut(rest).clamp(1, rest.len());
                             let (now, later) = rest.split_at(n);
+                            let _room = match self.reserve_copy(t.copy_bound(now)) {
+                                Ok(room) => room,
+                                Err(e) => return Ok(Err(e)),
+                            };
                             if let Err(e) = self.write_states(&mut w, t.state_batch(now)?)? {
                                 return Ok(Err(e));
                             }

@@ -114,6 +114,11 @@ pub trait SessionUdfRuntime: UdfRuntime {
     fn register(&self, name: &str, version: u32, udf: &PythonUdf);
     /// Stops the session's workers (idle ones now, busy ones when their call ends).
     fn release(&self);
+    /// What a data source copied from another session is handed to, so this session's workers run it
+    /// ([`Session::rebind_sources`]). `None` (the default) leaves it as it is.
+    fn source_host(&self) -> Option<&dyn std::any::Any> {
+        None
+    }
     /// The session's Python artifacts, replacing the whole set: the installed `pyfiles/` and
     /// `archives/` files (absolute paths with no link in them, in the order installed; each archive
     /// with its `#fragment`). Calls prepared afterwards see them; workers started for an earlier set are
@@ -192,6 +197,10 @@ impl UdfHost for krishiv_udf_pool::Pool {
 
 #[cfg(target_os = "linux")]
 impl SessionUdfRuntime for krishiv_udf_pool::SessionUdfs {
+    fn source_host(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
     fn load_source(
         &self,
         source: &crate::data_source::RegisteredSource,
@@ -515,6 +524,11 @@ impl SessionPython {
         name: &str,
         drop: bool,
     ) -> Result<(), KrishivError> {
+        // Here, for the command and the SQL statements alike.
+        session.refuse_app(
+            krishiv_session::StatementClass::Ddl,
+            "a change of a stored function",
+        )?;
         let Some(store) = self.store.clone() else {
             return Err(KrishivUnsupportedFeature {
                 feature: "persisting Python UDFs on a server without a function catalog".to_owned(),
@@ -781,6 +795,14 @@ impl SessionPython {
             }
             synced.last = set.clone();
             runtime.set_artifacts(set.pyfiles, set.archives);
+        }
+    }
+
+    /// Has this session's workers run the Python data sources `session` copied from another one: that
+    /// one may end first, and its files are not this session's. After [`Self::sync_artifacts`].
+    pub(crate) fn adopt_sources(&self, session: &Session) {
+        if let Some(host) = self.runtime.as_ref().and_then(|r| r.source_host()) {
+            session.rebind_sources(host);
         }
     }
 

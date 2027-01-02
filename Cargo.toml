@@ -223,6 +223,8 @@ sarathi = { git = "https://github.com/KrishivAI/sarathi", rev = "10ef773c1145be7
 futures-core = { version = "0.3.34", default-features = false }
 roaring = { version = "0.11", default-features = false }
 smallvec = { version = "1.16", default-features = false }
+# Half-precision floats (Zarr `float16`); already linked through the Arrow crates.
+half = { version = "2.7", default-features = false }
 lz4_flex = { version = "0.14", default-features = false }
 # Hadoop text codecs of the CSV, JSON and text sources (T081a). flate2 and snap are
 # already built for parquet; bzip2 default feature = pure-Rust libbz2-rs-sys (no C; do not enable bzip2-sys).
@@ -230,6 +232,9 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 snap = { version = "1", default-features = false }
 bzip2 = { version = "0.6", default-features = true }
 zstd = { version = "0.14", default-features = false }
+# HDF5 files (ADR 0028, update of 2026-12-22): pinned exactly, for krishiv-format-arrays only. `rayon` stays off:
+# our tasks own the threads.
+hdf5-reader = { version = "=0.13.0", default-features = false }
 # MCAP (F2 and B7, preview): the sans-IO readers and the writer, pinned exactly. No default features, so its C `lz4`
 # stays out; reads decompress through lz4_flex and zstd above (krishiv-io `mcap/codec.rs`), writes compress through
 # the `zstd` feature (the same zstd crate, with no worker threads).
@@ -310,6 +315,7 @@ async-nats = { version = "=0.53.0", default-features = false }
 rustls-native-certs = { version = "0.8.4", default-features = false }
 # Server TLS on the listeners (P3-T002 design §3.5): the async acceptor over `rustls`.
 tokio-rustls = { version = "0.26.6", default-features = false }
+# The system's certificate authorities for the TLS of the queue connectors; already in the tree through reqwest.
 # OIDC JWT signatures (krishiv-session `oidc`); already in the tree as rustls's crypto provider.
 aws-lc-rs = { version = "1.18.2", default-features = false, features = ["aws-lc-sys"] }
 # The Kubernetes operator only (`krishiv-cluster-operator`, never linked by `krishiv`): the API client over

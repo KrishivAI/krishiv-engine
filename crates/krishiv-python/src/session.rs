@@ -515,7 +515,7 @@ impl PySession {
     ///
     /// `plan`, when given, is called once per physical plan whose scan has filters the source can be
     /// offered, with `[(kind, attribute path, value)]`; it returns `(pushed flags, read)` where `read`
-    /// is as above for that plan (design P3-T040 part 2 §4).
+    /// is as above for that plan, or `None` for the table's own `read` (design P3-T040 part 2 §4).
     #[pyo3(signature = (label, schema, read, plan=None))]
     fn register_python_source(
         &self,
@@ -541,6 +541,7 @@ impl PySession {
         let planner = plan.map(|plan| {
             std::sync::Arc::new(PythonPlanner {
                 plan: std::sync::Arc::new(plan),
+                unfiltered: source.clone(),
             }) as std::sync::Arc<dyn SourcePlanner>
         });
         let guard = self
@@ -1010,6 +1011,8 @@ fn record_batch(batch: &Bound<'_, PyAny>) -> PyResult<RecordBatch> {
 /// A source's planning in Python: `reader()`, `pushFilters` and `partitions()`.
 struct PythonPlanner {
     plan: std::sync::Arc<Py<PyAny>>,
+    /// The table's read without filters, the answer while nothing is offered to the source.
+    unfiltered: SourceRead,
 }
 
 impl SourcePlanner for PythonPlanner {
@@ -1022,6 +1025,7 @@ impl SourcePlanner for PythonPlanner {
         let filters = filters.to_vec();
         // Cloned as an `Arc`: a `Py` clone needs the GIL on this thread, which a cancel could not interrupt.
         let plan = std::sync::Arc::clone(&self.plan);
+        let unfiltered = self.unfiltered.clone();
         krishiv_session::run_python_source_call(move || {
             Python::attach(|py| {
                 let offered = filters
@@ -1032,11 +1036,11 @@ impl SourcePlanner for PythonPlanner {
                 let answer = plan
                     .call1(py, (offered,))
                     .map_err(|e| source_failure(py, &e))?;
-                let (pushed, read): (Vec<bool>, Py<PyAny>) =
+                let (pushed, read): (Vec<bool>, Option<Py<PyAny>>) =
                     answer.extract(py).map_err(|e| source_failure(py, &e))?;
                 Ok(PlannedRead {
                     pushed,
-                    read: python_partitioned_source(read),
+                    read: read.map_or(unfiltered, python_partitioned_source),
                 })
             })
         })

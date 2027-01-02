@@ -1351,7 +1351,7 @@ fn hf_store(
         plain,
         endpoint: url::Url::parse(endpoint)
             .map_err(|_| invalid_option(HF_ENDPOINT, "expected a URL"))?,
-        name: url.bucket.trim_start_matches("datasets/").to_owned(),
+        name: url.bucket.clone(),
     };
     let store = HfStore::new(Arc::new(files), Arc::new(commits), listing, api, revision);
     Ok((store, write))
