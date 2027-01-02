@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use arrow_schema::DataType as ArrowType;
 use bytes::Bytes;
 use futures::future::{BoxFuture, FutureExt as _};
 use krishiv_common::error::ErrorClass;

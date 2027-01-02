@@ -17,7 +17,9 @@ use std::time::Duration;
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::{Executor, QueryContext};
 use krishiv_state::{StateOperatorId, StateSnapshot};
-use krishiv_types::stream::{EpochId, EpochRecord, SinkId, SourceEntry, SourceSplit, WatermarkId};
+use krishiv_types::stream::{
+    EpochId, EpochRecord, ProfileKind, SinkId, SourceEntry, SourceSplit, WatermarkId, WatermarkView,
+};
 
 use crate::checkpoint_file::WriterId;
 use crate::checkpoint_log::CheckpointLog;

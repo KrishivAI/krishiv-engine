@@ -841,7 +841,7 @@ async fn an_evicted_key_stays_late_in_the_next_continuous_epoch_and_after_a_rest
     let snapshots = first.take_ack().expect("an ack").state;
     assert_eq!(feed(&mut first, vec![start(2), row()]).await, 0);
 
-    let restore = Some(RestoreFrom::for_tests(&snapshots));
+    let restore = RestoreFrom::for_tests(&snapshots);
     let mut again = step(&backend, restore).with_watermark(5 * SECOND);
     assert_eq!(feed(&mut again, vec![start(2), row()]).await, 0);
 }

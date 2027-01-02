@@ -2,7 +2,7 @@
 //! Restarts under another profile than the run before them (S4 §5, T12): what the last run left is
 //! replayed as it was recorded, and the state and the watermark go on.
 
-use krishiv_types::stream::WatermarkId;
+use krishiv_types::stream::{WatermarkId, WatermarkView};
 
 use super::continuous::{
     Reports, Seen, continuous, die_after_a_cut, keep, real_time, run_until, with_plan,
