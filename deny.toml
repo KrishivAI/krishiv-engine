@@ -204,6 +204,8 @@ deny = [
     # facade, which brings Vortex's own runtime and object_store wiring, nor its DataFusion integration.
     { crate = "vortex", reason = "named vortex-* crates only, never the facade (V1 note D2)" },
     { crate = "vortex-datafusion", reason = "pulls in DataFusion (ADR 0002; V1 note D2)" },
+    # thrift below 0.24 comes only with parquet 58 (iceberg 0.11), whose deprecated format module uses it. Drop with iceberg's skip-tree.
+    { crate = "thrift:<0.24", wrappers = ["parquet"], reason = "use the workspace's thrift; the older one comes only with iceberg 0.11's parquet 58" },
     # Post-quantum TLS (rustls `prefer-post-quantum` on aws-lc-rs): `ring` has no ML-KEM. Today only
     # parquet 58.4 (iceberg 0.11's subtree, its `crypto` feature) links it. A new dependent fails
     # here: use rustls on aws-lc-rs, or add it to `wrappers` with a justification.
