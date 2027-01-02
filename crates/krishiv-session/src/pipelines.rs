@@ -30,7 +30,10 @@ pub(crate) use record::OwnerIdentity;
 pub(crate) use run_record::{MemberOutcome, RunRecord as StoredRun};
 
 pub use lifecycle::{LifecycleState, MemberRun, PipelineStatus, RunRecord};
+pub use roots::RootState;
 pub use run::RefreshKind;
+pub use run_record::{EndedBy, EntryWrite};
+pub use run_state::{AtWork, FlowState, RunRef, RunState};
 pub use writer::{FirstSent, RunWriter};
 
 mod analysis;
@@ -51,8 +54,10 @@ mod plans;
 mod policy;
 mod record;
 mod refresh;
+mod roots;
 pub(crate) mod run;
 pub(crate) mod run_record;
+mod run_state;
 mod storage;
 
 pub(crate) use analysis::{case_sensitivity, folded};
@@ -814,6 +819,31 @@ impl Pipelines<'_> {
     ) -> Result<Vec<RunRecord>, KrishivError> {
         self.session.runtime().catalog_store.check_pipelines()?;
         lifecycle::runs(self.session, key, limit).await
+    }
+
+    /// One run of a pipeline, open or ended, with its writer and what its streaming flows recorded. `None` when the
+    /// catalog has no such run, or no longer keeps it: that says nothing about whether it still writes.
+    ///
+    /// # Errors
+    /// As [`Self::stop`].
+    pub async fn run_state(
+        &self,
+        key: &PipelineKey,
+        run: &RunRef,
+    ) -> Result<Option<RunState>, KrishivError> {
+        self.session.runtime().catalog_store.check_pipelines()?;
+        run_state::run_state(self.session, key, run).await
+    }
+
+    /// The checkpoint of each streaming flow that a kept run recorded, ordered by flow, with the newest slot, the
+    /// highest writer token and the seal its log has now. Works while no run is active. A checkpoint that cannot be
+    /// read is listed with its error class.
+    ///
+    /// # Errors
+    /// As [`Self::stop`].
+    pub async fn roots(&self, key: &PipelineKey) -> Result<Vec<RootState>, KrishivError> {
+        self.session.runtime().catalog_store.check_pipelines()?;
+        roots::roots(self.session, key).await
     }
 }
 

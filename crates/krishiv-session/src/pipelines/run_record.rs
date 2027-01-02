@@ -129,8 +129,9 @@ pub(crate) struct RunRecord {
 /// What closed a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum EndedBy {
-    /// The run itself, or a stop before it began: nothing of it still writes ([`super::work`]).
+#[non_exhaustive]
+pub enum EndedBy {
+    /// The run itself, or a stop before it began: nothing of it still writes.
     Run,
     /// Another server process, which found that the run's own one is gone from the catalog. That process may still be
     /// at work.
@@ -140,8 +141,11 @@ pub(crate) enum EndedBy {
 /// Whether a flow's start entry is in its checkpoint log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum EntryWrite {
+#[non_exhaustive]
+pub enum EntryWrite {
+    /// It is not there.
     NotWritten,
+    /// It is there.
     Written,
     /// The store's answer to the write was lost.
     Unknown,
@@ -166,10 +170,6 @@ pub(crate) struct FlowRun {
 impl FlowRun {
     /// Whether an older writer can neither move the checkpoint nor reach a sink. A flow that names no sink is not
     /// enforced: nothing is known about where it writes.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "read once a run's flows are filled and served")
-    )]
     pub(crate) fn is_enforced(&self) -> bool {
         self.checkpoint_enforced
             && !self.sinks.is_empty()
@@ -179,10 +179,6 @@ impl FlowRun {
 
 impl RunRecord {
     /// Whether the writer token holds for the whole run: it has streaming flows, and each one is enforced.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "read once a run's flows are filled and served")
-    )]
     pub(crate) fn is_enforced(&self) -> bool {
         !self.flows.is_empty() && self.flows.iter().all(FlowRun::is_enforced)
     }

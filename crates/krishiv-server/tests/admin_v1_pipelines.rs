@@ -21,7 +21,8 @@ use krishiv_server::guard::{Caller, Guard, GuardRequest, Refusal};
 use krishiv_session::auth::{Authenticated, Method, Role};
 use krishiv_session::events::{AuditEventKind, EngineEvent, EventSink};
 use krishiv_session::pipelines::{
-    Definition, DeployRequest, MemberKind, MemberSpec, PipelineGraph, PipelineKey, Surface,
+    Definition, DeployRequest, MemberKind, MemberSpec, PipelineGraph, PipelineKey, RunRequest,
+    RunTrigger, RunWriter, Surface,
 };
 use krishiv_session::{EngineRuntime, Principal, PrincipalKind, Session};
 use serde_json::Value;
@@ -215,6 +216,9 @@ async fn a_hidden_pipeline_is_not_found() {
     for (method, suffix) in [
         ("GET", ""),
         ("GET", "/runs"),
+        ("GET", "/runs/r-1"),
+        ("GET", "/runs/-?writerRequestId=req-1"),
+        ("GET", "/roots"),
         ("POST", ":run"),
         ("POST", ":stop"),
         ("POST", ":pause"),
@@ -246,6 +250,18 @@ async fn a_hidden_pipeline_is_not_found() {
         .get(OWNER, &format!("/pipelines/{}", server.id))
         .await;
     assert_eq!(body["pipeline"]["state"], "active");
+}
+
+#[tokio::test]
+async fn a_pipeline_without_streaming_flows_has_no_checkpoint_roots() {
+    let server = Server::new().await;
+    for who in [OWNER, ADMIN] {
+        let (status, body) = server
+            .get(who, &format!("/pipelines/{}/roots", server.id))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{who}: {body}");
+        assert!(body["roots"].as_array().is_none_or(Vec::is_empty), "{body}");
+    }
 }
 
 /// The lifecycle calls share one path, told apart by their verb; any other verb is no route.
@@ -289,6 +305,73 @@ async fn a_run_is_recorded_with_who_started_it() {
         .get(OWNER, &format!("/pipelines/{}/runs/none", server.id))
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
+/// A run started for a writer is found by its id and by the writer's request id, with the same answer; a caller learns
+/// "not known" as an error, never as an empty run.
+#[tokio::test]
+async fn a_run_is_found_by_its_writers_request() {
+    let server = Server::new().await;
+    let mut request = RunRequest::new(PipelineKey::Id(server.id.clone()), RunTrigger::Manual);
+    let (scope, by) = (Some(server.id.clone()), Some("req-1".to_owned()));
+    request.writer = RunWriter::from_parts(Some(7), scope, by).unwrap();
+    // The dataset is no table of a declared catalog, so the run fails; its record is what this test reads.
+    let pipelines = server.owner.pipelines();
+    let error = pipelines.run(request, &mut |_| {}).await.unwrap_err();
+    assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+
+    let runs = format!("/pipelines/{}/runs", server.id);
+    let (_, listed) = server.get(OWNER, &runs).await;
+    assert_eq!(listed["runs"].as_array().unwrap().len(), 1, "{listed}");
+    let run_id = listed["runs"][0]["runId"].as_str().unwrap().to_owned();
+    let mut answers = Vec::new();
+    for path in [
+        format!("{runs}/{run_id}"),
+        format!("{runs}/-?writerRequestId=req-1"),
+        format!("{runs}/-?writer_request_id=req-1"),
+    ] {
+        let (status, body) = server.get(OWNER, &path).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+        answers.push(body);
+    }
+    let body = &answers[0];
+    assert_eq!(body["run"]["runId"], run_id.as_str(), "{body}");
+    assert_eq!(body["writer"]["scope"], server.id.as_str(), "{body}");
+    assert_eq!(body["writer"]["requestId"], "req-1", "{body}");
+    assert!(
+        ["7", "\"7\""].contains(&body["writer"]["token"].to_string().as_str()),
+        "{body}"
+    );
+    assert!(!body["instance"].as_str().unwrap().is_empty(), "{body}");
+    // No streaming flow recorded its start, so nothing vouches for the token.
+    assert_ne!(body["enforced"], true, "{body}");
+    // It ended by itself, after the last of its work had stopped.
+    assert_eq!(body["endedBy"], "run", "{body}");
+    assert_eq!(body["atWork"], "no", "{body}");
+    assert_eq!(answers[1], answers[0]);
+    assert_eq!(answers[2], answers[0]);
+
+    for (path, status) in [
+        (
+            format!("{runs}/-?writerRequestId=req-2"),
+            StatusCode::NOT_FOUND,
+        ),
+        (format!("{runs}/-"), StatusCode::BAD_REQUEST),
+        (
+            format!("{runs}/{run_id}?writerRequestId=req-1"),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let (got, body) = server.get(OWNER, &path).await;
+        assert_eq!(got, status, "{path}: {body}");
+        assert!(body["run"].is_null(), "{path}: {body}");
+    }
+    let (status, body) = server.post(OWNER, "run", "{}").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let run_id = body["runId"].as_str().unwrap();
+    server.ended(OWNER, run_id).await;
+    let (_, body) = server.get(OWNER, &format!("{runs}/{run_id}")).await;
+    assert!(body["writer"].is_null(), "started for no writer: {body}");
 }
 
 #[tokio::test]

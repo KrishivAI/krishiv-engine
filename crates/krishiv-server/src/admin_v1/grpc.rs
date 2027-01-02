@@ -23,14 +23,15 @@ use super::{
     GetPipelineRunResponse, GetReadinessRequest, GetReadinessResponse,
     GetResourceGroupConfigRequest, GetResourceGroupConfigResponse, GetVersionRequest,
     GetVersionResponse, KillSessionRequest, KillSessionResponse, LiftRevocationRequest,
-    LiftRevocationResponse, ListPipelineRunsRequest, ListPipelineRunsResponse,
-    ListPipelinesRequest, ListPipelinesResponse, ListQueriesRequest, ListQueriesResponse,
-    ListResourceGroupsRequest, ListResourceGroupsResponse, ListRevocationsRequest,
-    ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse, ListStreamsRequest,
-    ListStreamsResponse, PausePipelineRequest, PausePipelineResponse, RefreshPipelineRequest,
-    RefreshPipelineResponse, ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
-    ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResumePipelineRequest,
-    ResumePipelineResponse, ResumeServingRequest, ResumeServingResponse, RevokeCredentialsRequest,
+    LiftRevocationResponse, ListPipelineRootsRequest, ListPipelineRootsResponse,
+    ListPipelineRunsRequest, ListPipelineRunsResponse, ListPipelinesRequest, ListPipelinesResponse,
+    ListQueriesRequest, ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
+    ListRevocationsRequest, ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse,
+    ListStreamsRequest, ListStreamsResponse, PausePipelineRequest, PausePipelineResponse,
+    RefreshPipelineRequest, RefreshPipelineResponse, ReloadResourceGroupConfigRequest,
+    ReloadResourceGroupConfigResponse, ReplaceResourceGroupConfigRequest,
+    ReplaceResourceGroupConfigResponse, ResumePipelineRequest, ResumePipelineResponse,
+    ResumeServingRequest, ResumeServingResponse, RevokeCredentialsRequest,
     RevokeCredentialsResponse, RunPipelineRequest, RunPipelineResponse, SetConfigDefaultsRequest,
     SetConfigDefaultsResponse, SetLogLevelRequest, SetLogLevelResponse, StopPipelineRequest,
     StopPipelineResponse, TransferPipelineRequest, TransferPipelineResponse,
@@ -295,6 +296,13 @@ impl AdminService for Service {
         request: tonic::Request<GetPipelineRunRequest>,
     ) -> Result<tonic::Response<GetPipelineRunResponse>, Status> {
         self.run("GetPipelineRun", request).await
+    }
+
+    async fn list_pipeline_roots(
+        &self,
+        request: tonic::Request<ListPipelineRootsRequest>,
+    ) -> Result<tonic::Response<ListPipelineRootsResponse>, Status> {
+        self.run("ListPipelineRoots", request).await
     }
 
     async fn run_pipeline(

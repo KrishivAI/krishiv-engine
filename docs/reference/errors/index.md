@@ -1960,6 +1960,7 @@ Krishiv raises.
 | [`KRISHIV_PIPELINE_AWAITING_OWNER`](krishiv.md#krishiv_pipeline_awaiting_owner) | `55000` |
 | [`KRISHIV_PIPELINE_CATALOG_REPLACED`](krishiv.md#krishiv_pipeline_catalog_replaced) | `55000` |
 | [`KRISHIV_PIPELINE_CATALOG_UNAVAILABLE`](krishiv.md#krishiv_pipeline_catalog_unavailable) | `58030` |
+| [`KRISHIV_PIPELINE_CHECKPOINT_TIMEOUT`](krishiv.md#krishiv_pipeline_checkpoint_timeout) | `HY008` |
 | [`KRISHIV_PIPELINE_CONCURRENT_DEPLOY`](krishiv.md#krishiv_pipeline_concurrent_deploy) | `40001` |
 | [`KRISHIV_PIPELINE_CONF_NOT_SETTABLE`](krishiv.md#krishiv_pipeline_conf_not_settable) | `42501` |
 | [`KRISHIV_PIPELINE_DATASET_OWNED`](krishiv.md#krishiv_pipeline_dataset_owned) | `42710` |
@@ -1987,6 +1988,7 @@ Krishiv raises.
 | [`KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_IN_USE`](krishiv.md#krishiv_pipeline_writer_invalidrequest_in_use) | `42501` |
 | [`KRISHIV_PIPELINE_WRITER_INVALID.SCOPE_MISMATCH`](krishiv.md#krishiv_pipeline_writer_invalidscope_mismatch) | `42501` |
 | [`KRISHIV_PIPELINE_WRITER_INVALID.SCOPE_NOT_USABLE`](krishiv.md#krishiv_pipeline_writer_invalidscope_not_usable) | `42501` |
+| [`KRISHIV_PIPELINE_WRITER_INVALID.TOKEN_TOO_LARGE`](krishiv.md#krishiv_pipeline_writer_invalidtoken_too_large) | `42501` |
 | [`KRISHIV_POSTGRES_CDC_FAILED`](krishiv.md#krishiv_postgres_cdc_failed) | `58000` |
 | [`KRISHIV_POSTGRES_CDC_GAP`](krishiv.md#krishiv_postgres_cdc_gap) | `55000` |
 | [`KRISHIV_POSTGRES_CDC_SCHEMA_CHANGED`](krishiv.md#krishiv_postgres_cdc_schema_changed) | `55000` |

@@ -29,6 +29,7 @@
   {"rpc": "GetPipeline", "method": "GET", "path": "/pipelines/{pipeline_id}", "privilege": "authenticated"},
   {"rpc": "ListPipelineRuns", "method": "GET", "path": "/pipelines/{pipeline_id}/runs", "privilege": "authenticated"},
   {"rpc": "GetPipelineRun", "method": "GET", "path": "/pipelines/{pipeline_id}/runs/{run_id}", "privilege": "authenticated"},
+  {"rpc": "ListPipelineRoots", "method": "GET", "path": "/pipelines/{pipeline_id}/roots", "privilege": "authenticated"},
   {"rpc": "RunPipeline", "method": "POST", "path": "/pipelines/{pipeline_id}:run", "privilege": "authenticated"},
   {"rpc": "StopPipeline", "method": "POST", "path": "/pipelines/{pipeline_id}:stop", "privilege": "authenticated"},
   {"rpc": "PausePipeline", "method": "POST", "path": "/pipelines/{pipeline_id}:pause", "privilege": "authenticated"},

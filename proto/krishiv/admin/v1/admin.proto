@@ -129,6 +129,10 @@ service AdminService {
   // One recorded run. Its pipeline's owner, or `Manage`.
   rpc GetPipelineRun(GetPipelineRunRequest) returns (GetPipelineRunResponse);
 
+  // The checkpoint of each streaming flow of a pipeline, with what its log says now, also while no run
+  // is active. The pipeline's owner, or `Manage`.
+  rpc ListPipelineRoots(ListPipelineRootsRequest) returns (ListPipelineRootsResponse);
+
   // Queues a run of the deployed pipeline and returns its id at once; `GetPipelineRun` tells how it
   // goes. Its owner, or `Manage`.
   rpc RunPipeline(RunPipelineRequest) returns (RunPipelineResponse);
@@ -755,13 +759,87 @@ message ListPipelineRunsResponse {
   string next_page_token = 2;
 }
 
+// Names the run by exactly one of `run_id` and `writer_request_id`.
 message GetPipelineRunRequest {
   string pipeline_id = 1;
+  // Empty or `-` with `writer_request_id`; over REST the path needs the `-`.
   string run_id = 2;
+  // The request id of the writer the run was started for (`krishiv.pipelines.requestId`).
+  string writer_request_id = 3;
 }
 
 message GetPipelineRunResponse {
   PipelineRun run = 1;
+  // Unset for a run that was started without a writer.
+  PipelineRunWriter writer = 2;
+  // The streaming flows that recorded their start.
+  repeated PipelineRunFlow flows = 3;
+  // The writer token holds for the whole run: it has flows, and each one is enforced.
+  bool enforced = 4;
+  // `run`, or `abandoned` when another server process closed it; empty while it is open.
+  string ended_by = 5;
+  // The server process that holds or held the run.
+  string instance = 6;
+  // Whether the run may still write: `yes`, `no`, or `unknown` when this server cannot tell.
+  string at_work = 7;
+}
+
+message PipelineRunWriter {
+  int64 token = 1;
+  // The id of the pipeline the token is valid for.
+  string scope = 2;
+  string request_id = 3;
+}
+
+message PipelineRunFlow {
+  string flow = 1;
+  string query_id = 2;
+  string checkpoint_root = 3;
+  // The number of the start's entry in the checkpoint log.
+  optional int64 start_slot = 4;
+  // Whether that entry is in the log: `not_written`, `written`, or `unknown` when the store's
+  // answer was lost.
+  string entry = 5;
+  // The checkpoint store refuses an older writer.
+  bool checkpoint_enforced = 6;
+  repeated PipelineRunSink sinks = 7;
+  // The checkpoint and every sink refuse an older writer; false for a flow without a sink.
+  bool enforced = 8;
+}
+
+message PipelineRunSink {
+  string sink_id = 1;
+  // It refuses an older writer.
+  bool enforced = 2;
+}
+
+message ListPipelineRootsRequest {
+  string pipeline_id = 1;
+}
+
+message ListPipelineRootsResponse {
+  // One per flow that a recorded run started, ordered by flow.
+  repeated PipelineRoot roots = 1;
+}
+
+message PipelineRoot {
+  string flow = 1;
+  string query_id = 2;
+  string checkpoint_root = 3;
+  // The newest run that recorded a start of the flow; `checkpoint_root` and `enforced` are of that run.
+  string run_id = 4;
+  // The number of the newest entry in the checkpoint log. Unset for a log without entries, and when the
+  // log could not be listed.
+  optional int64 newest_slot = 5;
+  // The highest writer token in the log. Unset when no writer with a token wrote to it, and when it
+  // could not be read or is above the highest int64.
+  optional int64 max_token = 6;
+  // Whether the log is sealed, so that no start follows. Unset when that could not be read.
+  optional bool sealed = 7;
+  // The checkpoint and every sink of that start refuse an older writer.
+  bool enforced = 8;
+  // The class of the error that kept the log from being read; empty when it was read.
+  string error_class = 9;
 }
 
 message RunPipelineRequest {

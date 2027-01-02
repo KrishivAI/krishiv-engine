@@ -10,7 +10,8 @@ use krishiv_common::error::KrishivError;
 use krishiv_common::names::{NameRule, quote_if_needed};
 use krishiv_session::auth::{Authenticated, Role, RolePolicy, is_name};
 use krishiv_session::pipelines::{
-    MemberRun, PipelineKey, PipelineStatus, RunRecord, RunRequest, RunTrigger,
+    FlowState, MemberRun, PipelineKey, PipelineStatus, RootState, RunRecord, RunRef, RunRequest,
+    RunState, RunTrigger,
 };
 use krishiv_session::{PolicyVersion, PrincipalKind, Privilege, Session};
 
@@ -19,14 +20,16 @@ use super::session_admin::{SessionAdmin, Who, timestamp};
 use super::session_admin_config::admin_error;
 use super::{
     AdminError, AdminResult, Call, ErrorKind, GetPipelineRequest, GetPipelineResponse,
-    GetPipelineRunRequest, GetPipelineRunResponse, ListPipelineRunsRequest,
-    ListPipelineRunsResponse, ListPipelinesRequest, ListPipelinesResponse, PausePipelineRequest,
-    PausePipelineResponse, Pipeline, PipelineMemberRun, PipelineRun, RefreshPipelineRequest,
-    RefreshPipelineResponse, ResumePipelineRequest, ResumePipelineResponse, RunPipelineRequest,
-    RunPipelineResponse, StopPipelineRequest, StopPipelineResponse, TransferPipelineRequest,
-    TransferPipelineResponse,
+    GetPipelineRunRequest, GetPipelineRunResponse, ListPipelineRootsRequest,
+    ListPipelineRootsResponse, ListPipelineRunsRequest, ListPipelineRunsResponse,
+    ListPipelinesRequest, ListPipelinesResponse, PausePipelineRequest, PausePipelineResponse,
+    Pipeline, PipelineMemberRun, PipelineRoot, PipelineRun, PipelineRunFlow, PipelineRunSink,
+    PipelineRunWriter, RefreshPipelineRequest, RefreshPipelineResponse, ResumePipelineRequest,
+    ResumePipelineResponse, RunPipelineRequest, RunPipelineResponse, StopPipelineRequest,
+    StopPipelineResponse, TransferPipelineRequest, TransferPipelineResponse,
 };
 
+/// A count, version or slot. A writer token always fits: `RunWriter` and the reader of the roots refuse a higher one.
 fn signed(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
 }
@@ -62,6 +65,67 @@ fn run_message(r: &RunRecord) -> PipelineRun {
         sql_state: r.sqlstate.clone().unwrap_or_default(),
         epoch: r.epoch.map(signed),
         members: r.members.iter().map(member_message).collect(),
+    }
+}
+
+fn flow_message(f: &FlowState) -> PipelineRunFlow {
+    let sinks = f.sinks.iter().map(|(id, enforced)| PipelineRunSink {
+        sink_id: id.clone(),
+        enforced: *enforced,
+    });
+    PipelineRunFlow {
+        flow: f.flow.clone(),
+        query_id: f.query_id.clone(),
+        checkpoint_root: f.checkpoint_root.clone(),
+        start_slot: f.start_slot.map(signed),
+        entry: f.entry.as_str().to_owned(),
+        checkpoint_enforced: f.checkpoint_enforced,
+        sinks: sinks.collect(),
+        enforced: f.enforced,
+    }
+}
+
+fn state_message(s: &RunState) -> GetPipelineRunResponse {
+    GetPipelineRunResponse {
+        run: Some(run_message(&s.run)),
+        writer: s.writer.as_ref().map(|w| PipelineRunWriter {
+            token: signed(w.token),
+            scope: w.scope.clone(),
+            request_id: w.request_id.clone(),
+        }),
+        flows: s.flows.iter().map(flow_message).collect(),
+        enforced: s.enforced,
+        ended_by: s.ended_by.map_or("", |by| by.as_str()).to_owned(),
+        instance: s.instance.clone(),
+        at_work: s.at_work.as_str().to_owned(),
+    }
+}
+
+fn root_message(r: &RootState) -> PipelineRoot {
+    PipelineRoot {
+        flow: r.flow.clone(),
+        query_id: r.query_id.clone(),
+        checkpoint_root: r.checkpoint_root.clone(),
+        run_id: r.run_id.clone(),
+        newest_slot: r.newest_slot.map(signed),
+        max_token: r.max_token.map(signed),
+        sealed: r.sealed,
+        enforced: r.enforced,
+        error_class: r.error_class.clone().unwrap_or_default(),
+    }
+}
+
+/// The run a request names: by its id, or by its writer's request id with the run id empty or `-`,
+/// which stands for it in a REST path.
+fn run_ref(request: &GetPipelineRunRequest) -> AdminResult<RunRef> {
+    let id = Some(&request.run_id).filter(|id| !matches!(id.as_str(), "" | "-"));
+    let by_request = Some(&request.writer_request_id).filter(|id| !id.is_empty());
+    match (id, by_request) {
+        (Some(id), None) => Ok(RunRef::Id(id.clone())),
+        (None, Some(id)) => Ok(RunRef::Request(id.clone())),
+        _ => Err(AdminError::invalid_argument(
+            "give exactly one of run_id and writer_request_id",
+        )),
     }
 }
 
@@ -282,20 +346,46 @@ impl SessionAdmin {
         call: &Call,
         request: &GetPipelineRunRequest,
     ) -> AdminResult<GetPipelineRunResponse> {
-        let runs = self
-            .runs_of(call, "GetPipelineRun", &request.pipeline_id)
-            .await?;
-        let run = runs.iter().find(|r| r.run_id == request.run_id);
-        let run = run.ok_or_else(|| {
+        const RPC: &str = "GetPipelineRun";
+        let (who, id) = (Who::of(call), &request.pipeline_id);
+        let run = run_ref(request)?;
+        let session = self.session_for(call, &who).await?;
+        let state = session
+            .pipelines()
+            .run_state(&PipelineKey::Id(id.clone()), &run)
+            .await
+            .map_err(|e| self.pipeline_error(call, &who, RPC, id, &e))?;
+        // Not known is an error of its own: an empty answer could be read as "it ended".
+        let state = state.ok_or_else(|| {
+            let missing = match &run {
+                RunRef::Request(id) => format!("The pipeline has no run of the request `{id}`."),
+                _ => format!("The pipeline has no run `{}`.", request.run_id),
+            };
             AdminError::new(
                 ErrorKind::NotFound,
                 "KRISHIV_PIPELINE_NOT_FOUND",
                 "42704",
-                format!("The pipeline has no run `{}`.", request.run_id),
+                missing,
             )
         })?;
-        Ok(GetPipelineRunResponse {
-            run: Some(run_message(run)),
+        Ok(state_message(&state))
+    }
+
+    pub(super) async fn do_list_pipeline_roots(
+        &self,
+        call: &Call,
+        request: &ListPipelineRootsRequest,
+    ) -> AdminResult<ListPipelineRootsResponse> {
+        const RPC: &str = "ListPipelineRoots";
+        let (who, id) = (Who::of(call), &request.pipeline_id);
+        let session = self.session_for(call, &who).await?;
+        let roots = session
+            .pipelines()
+            .roots(&PipelineKey::Id(id.clone()))
+            .await
+            .map_err(|e| self.pipeline_error(call, &who, RPC, id, &e))?;
+        Ok(ListPipelineRootsResponse {
+            roots: roots.iter().map(root_message).collect(),
         })
     }
 

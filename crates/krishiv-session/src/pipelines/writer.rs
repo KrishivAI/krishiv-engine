@@ -7,6 +7,7 @@ use krishiv_common::config::{PIPELINES_REQUEST_ID, STREAM_WRITER_SCOPE, STREAM_W
 use krishiv_common::error::{
     KrishivError, KrishivPipelineWriterInvalidIncomplete,
     KrishivPipelineWriterInvalidScopeMismatch, KrishivPipelineWriterInvalidScopeNotUsable,
+    KrishivPipelineWriterInvalidTokenTooLarge,
 };
 use serde::{Deserialize, Serialize};
 
@@ -23,7 +24,7 @@ use crate::Session;
 #[serde(try_from = "Parts")]
 #[non_exhaustive]
 pub struct RunWriter {
-    /// The writer token, 1 or more.
+    /// The writer token, from 1 to `i64::MAX`, as the setting takes it.
     pub token: u64,
     /// What the token is valid for: the pipeline's id. The first start of a pipeline chooses it, as a UUID.
     pub scope: String,
@@ -45,6 +46,9 @@ impl FirstSent {
         *self.0.get_or_init(|| dropped)
     }
 }
+
+/// The highest writer token: the settings, the checkpoint log's readers and the admin API hold it in an `i64`.
+pub(super) const MAX_TOKEN: u64 = i64::MAX.unsigned_abs();
 
 /// A stored or sent writer before its parts are checked.
 #[derive(Deserialize)]
@@ -74,7 +78,7 @@ impl RunWriter {
     ///
     /// # Errors
     /// `KRISHIV_PIPELINE_WRITER_INVALID.INCOMPLETE` when only some of the parts are given. An empty text and the token
-    /// 0 count as missing.
+    /// 0 count as missing. `KRISHIV_PIPELINE_WRITER_INVALID.TOKEN_TOO_LARGE` for a token above `i64::MAX`.
     pub fn from_parts(
         token: Option<u64>,
         scope: Option<String>,
@@ -92,6 +96,13 @@ impl RunWriter {
             (request_id.is_none(), PIPELINES_REQUEST_ID.key),
         ];
         match (token, scope, request_id) {
+            (Some(token), Some(_), Some(_)) if token > MAX_TOKEN => {
+                Err(KrishivPipelineWriterInvalidTokenTooLarge {
+                    token: token.to_string(),
+                    max: MAX_TOKEN.to_string(),
+                }
+                .into())
+            }
             (Some(token), Some(scope), Some(request_id)) => Ok(Some(Self {
                 token,
                 scope,

@@ -70,12 +70,13 @@ pub use pb::{
     GetPipelineRunResponse, GetReadinessRequest, GetReadinessResponse,
     GetResourceGroupConfigRequest, GetResourceGroupConfigResponse, GetVersionRequest,
     GetVersionResponse, KillSessionRequest, KillSessionResponse, LiftRevocationRequest,
-    LiftRevocationResponse, ListPipelineRunsRequest, ListPipelineRunsResponse,
-    ListPipelinesRequest, ListPipelinesResponse, ListQueriesRequest, ListQueriesResponse,
-    ListResourceGroupsRequest, ListResourceGroupsResponse, ListRevocationsRequest,
-    ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse, ListStreamsRequest,
-    ListStreamsResponse, LoadHistogram, ObjectName, PausePipelineRequest, PausePipelineResponse,
-    Pipeline, PipelineMemberRun, PipelineRun, Query, ReadinessCheck, RefreshPipelineRequest,
+    LiftRevocationResponse, ListPipelineRootsRequest, ListPipelineRootsResponse,
+    ListPipelineRunsRequest, ListPipelineRunsResponse, ListPipelinesRequest, ListPipelinesResponse,
+    ListQueriesRequest, ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
+    ListRevocationsRequest, ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse,
+    ListStreamsRequest, ListStreamsResponse, LoadHistogram, ObjectName, PausePipelineRequest,
+    PausePipelineResponse, Pipeline, PipelineMemberRun, PipelineRoot, PipelineRun, PipelineRunFlow,
+    PipelineRunSink, PipelineRunWriter, Query, ReadinessCheck, RefreshPipelineRequest,
     RefreshPipelineResponse, ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
     ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResourceGroup,
     ResumePipelineRequest, ResumePipelineResponse, ResumeServingRequest, ResumeServingResponse,
@@ -93,7 +94,7 @@ mod tests;
 /// The revision of this surface: an integer that grows whenever the descriptor snapshot changes
 /// (design §6.3; `cargo xtask admin-api` requires the increase). `GetVersion` returns it and
 /// `system.capabilities` carries it in the `("surface", "admin.v1", <revision>, ..)` row.
-pub const ADMIN_V1_REVISION: i64 = 12;
+pub const ADMIN_V1_REVISION: i64 = 14;
 
 /// Whether the surface is still `preview` (design D8): until the first release that ships it a
 /// non-additive change is possible.
@@ -551,6 +552,15 @@ pub trait AdminApi: Send + Sync + 'static {
         _request: GetPipelineRunRequest,
     ) -> BoxFuture<'_, AdminResult<GetPipelineRunResponse>> {
         unsupported("GetPipelineRun")
+    }
+
+    /// `ListPipelineRoots`.
+    fn list_pipeline_roots(
+        &self,
+        _call: &Call,
+        _request: ListPipelineRootsRequest,
+    ) -> BoxFuture<'_, AdminResult<ListPipelineRootsResponse>> {
+        unsupported("ListPipelineRoots")
     }
 
     /// `RunPipeline`.
