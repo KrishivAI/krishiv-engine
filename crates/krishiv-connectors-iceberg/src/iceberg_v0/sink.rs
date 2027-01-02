@@ -91,6 +91,7 @@ use krishiv_common::error::{
 };
 use krishiv_exec::planner::{IngestMarks, RowLevelWrite, WriteOutcomeCell, WriteRequest};
 use krishiv_exec::{ExtraMetrics, GlobalState, LocalState, Sink, SinkStatus, TaskContext};
+use krishiv_types::arrow::is_spatial_struct;
 use krishiv_types::batch::Batch;
 use tokio::sync::{mpsc, oneshot};
 
@@ -101,19 +102,21 @@ use super::filter::{Removals, partition_key};
 use super::merge_schema::{self, Merged};
 use super::statistics_file::{SketchColumn, TaskSketches, sketch_columns, union_tasks};
 use super::storage::{Registered, delete_or_warn};
+use super::stored::holds_spatial;
 use super::types::arrow_schema;
 use super::validate::{PartitionSet, Validation};
 use super::write::{DataFileWriter, TaskIds};
 use super::write_outcome;
-
-/// The branch an append commits to.
-const BRANCH: &str = "main";
 
 /// What a write into one opened table needs: the committer, the table as the
 /// provider pinned it (S0), its I/O and limits.
 pub(crate) struct WriteTarget {
     /// The catalog's commit endpoint for the table.
     pub(crate) committer: Arc<dyn CommitTable>,
+    /// The branch the write commits to ([`MAIN_BRANCH`](super::append::MAIN_BRANCH) unless the
+    /// statement names another); one the table lacks is made by the write, from the current
+    /// snapshot.
+    pub(crate) branch: String,
     /// The table's metadata when the provider was opened (design note §7.1).
     pub(crate) base: TableMetadata,
     /// Data files are written through it.
@@ -299,7 +302,7 @@ impl IcebergWriteSink {
     /// # Errors
     /// `KRISHIV_UNSUPPORTED_FEATURE` when `request.input_schema` does not
     /// have the table's columns and types (module docs), and `merge_schema.rs`'s
-    /// refusals under `mergeSchema`; the table schema's
+    /// refusals under `mergeSchema`, and for push-ingest marks on a branch; the table schema's
     /// conversion errors; `INTERNAL_ERROR` when the I/O scheduler has no
     /// runtime (the commit's clock sleeps on it).
     pub(crate) fn try_new(
@@ -307,6 +310,16 @@ impl IcebergWriteSink {
         request: &WriteRequest,
     ) -> Result<Self, KrishivError> {
         let ingest_marks = request.ingest_marks()?;
+        // The marks are the table's, not the branch's: they would outlive a dropped branch.
+        if !ingest_marks.is_empty() && target.branch != super::append::MAIN_BRANCH {
+            return Err(KrishivUnsupportedFeature {
+                feature: format!(
+                    "push ingest into branch {} of {}",
+                    target.branch, request.table_name
+                ),
+            }
+            .into());
+        }
         let name = &request.table_name;
         let merged = if merge_schema::requested(request) {
             merge_schema::merge(&target, &request.input_schema, name)?
@@ -528,14 +541,14 @@ impl IcebergWriteSink {
                 && o.removals.row_filter.as_ref().and_then(folded_constant) == Some(false)
         }) {
             written.delete().await;
-            self.outcome.set(write_outcome::skipped(&t.base, BRANCH));
+            self.outcome.set(write_outcome::skipped(&t.base, &t.branch));
             return Ok(());
         }
         if let Some(o) = overwrite.as_mut().filter(|o| o.removals.replace_partitions) {
             // Spark skips an empty dynamic overwrite (`SparkWrite.java:341-344`).
             if entries.is_empty() {
                 written.delete().await;
-                self.outcome.set(write_outcome::skipped(&t.base, BRANCH));
+                self.outcome.set(write_outcome::skipped(&t.base, &t.branch));
                 return Ok(());
             }
             if let Err(e) = replaced_partitions(o, &t.base, &entries) {
@@ -546,7 +559,7 @@ impl IcebergWriteSink {
         // E34: the statement committed before (a retry opens the table anew, so its base has the
         // earlier snapshot): this attempt's files are orphans and nothing is committed.
         let key = self.idempotency_key.as_deref();
-        if let Some(found) = write_outcome::deduplicated(&t.base, BRANCH, key) {
+        if let Some(found) = write_outcome::deduplicated(&t.base, &t.branch, key) {
             written.delete().await;
             self.outcome.set(found);
             return Ok(());
@@ -594,7 +607,7 @@ impl IcebergWriteSink {
             max_metadata_bytes: t.max_metadata_bytes,
         };
         let ids = WriteIds {
-            branch: BRANCH,
+            branch: &t.branch,
             write_id: &self.write_id,
             query_id: Some(&query_id),
             idempotency_key: key,
@@ -619,7 +632,7 @@ impl IcebergWriteSink {
                 .await?
             }
         };
-        if let Some(o) = write_outcome::landed(&table, BRANCH, snapshot_id, key) {
+        if let Some(o) = write_outcome::landed(&table, &t.branch, snapshot_id, key) {
             self.outcome.set(o);
         }
         Ok(())
@@ -928,7 +941,7 @@ fn check_input(input: &SchemaRef, table: &SchemaRef, name: &str) -> Result<(), K
     let show = |s: &SchemaRef| {
         s.fields()
             .iter()
-            .map(|f| format!("{}: {}", f.name(), f.data_type()))
+            .map(|f| format!("{}: {}", f.name(), shown(f)))
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -937,7 +950,7 @@ fn check_input(input: &SchemaRef, table: &SchemaRef, name: &str) -> Result<(), K
             .fields()
             .iter()
             .zip(table.fields())
-            .all(|(a, b)| a.name() == b.name() && same_shape(a.data_type(), b.data_type()));
+            .all(|(a, b)| a.name() == b.name() && same_shape(a, b));
     if fits {
         Ok(())
     } else {
@@ -952,20 +965,35 @@ fn check_input(input: &SchemaRef, table: &SchemaRef, name: &str) -> Result<(), K
     }
 }
 
-/// Whether `a` and `b` are one type up to nullability and field metadata
+/// The type of `field` for a message: a geometry or geography by its SQL name, as the Arrow type
+/// of all of them is the same.
+pub(super) fn shown(field: &Field) -> String {
+    match krishiv_types::DataType::from_arrow_field(field) {
+        Ok(t) if holds_spatial(field.data_type()) => t.sql(),
+        _ => field.data_type().to_string(),
+    }
+}
+
+/// Whether `a` and `b` have one type up to nullability and field metadata
 /// (what the writer's retyping accepts): struct fields by name in order.
-pub(super) fn same_shape(a: &DataType, b: &DataType) -> bool {
-    match (a, b) {
+/// A geometry or geography's kind and SRID are in the metadata, and count:
+/// the file would call every value the table's SRID.
+pub(super) fn same_shape(a: &Field, b: &Field) -> bool {
+    if is_spatial_struct(a.data_type()) && is_spatial_struct(b.data_type()) {
+        let of = |f: &Field| krishiv_types::DataType::from_arrow_field(f).ok();
+        return of(a) == of(b);
+    }
+    match (a.data_type(), b.data_type()) {
         (DataType::Struct(x), DataType::Struct(y)) => {
             x.len() == y.len()
                 && x.iter()
                     .zip(y.iter())
-                    .all(|(p, q)| p.name() == q.name() && same_shape(p.data_type(), q.data_type()))
+                    .all(|(p, q)| p.name() == q.name() && same_shape(p, q))
         }
         (DataType::List(x), DataType::List(y))
         | (DataType::LargeList(x), DataType::LargeList(y))
-        | (DataType::Map(x, _), DataType::Map(y, _)) => same_shape(x.data_type(), y.data_type()),
-        _ => a == b,
+        | (DataType::Map(x, _), DataType::Map(y, _)) => same_shape(x, y),
+        (a, b) => a == b,
     }
 }
 

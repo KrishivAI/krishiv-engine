@@ -7,7 +7,7 @@
 //! that differ are kept, in a second pass, and only the rows that differ are committed.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arrow_array::BooleanArray;
 use futures::StreamExt;
@@ -209,7 +209,7 @@ impl Session {
     /// # Errors
     /// The materialized view store cannot be read or written; the refresh that called has succeeded
     /// all the same.
-    pub(super) async fn check_drift_when_due(
+    pub(in crate::mv) async fn check_drift_when_due(
         &self,
         name: &MvName,
         started_us: i64,
@@ -298,7 +298,8 @@ impl Session {
         let tables = &self.query_env().catalog.delta;
         let sink = sink_state(&entry, tables, &location).await?;
         if sink != SinkState::AsRecorded {
-            return not_checked(sink.reason().unwrap_or("commit_not_recorded"));
+            let reason = sink.reason().map(|r| r.to_string());
+            return not_checked(reason.as_deref().unwrap_or("commit_not_recorded"));
         }
         let root = tables.root_text(&crate::table_commands::delta_source(&location))?;
         let own = BTreeMap::from([(root, format!("{table_id}@{since}"))]);
@@ -340,7 +341,9 @@ impl Session {
         own: Arc<Pins>,
     ) -> Result<Compared, KrishivError> {
         let opened = pins::scope(Arc::clone(&sources), async {
-            let frame = self.mv_frame(&entry.definition.query).await?;
+            let frame = self
+                .mv_frame(&entry.definition.query, Some(&quoted(&entry.name)))
+                .await?;
             let analysis = frame.analysis().await?;
             self.authorize_shown_definer_reads(&analysis.analyzed)
                 .await?;
@@ -362,7 +365,7 @@ impl Session {
         };
         let text = format!("SELECT * FROM delta.{}", quoted(&[location.to_owned()]));
         let table = Side {
-            frame: Box::pin(pins::scope(Arc::clone(&own), self.mv_frame(&text))).await?,
+            frame: Box::pin(pins::scope(Arc::clone(&own), self.mv_frame(&text, None))).await?,
             schema: Arc::clone(&query.schema),
         };
         let view = quoted(&entry.name);
@@ -433,19 +436,23 @@ impl Session {
             .ok_or_else(|| internal("the materialized view's epochs are used up"))?;
         let commit = MvCommit::new(mark, epoch, BTreeMap::new());
         let checked = TableVersion::Delta { version: since };
-        let done = commit_delta(&table, &commit, checked, table_id, delta).await?;
+        let done = {
+            let _written = ViewWritten::new(self, &entry.name);
+            commit_delta(&table, &commit, checked, table_id, delta).await?
+        };
         let SinkCommit::Committed {
             version: TableVersion::Delta { version },
         } = done
         else {
             return Ok(None);
         };
-        // Right after the commit: the table changed even when a later step fails.
-        self.refresh_files();
         let version = i64::try_from(version)
             .map_err(|_| internal("the table version does not fit the catalog entry"))?;
         entry.state.table_version = Some(version);
+        entry.state.row_sum = None;
         entry.state.epoch = epoch;
+        // The state holds what made the rows the repair replaced.
+        entry.state.abandon_roots(now_us());
         self.save(entry, revision)?;
         Ok(Some(version))
     }

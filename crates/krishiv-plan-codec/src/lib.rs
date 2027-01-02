@@ -91,6 +91,7 @@ mod encode_filter;
 mod encode_mode;
 mod encode_options;
 mod encode_sketch;
+mod encode_source;
 mod encode_stream;
 mod encode_units;
 mod encode_variant;
@@ -104,6 +105,7 @@ mod write_base;
 
 pub use decode::{PlanFeatures, decode, decode_with, features_of, from_message};
 pub use encode::{encode, to_message};
+pub use encode_agg::aggregate_definition;
 pub use error::{CodecError, Result};
 pub use features::{
     Feature, FeatureKind, MIN_READER_VERSION, POST_MIGRATION_READER_VERSION, ReaderFeatures,

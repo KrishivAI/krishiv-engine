@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Embedding the web UI in another page (P3-T071): the origins that may frame it, the signed read-only link that
-//! shows one query's profile without a token, and the theme an embedding console may pass.
+//! shows one query's profile, one stream, one materialized view or one pipeline's members without a token, and the
+//! theme an embedding console may pass.
 //!
-//! Threat model (P3 security notes, T-W3): a signed link has a bounded life and one scope (one query, read-only);
-//! it is an HMAC-SHA256 over the query id, the session when the link names one, and the expiry, with a key made at
-//! start-up, so it ends with the process and cannot be forged from another query's link. Only the embeddable
+//! Threat model (P3 security notes, T-W3): a signed link has a bounded life and one scope (see [`Scope`], read-only);
+//! it is an HMAC-SHA256 over the scope (a query with the session when the link names one) and the expiry, with a key
+//! made at start-up, so it ends with the process and cannot be forged from another scope's link. Only the embeddable
 //! views are ever framable, and only by the origins the operator lists (`frame-ancestors`; the default is
 //! `'none'`).
 
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use krishiv_common::origin::is_origin;
 
@@ -28,6 +30,7 @@ pub struct EmbedPolicy {
     hide_attribution: bool,
     ttl: Duration,
     key: [u8; 32],
+    clock: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
 
 impl std::fmt::Debug for EmbedPolicy {
@@ -60,7 +63,22 @@ impl EmbedPolicy {
             hide_attribution,
             ttl,
             key,
+            clock: Arc::new(system_secs),
         }
+    }
+
+    /// This policy with another clock (seconds since the epoch) for the issue and the check of links, so a test
+    /// decides when a link ends. The server never sets it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_clock(mut self, clock: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
+        self.clock = Arc::new(clock);
+        self
+    }
+
+    /// The time links are issued and checked at, in seconds since the epoch: the system clock's.
+    pub(crate) fn now(&self) -> u64 {
+        (self.clock)()
     }
 
     /// The origins that may frame an embeddable view.
@@ -98,17 +116,40 @@ impl EmbedPolicy {
         self.sign_in(query_id, None, expires)
     }
 
+    /// The signature of a link for `scope` that ends at `expires`. `None` when the server has no random key. A
+    /// query scope signs as [`EmbedPolicy::sign_in`] does.
+    #[must_use]
+    pub fn sign_scope(&self, scope: Scope<'_>, expires: u64) -> Option<String> {
+        if self.key == [0u8; 32] {
+            return None;
+        }
+        Some(hex(&hmac_sha256(&self.key, &scope.message(expires))))
+    }
+
+    /// Whether `sig` is the signature of a link for `scope` ending at `expires`, within the life (as
+    /// [`EmbedPolicy::verify_in`]): a link for one scope is no link for any other, of any kind.
+    #[must_use]
+    pub fn verify_scope(&self, scope: Scope<'_>, expires: u64, sig: &str, now: u64) -> bool {
+        if expires <= now || expires > now.saturating_add(self.ttl.as_secs()) {
+            return false;
+        }
+        let Some(want) = self.sign_scope(scope, expires) else {
+            return false;
+        };
+        constant_time_eq(want.as_bytes(), sig.as_bytes())
+    }
+
     /// [`EmbedPolicy::sign`] for the query of one session: two sessions may run a query under one id, and a link
     /// signed with `session` opens that session's query only. `None` signs for the id alone.
     #[must_use]
     pub fn sign_in(&self, query_id: &str, session: Option<&str>, expires: u64) -> Option<String> {
-        if self.key == [0u8; 32] {
-            return None;
-        }
-        Some(hex(&hmac_sha256(
-            &self.key,
-            &message(query_id, session, expires),
-        )))
+        self.sign_scope(
+            Scope::Query {
+                id: query_id,
+                session,
+            },
+            expires,
+        )
     }
 
     /// Whether `sig` is the signature of a link for `query_id` ending at `expires`, and `expires` is after `now`
@@ -129,13 +170,69 @@ impl EmbedPolicy {
         sig: &str,
         now: u64,
     ) -> bool {
-        if expires <= now || expires > now.saturating_add(self.ttl.as_secs()) {
-            return false;
+        self.verify_scope(
+            Scope::Query {
+                id: query_id,
+                session,
+            },
+            expires,
+            sig,
+            now,
+        )
+    }
+}
+
+fn system_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// What a signed link opens (P4-T056): one query (of one session, if named), one stream, one materialized view, or
+/// the members of one pipeline. The scope is signed into the link, so a link for one scope is refused everywhere
+/// else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope<'a> {
+    /// One query's profile, of `session` when the link names one.
+    Query {
+        /// The query id.
+        id: &'a str,
+        /// The session the query ran in, when two sessions may share the id.
+        session: Option<&'a str>,
+    },
+    /// One stream, by its `stream_id`.
+    Stream(&'a str),
+    /// One materialized view, by name.
+    Mv(&'a str),
+    /// One pipeline: its own page and its members', resolved on each request.
+    Pipeline(&'a str),
+}
+
+impl Scope<'_> {
+    /// The scope's kind as a link names it.
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Scope::Query { .. } => "query",
+            Scope::Stream(_) => "stream",
+            Scope::Mv(_) => "mv",
+            Scope::Pipeline(_) => "pipeline",
         }
-        let Some(want) = self.sign_in(query_id, session, expires) else {
-            return false;
-        };
-        constant_time_eq(want.as_bytes(), sig.as_bytes())
+    }
+
+    /// The signed text. A query keeps the forms links had before scopes (v1, v2), so a query link stays as it
+    /// was. Every other scope has a form of its own (v3) that names the kind and the id's length, so no scope's
+    /// text reads as another's: each form begins with its own version line, and v3 names its kind.
+    fn message(&self, expires: u64) -> Vec<u8> {
+        match *self {
+            Scope::Query { id, session } => message(id, session, expires),
+            Scope::Stream(id) | Scope::Mv(id) | Scope::Pipeline(id) => format!(
+                "krishiv-embed-v3\n{}\n{}\n{id}\n{expires}",
+                self.kind(),
+                id.len()
+            )
+            .into_bytes(),
+        }
     }
 }
 
@@ -466,6 +563,57 @@ mod tests {
         // Nor does a session-less id that spells the second form's lines.
         let sig = p.sign_in("q", Some("s"), 1_000).expect("key");
         assert!(!p.verify("1\n1\nq\ns", 1_000, &sig, 500));
+    }
+
+    #[test]
+    fn a_scope_link_opens_its_scope_only() {
+        let p = policy();
+        let scopes = [
+            Scope::Query {
+                id: "x",
+                session: None,
+            },
+            Scope::Query {
+                id: "x",
+                session: Some("s"),
+            },
+            Scope::Stream("x"),
+            Scope::Mv("x"),
+            Scope::Pipeline("x"),
+        ];
+        for a in scopes {
+            let sig = p.sign_scope(a, 1_000).expect("key");
+            for b in scopes {
+                assert_eq!(
+                    p.verify_scope(b, 1_000, &sig, 500),
+                    a == b,
+                    "{a:?} for {b:?}"
+                );
+            }
+            assert!(!p.verify_scope(a, 1_000, &sig, 1_000), "expired");
+            assert!(!p.verify_scope(a, 1_001, &sig, 500), "another expiry");
+            let last = if sig.ends_with('0') { '1' } else { '0' };
+            let tampered = format!("{}{last}", &sig[..sig.len() - 1]);
+            assert!(!p.verify_scope(a, 1_000, &tampered, 500), "tampered");
+        }
+        let sig = p.sign_scope(Scope::Stream("s1"), 1_000).expect("key");
+        assert!(!p.verify_scope(Scope::Stream("s2"), 1_000, &sig, 500));
+        // A query scope signs as the query calls do.
+        assert_eq!(
+            p.sign_scope(
+                Scope::Query {
+                    id: "q",
+                    session: None
+                },
+                1_000
+            ),
+            p.sign("q", 1_000)
+        );
+        // No id spells another kind's lines.
+        let sig = p.sign_scope(Scope::Stream("a"), 1_000).expect("key");
+        assert!(!p.verify("krishiv-embed-v3\nstream\n1\na", 1_000, &sig, 500));
+        assert!(!p.verify_scope(Scope::Mv("a"), 1_000, &sig, 500));
+        assert_eq!(Scope::Pipeline("p").kind(), "pipeline");
     }
 
     #[test]

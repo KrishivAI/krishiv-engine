@@ -87,8 +87,8 @@ pub(crate) use instantiate::{
 pub use instantiate::{
     ExchangeInput, PlanSchemas, SpillScopes, StreamJoinPredicates, StreamOperators, TaskSpec,
     WorkerContext, delta_join_residual, exchange_schemas, instantiate, instantiate_task,
-    match_join_residual, plan_schemas, planned_exchange_schemas, stream_join_predicates,
-    stream_operators,
+    match_join_residual, plan_schemas, planned_exchange_schemas, stream_aggregate_rules,
+    stream_join_predicates, stream_operators, stream_operators_over,
 };
 pub use krishiv_memory::{RelationLease, RelationRef, RelationStore};
 pub use splits::{
@@ -102,7 +102,7 @@ pub use stream::{
     StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
     StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
     StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
-    StreamWindowOutput, StreamWindowPlan,
+    StreamWatermarkPlan, StreamWindowOutput, StreamWindowPlan,
 };
 
 use crate::aggregate::{AggregateExpr, AggregateOutput};
@@ -877,7 +877,8 @@ pub enum PhysNode {
     StreamDeltaJoin(StreamDeltaJoinPlan),
     /// An outer, semi, anti or existence join of two change streams (`ivm_match_join_v1`).
     StreamMatchJoin(StreamMatchJoinPlan),
-    /// An incremental aggregate of invertible accumulators (`ivm_v1`).
+    /// An incremental aggregate of invertible accumulators: of an incremental view (`ivm_v1`), or
+    /// of a streaming query, whose plan is never encoded.
     StreamIncAggregate(StreamAggregatePlan),
     /// Weight counts per distinct row (`ivm_v1`).
     StreamDistinct(StreamDistinctPlan),
@@ -885,6 +886,8 @@ pub enum PhysNode {
     StreamRecomputeGroups(StreamAggregatePlan),
     /// A streaming query's source (`stream_source`).
     StreamSource(StreamSourcePlan),
+    /// The event time and watermark of a stream (`stream_watermark_v1`).
+    StreamWatermark(StreamWatermarkPlan),
     /// The join of two append-only streams (`stream_join_v1`).
     StreamSymmetricJoin(Box<StreamSymmetricJoinPlan>),
     /// The first row of each key of an append-only stream (`stream_dedup_v1`).
@@ -933,7 +936,7 @@ pub struct ScanNode {
     /// Whether the output ends in the row id (file, then position) that a
     /// [`PhysNode::LateFetch`] above reads.
     pub row_id: bool,
-    /// The scan's decision, when it decides once (a Python data source): the plan holds the id of the
+    /// The scan's decision, when it decides once (a Python data source, a table its catalog plans): the plan holds the id of the
     /// bound scan in the query's resolver, never the scan.
     pub decided: Option<Box<crate::operators::DecidedScan>>,
 }
@@ -1569,7 +1572,7 @@ impl PhysicalPlan {
         &self.root
     }
 
-    /// Whether a scan in any tree of the plan decided once (a Python data source): such a plan
+    /// Whether a scan in any tree of the plan decided once (a Python data source, a table its catalog plans): such a plan
     /// holds a bound scan of its query's resolver and cannot leave the process.
     pub fn has_decided_scan(&self) -> bool {
         fn any(n: &PhysNode) -> bool {

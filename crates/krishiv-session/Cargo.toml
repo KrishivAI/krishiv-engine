@@ -107,7 +107,7 @@ arrow-select.workspace = true
 futures = { workspace = true, features = ["alloc", "async-await", "executor"] }
 insta.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "test-util", "time"] }
 tracing-subscriber = { workspace = true, features = ["registry", "std", "fmt", "json"] }
 wat.workspace = true
 
@@ -141,6 +141,9 @@ streaming = ["dep:krishiv-stream", "dep:uuid"]
 vortex = ["dep:krishiv-format-vortex", "krishiv-format-vortex/vortex"]
 # `df.write.format("jdbc")` into PostgreSQL: design/0.4-jdbc.md.
 jdbc = ["dep:krishiv-connectors-jdbc", "krishiv-connectors-jdbc/mysql", "krishiv-connectors-jdbc/sqlserver", "tokio/time"]
+# Durable state of a stateful streaming query under its checkpoint location. Off in the product builds until one of them
+# needs it: without it such a query is refused, and one without a location keeps its state in memory.
+streaming-state = ["streaming", "krishiv-stream/slatedb"]
 # Access to the logical-plan IR (`Session::from_plan`, `DataFrame::plan`):
 # for the Python facade and tests; not covered by semver.
 unstable-ir = []
@@ -220,6 +223,10 @@ required-features = ["streaming"]
 
 [[test]]
 name = "stream_sources"
+required-features = ["streaming"]
+
+[[test]]
+name = "streaming_dedup_goldens"
 required-features = ["streaming"]
 
 [[test]]

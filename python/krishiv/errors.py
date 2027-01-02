@@ -734,6 +734,8 @@ _BY_PREFIX: tuple[tuple[str, type[PySparkException]], ...] = (
     # Classes whose SQLSTATE does not say which exception Spark 4.3.0 raises.
     ("INVALID_INTERVAL_FORMAT", IllegalArgumentException),
     ("INVALID_TIMEZONE", DateTimeException),
+    # `QueryCompilationErrors.cannotParseIntervalError`: the delay of `withWatermark`, the durations of `window`.
+    ("CANNOT_PARSE_INTERVAL", AnalysisException),
     # Streaming (Spark 4.3.0 runs): a failed query, a bad output mode, a month interval, an action on a stream.
     ("STREAM_FAILED", StreamingQueryException),
     ("KRISHIV_STREAM_QUERY_NAME_ACTIVE", IllegalArgumentException),

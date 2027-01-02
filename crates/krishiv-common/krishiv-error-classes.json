@@ -107,6 +107,12 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_CLOUD_FILES_QUEUE_ERROR" : {
+    "message" : [
+      "The queue of file notifications could not <operation>: <reason>. Check 'cloudFiles.queueUrl' or 'cloudFiles.queueName' and that the service can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
+  },
   "KRISHIV_COMMITTED_FILE_MISSING" : {
     "message" : [
       "<root> was not read, because <count> data file(s) that its commit log lists are not there; the first is <path>. Another tool may have deleted or moved them. Put the files back from a copy, or write the directory again with mode overwrite; if Krishiv was overwriting it at that moment, run the read again."
@@ -434,6 +440,24 @@
     ],
     "sqlState" : "40003"
   },
+  "KRISHIV_ICEBERG_VIEW_COMMIT_FAILED" : {
+    "message" : [
+      "The change of the Iceberg view <view> was not applied in any of <attempts> requests: other commits changed the view each time. Nothing was changed. Run the statement again."
+    ],
+    "sqlState" : "40001"
+  },
+  "KRISHIV_ICEBERG_VIEW_COMMIT_STATE_UNKNOWN" : {
+    "message" : [
+      "The change of the Iceberg view <view> may or may not have been applied: <reason>. Look at the view before running the statement again."
+    ],
+    "sqlState" : "40003"
+  },
+  "KRISHIV_ICEBERG_VIEW_UNSUPPORTED" : {
+    "message" : [
+      "Unsupported change of the Iceberg view <view>: <message>"
+    ],
+    "sqlState" : "0A000"
+  },
   "KRISHIV_IDEMPOTENCY_KEY_REUSED" : {
     "message" : [
       "The request id <requestId> was already used for another request. Send a new request id for a different request."
@@ -758,12 +782,24 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_MQTT_CLIENT_ERROR" : {
+    "message" : [
+      "The MQTT client could not <operation>: <reason>. Check the options of the topics and that the service can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
+  },
   "KRISHIV_MV_CATALOG_UNREADABLE" : {
     "message" : [
       "The stored record of a materialized view cannot be read: <reason>. If a newer Krishiv version wrote the record, use that version or a later one; otherwise restore the record from a backup."
     ],
     "sqlState" : "XX000",
     "audience" : "operator"
+  },
+  "KRISHIV_MV_CONCURRENT_EXTERNAL_WRITE" : {
+    "message" : [
+      "The refresh of the materialized view <mvName> wrote nothing: another writer changed the view's table after the last refresh (<change>). Refresh <mvName> again; that refresh recomputes the whole view and replaces the other writer's change."
+    ],
+    "sqlState" : "40001"
   },
   "KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR" : {
     "message" : [
@@ -783,6 +819,12 @@
       "The materialized view <mvName> is declared INCREMENTAL ALWAYS, but its definition cannot be refreshed incrementally: <reason>. Change the definition, or declare INCREMENTAL AUTO or INCREMENTAL NEVER."
     ],
     "sqlState" : "0A000"
+  },
+  "KRISHIV_MV_TABLE_HISTORY_EXPIRED" : {
+    "message" : [
+      "The refresh of the materialized view <mvName> wrote nothing: the view's table no longer keeps the version the last refresh made, so changes by other writers cannot be ruled out. Refresh <mvName> again; that refresh recomputes the whole view. To avoid this, keep the table's history for longer than the time between two refreshes."
+    ],
+    "sqlState" : "55000"
   },
   "KRISHIV_MV_TABLE_METADATA_UNSUPPORTED" : {
     "message" : [
@@ -1035,6 +1077,12 @@
     "sqlState" : "58030",
     "audience" : "operator"
   },
+  "KRISHIV_PUBSUB_CLIENT_ERROR" : {
+    "message" : [
+      "The Google Pub/Sub client could not <operation>: <reason>. Check the options of the subscription and that the service can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
+  },
   "KRISHIV_PULSAR_CLIENT_ERROR" : {
     "message" : [
       "The Pulsar client could not <operation>: <reason>. Check the options of the topic and that the service can be reached; the log has the details."
@@ -1076,6 +1124,12 @@
       "<operation> needs <needed> Python UDF workers at once, and at most <available> can serve it: \"<setting>\" is <value>, and one of those workers is kept for scalar Python UDFs when there are 2 or more. Raise \"<setting>\", or call fewer Python UDFs in one operator."
     ],
     "sqlState" : "54000"
+  },
+  "KRISHIV_PYTHON_WORKER_MEMORY" : {
+    "message" : [
+      "A Python UDF worker holding <residentBytes> bytes was stopped: its query needed <requestedBytes> more bytes and <availableBytes> were free. The memory of Python workers counts as their query's. Raise \"krishiv.session.memoryLimit\" (or \"krishiv.memory.limit\" when that is the smaller), or lower \"krishiv.python.worker.maxPerSession\" so fewer workers run at once."
+    ],
+    "sqlState" : "53200"
   },
   "KRISHIV_PYTHON_WORKER_MODULE_MISSING" : {
     "message" : [
@@ -1123,6 +1177,12 @@
   "KRISHIV_NATS_CLIENT_ERROR" : {
     "message" : [
       "The NATS client could not <operation>: <reason>. Check the options of the stream and that the server can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
+  },
+  "KRISHIV_RABBITMQ_CLIENT_ERROR" : {
+    "message" : [
+      "The RabbitMQ client could not <operation>: <reason>. Check the options of the broker and that the service can be reached; the log has the details."
     ],
     "sqlState" : "08000"
   },
@@ -1212,6 +1272,18 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_SECRET_NOT_FOUND" : {
+    "message" : [
+      "No secret `<key>` can be read in the secret scope `<scope>`: the scope is not declared for this principal, or it has no such key. Check the names, and ask an administrator which scopes the server declares (`krishiv.secrets.NAME.provider`)."
+    ],
+    "sqlState" : "42704"
+  },
+  "KRISHIV_SECRET_UNAVAILABLE" : {
+    "message" : [
+      "The secret scope `<scope>` (provider `<provider>`) could not be read. The server log has the reason."
+    ],
+    "sqlState" : "08000"
+  },
   "KRISHIV_SERVER_DRAINING" : {
     "message" : [
       "The server is shutting down and takes no new work. Reconnect once it is back, or to another server."
@@ -1239,7 +1311,7 @@
   },
   "KRISHIV_SPILL_CAP_EXCEEDED" : {
     "message" : [
-      "Spilling <requestedBytes> more bytes would exceed the spill limit of <capBytes> bytes (<usedBytes> bytes are in use). Increase \"krishiv.spill.maxBytes\" or run fewer spilling queries at once."
+      "Writing <requestedBytes> more bytes to disk would exceed the spill limit of <capBytes> bytes (<usedBytes> bytes are in use: <spillBytes> by spill files, <shuffleBytes> by shuffle files, <pythonBytes> by Python workers). Increase \"krishiv.spill.maxBytes\" or run fewer queries at once."
     ],
     "sqlState" : "53100",
     "audience" : "operator"
@@ -1287,6 +1359,18 @@
       "The statement <statementId> does not exist or belongs to another caller."
     ],
     "sqlState" : "42501"
+  },
+  "KRISHIV_STATEMENT_CHECK_LIMIT" : {
+    "message" : [
+      "The server already checks <limit> statements, the most at once. Retry when one has finished."
+    ],
+    "sqlState" : "53400"
+  },
+  "KRISHIV_STATEMENT_CHECK_TIMEOUT" : {
+    "message" : [
+      "The check of the statement took longer than <limit> and was stopped."
+    ],
+    "sqlState" : "HY008"
   },
   "KRISHIV_STATEMENT_EXPIRED" : {
     "message" : [
@@ -1440,7 +1524,7 @@
   },
   "KRISHIV_STREAM_COLUMNS_ADDED" : {
     "message" : [
-      "Batch <batch> of streaming source <sourceId> has columns its schema does not have: <columns>. They are now part of the schema stored in <location>. Start the query again to continue: it reads the batch again with the new columns. Krishiv does not restart the query itself."
+      "Batch <batch> of streaming source <sourceId> has columns its schema does not have, or that need a wider type: <columns>. The schema stored in <location> now has them. Start the query again to continue: it reads the batch again with the new schema. Krishiv does not restart the query itself."
     ],
     "sqlState" : "55000"
   },
@@ -1486,6 +1570,18 @@
       "The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count."
     ],
     "sqlState" : "54000"
+  },
+  "KRISHIV_STREAM_INBOX_DATA_LOSS" : {
+    "message" : [
+      "The inbox of the streaming source <source> lost data: segment <segment> <problem>. Its messages were already confirmed to the sender, which does not send them again. Restore the file from a backup of the checkpoint, or start the query with a new checkpoint to continue without them."
+    ],
+    "sqlState" : "22000"
+  },
+  "KRISHIV_STREAM_KEYS_EMPTY" : {
+    "message" : [
+      "requirement failed: The expressions for hash of a StatefulOpClusteredDistribution should not be Nil. An AllTuples should be used to represent a distribution that only has a single partition."
+    ],
+    "sqlState" : "22023"
   },
   "KRISHIV_STREAM_KEY_HASH_MISMATCH" : {
     "message" : [
@@ -1732,6 +1828,24 @@
       "The feature <feature> is not supported by Krishiv yet."
     ],
     "sqlState" : "0A000"
+  },
+  "KRISHIV_WATERMARK_DELAY_NEGATIVE" : {
+    "message" : [
+      "requirement failed: delay threshold (<delay>) should not be negative."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_WEBHOOK_ADDRESS_REFUSED" : {
+    "message" : [
+      "A webhook cannot be sent to <host>: <reason>"
+    ],
+    "sqlState" : "42501"
+  },
+  "KRISHIV_WEBHOOK_SIGNATURE_INVALID" : {
+    "message" : [
+      "The webhook signature is not valid: <reason>"
+    ],
+    "sqlState" : "28000"
   },
   "KRISHIV_WRITE_COMMIT_STATE_UNKNOWN" : {
     "message" : [

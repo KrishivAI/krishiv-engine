@@ -12,13 +12,13 @@
 //! must answer with the same units and rows.
 
 use std::collections::BTreeMap;
-use std::fmt;
 use std::sync::Arc;
 
 use arrow_schema::SchemaRef;
 use futures::FutureExt;
 use futures::future::{BoxFuture, ready};
 use krishiv_exec::Result;
+use krishiv_exec::change_source::{ChangeReader, ChangeSource, ChangeUnit};
 use krishiv_exec::physical::StreamDeltaScanPlan;
 use krishiv_plan::TableVersion;
 use krishiv_types::batch::Batch;
@@ -36,43 +36,6 @@ const UNIT_VERSION: u16 = 1;
 /// Bytes of a read unit in front of the source's own descriptor: a flag for `from`, `from`, `to`, and the
 /// version of the descriptor.
 const UNIT_HEADER: usize = 1 + 8 + 8 + 2;
-
-/// A table that can say what changed between two of its versions.
-pub trait ChangeSource: Send + Sync + fmt::Debug {
-    /// The rows of a change, after the scan's projection.
-    fn schema(&self) -> SchemaRef;
-
-    /// Whether the rows read are exactly those the scan's filter keeps. If not, a filter above must remove
-    /// the others.
-    fn filters_exactly(&self) -> bool;
-
-    /// The units that together hold the changes after `from` up to and including `to`; with no `from`, the
-    /// whole table at `to`. The same versions always give the same units.
-    fn units(
-        &self,
-        from: Option<TableVersion>,
-        to: TableVersion,
-    ) -> BoxFuture<'_, Result<Vec<ChangeUnit>>>;
-
-    /// Opens one unit of [`Self::units`].
-    fn reader(&self, unit: ChangeUnit) -> BoxFuture<'_, Result<Box<dyn ChangeReader>>>;
-}
-
-/// A part of a range of changes that one task reads. Its bytes are the source's own.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChangeUnit {
-    /// The version of `descriptor`'s form.
-    pub version: u16,
-    /// What the source needs to read the unit.
-    pub descriptor: Arc<[u8]>,
-}
-
-/// Reads one [`ChangeUnit`].
-pub trait ChangeReader: Send {
-    /// The next changes, or `None` after the last. A batch without weights holds insertions. Dropping the
-    /// future must lose no rows: the next call returns them.
-    fn next(&mut self) -> BoxFuture<'_, Result<Option<Batch>>>;
-}
 
 /// The change feed of one base table over one range of versions.
 #[derive(Debug)]
@@ -288,7 +251,8 @@ fn offset_of(version: Option<TableVersion>) -> SourceOffset {
     }
 }
 
-fn version_of(offset: &SourceOffset) -> Result<Option<TableVersion>> {
+/// The version a scan has read up to at `offset`.
+pub(crate) fn version_of(offset: &SourceOffset) -> Result<Option<TableVersion>> {
     if offset.version == OFFSET_VERSION {
         if offset.bytes.is_empty() {
             return Ok(None);

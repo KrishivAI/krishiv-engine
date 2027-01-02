@@ -219,6 +219,7 @@ impl Session {
         // ...unless a query already ran inside `sql` (an `EXPLAIN ANALYZE`
         // that failed while it ran): that one has its row.
         if let Err(error) = &result
+            && !self.unlisted
             && row.lock().unwrap_or_else(PoisonError::into_inner).is_none()
         {
             let id = self.state.queries.record_refused(
@@ -1045,25 +1046,45 @@ impl Session {
         &self,
         text: &str,
         env: &QueryEnv,
-    ) -> Result<(krishiv_stream::checkpoint_root::CheckpointRoot, String), KrishivError> {
+    ) -> Result<
+        (
+            krishiv_stream::checkpoint_root::CheckpointRoot,
+            String,
+            krishiv_stream::recovery::CheckpointLocation,
+        ),
+        KrishivError,
+    > {
+        self.refuse_app(StatementClass::Write, "a checkpoint to a directory")?;
         let options = BTreeMap::new();
         self.authorize_write_options(&options, &options).await?;
         let checked = self.locate_write_path(text, &options, env)?;
         self.authorize_write_path(&checked).await?;
         crate::access::still_physical(self, &checked, Privilege::Modify, StatementClass::Write)?;
+        // The state files go through the same open directory as the checkpoint's own, so a link put in the path
+        // after this check is followed for neither.
         #[cfg(unix)]
         if let Some(anchored) = self.anchor(&checked)? {
-            let root = krishiv_stream::checkpoint_root::CheckpointRoot::new(
-                Arc::new(anchored),
-                checked.at.path.clone(),
-            );
-            return Ok((root, checked.at.display));
+            let root = checked.at.path.clone();
+            let place = krishiv_stream::recovery::CheckpointLocation::Anchored {
+                store: anchored.clone(),
+                root: root.clone(),
+            };
+            let root =
+                krishiv_stream::checkpoint_root::CheckpointRoot::new(Arc::new(anchored), root);
+            return Ok((root, checked.at.display, place));
         }
+        let place = match checked.at.display.strip_prefix("file:") {
+            Some(dir) => krishiv_stream::recovery::CheckpointLocation::Directory(dir.into()),
+            None => krishiv_stream::recovery::CheckpointLocation::Remote {
+                registry: self.scoped_stores(&self.state.conf.query_snapshot().0),
+                url: Box::new(parse_object_url(text)?),
+            },
+        };
         let root = krishiv_stream::checkpoint_root::CheckpointRoot::new(
             self.state.io.object_store(&checked.at.store)?,
             checked.at.path.clone(),
         );
-        Ok((root, checked.at.display))
+        Ok((root, checked.at.display, place))
     }
 
     /// `path` in the qualified form reads and writes use (`file:/a/b`),
@@ -1283,13 +1304,18 @@ impl Session {
             Some(c) => (Some(&*c.text), Some(c.class)),
             None => (env.text.as_deref(), env.statement_class),
         };
-        let log_id = self.state.queries.begin_as(
-            crate::system::TextPolicy::from_config(&env.config),
-            text,
-            class,
-            self.operation_id(),
-            self.trace_now(),
-        )?;
+        // An unlisted read's id names its memory pool only: every update of an absent row is a no-op.
+        let log_id = if self.unlisted && exempt {
+            self.state.queries.unlisted_id()
+        } else {
+            self.state.queries.begin_as(
+                crate::system::TextPolicy::from_config(&env.config),
+                text,
+                class,
+                self.operation_id(),
+                self.trace_now(),
+            )?
+        };
         crate::action::note_row(&log_id);
         // The request tags join the row's tags at once, so a queued query shows them too.
         self.stamp_row(&log_id);

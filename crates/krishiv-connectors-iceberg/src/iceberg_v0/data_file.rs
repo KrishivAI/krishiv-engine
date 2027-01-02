@@ -47,6 +47,7 @@ use krishiv_io::ScalarValue;
 
 use super::scan::iceberg_type;
 use super::storage::from_iceberg;
+use super::types::{LaterType, later_type};
 use crate::plan::bounds::encode;
 use crate::plan::file_metrics::FileMetrics;
 
@@ -363,6 +364,14 @@ pub(crate) fn data_file_as(
                     .or_else(|| iceberg::metadata_columns::get_metadata_field(*id).ok())
                     .and_then(|f| f.field_type.as_primitive_type().cloned())
                     .ok_or_else(|| internal(format!("bound of column {id}, not in the schema")))?;
+                // iceberg-rust makes no datum of a geo type; the manifest holds the bytes either way
+                // (`manifest_avro.rs` reads them back the same).
+                let p = match later_type(&p.to_string()) {
+                    Some(LaterType::Geometry { .. } | LaterType::Geography { .. }) => {
+                        PrimitiveType::Binary
+                    }
+                    _ => p,
+                };
                 let d = Datum::try_from_bytes(bytes, p).map_err(from_iceberg)?;
                 Ok((*id, d))
             })

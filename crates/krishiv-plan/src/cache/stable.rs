@@ -18,8 +18,9 @@ use krishiv_types::{
 use super::Encoder;
 use crate::analyzer::CtePrecedencePolicy;
 use crate::{
-    AsOfDirection, CastMode, FrameBound, FrameUnits, JoinKind, JoinStrategy, Literal, NullOrdering,
-    PipeClause, SetOperation, SortDirection, TableVersionSpec, TypedLiteralKind,
+    AsOfDirection, Canonical, CastMode, FrameBound, FrameUnits, JoinKind, JoinStrategy, Literal,
+    NullOrdering, PipeClause, SetOperation, SortDirection, TableVersionSpec, TypedLiteralKind,
+    VersionClause,
 };
 
 pub(crate) const fn cte_precedence(v: CtePrecedencePolicy) -> &'static str {
@@ -163,6 +164,41 @@ impl Encoder {
                 self.tag("timestamp");
                 self.inum(*us);
             }
+            TableVersionSpec::ReaderOptions { clause, options } => {
+                self.tag("reader_options");
+                self.flag(clause.is_some());
+                match clause {
+                    Some(VersionClause::Version(v)) => {
+                        self.tag("version");
+                        self.text(v);
+                    }
+                    Some(VersionClause::TimestampMicros(us)) => {
+                        self.tag("timestamp");
+                        self.inum(*us);
+                    }
+                    None => {}
+                }
+                self.num(options.len() as u64);
+                for (key, value) in options {
+                    self.text(key);
+                    self.text(value);
+                }
+            }
+        }
+    }
+
+    /// What a resolved time-travel clause reads.
+    pub(super) fn canonical(&mut self, v: &Canonical) {
+        match v {
+            Canonical::Current => self.tag("current"),
+            Canonical::Branch(name) => {
+                self.tag("branch");
+                self.text(name);
+            }
+            Canonical::Snapshot(id) => {
+                self.tag("snapshot");
+                self.inum(*id);
+            }
         }
     }
 
@@ -279,12 +315,12 @@ impl Encoder {
     }
 
     fn array_type(&mut self, a: &ArrayType) {
-        self.flag(a.contains_null());
+        self.nullability(a.contains_null());
         self.data_type(a.element_type());
     }
 
     fn map_type(&mut self, m: &MapType) {
-        self.flag(m.value_contains_null());
+        self.nullability(m.value_contains_null());
         self.data_type(m.key_type());
         self.data_type(m.value_type());
     }
@@ -293,7 +329,7 @@ impl Encoder {
         self.num(s.fields().len() as u64);
         for f in s.fields() {
             self.text(f.name());
-            self.flag(f.nullable());
+            self.nullability(f.nullable());
             let metadata = f.metadata().as_map();
             self.num(metadata.len() as u64);
             for (key, value) in metadata {

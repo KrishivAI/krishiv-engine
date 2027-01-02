@@ -662,7 +662,7 @@ fn every_node_and_expression_form_hashes_distinctly() {
             ("scan-versioned", {
                 let mut s = scan(&[1], &["a"]);
                 if let PlanNode::Scan(sc) = &mut s.node {
-                    sc.version = Some(crate::TableVersion(4));
+                    sc.version = Some(crate::TableVersion(4).into());
                 }
                 s
             }),
@@ -816,7 +816,7 @@ fn the_unversioned_hash_leaves_out_scan_versions_only() {
     let versioned = |v: Option<i64>| {
         let mut s = scan(&[1], &["a"]);
         if let PlanNode::Scan(sc) = &mut s.node {
-            sc.version = v.map(crate::TableVersion);
+            sc.version = v.map(|v| crate::TableVersion(v).into());
         }
         filter(s, gt(rcol(1, "a"), 1))
     };
@@ -829,7 +829,7 @@ fn the_unversioned_hash_leaves_out_scan_versions_only() {
     );
     let mut other = scan(&[1], &["a"]);
     if let PlanNode::Scan(sc) = &mut other.node {
-        sc.version = Some(crate::TableVersion(3));
+        sc.version = Some(crate::TableVersion(3).into());
     }
     assert_ne!(
         unversioned_subtree_hash(&filter(other, gt(rcol(1, "a"), 2))),
@@ -854,6 +854,7 @@ fn cache_keys_separate_principals_policies_and_pins() {
         policy: PolicyVersion(7),
         files: false,
         variables: 0,
+        wap_branch: None,
         mode: crate::analyzer::AnalysisMode::Execute,
     };
     let analyzed = |principal: &str, policy: u64| crate::analyzer::AnalyzedPlan {
@@ -884,12 +885,16 @@ fn cache_keys_separate_principals_policies_and_pins() {
     assert_ne!(CacheKey::of(&analyzed("a", 8)), base, "policy version");
     let mut pinned = analyzed("a", 7);
     pinned.pins.insert(
-        TableIdent {
-            catalog: "spark_catalog".to_owned(),
-            namespace: vec!["default".to_owned()],
-            name: "t".to_owned(),
+        crate::analyzer::PinKey {
+            table: crate::analyzer::TableIdent {
+                catalog: "spark_catalog".to_owned(),
+                namespace: vec!["default".to_owned()],
+                name: "t".to_owned(),
+            },
+            canonical: crate::Canonical::Current,
+            schema_id: None,
         },
-        TableVersion(3),
+        crate::TableVersion(3).into(),
     );
     assert_ne!(CacheKey::of(&pinned), base, "pins");
     assert_eq!(CacheKey::of(&analyzed("a", 7)), base, "same inputs");
@@ -1011,7 +1016,7 @@ fn the_shape_of_a_plan_ignores_literals_names_and_table_versions() {
     let PlanNode::Scan(s) = &mut pinned.node else {
         unreachable!()
     };
-    s.version = Some(crate::TableVersion(3));
+    s.version = Some(crate::TableVersion(3).into());
     assert_eq!(shape(&pinned), shape(&scan(&[1], &["a"])));
 }
 
@@ -1304,4 +1309,70 @@ fn the_shape_of_a_plan_ignores_frame_offsets_and_keeps_the_bound_kinds() {
         shape(&one),
         shape(&window(offset(-1), FrameBound::UnboundedFollowing))
     );
+}
+
+fn held(columns: &[(u64, u128)]) -> HashMap<AttrId, u128> {
+    (columns.iter())
+        .map(|(id, held)| (AttrId(*id), *held))
+        .collect()
+}
+
+fn renamed(e: Arc<Expr>, name: &str) -> Expr {
+    Expr::new(ExprNode::Resolved(ResolvedExpr::Alias {
+        expr: e,
+        output: bound(90, name),
+    }))
+}
+
+#[test]
+fn a_definition_leaves_out_ids_names_and_nullability() {
+    let base = DefinitionHasher::expr(&gt(rcol(1, "a"), 3), &held(&[(1, 7)]));
+    assert!(base.is_some());
+    // Another run numbers and names the column otherwise.
+    let other = DefinitionHasher::expr(&gt(rcol(5, "b"), 3), &held(&[(5, 7), (6, 8)]));
+    assert_eq!(other, base);
+    let alias = renamed(Arc::new(gt(Arc::new(renamed(rcol(1, "a"), "x")), 3)), "y");
+    assert_eq!(DefinitionHasher::expr(&alias, &held(&[(1, 7)])), base);
+    let mut nullable = gt(rcol(1, "a"), 3);
+    let ExprNode::Resolved(ResolvedExpr::Function(f)) = &mut nullable.node else {
+        panic!("a function");
+    };
+    f.nullable = true;
+    assert_eq!(DefinitionHasher::expr(&nullable, &held(&[(1, 7)])), base);
+}
+
+#[test]
+fn a_definition_shows_another_column_or_literal() {
+    let base = DefinitionHasher::expr(&gt(rcol(1, "a"), 3), &held(&[(1, 7)]));
+    assert_ne!(
+        DefinitionHasher::expr(&gt(rcol(1, "a"), 3), &held(&[(1, 8)])),
+        base
+    );
+    assert_ne!(
+        DefinitionHasher::expr(&gt(rcol(1, "a"), 4), &held(&[(1, 7)])),
+        base
+    );
+}
+
+#[test]
+fn a_column_alone_is_what_it_holds_and_an_unknown_one_is_no_guess() {
+    let columns = held(&[(1, 7)]);
+    assert_eq!(DefinitionHasher::expr(&rcol(1, "a"), &columns), Some(7));
+    assert_eq!(
+        DefinitionHasher::expr(&renamed(rcol(1, "a"), "b"), &columns),
+        Some(7)
+    );
+    assert_eq!(DefinitionHasher::expr(&rcol(2, "a"), &columns), None);
+    assert_eq!(DefinitionHasher::expr(&gt(rcol(2, "a"), 3), &columns), None);
+}
+
+#[test]
+fn a_types_nullability_is_no_part_of_a_definition() {
+    let of = |contains_null| {
+        let list = krishiv_types::ArrayType::new(DataType::Long, contains_null);
+        DefinitionHasher::new("t")
+            .data_type(&DataType::Array(Arc::new(list)))
+            .finish()
+    };
+    assert_eq!(of(true), of(false));
 }
