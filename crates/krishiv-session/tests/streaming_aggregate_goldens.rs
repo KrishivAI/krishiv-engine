@@ -32,6 +32,7 @@ const GOLDEN: &str =
 
 const GLOBAL: &str = "SELECT count(*) AS c, sum(v) AS s FROM src";
 const PLAIN: &str = "SELECT k, count(*) AS c, sum(v) AS s FROM src GROUP BY k";
+#[cfg(feature = "streaming-state")]
 const COUNT: &str = "SELECT k, count(*) AS c FROM src GROUP BY k";
 
 /// The recorded runs in steps, with the generator's builder as SQL.

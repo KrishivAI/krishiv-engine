@@ -200,9 +200,7 @@ fn aggregate_into(specs: &[IvmAggSpec], groups: &mut Groups, delta: &[Change]) {
                 s.value_at(column, row).expect("a value")
             })
             .collect();
-        let group = groups
-            .entry(key)
-            .or_insert_with(|| GroupState::new(specs.len()));
+        let group = groups.entry(key).or_insert_with(|| GroupState::new(specs));
         group.apply(&args, weight).expect("in range");
         if group.rows() == 0 {
             groups.remove(&key);

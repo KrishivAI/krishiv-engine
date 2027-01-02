@@ -15,6 +15,8 @@ use krishiv_common::error::KrishivUnsupportedFeature;
 use krishiv_store::{ObjectScheme, ParsedUrl, StoreRegistry};
 use object_store::ObjectStore;
 use object_store::local::LocalFileSystem;
+#[cfg(unix)]
+use object_store::{path::Path, prefix::PrefixStore};
 
 use super::load_err;
 use super::local_store::LocalStore;
@@ -46,13 +48,18 @@ impl StateStore {
         })
     }
 
-    /// The store of a local directory held open by `store`: no name is resolved outside it, and no link followed.
-    /// Every write is fsynced before it completes.
+    /// The store of the directory `root` in a local directory held open by `store`: no name is resolved outside it,
+    /// and no link followed. Every write is fsynced before it completes.
+    ///
+    /// The backend's root is empty, as for [`Self::local`]. A root of its own would be wrong twice: `SlateDB` escapes
+    /// it again when it names a file, so a `#` or `~` in it would send files to another directory, and it records it
+    /// in the manifests of clones, so a moved directory could not be opened.
     #[cfg(unix)]
     #[must_use]
-    pub fn anchored(store: krishiv_io::BeneathStore) -> Self {
+    pub fn anchored(store: krishiv_io::BeneathStore, root: Path) -> Self {
+        let store = PrefixStore::new(store.with_fsync(true), root);
         Self {
-            store: Arc::new(LocalStore::new(Arc::new(store.with_fsync(true)))),
+            store: Arc::new(LocalStore::new(Arc::new(store))),
         }
     }
 

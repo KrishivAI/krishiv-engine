@@ -93,6 +93,8 @@ fn manifest(assignment: &StateAssignment, state: &Restore) -> Manifest {
     manifest.key_group_ranges = assignment.partitions;
     manifest.next_operator_id = assignment.next_operator_id;
     manifest.next_state_slot = assignment.next_state_slot;
+    // `first` runs as epoch 0.
+    manifest.epoch = EpochId(0);
     manifest.operators = (0..)
         .zip(&assignment.operators)
         .map(|(ordinal, op)| {
@@ -192,7 +194,15 @@ async fn changes_without_the_state_of_the_rows_before_them_are_refused() {
     let (_, checkpoint) = first(&state, joined).await;
     let mut next = assigned(&state, joined(), Some(&checkpoint)).await.unwrap();
     assert!(assigned_lower(joined(), &next, true, CHANGES).is_ok());
-    next.operators[1].restore.as_mut().unwrap().snapshots.pop();
+    let restore = next.operators[1].restore.as_mut().unwrap();
+    restore.snapshots.pop();
+    let error = assigned_lower(joined(), &next, true, CHANGES).unwrap_err();
+    assert!(state_does_not_fit(&error), "{error}");
+
+    // One that has the operator without one of its states, which would start empty.
+    let mut next = assigned(&state, joined(), Some(&checkpoint)).await.unwrap();
+    let name = next.operators[1].layout.states.keys().next().unwrap();
+    next.operators[1].new_states = vec![name.clone()];
     let error = assigned_lower(joined(), &next, true, CHANGES).unwrap_err();
     assert!(state_does_not_fit(&error), "{error}");
 }

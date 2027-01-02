@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use arrow_schema::SchemaRef;
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connectors_delta::commit::RetryLimits;
+use krishiv_connectors_delta::mv::source::SourceChange;
 use krishiv_connectors_delta::mv::{DeltaMvTable, MvWriter};
 use krishiv_exec::mv_table::{
     DELTA_MV_SOURCE_VERSIONS, MvSink, MvTable as _, OwnCommit, SinkMark, TableVersion,
@@ -23,7 +24,7 @@ use crate::mv::refresh::{
     Inputs, RETENTION, Refreshed, SINK, ViewWritten, internal, quoted, source_marks,
 };
 use crate::mv::refresher::RefreshMode;
-use crate::mv::store::{MvEntry, PendingRoot, SourceMark};
+use crate::mv::store::{MvEntry, MvState, PendingRoot, SourceMark};
 use crate::session::Session;
 
 /// How often one refresh runs: once for its own versions, and before that for what another run left open.
@@ -33,6 +34,8 @@ const ROUNDS: usize = 3;
 pub(in crate::mv) struct View<'a> {
     pub(in crate::mv) analysis: &'a Analysis,
     pub(in crate::mv) maintained: &'a Maintained,
+    /// The row counts the joins of `maintained` were ordered by, by source root.
+    pub(in crate::mv) source_rows: &'a BTreeMap<String, u64>,
     pub(in crate::mv) location: &'a str,
     /// The columns of the view's table.
     pub(in crate::mv) schema: SchemaRef,
@@ -110,10 +113,12 @@ impl Session {
     ) -> Result<Refreshed, KrishivError> {
         let name = quoted(&entry.name);
         let mode = mode_of(&entry.definition);
-        if reasons.is_empty()
-            && let Some(lost) = lost_source(&entry.state, view.maintained)
-        {
-            *reasons = RefreshReasons::new([lost]);
+        if reasons.is_empty() {
+            let lost = match lost_source(&entry.state, view.maintained) {
+                None => changed_source(&entry.state, view).await?,
+                lost => lost,
+            };
+            *reasons = RefreshReasons::new(lost);
         }
         // A saved root has a checkpoint of the newest epoch the view's table took. A run without it would use the
         // numbers of old epochs again, and the view would keep its old rows.
@@ -138,9 +143,13 @@ impl Session {
                 Ok(done) => return Ok(done),
                 Err(stopped) => stopped,
             };
-            let again = (!stopped.cancelled)
-                .then(|| recompute_after(&stopped.error))
-                .flatten();
+            let again = if stopped.cancelled {
+                None
+            } else if self.lost_its_state(&entry.state, &stopped.error).await {
+                Some(RefreshReason::MissingOperatorState)
+            } else {
+                recompute_after(&stopped.error)
+            };
             let Some(reason) = again else {
                 // The state holds the changes that failed, and every later refresh would meet them first, even
                 // when the sources have been corrected since. A recompute meets the sources as they are.
@@ -160,9 +169,9 @@ impl Session {
         revision = self
             .view_table(&mut entry, revision, view.location, &view.schema)
             .await?;
-        if let Some(pending) = &mut entry.state.pending_root {
-            // The run goes on to these versions.
-            pending.source_reads = view.maintained.reads();
+        // `VACUUM` keeps the versions noted here until the run is recorded.
+        if entry.state.pending_root.is_some() {
+            entry.state.take_over_pending(view.maintained.reads());
         } else {
             let (location, query_id) = new_root(view.location)?;
             let pending = PendingRoot {
@@ -172,7 +181,9 @@ impl Session {
                 deployment_version: None,
                 reasons: reasons.as_slice().iter().map(ToString::to_string).collect(),
                 overwrite: true,
+                source_rows: view.source_rows.clone(),
                 source_reads: view.maintained.reads(),
+                taken_over_at: Vec::new(),
             };
             entry.state.begin_pending(pending, now_us());
         }
@@ -188,6 +199,24 @@ impl Session {
                 Err(stopped.error)
             }
         }
+    }
+
+    /// Whether a refresh failed with `error` because files of the saved state are gone. Damaged files are not: the
+    /// refresh then reports its error.
+    async fn lost_its_state(&self, state: &MvState, error: &KrishivError) -> bool {
+        let Some(root) = &state.root else {
+            return false;
+        };
+        if error.error_class() != ErrorClass::CannotLoadStateStoreUncategorized {
+            return false;
+        }
+        self.state_is_gone(&root.location)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(target: "krishiv::mv", error = %e,
+                    "the saved state of a materialized view was not checked");
+                false
+            })
     }
 
     /// Runs on the pending root, or else on the saved state, until the versions of this refresh are read.
@@ -311,6 +340,55 @@ impl Session {
                 "a failed refresh of a materialized view did not record that its state is of no use");
         }
     }
+}
+
+/// Why the changes of the sources do not lead from what the saved state read to the versions of this refresh, if they do
+/// not. The plan does not show it: a column dropped and added again has its old name and type, and other values.
+///
+/// Rows removed without change data are left to the run, which reads exactly the versions it needs.
+async fn changed_source(
+    state: &MvState,
+    view: &View<'_>,
+) -> Result<Option<RefreshReason>, KrishivError> {
+    let catalog = &view.analysis.env.catalog;
+    let mut tables = None;
+    for (root, now) in view.maintained.reads() {
+        let Some(read) = state.source_reads.get(&root).filter(|read| **read != now) else {
+            continue;
+        };
+        let tables = match &tables {
+            Some(tables) => tables,
+            None => tables.insert(
+                catalog
+                    .delta_columns_read(&view.analysis.analyzed.plan)
+                    .await?,
+            ),
+        };
+        let Some(table) = tables.get(&root) else {
+            return Err(internal(
+                "a view's source is not a table that its query reads",
+            ));
+        };
+        let read = (catalog.delta.mv_table(&table.source)?)
+            .source_changes(
+                read.version,
+                Some(now.version),
+                &read.table_id,
+                table.columns.as_ref(),
+            )
+            .await?;
+        match read.change {
+            SourceChange::SchemaChanged => return Ok(Some(RefreshReason::SourceSchemaChanged)),
+            SourceChange::TableReplaced | SourceChange::HistoryExpired => {
+                return Ok(Some(RefreshReason::ExpiredSourceSnapshot));
+            }
+            SourceChange::Unchanged
+            | SourceChange::Appended
+            | SourceChange::Changed
+            | SourceChange::NoUndo(_) => {}
+        }
+    }
+    Ok(None)
 }
 
 async fn newest(table: &DeltaMvTable, query_id: &str) -> Result<Option<OwnCommit>, KrishivError> {

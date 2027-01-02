@@ -434,7 +434,7 @@ fn explain_incremental_fp_fallback() {
     let s = tpch();
     let text = explain_sql(
         &s,
-        "EXPLAIN INCREMENTAL SELECT n_regionkey, sum(CAST(n_nationkey AS DOUBLE)) AS s \
+        "EXPLAIN INCREMENTAL SELECT n_regionkey, stddev(n_nationkey) AS s \
          FROM nation GROUP BY n_regionkey",
     );
     assert_eq!(

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The state of `RecomputeGroupsOp` (0.4 M1 design §2 rows "SUM over float/double; AVG non-decimal; VAR/STDDEV",
+//! The state of `RecomputeGroupsOp` (0.4 M1 design §2 rows "SUM over float/double; AVG over float/double; VAR/STDDEV",
 //! "MIN/MAX" (ADR 0017 update 2026-12-23) and "first/last/any_value/collect_*", R10 one rule per node, §3 states `groups` and `out`; engine commit 7a,
 //! pure: no state backend, no epochs).
 //!

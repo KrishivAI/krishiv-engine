@@ -1012,32 +1012,36 @@ fn q2_twins_after_grant_across_namespaces_and_views() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
-/// The saved state of a view holds rows of its sources: no grant on the view opens it, by any spelling of the path. Its
-/// owner reads it.
+/// The saved state of a view holds rows of its sources: no right on the view opens it, by any spelling of the path.
 #[test]
 fn the_saved_state_of_a_view_is_closed_to_its_readers() {
     let w = World::new();
     table(&w, "t");
     let (root, ana) = (w.admin(), w.user("ana"));
     ok(&root, "GRANT SELECT ON TABLE t TO user:ana");
-    ok(&root, "GRANT CREATE ON SCHEMA default TO user:ana");
-    ok(&ana, "CREATE TABLE own (a INT, b INT) USING parquet");
-    ok(&ana, "INSERT INTO own VALUES (1, 2)");
-    let with_state = |name: &str| {
-        let table = w.dir.path().join("wh").join(name);
-        let part = std::fs::read_dir(&table)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .find(|p| p.extension().is_some_and(|e| e == "parquet"))
-            .unwrap();
-        for folder in ["_krishiv_state/q", "_KRISHIV_STATE/q"] {
-            let folder = table.join(folder);
-            std::fs::create_dir_all(&folder).unwrap();
-            std::fs::copy(&part, folder.join("rows.parquet")).unwrap();
-        }
-        table.display().to_string()
-    };
-    let (t, own) = (with_state("t"), with_state("own"));
+    ok(&root, "GRANT MODIFY ON TABLE t TO user:mod");
+    ok(&root, "GRANT DROP ON TABLE t TO user:dropper");
+    ok(&root, "GRANT CREATE ON SCHEMA default TO user:own");
+    let own = w.user("own");
+    ok(&own, "CREATE TABLE mine (a INT, b INT) USING parquet");
+    ok(&own, "INSERT INTO mine VALUES (1, 2)");
+    let wh = w.dir.path().join("wh");
+    let t = w.dir.path().join("wh").join("t");
+    let part = std::fs::read_dir(&t)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "parquet"))
+        .unwrap();
+    for folder in ["_krishiv_state/q", "_KRISHIV_STATE/q"] {
+        let folder = t.join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::copy(&part, folder.join("rows.parquet")).unwrap();
+    }
+    let state = wh.join("mine").join("_krishiv_state/q");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::copy(&part, state.join("rows.parquet")).unwrap();
+    let mine = wh.join("mine");
+    let t = t.display();
     let read = |path: &str| format!("SELECT * FROM parquet.`{t}{path}`");
     assert_eq!(ok(&ana, &read("")), 1);
     assert_eq!(ok(&root, &read("/_krishiv_state/q/rows.parquet")), 1);
@@ -1072,13 +1076,23 @@ fn the_saved_state_of_a_view_is_closed_to_its_readers() {
             expect(reader, &read(path), true, &mut bad);
         }
     }
+    // Nor do the rights to change or drop the view, or its ownership.
+    let file = "/_krishiv_state/q/rows.parquet";
+    denied(&w.user("mod"), &read(file));
+    denied(&w.user("dropper"), &read(file));
+    let of_mine = |path: &str| format!("SELECT * FROM parquet.`{}{path}`", mine.display());
+    assert_eq!(ok(&own, &of_mine("")), 1);
+    denied(&own, &of_mine(file));
+    denied(
+        &w.user("mod"),
+        &format!("INSERT OVERWRITE DIRECTORY '{t}/_krishiv_state/q' USING parquet SELECT 1 AS a"),
+    );
+    assert_eq!(ok(&root, &read(file)), 1);
     assert!(bad.is_empty(), "{bad:#?}");
-    let state = format!("SELECT * FROM parquet.`{own}/_krishiv_state/q/rows.parquet`");
-    assert_eq!(ok(&ana, &state), 1, "the owner");
-    denied(&writers[0], &state);
 }
 
-/// `#` and `?` are part of a local name: a grant on `p` is not one on its neighbour `p#1`.
+/// In a local path `#` is part of a name and `?` a wildcard, and neither ends the path: a grant on `p` covers
+/// neither its neighbour `p#1` nor the pattern `p?1`.
 #[test]
 fn a_path_grant_stops_at_a_neighbour_with_a_hash_or_question_mark() {
     let w = World::new();
