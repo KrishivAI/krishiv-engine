@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `system.materialized_views` and `system.mv_refreshes`: the materialized views a caller owns (all of
 //! them with MANAGE) and their last refreshes, newest first. A failed refresh shows its error class, never
-//! its message. A value the engine does not know yet is null. Without the `delta` feature both are empty.
+//! its message. A source that is the table of another view the caller sees has that view's name, as in `name`;
+//! any other source is the store and the root of its table. A value the engine does not know yet is null.
+//! Without the `delta` feature both are empty.
 
 use std::sync::Arc;
 
@@ -153,10 +155,13 @@ mod data {
 
 #[cfg(feature = "delta")]
 mod data {
+    use std::collections::{BTreeSet, HashMap};
+
     use krishiv_plan::ivm::reason::RefreshReason;
 
     use super::{RefreshRow, Sources, ViewRow};
-    use crate::mv::store::{MvEntry, MvOwner, RefreshOutcome, RefreshRecord};
+    use crate::mv::data_time::root_key;
+    use crate::mv::store::{MvEntry, MvOwner, MvStorage, RefreshOutcome, RefreshRecord};
 
     /// The views the caller may see: its own, all with MANAGE, none inside a definer's statement.
     fn visible(sources: &Sources) -> Vec<(MvEntry, Vec<RefreshRecord>)> {
@@ -208,8 +213,36 @@ mod data {
         record.started_us.checked_add(duration)
     }
 
+    /// The quoted names of `views`, by the root and the id of the table each one's rows are in.
+    struct Tables(HashMap<(String, String), String>);
+
+    impl Tables {
+        fn of<'a>(views: impl Iterator<Item = &'a MvEntry>) -> Self {
+            let table = |entry: &MvEntry| {
+                let MvStorage::Lake { location, .. } = &entry.storage;
+                let at = (root_key(location), entry.table_id.clone()?);
+                Some((at, crate::pipelines::quoted(&entry.name)))
+            };
+            Self(views.filter_map(table).collect())
+        }
+
+        /// How `system.materialized_views` names the source recorded as `<store> <root>`, read at
+        /// `<table id>@<version>` ([`crate::delta::DeltaReads::root_version`]). The id tells a view's table
+        /// from another that has been at its root.
+        fn name(&self, source: &str, at: &str) -> String {
+            let root = source.rsplit_once(' ').map_or(source, |(_, root)| root);
+            let id = at.rsplit_once('@').map_or(at, |(id, _)| id);
+            self.0
+                .get(&(root_key(root), id.to_owned()))
+                .map_or_else(|| source.to_owned(), Clone::clone)
+        }
+    }
+
     pub(super) fn views(sources: &Sources) -> Vec<ViewRow> {
-        visible(sources)
+        let visible = visible(sources);
+        // Only the views the caller sees: a source never tells the name of another's view.
+        let tables = Tables::of(visible.iter().map(|(entry, _)| entry));
+        visible
             .into_iter()
             .map(|(entry, history)| {
                 let last = history.last();
@@ -236,7 +269,16 @@ mod data {
                     last_refresh_kind: last.map(|_| FULL.to_owned()),
                     last_refresh_reason: reason.cloned(),
                     last_refresh_reason_text: reason.map(|id| reason_text(id)),
-                    sources: entry.state.source_versions.keys().cloned().collect(),
+                    // An entry written before `source_tables` has the versions only.
+                    sources: entry
+                        .state
+                        .source_tables
+                        .iter()
+                        .chain(&entry.state.source_versions)
+                        .map(|(source, at)| tables.name(source, at))
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .collect(),
                     row_count,
                     error_class,
                     primary_key: (!key.is_empty()).then(|| key.join(", ")),
