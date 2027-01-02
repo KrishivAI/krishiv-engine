@@ -43,7 +43,11 @@ Paths are relative to this crate.
   pipeline catalog at least `term << 32`, the term being the number of the head this server opened the catalog with). After the
   epoch is read and before the query runs, `catalog_file.rs` `Tenure::check` asks the store whether this server still writes the
   catalog, so a replaced server never commits above the new one. A term below the stored epochs (a restored catalog) is no
-  refusal. A member the run planned
+  refusal. The commit depends on the table as it was when the epoch was read (`MvTable::seen`, `MvCommit::with_seen`), so a
+  replaced server does not write over a table that another pipeline committed since. When another commit came between
+  (`NoOp`, or a commit conflict), a server that still has the catalog reads the table again and commits with the next epoch, at
+  most `COMMIT_ATTEMPTS` times; the rows are not computed again. A member that another pipeline owns by then is
+  `KRISHIV_PIPELINE_DATASET_OWNED`: a deploy does not wait for the runs at work. A member the run planned
   as incremental is therefore recorded as `full`, reason `full_recompute_only` (`Refresher::effective`). Each member is
   analyzed in a session of its own as the owner, with the configuration of the deploy. Limits: only SQL materialized views in a declared Iceberg
   catalog (others `KRISHIV_UNSUPPORTED_FEATURE`); the table must exist already and have no `NOT NULL` column; the result is held
@@ -52,7 +56,7 @@ Paths are relative to this crate.
   modify such a table and that it exists. Each refresh asks the right again before the table is loaded; `declared_mv_sink` then
   refuses, before the query runs, a table that takes no writes or has a `NOT NULL` column (`KRISHIV_MV_TABLE_METADATA_UNSUPPORTED`).
   The commit frees the table's cached relations (`invalidate_table`, as the other write paths).
-  End to end over a fake REST catalog: `krishiv-catalogs` `src/declared/pipeline_tests.rs`
+  End to end over a fake REST catalog: `krishiv-catalogs` `src/declared/pipeline_tests.rs`, `pipeline_server_tests.rs`
 - `src/pipeline_graph.rs` (P4-T044) the dataflow graph a Krishiv Pipelines client defines before it runs: `PipelineGraphBuilder`
   holds definitions (SQL text or relation bytes), never plans; `finish` finds duplicates and an empty graph at the start, as Spark
   does. `pipeline_graph/auto_cdc.rs` `AutoCdcSpec` is an Auto CDC flow from SQL or Connect, with one check for both.

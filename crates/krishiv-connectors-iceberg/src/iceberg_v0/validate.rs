@@ -282,9 +282,23 @@ pub(crate) struct Validation {
     /// the sink's newest commit on the branch must be of its lineage
     /// ([`Self::admit_writer`]).
     pub(crate) writer: Option<SinkLineage>,
+    /// The head of the branch the caller decided on (`MvCommit::with_seen`; `Some(None)`: no
+    /// snapshot): a snapshot after it with another sink's mark refuses the write, on every
+    /// base, the first included ([`Self::marked_since_seen`]). `None`: not checked.
+    pub(crate) seen: Option<Option<i64>>,
     /// A picked snapshot (`maintenance/cherrypick.rs`): checked against each rebase's metadata
     /// in place of the checks above.
     pub(crate) cherry_pick: Option<super::maintenance::cherrypick::Pick>,
+}
+
+/// Why a write that depends on the head its caller saw is refused
+/// ([`Validation::marked_since_seen`]).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SeenChange {
+    /// A snapshot after it with another sink's mark.
+    Marked(i64, SinkMark),
+    /// The history of the branch, whose head this is, does not lead back to it.
+    Gone(Option<i64>),
 }
 
 impl Default for Validation {
@@ -320,6 +334,7 @@ impl Validation {
             pinned_head: false,
             load_first: false,
             writer: None,
+            seen: None,
             cherry_pick: None,
         }
     }
@@ -396,6 +411,31 @@ impl Validation {
             Some(writer) => lineage.admit(mark, table, &writer),
             None => Ok(()),
         }
+    }
+
+    /// What refuses the write on `branch` of `m` since [`Self::seen`]: a snapshot with the mark
+    /// of another sink, or the head when the history no longer leads back to the one seen (it
+    /// was rolled back or expired), since a commit of another sink may be missing from it.
+    pub(crate) fn marked_since_seen(&self, m: &TableMetadata, branch: &str) -> Option<SeenChange> {
+        let seen = self.seen?;
+        let history = ref_history(m, branch);
+        let mut complete = seen.is_none();
+        for id in &history {
+            if Some(*id) == seen {
+                return None;
+            }
+            let Some(snapshot) = m.snapshot_by_id(*id) else {
+                complete = false;
+                break;
+            };
+            let other = marked(&snapshot.summary().additional_properties)
+                .map(|(mark, _)| mark)
+                .filter(|mark| self.own_mark.as_ref().is_none_or(|(own, _)| own != mark));
+            if let Some(mark) = other {
+                return Some(SeenChange::Marked(*id, mark));
+            }
+        }
+        (!complete).then(|| SeenChange::Gone(history.first().copied()))
     }
 
     fn added_data(&self) -> bool {

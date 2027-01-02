@@ -367,6 +367,15 @@ impl fmt::Display for MetadataChange {
     }
 }
 
+/// The head of a table and a sink's newest commit in it, read in one load ([`MvTable::seen`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableSeen {
+    /// The head, for [`MvCommit::with_seen`].
+    pub head: TableVersion,
+    /// The newest commit carrying the sink's mark.
+    pub newest_own: Option<OwnCommit>,
+}
+
 /// The MV-only calls on an MV's lake table (ADR 0018 item 6). Each reads metadata only.
 pub trait MvTable: Send + Sync {
     /// The commits after `since` up to the head, classified. `table_id` is the catalog
@@ -387,6 +396,17 @@ pub trait MvTable: Send + Sync {
         &'a self,
         own: &'a SinkMark,
     ) -> BoxFuture<'a, Result<Option<OwnCommit>>>;
+
+    /// The table's head together with the newest commit carrying `own`. A format that does not
+    /// say answers an internal error.
+    fn seen<'a>(&'a self, own: &'a SinkMark) -> BoxFuture<'a, Result<TableSeen>> {
+        Box::pin(async move {
+            Err(InternalError {
+                message: format!("the table of {own} does not give its head"),
+            }
+            .into())
+        })
+    }
 }
 
 /// One MV sink commit's identity: the mark, the epoch (group commit) `c` and the source
@@ -398,6 +418,7 @@ pub struct MvCommit {
     source_versions: BTreeMap<String, String>,
     max_attempts: usize,
     writer: Option<SinkLineage>,
+    seen: Option<TableVersion>,
 }
 
 impl MvCommit {
@@ -410,7 +431,24 @@ impl MvCommit {
             source_versions,
             max_attempts: MAX_DELTA_ATTEMPTS,
             writer: None,
+            seen: None,
         }
+    }
+
+    /// Makes an overwrite depend on the table as it was at `head` ([`MvTable::seen`]): it is
+    /// refused when a commit of another sink's mark came after that version, or when the table
+    /// no longer tells. Commits without a mark do not refuse it. A format that cannot check
+    /// this refuses the commit; only an overwrite reads it.
+    #[must_use]
+    pub fn with_seen(mut self, head: TableVersion) -> Self {
+        self.seen = Some(head);
+        self
+    }
+
+    /// The version an overwrite depends on.
+    #[must_use]
+    pub fn seen(&self) -> Option<&TableVersion> {
+        self.seen.as_ref()
     }
 
     /// Records the committing run, and refuses the commit when the sink's newest commit is of
