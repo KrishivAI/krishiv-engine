@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use krishiv_common::error::{
     ErrorClass, KrishivCatalogFailure, KrishivCatalogTableUnsupported, KrishivError,
 };
-use krishiv_connectors_iceberg::plan::{ReadDialect, VersionSpec};
+use krishiv_connectors_iceberg::plan::{ReadDialect, TableSnapshot, VersionSpec};
 use krishiv_connectors_iceberg::{
     IcebergTable, IcebergTableProvider, PointerStore, StorageRegistration,
 };
@@ -532,13 +532,10 @@ async fn load_iceberg(
     .await
 }
 
-/// An Iceberg table's columns as Spark reads it: its current schema, names and types as the
-/// metadata file has them (the metastore's mirror lower-cases names and loses types), `doc` as
-/// the comment.
-fn iceberg_columns(
-    table: &IcebergTable,
-) -> Result<(Vec<TableColumn>, BTreeMap<String, String>), KrishivError> {
-    let current = table.snapshot(&VersionSpec::Current)?;
+/// An Iceberg table's columns as Spark reads it at `current`, its current state: names and types
+/// as the metadata file has them (the metastore's mirror lower-cases names and loses types), `doc`
+/// as the comment.
+fn iceberg_columns(current: &TableSnapshot) -> (Vec<TableColumn>, BTreeMap<String, String>) {
     let mut columns = Vec::new();
     let mut comments = BTreeMap::new();
     for f in current.schema.fields() {
@@ -551,7 +548,7 @@ fn iceberg_columns(
             comments.insert(f.name().to_owned(), c.to_owned());
         }
     }
-    Ok((columns, comments))
+    (columns, comments)
 }
 
 /// Whether a table with the columns `read` answers a query analyzed over `analyzed`. A metastore
@@ -605,13 +602,14 @@ impl<M: Metastore> MetastoreDeclared<M> {
                     committer,
                 )
                 .await?;
-                let (columns, comments) = iceberg_columns(&iceberg)?;
+                let current = iceberg.snapshot(&VersionSpec::Current)?;
+                let (columns, comments) = iceberg_columns(&current);
                 meta.columns = columns;
                 meta.column_comments = comments;
-                // Together: an identity without a version says the table has no snapshot.
-                meta.pin = iceberg
-                    .current_snapshot_id()
-                    .map(|v| TableVersion(v).into());
+                // With the schema when it is not the snapshot's own: a column dropped and added
+                // again leaves the snapshot, the names and the types as they were. Together with
+                // the identity: one without a version says the table has no snapshot.
+                meta.pin = iceberg.pin(&current);
                 meta.identity = Some(iceberg_identity(
                     iceberg.table_uuid(),
                     Some("main"),
@@ -668,7 +666,8 @@ impl<M: Metastore> MetastoreScan<M> {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .push(registration);
-                if !readable_as(&iceberg_columns(&table)?.0, &self.table.meta.columns) {
+                let current = table.snapshot(&VersionSpec::Current)?;
+                if !readable_as(&iceberg_columns(&current).0, &self.table.meta.columns) {
                     return Err(refused(
                         &self.relation,
                         &format!(

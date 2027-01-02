@@ -15,7 +15,7 @@ use krishiv_connectors_iceberg::testing::{LocalIo, write_table};
 use krishiv_plan::{TableFormatIdentity, TableRead, TableStorage, TableVersion};
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogDeclarations, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{
-    CatalogCaller, CatalogFactory, CatalogSetup, ScanInputs, ScopedStores,
+    CatalogCaller, CatalogFactory, CatalogSetup, LoadedDeclared, ScanInputs, ScopedStores,
 };
 use krishiv_session::{EngineRuntime, Session};
 use krishiv_store::egress::PrivateAddresses;
@@ -23,7 +23,7 @@ use thrift::protocol::{TListIdentifier, TOutputProtocol, TStructIdentifier, TTyp
 
 use super::HiveFactory;
 use super::metastore_test_tables::{
-    EVOLVED_QUERY, delta_table, evolved_iceberg, evolved_result, evolved_rows,
+    EVOLVED_QUERY, delta_table, evolved_iceberg, evolved_result, evolved_rows, readd_name,
 };
 use super::read_tests::{pairs, rows};
 use super::tests::{FORM, deps, ident};
@@ -119,6 +119,33 @@ fn session(address: &str) -> Session {
     Session::builder().runtime(runtime).build().unwrap()
 }
 
+/// Loads of `db.t` from a catalog over the metastore at `address`, as a query makes them: with its
+/// scan inputs, so that the load reads the table's own metadata under `dir`.
+fn loader(
+    address: &str,
+    dir: &Path,
+) -> impl Fn(TableRead) -> Result<Option<LoadedDeclared>, KrishivError> + use<> {
+    let uri = format!("thrift://{address}");
+    let built = HiveFactory
+        .build(
+            &declaration(&[
+                ("krishiv.catalog.hms.type", "hive"),
+                ("krishiv.catalog.hms.uri", uri.as_str()),
+            ])
+            .unwrap(),
+            &deps(DeclMode::Embedded, PrivateAddresses::Allow),
+        )
+        .unwrap();
+    let io = LocalIo::new(dir).unwrap();
+    move |read| {
+        let config = Arc::new(Config::new());
+        let stores = ScopedStores::new(Arc::clone(&config), Arc::clone(io.io().scheduler()), "/");
+        let inputs = ScanInputs::new(io.io(), io.paths(), config, 1, stores);
+        let caller = CatalogCaller::server("hms");
+        block_on(built.load_declared_with(&caller, &ident(&["db"], "t"), read, FORM, Some(inputs)))
+    }
+}
+
 fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
     block_on(async { s.sql(sql).await?.collect().await })
 }
@@ -187,6 +214,48 @@ fn an_iceberg_table_reads_with_the_schema_of_its_metadata_file() {
     server.join().unwrap();
 }
 
+/// A schema change without a commit keeps the snapshot, so the pin names the schema too: only the
+/// state the plan was made over answers it again.
+#[test]
+fn an_iceberg_tables_pin_names_a_schema_that_is_not_its_snapshots() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = iceberg(dir.path(), vec![("id", "bigint"), ("name", "string")]);
+    let location = t.params[1].1.clone();
+    let (address, _server) = metastore(1, t);
+    let load = loader(&address, dir.path());
+    let pin = |read| load(read).map(|t| t.unwrap().meta.pin.unwrap());
+
+    let before = pin(TableRead::Current).unwrap();
+    assert_eq!(before.schema_id, None, "the snapshot's own schema");
+    readd_name(&location);
+    let after = pin(TableRead::Current).unwrap();
+    assert_eq!(after.version, before.version);
+    assert_eq!(after.schema_id, Some(1));
+
+    assert_eq!(pin(TableRead::Pinned(after)).unwrap(), after);
+    assert!(pin(TableRead::Pinned(before)).is_err());
+}
+
+/// A column dropped and added again with its name and type is another column: what the relation
+/// cache holds of the old one does not answer for it.
+#[test]
+fn a_cached_iceberg_table_does_not_answer_for_a_column_added_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = iceberg(dir.path(), vec![("id", "bigint"), ("name", "string")]);
+    let location = t.params[1].1.clone();
+    let (address, _server) = metastore(1, t);
+    let s = session(&address);
+    run(&s, "CACHE TABLE hms.db.t").unwrap();
+    assert!(s.cache_reserved() > 0);
+    let query = "SELECT id, coalesce(name, 'null') FROM hms.db.t";
+    assert_eq!(rows(&s, query), pairs(&[(1, "a"), (2, "b"), (3, "c")]));
+    readd_name(&location);
+    assert_eq!(
+        rows(&s, query),
+        pairs(&[(1, "null"), (2, "null"), (3, "null")])
+    );
+}
+
 /// Spark registers a Delta table with no usable columns and its directory as the serde `path`;
 /// the location is a placeholder. The load reads the columns from the log.
 #[test]
@@ -225,26 +294,7 @@ fn a_spark_delta_table_names_its_version_and_its_id() {
         params: vec![("spark.sql.sources.provider", "delta".to_owned())],
     };
     let (address, _server) = metastore(1, t);
-    let uri = format!("thrift://{address}");
-    let built = HiveFactory
-        .build(
-            &declaration(&[
-                ("krishiv.catalog.hms.type", "hive"),
-                ("krishiv.catalog.hms.uri", uri.as_str()),
-            ])
-            .unwrap(),
-            &deps(DeclMode::Embedded, PrivateAddresses::Allow),
-        )
-        .unwrap();
-    let caller = CatalogCaller::server("hms");
-    // Inside a query (inputs present), so the load reads the Delta log.
-    let io = LocalIo::new(dir.path()).unwrap();
-    let load = |read| {
-        let config = Arc::new(Config::new());
-        let stores = ScopedStores::new(Arc::clone(&config), Arc::clone(io.io().scheduler()), "/");
-        let inputs = ScanInputs::new(io.io(), io.paths(), config, 1, stores);
-        block_on(built.load_declared_with(&caller, &ident(&["db"], "t"), read, FORM, Some(inputs)))
-    };
+    let load = loader(&address, dir.path());
     let meta = load(TableRead::Current).unwrap().unwrap().meta;
     assert_eq!(meta.version(), Some(TableVersion(0)));
     let identity = meta.identity.unwrap();
