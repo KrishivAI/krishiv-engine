@@ -153,7 +153,7 @@ is also attached.
 ```bash
 cargo add krishiv                 # the library
 cargo install krishiv-cli         # the `krishiv` command, from source: the embedded CLI (`krishiv sql`), no `krishiv server`
-cargo install krishiv-cli --features ui,flight-sql,connect,cloud,delta,iceberg,catalog-iceberg-rest   # with the server and the web console
+cargo install krishiv-cli --features ui,flight-sql,connect,cloud,delta,iceberg,catalog-iceberg-rest,kafka   # with the server and the web console
 ```
 
 What each feature adds to `cargo install krishiv-cli` (features add up; `ui` implies `server`):
@@ -167,6 +167,8 @@ What each feature adds to `cargo install krishiv-cli` (features add up; `ui` imp
 | `connect` | the Spark Connect endpoint and the Python UDF workers |
 | `cloud` | cloud object stores |
 | `delta`, `iceberg`, `catalog-iceberg-rest` | Delta tables, Iceberg tables, and Iceberg REST catalogs |
+| `streaming` | structured streaming (`readStream`, `writeStream`) |
+| `kafka` | the [Kafka source and sink](../connectors/kafka.md); implies `streaming` |
 
 The default `cargo install krishiv-cli` build has no `krishiv server` and no web console; the prebuilt binaries and the Docker image carry them. [Packaging matrix](../reference/packaging.md) lists each artifact's features. Building needs Rust 1.97 or newer. Features are additive; the [Rust reference](../reference/rust/index.md) lists them.
 
@@ -193,7 +195,7 @@ Python 3.11 to 3.14 on every platform with a wheel. On Windows, install the Linu
 
 The 0.3.2 release binary is built with `server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest` (no
 `oidc`, no Kafka); a build without a feature refuses its tables (`DATA_SOURCE_NOT_FOUND` for Delta). The Python wheel
-has no Flight SQL. A source build gets the same set with those cargo features.
+has no Flight SQL. From 0.4 the release binary, the image and the Python wheel also have `streaming` and `kafka`. A source build gets the same set with those cargo features.
 
 ## Check the install
 

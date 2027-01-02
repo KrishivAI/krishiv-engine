@@ -37,6 +37,8 @@ on:
       - crates/krishiv-common/src/cpu.rs
       - crates/krishiv-cli/src/main.rs
       - .github/scripts/release-smoke.sh
+      - .github/scripts/kafka-smoke.sh
+      - .github/scripts/kafka_smoke.py
       - .github/scripts/console-smoke.sh
       - .github/scripts/pgo-check-mode.sh
 
@@ -54,10 +56,11 @@ env:
   # Read at build time by krishiv-session (the `git_sha` label of `krishiv.build.info`).
   KRISHIV_GIT_SHA: ${{ github.sha }}
   # Released binaries carry `krishiv server`, the web console (ADR 0024) and the 0.3 headline features: Spark Connect
-  # with the UDF worker pool (connect), Arrow Flight SQL, cloud object stores, Delta and Iceberg tables, and declared
-  # Iceberg REST catalogs. The crate's default features stay the embedded build the size and dependency budgets
+  # with the UDF worker pool (connect), Arrow Flight SQL, cloud object stores, Delta and Iceberg tables, declared
+  # Iceberg REST catalogs, and structured streaming with the Kafka
+  # source. The crate's default features stay the embedded build the size and dependency budgets
   # measure; the release binary is larger (its size is printed by each build step).
-  RELEASE_FEATURES: server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity,mcp,telemetry-logs
+  RELEASE_FEATURES: server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity,mcp,telemetry-logs,streaming,kafka
 
 jobs:
   # Not for the pull-request run of this file, nor for the main-push and nightly builds. The merge queue skips Miri, the fuzz-target build and
@@ -185,6 +188,7 @@ jobs:
           "out/$ARTIFACT" sql -e "SELECT 1"
           .github/scripts/console-smoke.sh "out/$ARTIFACT"
           .github/scripts/release-smoke.sh "out/$ARTIFACT"
+          .github/scripts/kafka-smoke.sh server "out/$ARTIFACT"
       # The old-CPU path: user-mode QEMU with a pre-AVX2 CPU (Nehalem). The
       # v3 binary must exit cleanly with a message naming the missing
       # features and the compat binary; the compat binary must start.

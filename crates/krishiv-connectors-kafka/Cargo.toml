@@ -12,9 +12,11 @@ categories.workspace = true
 publish = true
 
 [features]
-# `KafkaSourceFactory`: `readStream.format("kafka")` on the session's stream source registry (design 0.4-S9).
-# The engine crates are for the factory alone; the source itself is built on the connector SDK.
+# `KafkaSourceFactory` and `KafkaSinkFactory`: `format("kafka")` of `readStream` and `writeStream` on the
+# session's registries (design 0.4-S9). The source itself is built on the connector SDK alone; the sink is an engine
+# sink, because the SDK has no sink with exactly-once progress marks.
 session = [
+    "dep:arrow-cast",
     "dep:krishiv-common",
     "dep:krishiv-exec",
     "dep:krishiv-session",
@@ -25,8 +27,10 @@ session = [
 [dependencies]
 arrow-array.workspace = true
 arrow-buffer.workspace = true
+arrow-cast = { workspace = true, optional = true }
 arrow-schema.workspace = true
 futures = { workspace = true, features = ["alloc"] }
+getrandom.workspace = true
 krafka.workspace = true
 krishiv-common = { path = "../krishiv-common", version = "=0.3.0", optional = true }
 krishiv-connector-sdk = { path = "../krishiv-connector-sdk", version = "=0.0.3" }
@@ -35,7 +39,7 @@ krishiv-session = { path = "../krishiv-session", version = "=0.3.0", features = 
 krishiv-stream = { path = "../krishiv-stream", version = "=0.3.0", optional = true }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0", optional = true }
 serde_json = { workspace = true, features = ["std"] }
-tokio = { workspace = true, features = ["sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
@@ -46,10 +50,15 @@ krishiv-exec = { path = "../krishiv-exec" }
 krishiv-memory = { path = "../krishiv-memory" }
 krishiv-stream = { path = "../krishiv-stream" }
 krishiv-types = { path = "../krishiv-types" }
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time"] }
 
 [[test]]
 name = "session"
+required-features = ["session"]
+
+[[test]]
+name = "sink"
 required-features = ["session"]
 
 [lints]

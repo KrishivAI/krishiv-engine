@@ -23,9 +23,10 @@ use futures::FutureExt;
 use futures::future::BoxFuture;
 use krafka::admin::{ListOffsetsOptions, OffsetSpec, TopicPartition};
 use krafka::consumer::{AutoOffsetReset, Consumer, IsolationLevel};
-use krafka::{ConsumerRecord, Kafka, KrafkaError, TimestampType};
+use krafka::{ConsumerRecord, KrafkaError, TimestampType};
 use krishiv_connector_sdk::{ConnectorError, SourceOffset, SplitEvent, SplitReader};
 
+use crate::client::Client;
 use crate::error::{self, REDACTED, Result, internal};
 use crate::options::{Hidden, KafkaOptions};
 use crate::source::{Tp, encode_offset, headers_type, name, timestamp_arrow, unknown_partition};
@@ -35,7 +36,7 @@ const POLL: Duration = Duration::from_millis(100);
 
 /// Reads `[from, to)` of one partition.
 pub(crate) struct KafkaReader {
-    kafka: Kafka,
+    kafka: Client,
     consumer: Consumer,
     tp: Tp,
     /// The next offset to read.
@@ -77,7 +78,7 @@ pub(crate) struct KafkaReader {
 impl KafkaReader {
     /// A consumer assigned to the partition and positioned at `from`.
     pub(crate) async fn open(
-        kafka: Kafka,
+        kafka: Client,
         options: &KafkaOptions,
         tp: Tp,
         from: i64,

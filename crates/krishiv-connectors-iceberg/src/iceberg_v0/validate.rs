@@ -99,11 +99,12 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use iceberg::io::FileIO;
-use iceberg::spec::{FormatVersion, Operation, Snapshot, TableMetadata};
-use krishiv_common::error::KrishivError;
-use krishiv_exec::mv_table::{SINK_WRITER, SinkLineage, SinkMark, StoredWriter};
+use iceberg::spec::{FormatVersion, Operation, SchemaRef, Snapshot, TableMetadata};
+use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
+use krishiv_exec::mv_table::{SINK_WRITER, SinkFence, SinkLineage, SinkMark, StoredWriter};
 use krishiv_io::PushdownExpr;
 
 use super::filter::{PartitionKey, partition_key};
@@ -202,6 +203,237 @@ pub(crate) struct PartitionSet {
     pub(crate) text: String,
 }
 
+/// The newest mark of a stream sink that it has seen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SeenMark {
+    epoch: u64,
+    snapshot: i64,
+    sequence: i64,
+}
+
+/// What a running stream sink has seen of the table's history, for when its snapshots expire:
+/// which snapshots were made on top of the sink's newest mark. That never changes.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SeenHistory {
+    marked: Option<SeenMark>,
+    /// Each snapshot that the table had or named as a parent when the sink looked last, and
+    /// whether it is the one with the mark or above it (`None`: not known).
+    above: HashMap<i64, Option<bool>>,
+}
+
+impl SeenHistory {
+    /// `self` with what `m` shows.
+    pub(crate) fn with(&self, m: &TableMetadata, branch: &str, mark: &SinkMark) -> Self {
+        let mark_of = |s: &Snapshot| {
+            let (of, epoch) = marked(&s.summary().additional_properties)?;
+            (of == *mark).then(|| SeenMark {
+                epoch,
+                snapshot: s.snapshot_id(),
+                sequence: s.sequence_number(),
+            })
+        };
+        let on_branch = ref_history(m, branch)
+            .into_iter()
+            .find_map(|id| mark_of(m.snapshot_by_id(id)?));
+        // A lower epoch is what a rollback left: the lost mark is the one to look for. One that
+        // the branch never showed counts too, when a rollback came before the sink looked.
+        let mut newest = self.marked;
+        if let Some(found) = on_branch
+            && newest.is_none_or(|seen| found.epoch >= seen.epoch)
+        {
+            newest = Some(found);
+        }
+        for found in m.snapshots().filter_map(|s| mark_of(s)) {
+            if newest.is_none_or(|seen| found.epoch > seen.epoch) {
+                newest = Some(found);
+            }
+        }
+        let same = newest.map(|n| n.snapshot) == self.marked.map(|n| n.snapshot);
+        let before = |id: i64| {
+            let known = *self.above.get(&id)?;
+            if same {
+                return known;
+            }
+            // The mark is newer than each snapshot that the sink saw without it.
+            newest
+                .is_some_and(|n| !self.above.contains_key(&n.snapshot))
+                .then_some(false)
+        };
+        let above = newest.map_or_else(
+            || {
+                let named = m.snapshots().filter_map(|s| s.parent_snapshot_id());
+                let ids = m.snapshots().map(|s| s.snapshot_id()).chain(named);
+                ids.map(|id| (id, None)).collect()
+            },
+            |newest| above_mark(m, newest, before),
+        );
+        Self {
+            marked: newest,
+            above,
+        }
+    }
+
+    /// Whether the newest mark, and that of any later epoch, is certainly not below `head`.
+    ///
+    /// A later one that the sink never saw is not below it either. It was made after the newest
+    /// mark that the sink saw, and a snapshot known not to be above that one is older than it, or
+    /// was seen, without a later mark, down to an older one or to the start of its history.
+    fn lost(&self, head: Option<i64>) -> bool {
+        head.is_some_and(|id| self.above.get(&id) == Some(&Some(false)))
+    }
+
+    /// How many snapshots are held.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.above.len()
+    }
+}
+
+/// Whether each snapshot of `m`, and each that one names as its parent, is the one with the mark
+/// or above it. `before` is what was known of a snapshot.
+fn above_mark(
+    m: &TableMetadata,
+    newest: SeenMark,
+    before: impl Fn(i64) -> Option<bool>,
+) -> HashMap<i64, Option<bool>> {
+    // What is below the mark is not above it.
+    let mut above: HashMap<i64, Option<bool>> = ancestry(m, Some(newest.snapshot))
+        .into_iter()
+        .map(|id| (id, Some(id == newest.snapshot)))
+        .collect();
+    let numbers = SequenceNumbers::of(m);
+    for s in m.snapshots() {
+        // From `s` down to the first snapshot with an answer, which is then the answer for all.
+        let (mut path, mut on_path) = (Vec::new(), HashSet::new());
+        let mut next = Some(s.snapshot_id());
+        let answer = loop {
+            let Some(id) = next else {
+                break Some(false);
+            };
+            if let Some(known) = above.get(&id) {
+                break known.or_else(|| path.iter().find_map(|id| before(*id)));
+            }
+            if !on_path.insert(id) {
+                break None;
+            }
+            path.push(id);
+            let Some(s) = m.snapshot_by_id(id) else {
+                let not_below = || numbers.not_below(newest.sequence, id).then_some(false);
+                break path.iter().find_map(|id| before(*id)).or_else(not_below);
+            };
+            next = s.parent_snapshot_id();
+        };
+        above.extend(path.into_iter().map(|id| (id, answer)));
+    }
+    above
+}
+
+/// The sequence numbers of a table's snapshots, as a proof of what is not below an expired one.
+struct SequenceNumbers {
+    taken: HashSet<i64>,
+    /// For each parent, the lowest number of a snapshot made on top of it.
+    first_child: HashMap<i64, i64>,
+}
+
+impl SequenceNumbers {
+    fn of(m: &TableMetadata) -> Self {
+        let mut first_child = HashMap::new();
+        for s in m.snapshots() {
+            if let Some(parent) = s.parent_snapshot_id() {
+                let first = first_child.entry(parent).or_insert(i64::MAX);
+                *first = s.sequence_number().min(*first);
+            }
+        }
+        Self {
+            taken: m.snapshots().map(|s| s.sequence_number()).collect(),
+            first_child,
+        }
+    }
+
+    /// Whether a snapshot with the number `own` is certainly not below `expired`, another one. An
+    /// expired snapshot is older than each one made on top of it, so the first of them bounds its
+    /// number. That number is between that one's and `own` if the snapshot is below it, and no
+    /// snapshot of the table has it.
+    fn not_below(&self, own: i64, expired: i64) -> bool {
+        self.first_child.get(&expired).is_some_and(|end| {
+            // Number 0 is of every snapshot of format version 1, also after an upgrade: no proof.
+            own > *end || (own > 0 && (own + 1..*end).all(|number| self.taken.contains(&number)))
+        })
+    }
+}
+
+/// A stream sink's mark on a branch, as a group of the sink is decided by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HeldMark {
+    /// The newest epoch whose mark the branch must hold.
+    pub(crate) committed_through: Option<u64>,
+    /// The epoch of the newest mark.
+    pub(crate) epoch: Option<u64>,
+    /// Whether the mark of `committed_through` is certainly lost: the branch was put back to an
+    /// older snapshot.
+    pub(crate) rolled_back: bool,
+}
+
+impl HeldMark {
+    /// Reads `mark` on `branch` of `m`, by a sink that has seen `seen`.
+    ///
+    /// A mark below `committed_through` is a loss when the history is complete down to it, or to
+    /// its first snapshot when there is none. A history that ends at an expired snapshot says
+    /// nothing by itself: the mark may have been below. It is a loss all the same when a snapshot
+    /// with a mark is still in the table off that history and cannot be below the gap: it is
+    /// newer by its sequence number than a snapshot made on top of the expired one, on whatever
+    /// branch, no expired snapshot fits between it and the first of those, or it was made on top
+    /// of a snapshot of that history, the expired one at its end included. Any other may be below
+    /// the gap, kept by a tag. Timestamps say nothing: a snapshot may be older than its parent by
+    /// the clock. So in format version 1, without sequence numbers, only the parents show a loss.
+    ///
+    /// A sink that has seen the mark also knows which snapshots were made on top of it, after they
+    /// and the mark expired too ([`SeenHistory`]): it is lost when the branch's head was not. An
+    /// older mark than that of `committed_through` shows the same.
+    pub(crate) fn on(
+        m: &TableMetadata,
+        branch: &str,
+        mark: &SinkMark,
+        committed_through: Option<u64>,
+        seen: &SeenHistory,
+    ) -> Self {
+        let history = ref_history(m, branch);
+        let line: HashSet<i64> = history.iter().copied().collect();
+        let left_line = |id: i64| ancestry(m, Some(id)).iter().any(|id| line.contains(id));
+        let epoch_of = |s: &Snapshot| {
+            let (of, epoch) = marked(&s.summary().additional_properties)?;
+            (of == *mark).then_some(epoch)
+        };
+        let known: Vec<&Snapshot> = history
+            .iter()
+            .filter_map(|id| m.snapshot_by_id(*id).map(AsRef::as_ref))
+            .collect();
+        let epoch = known.iter().find_map(|s| epoch_of(s));
+        let numbers = SequenceNumbers::of(m);
+        let above_gap = |s: &Snapshot, oldest: &Snapshot| {
+            oldest
+                .parent_snapshot_id()
+                .is_some_and(|gap| numbers.not_below(s.sequence_number(), gap))
+        };
+        let rolled_back = committed_through.is_some_and(|c| epoch < Some(c))
+            && (epoch.is_some()
+                || known.len() == history.len()
+                || seen.with(m, branch, mark).lost(history.first().copied())
+                || known.last().is_none_or(|oldest| {
+                    m.snapshots().any(|s| {
+                        !line.contains(&s.snapshot_id())
+                            && epoch_of(s).is_some()
+                            && (above_gap(s, oldest) || left_line(s.snapshot_id()))
+                    })
+                }));
+        Self {
+            committed_through,
+            epoch,
+            rolled_back,
+        }
+    }
+}
+
 /// What one write validates on a rebase.
 #[derive(Debug, Clone)]
 pub(crate) struct Validation {
@@ -285,6 +517,16 @@ pub(crate) struct Validation {
     /// A picked snapshot (`maintenance/cherrypick.rs`): checked against each rebase's metadata
     /// in place of the checks above.
     pub(crate) cherry_pick: Option<super::maintenance::cherrypick::Pick>,
+    /// The writer token and generation of a stream sink's commit, checked against the table
+    /// property of its scope on every attempt's base ([`Self::admit_fence`]). `None`: no check.
+    pub(crate) fence: Option<SinkFence>,
+    /// What a stream sink's commit decided from its mark on the base. A rebase onto a table that
+    /// holds another mark, or has lost one since, is a conflict ([`Self::decision_changed`]), and
+    /// the caller decides again.
+    pub(crate) decided_from: Option<(HeldMark, Arc<SeenHistory>)>,
+    /// A restore: the snapshot put back and its schema, which every attempt's base must be able
+    /// to take ([`Self::admit_layout`]).
+    pub(crate) restoring: Option<(i64, SchemaRef)>,
 }
 
 impl Default for Validation {
@@ -321,7 +563,44 @@ impl Validation {
             load_first: false,
             writer: None,
             cherry_pick: None,
+            fence: None,
+            decided_from: None,
+            restoring: None,
         }
+    }
+
+    /// Whether the sink's mark on `branch` of `m` is no longer what the write was decided from.
+    pub(super) fn decision_changed(&self, m: &TableMetadata, branch: &str) -> bool {
+        match (&self.own_mark, &self.decided_from) {
+            (Some((mark, _)), Some((from, seen))) => {
+                HeldMark::on(m, branch, mark, from.committed_through, seen) != *from
+            }
+            _ => false,
+        }
+    }
+
+    /// Refuses a restore onto `m` when its default partitioning or write order uses a column
+    /// the restored schema lacks: the table's metadata would name a column that is not there.
+    pub(super) fn admit_layout(&self, m: &TableMetadata, table: &str) -> Result<(), KrishivError> {
+        let Some((target, schema)) = &self.restoring else {
+            return Ok(());
+        };
+        let partition = m.default_partition_spec().fields().iter();
+        let sort = m.default_sort_order().fields.iter();
+        let lost = partition
+            .map(|f| f.source_id)
+            .chain(sort.map(|f| f.source_id))
+            .find(|id| schema.field_by_id(*id).is_none());
+        let Some(id) = lost else {
+            return Ok(());
+        };
+        Err(KrishivUnsupportedFeature {
+            feature: format!(
+                "restoring the Iceberg table {table} to snapshot {target}: its partitioning or \
+                 write order uses the column with id {id}, which was added later"
+            ),
+        }
+        .into())
     }
 
     /// The checks under a head whose current schema is `schema_id`: without the filter when the statement was planned
@@ -370,6 +649,15 @@ impl Validation {
             })
             .min_by_key(|(rank, _)| *rank)
             .map(|(_, s)| s)
+    }
+
+    /// Refuses a commit whose writer token or generation is below the one `m` stores for its
+    /// scope, or whose stored text cannot be read (`KRISHIV_SINK_WRITER_FENCED`).
+    pub(crate) fn admit_fence(&self, m: &TableMetadata, table: &str) -> Result<(), KrishivError> {
+        match &self.fence {
+            Some(f) => f.admit_text(table, m.properties().get(&f.property()).map(String::as_str)),
+            None => Ok(()),
+        }
     }
 
     /// Refuses the write when the sink's newest commit on `branch` of `m` is of a run outside
@@ -1168,7 +1456,7 @@ pub(crate) fn stored_writer(summary: &HashMap<String, String>) -> Option<StoredW
 }
 
 /// The MV mark and epoch a snapshot summary carries.
-fn marked(summary: &HashMap<String, String>) -> Option<(SinkMark, u64)> {
+pub(crate) fn marked(summary: &HashMap<String, String>) -> Option<(SinkMark, u64)> {
     SinkMark::from_iceberg_summary(|k| summary.get(k).map(String::as_str))
 }
 
@@ -1187,7 +1475,7 @@ pub(crate) fn ref_ancestry(m: &TableMetadata, branch: &str) -> HashSet<i64> {
 }
 
 /// [`ref_ancestry`], newest first.
-fn ref_history(m: &TableMetadata, branch: &str) -> Vec<i64> {
+pub(crate) fn ref_history(m: &TableMetadata, branch: &str) -> Vec<i64> {
     let head = snapshot_refs(m)
         .ok()
         .and_then(|refs| match refs.get(branch) {
@@ -1195,9 +1483,13 @@ fn ref_history(m: &TableMetadata, branch: &str) -> Vec<i64> {
             None if branch == "main" => m.current_snapshot_id(),
             None => None,
         });
+    ancestry(m, head)
+}
+
+/// The snapshot `next` and its ancestors, newest first. An expired one is the last.
+fn ancestry(m: &TableMetadata, mut next: Option<i64>) -> Vec<i64> {
     let mut seen = HashSet::new();
     let mut history = Vec::new();
-    let mut next = head;
     while let Some(id) = next {
         if !seen.insert(id) {
             break;

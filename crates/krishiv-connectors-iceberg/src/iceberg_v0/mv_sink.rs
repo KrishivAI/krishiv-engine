@@ -50,7 +50,7 @@ use krishiv_common::error::{ErrorClass, KrishivError, KrishivIcebergCommitConfli
 use krishiv_exec::Executor;
 use krishiv_exec::mv_table::{
     ConstraintChange, DeltaAttempt, ICEBERG_MV_SOURCE_VERSIONS, MetadataChange, MvCommit, MvDelta,
-    MvSink, SINK_WRITER, SinkCommit, TableCheck, TableVersion,
+    MvSink, SINK_FENCE, SINK_WRITER, SinkCommit, TableCheck, TableVersion,
 };
 use krishiv_io::PushdownExpr;
 use krishiv_memory::{ConsumerHandle, MemoryPool};
@@ -153,6 +153,7 @@ pub(super) fn summary_of(commit: &MvCommit) -> (String, Vec<(&'static str, Strin
             .writer()
             .map(|w| (SINK_WRITER, w.current().to_text())),
     );
+    extra.extend(commit.fence().map(|f| (SINK_FENCE, f.to_tag())));
     (query_id, extra)
 }
 
@@ -169,6 +170,7 @@ pub(super) fn data_changed_since(commit: &MvCommit, head: Option<i64>) -> Valida
         start: Some(head),
         own_mark: Some((commit.mark().clone(), commit.epoch())),
         writer: commit.writer().cloned(),
+        fence: commit.fence().cloned(),
         // The MV table keeps every field optional: the rows were not checked for NULLs, so a head
         // with a `required` field is refused, and the request asserts the schema it was built on.
         no_required_fields: true,
@@ -185,6 +187,7 @@ fn overwrite_validation(commit: &MvCommit) -> Validation {
         no_required_fields: true,
         own_mark: Some((commit.mark().clone(), commit.epoch())),
         writer: commit.writer().cloned(),
+        fence: commit.fence().cloned(),
         ..Validation::none()
     }
 }
@@ -275,7 +278,7 @@ pub(super) fn with_current_schema(
 }
 
 impl IcebergMvTable {
-    fn writer(&self) -> Result<&MvWriter, KrishivError> {
+    pub(super) fn writer(&self) -> Result<&MvWriter, KrishivError> {
         self.writer.as_ref().ok_or_else(|| {
             internal(format!(
                 "the MV table {} was opened for checks only",
@@ -565,6 +568,9 @@ impl IcebergMvTable {
                 )
                 .collect();
         }
+        if let Some(fence) = commit.fence() {
+            new.properties.push((fence.property(), fence.to_text()));
+        }
         // From here the commit loop owns cleanup.
         written.armed = false;
         let (query_id, extra) = summary_of(commit);
@@ -659,5 +665,36 @@ impl MvSink for IcebergMvTable {
         delta: &'a MvDelta,
     ) -> BoxFuture<'a, Result<DeltaAttempt, KrishivError>> {
         self.run_apply(commit, head, delta).boxed()
+    }
+
+    fn admit_fence<'a>(
+        &'a self,
+        commit: &'a MvCommit,
+        table_id: &'a str,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        async move {
+            if commit.fence().is_none() {
+                return Ok(());
+            }
+            let m = self.committer.load(true).await?;
+            if !m.uuid().to_string().eq_ignore_ascii_case(table_id.trim()) {
+                return Ok(());
+            }
+            let validation = Validation {
+                fence: commit.fence().cloned(),
+                ..Validation::none()
+            };
+            validation.admit_fence(&m, &self.committer.name())
+        }
+        .boxed()
+    }
+
+    fn restore<'a>(
+        &'a self,
+        commit: &'a MvCommit,
+        table_id: &'a str,
+        to: &'a TableVersion,
+    ) -> BoxFuture<'a, Result<SinkCommit, KrishivError>> {
+        self.run_restore(commit, table_id, to).boxed()
     }
 }

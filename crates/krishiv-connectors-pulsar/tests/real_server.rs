@@ -83,6 +83,7 @@ static TASK: LazyLock<StreamTaskContext> = LazyLock::new(|| StreamTaskContext {
     conf: Arc::default(),
     key_groups: 0..1,
     released: krishiv_stream::ReleasedThrough::default(),
+    first_epoch: krishiv_types::stream::EpochId(0),
     exec: standalone_task_context().unwrap(),
 });
 

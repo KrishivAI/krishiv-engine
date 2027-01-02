@@ -75,6 +75,8 @@ use krishiv_session::catalog_registry::{
     IdentityKey, LoadedDeclared, ScanInputs,
 };
 
+#[cfg(feature = "streaming")]
+use krishiv_session::catalog_registry::StreamTarget;
 use krishiv_store::CredentialScope;
 use krishiv_store::RemoteSigner;
 
@@ -1158,7 +1160,7 @@ impl ProcedureTables for RestProcedureTables {
 }
 
 /// One loaded table of a declared REST catalog at one snapshot: what its scans open.
-struct RestTable {
+pub(super) struct RestTable {
     relation: String,
     /// What a `storage = vended` read needs (`None` for `allowed-prefixes`).
     vended: Option<VendedRead>,
@@ -1286,6 +1288,18 @@ impl DeclaredTable for RestTable {
     ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
         self.open_with(inputs, true)
     }
+
+    #[cfg(feature = "streaming")]
+    fn open_stream_target(
+        self: Arc<Self>,
+        inputs: ScanInputs,
+    ) -> BoxFuture<'static, Result<Option<Arc<dyn StreamTarget>>, KrishivError>> {
+        Box::pin(async move {
+            // Without a committer the provider refuses every write; say so before a query starts.
+            let provider = self.open_provider(&inputs, true).await?;
+            Ok(Some(super::stream_target::open(self, provider)))
+        })
+    }
 }
 
 impl RestTable {
@@ -1297,81 +1311,90 @@ impl RestTable {
         write: bool,
     ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
         Box::pin(async move {
-            if self.loaded.signing && self.signer.is_none() {
-                return Err(no_signer(&self.relation));
-            }
-            if write && self.planner.is_some() {
-                return Err(unsupported(format!(
-                    "writing the Iceberg REST table {}, whose scans the catalog plans",
-                    self.relation
-                )));
-            }
-            // SK3 E2: the catalog's endpoint is never used; the store endpoint comes from fs.s3a.endpoint or
-            // the process's AWS_* endpoint variables, and a store that is not there fails with no hint of why.
-            if let Some(host) = &self.loaded.store_endpoint
-                && krishiv_store::StoreSettings::lookup(&*inputs.config, krishiv_store::S3_ENDPOINT)
-                    .is_none()
-                && !self.loaded.endpoint_warned.swap(true, Ordering::Relaxed)
-            {
-                tracing::warn!(
-                    target: "krishiv::catalog",
-                    table = self.relation.as_str(),
-                    catalog_endpoint_host = host.as_str(),
-                    "the catalog names an S3 endpoint for the table, which Krishiv does not use: the \
-                     store endpoint comes from server config (fs.s3a.endpoint, unset here) or the \
-                     server's AWS_ENDPOINT_URL / AWS_ENDPOINT_URL_S3 / AWS_ENDPOINT environment, \
-                     never from the catalog"
-                );
-            }
-            // `storage = vended`: only the vended credentials, only under their prefixes, refused before any
-            // storage request otherwise; never the server's own or ambient credentials.
-            let access = self.vended_write.as_ref().filter(|_| write);
-            // The catalog's plan first: it may bring the credentials the files are read with.
-            let mut planned = match &self.planner {
-                Some(p) => Some(p.plan(&self.loaded, &self.spec, &inputs.config).await?),
-                None => None,
-            };
-            let own_paths = match (&self.planner, &mut planned, &self.vended) {
-                (Some(p), Some(plan), Some(v)) if !self.loaded.signing => {
-                    p.paths(plan, v, &self.loaded, &inputs).await?
-                }
-                _ => None,
-            };
-            let paths = match (own_paths, access.or(self.vended.as_ref())) {
-                (Some(paths), _) => paths,
-                (None, Some(v)) if self.loaded.signing => {
-                    if write {
-                        let catalog = v.refetch.catalog();
-                        check_signed_write(catalog, &self.relation, &self.loaded.metadata)?;
-                    }
-                    let signer = self.signer.clone();
-                    signed_paths(v, signer, &self.loaded, &inputs, &self.relation)?
-                }
-                (None, Some(v)) => vended_paths(v, &self.loaded, &inputs, &self.relation).await?,
-                (None, None) => Arc::clone(&inputs.paths),
-            };
-            let registration = StorageRegistration::new(inputs.io.clone(), paths);
-            let table = OpenTable {
-                metadata: self.loaded.metadata.clone(),
-                metadata_location: self.loaded.metadata_location.clone(),
-                namespace: self.namespace.clone(),
-                name: self.name.clone(),
-                spec: self.spec.clone(),
-                branch: self.branch.clone(),
-                committer: self
-                    .committer
-                    .as_ref()
-                    .map(|c| Arc::clone(c) as Arc<dyn RestCommitTransport>),
-                planned,
-            };
-            let (provider, registration) =
-                open_iceberg(table, registration, &inputs, "the Iceberg REST table").await?;
-            self.registrations
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(registration);
+            let provider = self.open_provider(&inputs, write).await?;
             Ok(Arc::new(provider) as Arc<dyn TableProvider>)
         })
+    }
+
+    async fn open_provider(
+        &self,
+        inputs: &ScanInputs,
+        write: bool,
+    ) -> Result<IcebergTableProvider, KrishivError> {
+        if self.loaded.signing && self.signer.is_none() {
+            return Err(no_signer(&self.relation));
+        }
+        if write && self.planner.is_some() {
+            return Err(unsupported(format!(
+                "writing the Iceberg REST table {}, whose scans the catalog plans",
+                self.relation
+            )));
+        }
+        // SK3 E2: the catalog's endpoint is never used; the store endpoint comes from fs.s3a.endpoint or
+        // the process's AWS_* endpoint variables, and a store that is not there fails with no hint of why.
+        if let Some(host) = &self.loaded.store_endpoint
+            && krishiv_store::StoreSettings::lookup(&*inputs.config, krishiv_store::S3_ENDPOINT)
+                .is_none()
+            && !self.loaded.endpoint_warned.swap(true, Ordering::Relaxed)
+        {
+            tracing::warn!(
+                target: "krishiv::catalog",
+                table = self.relation.as_str(),
+                catalog_endpoint_host = host.as_str(),
+                "the catalog names an S3 endpoint for the table, which Krishiv does not use: the \
+                 store endpoint comes from server config (fs.s3a.endpoint, unset here) or the \
+                 server's AWS_ENDPOINT_URL / AWS_ENDPOINT_URL_S3 / AWS_ENDPOINT environment, \
+                 never from the catalog"
+            );
+        }
+        // `storage = vended`: only the vended credentials, only under their prefixes, refused before any
+        // storage request otherwise; never the server's own or ambient credentials.
+        let access = self.vended_write.as_ref().filter(|_| write);
+        // The catalog's plan first: it may bring the credentials the files are read with.
+        let mut planned = match &self.planner {
+            Some(p) => Some(p.plan(&self.loaded, &self.spec, &inputs.config).await?),
+            None => None,
+        };
+        let own_paths = match (&self.planner, &mut planned, &self.vended) {
+            (Some(p), Some(plan), Some(v)) if !self.loaded.signing => {
+                p.paths(plan, v, &self.loaded, inputs).await?
+            }
+            _ => None,
+        };
+        let paths = match (own_paths, access.or(self.vended.as_ref())) {
+            (Some(paths), _) => paths,
+            (None, Some(v)) if self.loaded.signing => {
+                if write {
+                    let catalog = v.refetch.catalog();
+                    check_signed_write(catalog, &self.relation, &self.loaded.metadata)?;
+                }
+                let signer = self.signer.clone();
+                signed_paths(v, signer, &self.loaded, inputs, &self.relation)?
+            }
+            (None, Some(v)) => vended_paths(v, &self.loaded, inputs, &self.relation).await?,
+            (None, None) => Arc::clone(&inputs.paths),
+        };
+        let registration = StorageRegistration::new(inputs.io.clone(), paths);
+        let table = OpenTable {
+            metadata: self.loaded.metadata.clone(),
+            metadata_location: self.loaded.metadata_location.clone(),
+            namespace: self.namespace.clone(),
+            name: self.name.clone(),
+            spec: self.spec.clone(),
+            branch: self.branch.clone(),
+            committer: self
+                .committer
+                .as_ref()
+                .map(|c| Arc::clone(c) as Arc<dyn RestCommitTransport>),
+            planned,
+        };
+        let (provider, registration) =
+            open_iceberg(table, registration, inputs, "the Iceberg REST table").await?;
+        self.registrations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(registration);
+        Ok(provider)
     }
 }
 

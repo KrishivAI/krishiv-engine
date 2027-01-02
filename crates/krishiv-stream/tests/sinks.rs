@@ -483,6 +483,7 @@ fn task_ctx(partition: u32) -> TestResult<StreamTaskContext> {
         conf: Arc::default(),
         key_groups: 0..1,
         released: krishiv_stream::ReleasedThrough::default(),
+        first_epoch: krishiv_types::stream::EpochId(0),
         exec: krishiv_exec::testing::standalone_task_context()?,
     })
 }
@@ -491,6 +492,7 @@ fn cleanup(keep: &[PreparedTxn]) -> StagedCleanup<'_> {
     static WRITERS: BTreeSet<WriterId> = BTreeSet::new();
     StagedCleanup {
         generation: 0,
+        writer: WriterId([1; 16]),
         committed_through: None,
         floor: None,
         keep,

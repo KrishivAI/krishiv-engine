@@ -59,6 +59,8 @@ def main() -> None:
     table = StaticTable.from_metadata(krishiv["metadata"])
     read = []
     failures = []
+    if table.metadata.current_snapshot_id != krishiv["snapshots"][-1]["id"]:
+        failures.append(f"current snapshot {table.metadata.current_snapshot_id} is not Krishiv's last")
     for snap in krishiv["snapshots"]:
         sid = snap["id"]
         rows = rows_of(table, sid)

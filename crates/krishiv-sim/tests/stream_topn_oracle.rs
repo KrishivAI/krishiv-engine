@@ -438,6 +438,7 @@ impl Task {
             conf: Arc::default(),
             key_groups: key_group_range(partition, schedule.tasks),
             released: krishiv_stream::ReleasedThrough::default(),
+            first_epoch: krishiv_types::stream::EpochId(0),
             exec: standalone_task_context().unwrap(),
         };
         let local = op.local_state(&context).await.unwrap();

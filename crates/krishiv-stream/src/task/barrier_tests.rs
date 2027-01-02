@@ -57,6 +57,7 @@ fn task(q: &Arc<QueryContext>) -> StreamTaskContext {
         conf: Arc::new(BTreeMap::new()),
         key_groups: 0..128,
         released: crate::ReleasedThrough::default(),
+        first_epoch: krishiv_types::stream::EpochId(0),
         exec: exec(q, 100),
     }
 }

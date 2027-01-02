@@ -118,6 +118,7 @@ impl Setup {
             LocalTask {
                 ctx: StreamTaskContext {
                     released: Default::default(),
+                    first_epoch: krishiv_types::stream::EpochId(0),
                     query: QueryId(7),
                     task: *task,
                     generation: 1,
@@ -166,6 +167,7 @@ impl Setup {
                 plan_features: BTreeSet::new(),
             },
             start: self.start.clone(),
+            marks: None,
         }
         .start()
     }
@@ -213,6 +215,7 @@ pub(crate) fn new_loop(io: &LocalIo) -> EpochBatchedLoop<'_> {
             aligned_tasks: Vec::new(),
             previous: None,
             cancel_grace_period: Duration::from_secs(30),
+            replay: None,
         },
         WatermarkTracker::epoch_batched(MultipleWatermarkPolicy::Min, BTreeMap::new()),
         NoDataRule::new(true, false),
@@ -462,7 +465,9 @@ async fn a_batch_sink_gets_each_epoch_s_transactions_once() {
     for (epoch, value) in [(0, 7_i64), (1, 8)] {
         setup.source.add(rows(&[value])).unwrap();
         run.run_epoch(10, &[]).await.unwrap();
-        assert_eq!(manifest(&setup, epoch).epoch, EpochId(epoch));
+        let manifest = manifest(&setup, epoch);
+        assert_eq!(manifest.epoch, EpochId(epoch));
+        assert!(manifest.sinks[&sink_id()].open.is_empty());
     }
     let committed: Vec<(u64, u64, Vec<u8>)> = lock(&sink.0)
         .iter()
@@ -646,7 +651,7 @@ fn an_ack_with_state_the_manifest_would_lose_is_refused() {
         bad_records: 0,
         source_gaps: Vec::new(),
     };
-    assert!(check_ack(&ack, None).is_ok());
+    assert!(check_ack(&ack, false, None).is_ok());
     ack.prepared.push(PreparedTxn {
         sink_id: sink_id(),
         epoch: EpochId(0),
@@ -655,10 +660,16 @@ fn an_ack_with_state_the_manifest_would_lose_is_refused() {
         has_file_actions: false,
         payload: TxnPayload::Staged(Arc::from("staged/0")),
     });
-    let error = check_ack(&ack, None).unwrap_err().to_string();
-    assert!(error.contains("staged sink transaction"), "{error}");
+    // A file's path is refused for every sink, an inline payload only when the manifest keeps none.
+    for inline in [false, true] {
+        let error = check_ack(&ack, inline, None).unwrap_err().to_string();
+        assert!(error.contains("staged sink transaction"), "{error}");
+    }
     // A batch-scoped sink committed its own before the manifest, not what another sink staged.
-    assert!(check_ack(&ack, Some(&sink_id())).is_ok());
+    assert!(check_ack(&ack, false, Some(&sink_id())).is_ok());
     ack.prepared[0].sink_id = SinkId::parse("side").unwrap();
-    assert!(check_ack(&ack, Some(&sink_id())).is_err());
+    check_ack(&ack, false, Some(&sink_id())).unwrap_err();
+    ack.prepared[0].payload = TxnPayload::Inline(vec![1].into());
+    assert!(check_ack(&ack, true, None).is_ok());
+    check_ack(&ack, false, None).unwrap_err();
 }

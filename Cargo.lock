@@ -5112,8 +5112,10 @@ version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
  "arrow-buffer 60.2.0",
+ "arrow-cast 60.2.0",
  "arrow-schema 60.2.0",
  "futures",
+ "getrandom 0.4.3",
  "krafka",
  "krishiv-common",
  "krishiv-connector-sdk",
@@ -5124,6 +5126,7 @@ dependencies = [
  "krishiv-types",
  "krishiv-workspace-hack",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
 ]
@@ -5814,6 +5817,7 @@ dependencies = [
  "krishiv-common",
  "krishiv-connect",
  "krishiv-connect-server",
+ "krishiv-connectors-kafka",
  "krishiv-exec",
  "krishiv-io",
  "krishiv-mcp",

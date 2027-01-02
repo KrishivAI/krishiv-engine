@@ -106,6 +106,19 @@ pub enum OnLostMark {
     Commit,
 }
 
+/// What the staged rows of a group say about the mark that they were staged for. The greatest of
+/// its rows' answers is the group's: one transaction writes them all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum StagedFor {
+    /// The mark that the commit reads.
+    Here,
+    /// The rows up to this epoch do not say, in an older format. A mark that holds the epoch has
+    /// them stored; one below it says nothing, as it may be a copy from before they were stored.
+    Unsaid(i64),
+    /// Another one, which alone says whether the rows are stored.
+    Elsewhere,
+}
+
 /// The group that a commit is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Group {
@@ -117,6 +130,8 @@ pub struct Group {
     pub recovered: bool,
     /// Whether any recovered group holds rows.
     pub recovered_has_rows: bool,
+    /// Which mark its rows were staged for.
+    pub staged_for: StagedFor,
 }
 
 /// What a commit does after it has read the mark.
@@ -162,6 +177,9 @@ pub enum Refusal {
         /// The epoch the checkpoint says is committed.
         expected: i64,
     },
+    /// Nothing shows that the rows that wait were staged for this mark.
+    #[error("nothing in the mark table shows that the staged rows were meant for this table")]
+    Unproven,
 }
 
 /// Whether `ours` may write the row that holds `mark`: the rules of a claim, and the first ones
@@ -204,7 +222,8 @@ pub fn epoch_of(mark: &Mark, ours: &Owner) -> Option<i64> {
 /// What the commit of `group` does with the locked row `mark`.
 ///
 /// # Errors
-/// When [`admit`] refuses the row, or it is lost and `on_lost` is [`OnLostMark::Fail`].
+/// When [`admit`] refuses the row, it is lost and `on_lost` is [`OnLostMark::Fail`], or the rows may
+/// belong to another mark and `on_lost` does not settle that.
 pub fn decide(
     mark: &Mark,
     ours: &Owner,
@@ -218,6 +237,18 @@ pub fn decide(
         return Ok(Step::Done);
     }
     let apply = Step::Apply { above: stored };
+    let proven = match group.staged_for {
+        StagedFor::Here => true,
+        // Those rows are stored then, and `apply` leaves them out.
+        StagedFor::Unsaid(epoch) => stored >= Some(epoch),
+        StagedFor::Elsewhere => false,
+    };
+    match on_lost {
+        // This mark cannot say that the rows are stored, whatever it holds below the group.
+        OnLostMark::Skip if !proven => return Ok(Step::MarkOnly),
+        OnLostMark::Fail if !proven => return Err(Refusal::Unproven),
+        _ => {}
+    }
     let Some(expected) = group
         .committed_through
         .filter(|through| stored < Some(*through))

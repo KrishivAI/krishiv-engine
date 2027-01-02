@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use krishiv_common::config::{ConfigValue, STREAM_DELIVERY};
 use krishiv_common::error::{KrishivError, KrishivInvalidConfigValue};
 
+use crate::guarantee::Guarantee;
 use crate::sink::Delivery;
 
 /// The sink option that sets the delivery mode of one sink; it wins over
@@ -48,6 +49,15 @@ impl From<Delivery> for DeliveryMode {
             Delivery::AtLeastOnceBatch | Delivery::AtLeastOnceRow | Delivery::Idempotent => {
                 Self::AtLeastOnce
             }
+        }
+    }
+}
+
+impl From<DeliveryMode> for Guarantee {
+    fn from(asked: DeliveryMode) -> Self {
+        match asked {
+            DeliveryMode::ExactlyOnce => Self::ExactlyOnce,
+            DeliveryMode::AtLeastOnce => Self::AtLeastOnce,
         }
     }
 }

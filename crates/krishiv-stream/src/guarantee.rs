@@ -13,10 +13,12 @@
 //! | no | `exactly_once` | `idempotent` | `at_least_once` |
 //! | yes | `at_most_once` | `none` | `none` |
 //!
-//! No query calls this yet: starts use [`crate::delivery`]. The caller has to settle one thing first: the errors here can
-//! tell the user to set `krishiv.stream.delivery` to `at_most_once`, `idempotent` or `none`, and that key accepts only
-//! `auto`, `exactly_once` and `at_least_once`.
+//! A session's start reads the request with [`crate::delivery::requested_delivery`] and checks it with [`resolve`].
+//! Nothing calls [`check_restart`] yet. Its caller has to settle one thing first: [`RestartRefused`] can tell the user to
+//! set `krishiv.stream.delivery` to `at_most_once`, `idempotent` or `none`, and that key accepts only `auto`,
+//! `exactly_once` and `at_least_once`.
 
+use krishiv_common::config::STREAM_DELIVERY;
 use krishiv_common::error::{KrishivError, KrishivStreamDeliveryUnsupported};
 
 use crate::sink::Delivery;
@@ -314,22 +316,32 @@ impl Cause {
     }
 }
 
-impl From<Unmet> for KrishivError {
-    fn from(u: Unmet) -> Self {
-        let causes: Vec<String> = u.causes.iter().map(|c| c.describe()).collect();
+impl Unmet {
+    /// The error for a request read from `key`, the sink option or the session key
+    /// ([`crate::delivery::requested_delivery_key`]).
+    #[must_use]
+    pub fn into_error(self, key: &str) -> KrishivError {
+        let causes: Vec<String> = self.causes.iter().map(|c| c.describe()).collect();
+        // The key takes only two of the five values.
+        let accept = match self.effective {
+            Guarantee::ExactlyOnce | Guarantee::AtLeastOnce => {
+                format!("`{}` or `auto`", self.effective.name())
+            }
+            _ => "`auto`".to_owned(),
+        };
         KrishivStreamDeliveryUnsupported {
-            effective: format!("`{}`", u.effective.name()),
-            expected: format!("`{}`", u.requested.name()),
-            reason: format!(
-                "`krishiv.stream.delivery` asks for it; {}",
-                causes.join(", ")
-            ),
-            fix: format!(
-                "Replace the limiting sources and sinks, or set `krishiv.stream.delivery` to `{}` or leave it unset.",
-                u.effective.name()
-            ),
+            effective: format!("`{}`", self.effective.name()),
+            expected: format!("`{}`", self.requested.name()),
+            reason: format!("`{key}` asks for it; {}", causes.join(", ")),
+            fix: format!("Replace the limiting sources and sinks, or set `{key}` to {accept}."),
         }
         .into()
+    }
+}
+
+impl From<Unmet> for KrishivError {
+    fn from(u: Unmet) -> Self {
+        u.into_error(STREAM_DELIVERY.key)
     }
 }
 

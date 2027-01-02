@@ -45,6 +45,18 @@ impl CheckpointRoot {
         Self { store, root }
     }
 
+    /// The store the root is in.
+    #[must_use]
+    pub fn store(&self) -> &Arc<dyn ObjectStore> {
+        &self.store
+    }
+
+    /// The root's path in [`store`](Self::store).
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// The root's location in its store, for error messages.
     #[must_use]
     pub fn location(&self) -> String {

@@ -1747,6 +1747,8 @@ pub(crate) mod provider;
 pub(crate) use provider::is_reserved_source;
 pub(crate) use provider::short_provider;
 mod assign;
+#[cfg(feature = "streaming")]
+pub(crate) use assign::names_match;
 use assign::{Source, assign, can_store, overflow_in_table_insert};
 
 mod files;

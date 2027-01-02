@@ -24,6 +24,7 @@ struct Row {
     oid: String,
     epoch: Option<String>,
     writer: Option<String>,
+    token: Option<String>,
 }
 
 #[derive(Default)]
@@ -99,13 +100,15 @@ impl Transactions for Connection {
     ) -> BoxFuture<'a, Result<Texts, ServerError>> {
         let value = |number: usize| values.get(number - 1).copied().flatten().map(str::to_owned);
         let answer = if text.starts_with("INSERT INTO") {
+            let made = self.mark.is_none();
             self.mark.get_or_insert_with(|| Row {
                 query: value(4).unwrap(),
                 oid: value(5).unwrap(),
                 epoch: None,
                 writer: value(7),
+                token: value(8),
             });
-            Ok(Vec::new())
+            Ok(made.then(|| vec![value(1)]).into_iter().collect())
         } else if text.starts_with("SELECT format::text") {
             let row = self.mark.clone().unwrap();
             Ok(vec![vec![
@@ -114,7 +117,9 @@ impl Transactions for Connection {
                 Some(row.oid),
                 row.epoch,
                 row.writer,
-                None,
+                row.token,
+                self.server
+                    .with(|database| database.catalog.mark_oid(&value(3).unwrap())),
             ]])
         } else if text.starts_with("UPDATE") {
             let row = self.mark.as_mut().unwrap();
@@ -124,10 +129,12 @@ impl Transactions for Connection {
                 }
                 row.query = value(3).unwrap();
                 row.writer = value(4);
+                row.token = value(5);
             } else {
                 row.epoch = value(3);
                 row.query = value(4).unwrap();
                 row.writer = value(7);
+                row.token = value(8);
             }
             Ok(vec![vec![value(1)]])
         } else {
@@ -205,15 +212,15 @@ fn sink_id() -> SinkId {
 }
 
 fn start(server: &Server, more: &[(&'static str, &'static str)]) -> Start {
-    let keyed = more.iter().any(|(name, _)| *name == "upsertKey");
+    let deletes = more.iter().any(|(name, _)| *name == "deleteColumn");
     let mut fields = fields();
-    if !keyed {
+    if !deletes {
         fields.truncate(2);
     }
     Start {
         id: sink_id(),
         query: QUERY,
-        scope: QUERY.to_string(),
+        scope: None,
         options: SinkOptions::parse(BASE.into_iter().chain(more.iter().copied())).unwrap(),
         fields,
         unique: vec![vec![0]],
@@ -236,6 +243,7 @@ fn start(server: &Server, more: &[(&'static str, &'static str)]) -> Start {
 fn cleanup(writers: &BTreeSet<WriterId>) -> StagedCleanup<'_> {
     StagedCleanup {
         generation: 1,
+        writer: WriterId([2; 16]),
         committed_through: Some(EpochId(1)),
         floor: None,
         keep: &[],
@@ -254,6 +262,7 @@ fn context(generation: u32) -> StreamTaskContext {
         conf: Arc::default(),
         key_groups: 0..1,
         released: krishiv_stream::ReleasedThrough::default(),
+        first_epoch: krishiv_types::stream::EpochId(0),
         writer: WriterId([1; 16]),
         exec: krishiv_exec::testing::standalone_task_context().unwrap(),
     }
@@ -424,6 +433,7 @@ async fn another_run_s_mark_is_a_writer_conflict() {
             oid: "100".into(),
             epoch: Some("9".into()),
             writer: Some("second".into()),
+            token: None,
         });
     });
     let txn = stage(&sink, 10, Some(rows(&[(1, None, None)]))).await;
@@ -478,6 +488,53 @@ async fn a_recovery_claims_the_mark_and_tries_a_busy_server_again() {
         .recover(QUERY, &sink_id(), cleanup(&BTreeSet::new()))
         .await
         .unwrap_err();
+}
+
+#[tokio::test]
+async fn a_higher_token_fences_the_older_deployment() {
+    let server = Server::new();
+    let with_token = |writer: &str, token| {
+        let mut asked = start(&server, &KEYED);
+        asked.writer = writer.into();
+        asked.token = token;
+        asked.scope = Some("pipeline".into());
+        asked
+    };
+    let old = PostgresSink::start(with_token("first", Some(1)))
+        .await
+        .unwrap();
+    let txn = stage(&old, 1, Some(rows(&[(1, None, None)]))).await;
+    old.commit(group(1, None), vec![txn]).await.unwrap();
+    let mut asked = with_token("other", Some(2));
+    asked.query = QueryId(8);
+    let new = PostgresSink::start(asked).await.unwrap();
+    new.recover(QueryId(8), &sink_id(), cleanup(&BTreeSet::new()))
+        .await
+        .unwrap();
+
+    let txn = stage(&old, 2, Some(rows(&[(2, None, None)]))).await;
+    let error = old.commit(group(2, Some(1)), vec![txn]).await.unwrap_err();
+    let text = told(&error);
+    assert!(
+        text.contains("KRISHIV_SINK_WRITER_FENCED.LOWER_TOKEN"),
+        "{text}"
+    );
+
+    // Nor may a run without a token, or another query with the same one, take the row.
+    for (token, class) in [
+        (None, "KRISHIV_SINK_WRITER_FENCED.TOKEN_REQUIRED"),
+        (Some(2), "KRISHIV_SINK_WRITER_CONFLICT"),
+    ] {
+        let mut asked = with_token("third", token);
+        asked.query = QueryId(9);
+        let third = PostgresSink::start(asked).await.unwrap();
+        let error = third
+            .recover(QueryId(9), &sink_id(), cleanup(&BTreeSet::new()))
+            .await
+            .unwrap_err();
+        let text = told(&error);
+        assert!(text.contains(class), "{text}");
+    }
 }
 
 #[tokio::test]
@@ -639,4 +696,504 @@ async fn a_restart_applies_a_prepared_group_from_its_files() {
     let next = stage_in(&second, 1, 3, Some(large(3))).await;
     second.commit(group(3, Some(2)), vec![next]).await.unwrap();
     assert_eq!(staged(&store).await, ["g1/e3"]);
+}
+
+/// The old mark alone says whether the group is stored, so a restart that looks elsewhere may not
+/// apply it.
+#[tokio::test]
+async fn a_restart_that_writes_elsewhere_is_refused_while_rows_wait() {
+    let server = Server::new();
+    let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let first = run(&server, &store, "first").await;
+    let prepared = stage(&first, 2, Some(large(2))).await;
+    let empty = stage(&first, 2, None).await;
+    drop(first);
+    let ours = BTreeSet::from([WriterId([1; 16])]);
+    let restart = async |more: &[(&'static str, &'static str)],
+                         place: &str,
+                         through: Option<u64>,
+                         keep: &PreparedTxn| {
+        let options = [&KEYED[..], more].concat();
+        let mut asked = start(&server, &options);
+        asked.store = Arc::clone(&store);
+        asked.writer = "second".into();
+        asked.lineage = Arc::new(Restarts);
+        asked.place = place.into();
+        let sink = PostgresSink::start(asked).await.unwrap();
+        let keep = [keep.clone()];
+        let asked = StagedCleanup {
+            committed_through: through.map(EpochId),
+            keep: &keep,
+            ..cleanup(&ours)
+        };
+        sink.recover(QUERY, &sink_id(), asked).await
+    };
+    let same = "postgresql://db:5432/app";
+    let other = "postgresql://other:5432/app";
+    let marks = ("markTable", "other_marks");
+    let skip = ("onLostCommitMark", "skip");
+    let commit = ("onLostCommitMark", "commit");
+
+    let before = server.with(|database| database.mark.clone().map(|mark| mark.epoch));
+    for (more, place, through) in [
+        (&[marks][..], same, Some(1)),
+        (&[], other, Some(1)),
+        (&[], other, None),
+    ] {
+        let error = restart(more, place, through, &prepared).await.unwrap_err();
+        let text = told(&error);
+        assert!(text.contains("KRISHIV_STREAM_SINK_CHANGED"), "{text}");
+        assert!(text.contains("epoch 2") && text.contains(place), "{text}");
+    }
+    let after = server.with(|database| database.mark.clone().map(|mark| mark.epoch));
+    assert_eq!(after, before, "a refused start claims no mark");
+    assert_eq!(staged(&store).await, ["g0/e2"]);
+
+    restart(&[marks], same, Some(1), &empty).await.unwrap();
+    restart(&[marks], same, Some(2), &prepared).await.unwrap();
+    restart(&[marks, skip], same, Some(1), &prepared)
+        .await
+        .unwrap();
+    restart(&[marks, skip], same, None, &prepared)
+        .await
+        .unwrap();
+    restart(&[commit], other, None, &prepared).await.unwrap();
+}
+
+/// A start commits the groups of a finished checkpoint before it recovers the others.
+#[tokio::test]
+async fn a_recovered_commit_checks_where_its_rows_were_to_go() {
+    let server = Server::new();
+    let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let first = run(&server, &store, "first").await;
+    let prepared = stage(&first, 2, Some(large(2))).await;
+    drop(first);
+    let commit = async |more: &[(&'static str, &'static str)], place: &str, through| {
+        let mut asked = start(&server, &[&KEYED[..], more].concat());
+        asked.store = Arc::clone(&store);
+        asked.writer = "second".into();
+        asked.lineage = Arc::new(Restarts);
+        asked.place = place.into();
+        let sink = PostgresSink::start(asked).await.unwrap();
+        let mut key = group(2, through);
+        key.recovered = true;
+        key.recovered_set_has_files = true;
+        sink.commit(key, vec![prepared.clone()]).await
+    };
+    let same = "postgresql://db:5432/app";
+    let other = "postgresql://other:5432/app";
+    for (more, place) in [(&[("markTable", "other_marks")][..], same), (&[], other)] {
+        let text = told(&commit(more, place, None).await.unwrap_err());
+        assert!(text.contains("KRISHIV_STREAM_SINK_CHANGED"), "{text}");
+    }
+    // The mark table of the same name is another one now, and empty.
+    server.with(|database| database.catalog.recreate_marks());
+    let text = told(&commit(&[], same, None).await.unwrap_err());
+    assert!(text.contains("KRISHIV_STREAM_SINK_CHANGED"), "{text}");
+    assert!(server.with(|database| database.applied.is_empty() && database.mark.is_none()));
+
+    // Left out whether or not an earlier epoch is known, and whatever the mark there holds.
+    let skip = [("onLostCommitMark", "skip")];
+    let stored = |epoch: Option<&str>| {
+        Some(Row {
+            query: QUERY.to_string(),
+            oid: "100".into(),
+            epoch: epoch.map(str::to_owned),
+            writer: Some("first".into()),
+            token: None,
+        })
+    };
+    for (through, mark) in [
+        (Some(1), None),
+        (None, None),
+        (None, stored(None)),
+        (Some(1), stored(Some("1"))),
+    ] {
+        server.with(|database| database.mark = mark);
+        commit(&skip, other, through).await.unwrap();
+        let (applied, mark) =
+            server.with(|database| (database.applied.len(), database.mark.clone()));
+        assert_eq!(applied, 0, "{through:?}");
+        assert_eq!(mark.unwrap().epoch.as_deref(), Some("2"), "{through:?}");
+    }
+    server.with(|database| database.mark = None);
+    let accept = [("onLostCommitMark", "commit")];
+    let done = commit(&accept, other, None).await.unwrap();
+    assert_eq!(done, StreamCommitOutcome::Committed);
+    assert!(server.with(|database| !database.applied.is_empty()));
+}
+
+/// `txn` as an engine before format 2 staged it: the rows alone, without where they were to go.
+fn in_format_1(mut txn: PreparedTxn) -> PreparedTxn {
+    let TxnPayload::Inline(bytes) = &txn.payload else {
+        panic!("{txn:?}");
+    };
+    let old = Destination::split(stage::FORMAT, bytes, "").unwrap().rows;
+    txn.payload = TxnPayload::Inline(old.to_vec().into());
+    txn.format_version = 1;
+    txn
+}
+
+/// `txn` as an engine with format 2 staged it: with where the rows were to go, but without the scope of
+/// the mark row and what the rows mean.
+fn in_format_2(mut txn: PreparedTxn) -> PreparedTxn {
+    let TxnPayload::Inline(bytes) = &txn.payload else {
+        panic!("{txn:?}");
+    };
+    let framed = Destination::split(stage::FORMAT, bytes, "").unwrap();
+    let named = framed.destination.unwrap();
+    let texts = [&named.place, &named.target_name, &named.mark_table];
+    let length = 8 + texts.iter().map(|text| 2 + text.len()).sum::<usize>();
+    let mut old = bytes[..length].to_vec();
+    old.extend_from_slice(framed.rows);
+    txn.payload = TxnPayload::Inline(old.into());
+    txn.format_version = 2;
+    txn
+}
+
+/// Only a mark that holds their epoch answers for them: an older one may be a copy of the mark table
+/// from before they were stored, with the same query and target.
+#[tokio::test]
+async fn rows_staged_in_the_older_format_are_applied_only_when_the_user_says_so() {
+    let ours = BTreeSet::from([WriterId([1; 16])]);
+    let stored = |epoch: Option<&str>| {
+        Some(Row {
+            query: QUERY.to_string(),
+            oid: "100".into(),
+            epoch: epoch.map(str::to_owned),
+            writer: Some("first".into()),
+            token: None,
+        })
+    };
+    // Both ways into a restart: the group's commit comes first, or the recovery does.
+    for recovers in [false, true] {
+        let server = Server::new();
+        let options = |more: &[(&'static str, &'static str)]| {
+            let mut asked = start(&server, &[&KEYED[..1], more].concat());
+            asked.lineage = Arc::new(Restarts);
+            asked
+        };
+        let sink = PostgresSink::start(options(&[])).await.unwrap();
+        let txn = in_format_1(stage(&sink, 2, Some(rows(&[(1, None, None)]))).await);
+        let keep = [txn.clone()];
+        let run = async |sink: &PostgresSink, through: Option<u64>| {
+            if recovers {
+                let asked = StagedCleanup {
+                    committed_through: through.map(EpochId),
+                    keep: &keep,
+                    ..cleanup(&ours)
+                };
+                sink.recover(QUERY, &sink_id(), asked).await?;
+            }
+            let key = StreamCommit {
+                recovered: true,
+                recovered_set_has_files: true,
+                ..group(2, through)
+            };
+            sink.commit(key, vec![txn.clone()]).await
+        };
+        let state = || server.with(|database| (database.applied.len(), database.mark.clone()));
+
+        for (mark, through) in [
+            (None, None),
+            (stored(None), None),
+            (stored(Some("1")), None),
+            (stored(Some("1")), Some(1)),
+        ] {
+            server.with(|database| database.mark = mark.clone());
+            let text = told(&run(&sink, through).await.unwrap_err());
+            assert!(text.contains("KRISHIV_STREAM_SINK_CHANGED"), "{text}");
+            assert!(text.contains("epoch 2 "), "{text}");
+            assert_eq!(state(), (0, mark), "a refused start changes nothing");
+        }
+
+        server.with(|database| database.mark = stored(Some("2")));
+        let done = run(&sink, None).await.unwrap();
+        assert_eq!((done, state().0), (StreamCommitOutcome::NoOp, 0));
+
+        for (choice, applied) in [("skip", 0), ("commit", 1)] {
+            server.with(|database| database.mark = stored(None));
+            let asked = options(&[("onLostCommitMark", choice)]);
+            let sink = PostgresSink::start(asked).await.unwrap();
+            let done = run(&sink, None).await.unwrap();
+            assert_eq!(done, StreamCommitOutcome::Committed, "{choice}");
+            let (rows, mark) = state();
+            assert_eq!(rows, applied, "{choice}");
+            assert_eq!(mark.unwrap().epoch.as_deref(), Some("2"), "{choice}");
+        }
+    }
+}
+
+/// A group of rows in the older format and newer ones: a mark at the older rows has them stored, and
+/// the newer ones are written, whatever the option for a lost mark says.
+#[tokio::test]
+async fn newer_rows_are_written_beside_older_ones_that_the_mark_holds() {
+    for (choice, stored, written) in [
+        ("fail", "2", Some(1)),
+        ("skip", "2", Some(1)),
+        ("commit", "2", Some(1)),
+        ("fail", "1", None),
+        ("skip", "1", Some(0)),
+    ] {
+        let server = Server::new();
+        let choice_of = [("onLostCommitMark", choice)];
+        let mut asked = start(&server, &[&KEYED[..1], &choice_of[..]].concat());
+        asked.lineage = Arc::new(Restarts);
+        let sink = PostgresSink::start(asked).await.unwrap();
+        let old = in_format_1(stage(&sink, 2, Some(rows(&[(1, None, None)]))).await);
+        let new = stage(&sink, 3, Some(rows(&[(2, None, None)]))).await;
+        server.with(|database| {
+            database.mark = Some(Row {
+                query: QUERY.to_string(),
+                oid: "100".into(),
+                epoch: Some(stored.into()),
+                writer: Some("first".into()),
+                token: None,
+            });
+        });
+        let mut key = group(3, None);
+        key.recovered = true;
+        key.recovered_set_has_files = true;
+        let done = sink.commit(key, vec![old, new]).await;
+        let (applied, mark) =
+            server.with(|database| (database.applied.len(), database.mark.clone()));
+        let epoch = mark.unwrap().epoch;
+        let Some(written) = written else {
+            let text = told(&done.unwrap_err());
+            assert!(text.contains("KRISHIV_STREAM_SINK_CHANGED"), "{text}");
+            assert_eq!((applied, epoch.as_deref()), (0, Some(stored)));
+            continue;
+        };
+        assert_eq!(done.unwrap(), StreamCommitOutcome::Committed, "{choice}");
+        assert_eq!(applied, written, "{choice} {stored}");
+        assert_eq!(epoch.as_deref(), Some("3"), "{choice} {stored}");
+    }
+}
+
+/// A mark table that was made again while the query runs holds no mark for what waits.
+#[tokio::test]
+async fn a_mark_table_made_again_under_a_running_query_stops_it() {
+    let server = Server::new();
+    let sink = PostgresSink::start(start(&server, &KEYED)).await.unwrap();
+    let first = stage(&sink, 1, Some(rows(&[(1, None, None)]))).await;
+    sink.commit(group(1, None), vec![first]).await.unwrap();
+    let next = stage(&sink, 2, Some(rows(&[(2, None, None)]))).await;
+    server.with(|database| {
+        database.catalog.recreate_marks();
+        database.mark = None;
+    });
+    let text = told(
+        &sink
+            .commit(group(2, Some(1)), vec![next])
+            .await
+            .unwrap_err(),
+    );
+    assert!(text.contains("dropped and created again"), "{text}");
+    let ours = BTreeSet::from([WriterId([1; 16])]);
+    let text = told(
+        &sink
+            .recover(QUERY, &sink_id(), cleanup(&ours))
+            .await
+            .unwrap_err(),
+    );
+    assert!(text.contains("dropped and created again"), "{text}");
+    let (applied, mark) = server.with(|database| (database.applied.len(), database.mark.clone()));
+    assert_eq!((applied, mark), (1, None));
+}
+
+/// A restart of the query `first` began, on the same server and files.
+fn again(
+    server: &Server,
+    store: &Arc<dyn ObjectStore>,
+    more: &[(&'static str, &'static str)],
+) -> Start {
+    let mut asked = start(server, more);
+    asked.store = Arc::clone(store);
+    asked.writer = "second".into();
+    asked.lineage = Arc::new(Restarts);
+    asked
+}
+
+/// Recovers with `txn` waiting, and commits it when `recovers` is false.
+async fn meet(sink: &PostgresSink, txn: &PreparedTxn, recovers: bool) -> Result<()> {
+    if recovers {
+        let ours = BTreeSet::from([WriterId([1; 16])]);
+        let keep = [txn.clone()];
+        let asked = StagedCleanup {
+            keep: &keep,
+            ..cleanup(&ours)
+        };
+        return sink.recover(QUERY, &sink_id(), asked).await.map(|_| ());
+    }
+    let key = StreamCommit {
+        recovered: true,
+        recovered_set_has_files: txn.has_file_actions,
+        ..group(2, Some(1))
+    };
+    sink.commit(key, vec![txn.clone()]).await.map(|_| ())
+}
+
+fn applied(server: &Server) -> usize {
+    server.with(|database| database.applied.len())
+}
+
+/// The same bytes would be other changes: a delete would be written, or a row would be added twice.
+#[tokio::test]
+async fn a_changed_key_or_delete_column_is_refused_while_rows_wait() {
+    let key = &KEYED[..1];
+    for (before, after) in [
+        (&KEYED[..], key),
+        (key, &KEYED[..]),
+        (key, &[][..]),
+        (&[][..], key),
+    ] {
+        for recovers in [false, true] {
+            let server = Server::new();
+            let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+            let first = PostgresSink::start(again(&server, &store, before))
+                .await
+                .unwrap();
+            let committed = stage(&first, 1, Some(rows(&[(1, None, None)]))).await;
+            first.commit(group(1, None), vec![committed]).await.unwrap();
+            let waiting = stage(&first, 2, Some(rows(&[(1, Some("a"), Some(true))]))).await;
+            let stored = applied(&server);
+
+            let changed = PostgresSink::start(again(&server, &store, after))
+                .await
+                .unwrap();
+            let text = told(&meet(&changed, &waiting, recovers).await.unwrap_err());
+            assert!(text.contains("KRISHIV_STREAM_SINK_CHANGED"), "{text}");
+            assert!(text.contains("epoch 2 "), "{text}");
+            assert!(text.contains(&first.shared.meaning.to_string()), "{text}");
+            assert!(text.contains(&changed.shared.meaning.to_string()), "{text}");
+            assert_eq!(applied(&server), stored);
+
+            let same = PostgresSink::start(again(&server, &store, before))
+                .await
+                .unwrap();
+            meet(&same, &waiting, false).await.unwrap();
+            assert!(applied(&server) > stored);
+        }
+    }
+}
+
+/// `skip` leaves out the rows of another mark, so what they mean is no matter; `commit` applies them.
+#[tokio::test]
+async fn rows_of_another_mark_are_judged_by_their_meaning_only_when_they_are_applied() {
+    for (choice, refused) in [("skip", false), ("commit", true)] {
+        let server = Server::new();
+        let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let first = PostgresSink::start(again(&server, &store, &KEYED))
+            .await
+            .unwrap();
+        let waiting = stage(&first, 2, Some(rows(&[(1, None, Some(true))]))).await;
+        let options = [KEYED[0], ("onLostCommitMark", choice)];
+        let mut asked = again(&server, &store, &options);
+        asked.place = "postgresql://other:5432/app".into();
+        let sink = PostgresSink::start(asked).await.unwrap();
+        let done = meet(&sink, &waiting, false).await;
+        assert_eq!(done.is_err(), refused, "{choice}");
+        assert_eq!(applied(&server), 0, "{choice}");
+    }
+}
+
+/// Formats 1 and 2 do not say whether their last column marks deleted rows.
+#[tokio::test]
+async fn older_rows_are_refused_where_a_delete_column_could_be_meant() {
+    let accept = ("onLostCommitMark", "commit");
+    for (options, refused) in [
+        (&[KEYED[0], KEYED[1], accept][..], true),
+        (&[KEYED[0], accept][..], false),
+    ] {
+        let server = Server::new();
+        let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let sink = PostgresSink::start(again(&server, &store, options))
+            .await
+            .unwrap();
+        let old = in_format_1(stage(&sink, 2, Some(rows(&[(1, None, None)]))).await);
+        let done = meet(&sink, &old, false).await;
+        assert_eq!(applied(&server), usize::from(!refused));
+        if refused {
+            let text = told(&done.unwrap_err());
+            assert!(text.contains("KRISHIV_STREAM_SINK_CHANGED"), "{text}");
+            assert!(text.contains("older version"), "{text}");
+        } else {
+            done.unwrap();
+        }
+    }
+}
+
+/// The flows of a pipeline have one scope, and each its own mark row: the target is part of it.
+#[tokio::test]
+async fn a_pipelines_mark_belongs_to_the_pipeline_and_the_table() {
+    let server = Server::new();
+    let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let mut asked = again(&server, &store, &KEYED);
+    asked.scope = Some("sales".into());
+    let first = PostgresSink::start(asked).await.unwrap();
+    let scope = first.shared.owner.scope.clone();
+    assert!(
+        scope.starts_with("sales/") && scope.contains("events"),
+        "{scope}"
+    );
+    let waiting = stage(&first, 2, Some(rows(&[(1, None, None)]))).await;
+
+    let own = PostgresSink::start(again(&server, &store, &KEYED))
+        .await
+        .unwrap();
+    assert_eq!(own.shared.owner.scope, QUERY.to_string());
+    let text = told(&meet(&own, &waiting, true).await.unwrap_err());
+    assert!(text.contains("KRISHIV_STREAM_SINK_CHANGED"), "{text}");
+    assert!(text.contains(&scope), "{text}");
+    assert_eq!(applied(&server), 0);
+}
+
+/// The mark of older rows is in the row of the query. The row of a scope that is set for the first time
+/// is empty, and must not let a group that is stored already be applied again.
+#[tokio::test]
+async fn older_rows_are_not_applied_again_when_a_scope_is_set_for_the_first_time() {
+    let older: [fn(PreparedTxn) -> PreparedTxn; 2] = [in_format_1, in_format_2];
+    for old in older {
+        let server = Server::new();
+        let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let key = &KEYED[..1];
+        let own = PostgresSink::start(again(&server, &store, key))
+            .await
+            .unwrap();
+        let staged = stage(&own, 2, Some(rows(&[(1, None, None)]))).await;
+        let waiting = old(staged.clone());
+        own.commit(group(2, Some(1)), vec![staged]).await.unwrap();
+        assert_eq!(applied(&server), 1);
+
+        // The checkpoint did not hear of that commit, and the new scope has a row of its own.
+        server.with(|database| database.mark = None);
+        let mut asked = again(&server, &store, key);
+        asked.scope = Some("sales".into());
+        let scoped = PostgresSink::start(asked).await.unwrap();
+        for recovers in [true, false] {
+            assert!(meet(&scoped, &waiting, recovers).await.is_err());
+        }
+        assert_eq!(applied(&server), 1);
+    }
+}
+
+/// A query that wrote a lake table and now writes here: its open files are not ours to judge.
+#[tokio::test]
+async fn open_rows_of_another_kind_of_sink_stop_the_start_and_its_empty_epochs_do_not() {
+    let server = Server::new();
+    let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let sink = PostgresSink::start(again(&server, &store, &KEYED))
+        .await
+        .unwrap();
+    let mut other = stage(&sink, 2, Some(rows(&[(1, None, None)]))).await;
+    other.payload = TxnPayload::Inline(br#"{"files":[]}"#.to_vec().into());
+    for recovers in [false, true] {
+        other.has_file_actions = true;
+        let text = told(&meet(&sink, &other, recovers).await.unwrap_err());
+        assert!(text.contains("KRISHIV_STREAM_SINK_CHANGED"), "{text}");
+        assert!(text.contains("a sink of another kind"), "{text}");
+        other.has_file_actions = false;
+        meet(&sink, &other, recovers).await.unwrap();
+    }
+    assert_eq!(applied(&server), 0);
 }

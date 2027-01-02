@@ -465,6 +465,8 @@ mod rest_views;
 mod sql;
 #[cfg(feature = "sqlite")]
 mod sql_views;
+#[cfg(feature = "streaming")]
+mod stream_target;
 mod table;
 #[cfg(feature = "unity-session")]
 mod unity;
@@ -543,6 +545,8 @@ mod signed_write_tests;
 #[cfg(test)]
 #[cfg(all(unix, feature = "sqlite"))]
 mod sql_tests;
+#[cfg(all(test, feature = "streaming"))]
+mod stream_write_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

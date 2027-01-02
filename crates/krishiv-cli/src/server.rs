@@ -449,6 +449,13 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
         builder = builder.config(k, v);
     }
     builder = with_mv_store(builder, &config)?;
+    // Source and sink dial their brokers under the egress policy below, and read no file of the host.
+    #[cfg(feature = "kafka")]
+    {
+        builder = builder
+            .stream_source(std::sync::Arc::new(krishiv::kafka::KafkaSourceFactory))
+            .stream_sink(std::sync::Arc::new(krishiv::kafka::KafkaSinkFactory));
+    }
     // The egress policy (design P3-T067 §5.1): a server allows only globally routable
     // destinations unless the admin chose otherwise.
     if !args
@@ -492,8 +499,9 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let result = tokio.block_on(async {
         let runtime = builder.build().map_err(|e| e.to_string())?;
-        let metrics = telemetry.push_metrics(&runtime)?;
-        let served = run_listeners(
+        // Dropped at the end of this block: the last push, and the last handle on the engine runtime.
+        let _metrics = telemetry.push_metrics(&runtime)?;
+        run_listeners(
             runtime,
             &config,
             startup_auth,
@@ -505,10 +513,7 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
                 admin: SocketAddr::new(host, args.port),
             },
         )
-        .await;
-        // The last push, and the last handle on the engine runtime.
-        drop(metrics);
-        served
+        .await
     });
     // Every handle on the engine runtime went with the async block; dropping
     // the tokio runtime ends the tasks that were left.

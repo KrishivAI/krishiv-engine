@@ -279,7 +279,8 @@ format supports it, update, delete and merge rows. It cannot:
 - grant or revoke;
 - change a table's schema by writing to it (`mergeSchema`, `overwriteSchema`, `MERGE WITH SCHEMA EVOLUTION`,
   `spark.databricks.delta.schema.autoMerge.enabled`, which counts as off when it is a server default);
-- write to files by path, also through a temporary view over files;
+- write to files by path, also through a temporary view over files, or name a checkpoint directory (a streaming query
+  without one keeps its checkpoint in a temporary folder);
 - use the administration API or the console's routes.
 
 Settings, variables and temporary views of the session itself are allowed. A refusal is

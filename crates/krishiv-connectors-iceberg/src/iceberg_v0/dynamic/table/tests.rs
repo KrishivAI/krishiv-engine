@@ -6,7 +6,10 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 
 use iceberg::{TableRequirement, TableUpdate};
-use krishiv_common::error::{KrishivCatalogDelegationUnavailable, KrishivCatalogFailure};
+use krishiv_common::error::{
+    ErrorClass, KrishivCatalogDelegationUnavailable, KrishivCatalogFailure,
+};
+use krishiv_exec::mv_table::SinkMark;
 use krishiv_io::ScalarValue;
 
 use super::super::super::append_tests::{MAX, create};
@@ -241,6 +244,7 @@ impl World {
             intents: &self.intents,
             query_id,
             sink_id: "s",
+            fence: None,
         }
     }
 
@@ -692,6 +696,113 @@ fn a_replay_after_a_restart_adds_nothing() {
     world.append("other", 1);
     world.commit(&mut TableState::default(), 1, false).unwrap();
     assert_eq!(world.catalog.history(), [mark(1), mark(1)]);
+}
+
+fn fence(query_id: &str, token: Option<u64>, generation: u64) -> SinkFence {
+    let mark = SinkMark::new(query_id, "s").unwrap();
+    SinkFence::new(mark, Some("pipe"), token, generation).unwrap()
+}
+
+/// Commits `epoch` through the commit loop, as the start with this token and generation.
+fn commit_fenced(
+    world: &World,
+    state: &mut TableState<Loaded>,
+    query_id: &str,
+    (token, generation): (Option<u64>, u64),
+    epoch: u64,
+) -> Result<Vec<u64>, Failure<KrishivError>> {
+    let fence = fence(query_id, token, generation);
+    let sink = SinkContext {
+        fence: Some(&fence),
+        ..world.sink(query_id)
+    };
+    let table = world.table(&sink);
+    let order = Order {
+        uuid: &world.uuid,
+        branch: "main",
+        floor: None,
+        fresh: true,
+        on_lost: OnLost::Fail,
+    };
+    let group = Some((epoch, vec![world.files(epoch)]));
+    let commit = commit_table(&table, state, order, BTreeMap::new(), group);
+    world.env.rt.block_on(commit)
+}
+
+fn refused_with(result: Result<Vec<u64>, Failure<KrishivError>>) -> ErrorClass {
+    match result {
+        // Never deferred: only the operator can say which run is the right one.
+        Err(Failure::Undecided(error)) => error.error_class(),
+        other => panic!("{other:?}"),
+    }
+}
+
+const QUERY: &str = "7d0a0f0e-3c1b-4a57-9b0e-2f5b8f3f6a01";
+const REFRESHED: &str = "7d0a0f0e-3c1b-4a57-9b0e-2f5b8f3f6a02";
+
+#[test]
+fn a_replaced_run_is_refused_at_its_next_commit() {
+    let world = World::new();
+    let mut old = TableState::default();
+    commit_fenced(&world, &mut old, QUERY, (Some(5), 1), 1).unwrap();
+    // A full refresh: a new query id in the same scope, with the next token.
+    let mut new = TableState::default();
+    commit_fenced(&world, &mut new, REFRESHED, (Some(6), 1), 1).unwrap();
+
+    // The old run's kept state is behind the table: its request conflicts, and the load after
+    // that shows the token.
+    let result = commit_fenced(&world, &mut old, QUERY, (Some(5), 1), 2);
+    assert_eq!(
+        refused_with(result),
+        ErrorClass::KrishivSinkWriterFencedLowerToken
+    );
+    // A group that has landed is refused too: a replaced run must stop, not go on.
+    let result = commit_fenced(&world, &mut TableState::default(), QUERY, (Some(5), 1), 1);
+    assert_eq!(
+        refused_with(result),
+        ErrorClass::KrishivSinkWriterFencedLowerToken
+    );
+    let result = commit_fenced(&world, &mut TableState::default(), QUERY, (None, 1), 2);
+    assert_eq!(
+        refused_with(result),
+        ErrorClass::KrishivSinkWriterFencedTokenRequired
+    );
+    assert_eq!(world.catalog.history(), [mark(1), mark(1)]);
+
+    // The new run goes on; its record is in the table and in the snapshot.
+    commit_fenced(&world, &mut new, REFRESHED, (Some(6), 1), 2).unwrap();
+    let metadata = world.catalog.now();
+    let text = format!("v1:6/{REFRESHED}/1");
+    assert_eq!(metadata.properties()["krishiv.writer-token.pipe.s"], text);
+    let summary = metadata.current_snapshot().unwrap().summary();
+    assert_eq!(
+        summary.additional_properties[SINK_FENCE],
+        format!("v1:pipe/6/{REFRESHED}/1")
+    );
+}
+
+#[test]
+fn an_earlier_start_of_the_query_is_refused_at_an_equal_token() {
+    let world = World::new();
+    for token in [None, Some(5)] {
+        let mut old = TableState::default();
+        let epoch = token.unwrap_or(1);
+        commit_fenced(&world, &mut old, QUERY, (token, 1), epoch).unwrap();
+        commit_fenced(
+            &world,
+            &mut TableState::default(),
+            QUERY,
+            (token, 2),
+            epoch + 1,
+        )
+        .unwrap();
+        let result = commit_fenced(&world, &mut old, QUERY, (token, 1), epoch + 2);
+        assert_eq!(
+            refused_with(result),
+            ErrorClass::KrishivSinkWriterFencedReplaced,
+            "{token:?}"
+        );
+    }
 }
 
 #[test]

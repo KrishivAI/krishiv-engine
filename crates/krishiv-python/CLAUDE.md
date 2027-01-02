@@ -9,7 +9,7 @@ Python bindings (PyO3) and the PyCapsule Arrow bridge; Python UDF runtime.
 ## Key files
 Paths are relative to this crate.
 - `src/lib.rs` module wiring of the extension module
-- `src/session.rs` `Session` handle; `src/dataframe.rs` `DataFrame` and `GroupedData`; `src/column.rs` `Column`
+- `src/session.rs` `Session` handle; `src/dataframe.rs` `DataFrame` and `GroupedData`; `src/column.rs` `Column`; `build_session` registers the Kafka source and sink (feature `kafka`, in the default set) on every session, the local Connect server's too
 - `src/local.rs` `LocalConnectServer`, the handle behind `krishiv.start_local()` (`../../python/krishiv/_local.py`) over `krishiv_connect_server::LocalServer`
 - `src/pipelines.rs` `PipelineGraph` (definitions, then `start`) and `PipelineStore` (status, runs, stop, pause, resume), the handles behind `krishiv.pipelines` and `spark.pipelines` (`../../python/krishiv/pipelines.py`) over `krishiv_session::{pipeline_graph, pipelines}`
 - `src/console.rs` `Console`, the handle behind `krishiv.ui()` (`../../python/krishiv/_console.py`) over `krishiv_server::session_source::EmbeddedUi::for_session`; needs the `ui` feature (in every wheel; `__ui__` tells), and the class exists without it so the module surface is the same

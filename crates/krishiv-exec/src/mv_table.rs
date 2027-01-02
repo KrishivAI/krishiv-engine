@@ -26,7 +26,9 @@ mod delta;
 pub use self::delta::{
     DeltaAttempt, DeltaCounts, KeyEncoder, MAX_DELTA_ATTEMPTS, MvDelta, commit_delta,
 };
+mod fence;
 mod lost_mark;
+pub use self::fence::{SINK_FENCE, SinkFence, StoredFence};
 mod writer;
 pub use self::lost_mark::{GroupAction, GroupCommit, OnLostMark, mark_lost};
 pub use self::writer::{SINK_WRITER, SinkLineage, SinkWriter, StoredWriter};
@@ -398,6 +400,7 @@ pub struct MvCommit {
     source_versions: BTreeMap<String, String>,
     max_attempts: usize,
     writer: Option<SinkLineage>,
+    fence: Option<SinkFence>,
 }
 
 impl MvCommit {
@@ -410,6 +413,7 @@ impl MvCommit {
             source_versions,
             max_attempts: MAX_DELTA_ATTEMPTS,
             writer: None,
+            fence: None,
         }
     }
 
@@ -426,6 +430,21 @@ impl MvCommit {
     #[must_use]
     pub fn writer(&self) -> Option<&SinkLineage> {
         self.writer.as_ref()
+    }
+
+    /// Records the start's writer token and generation in the table's state, and refuses the
+    /// commit when the table has seen a higher one (ADR 0085). Without it none is recorded or
+    /// checked.
+    #[must_use]
+    pub fn with_fence(mut self, fence: SinkFence) -> Self {
+        self.fence = Some(fence);
+        self
+    }
+
+    /// The start's writer token and generation.
+    #[must_use]
+    pub fn fence(&self) -> Option<&SinkFence> {
+        self.fence.as_ref()
     }
 
     /// Sets how many attempts [`commit_delta`] makes after lost races (at least 1): the commit
@@ -550,6 +569,39 @@ pub trait MvSink: MvTable {
         let _ = (commit, table_id, head, delta);
         self::delta::unsupported("this format's")
     }
+
+    /// Refuses `commit` when the table `table_id` names now stores a higher writer token or
+    /// generation for its fence's scope, whichever query wrote it: what a commit checks, for the
+    /// answers that make none. A commit without a fence, and a table with another id, pass.
+    fn admit_fence<'a>(
+        &'a self,
+        commit: &'a MvCommit,
+        table_id: &'a str,
+    ) -> BoxFuture<'a, Result<()>>;
+
+    /// Puts the table back to `to`, a version this sink's table had, in one commit that also
+    /// carries `commit`'s mark and stores its fence (`SinkFence`, whose token is required): the
+    /// first commit of a start after a rollback, made on a table whose head is still `to` too.
+    /// `commit`'s epoch is the last one the start keeps; the epochs after it are written again.
+    /// Commits of other writers after `to` are undone as well.
+    ///
+    /// `NoOp` when this start restored the table to `to` before.
+    ///
+    /// The default refuses (`KRISHIV_UNSUPPORTED_FEATURE`).
+    fn restore<'a>(
+        &'a self,
+        commit: &'a MvCommit,
+        table_id: &'a str,
+        to: &'a TableVersion,
+    ) -> BoxFuture<'a, Result<SinkCommit>> {
+        let _ = (commit, table_id, to);
+        Box::pin(async {
+            Err(krishiv_common::error::KrishivUnsupportedFeature {
+                feature: "restoring a stream sink's table of this format".to_owned(),
+            }
+            .into())
+        })
+    }
 }
 
 /// The table a refresh writes, as [`TableProvider::mv_sink`](crate::planner::TableProvider::mv_sink)
@@ -591,7 +643,10 @@ fn in_table(own: &OwnCommit, table_id: &str) -> bool {
 }
 
 /// [`mark_check`] of the sink's newest commit, after the check of its writer: a commit of
-/// another run is no replay, whatever its epoch.
+/// another run is no replay, whatever its epoch. A writer whose token that commit's tag refuses
+/// is told so here rather than answered with a no-op, and so is one that the table's own record
+/// refuses: another query of its scope may have written since. For a write, the check that
+/// decides is the one inside the table's commit.
 async fn replayed<S: MvSink + ?Sized>(
     sink: &S,
     commit: &MvCommit,
@@ -603,7 +658,17 @@ async fn replayed<S: MvSink + ?Sized>(
     {
         lineage.admit(commit.mark(), table_id, stored)?;
     }
-    Ok(mark_check(own.as_ref(), table_id, commit.epoch()))
+    if let Some(own) = own.as_ref().filter(|c| in_table(c, table_id))
+        && let Some(fence) = commit.fence()
+    {
+        let tag = own.tags.iter().find(|(key, _)| key == SINK_FENCE);
+        fence.admit_tag(table_id, tag.map(|(_, text)| text.as_str()))?;
+    }
+    let done = mark_check(own.as_ref(), table_id, commit.epoch());
+    if done.is_some() {
+        sink.admit_fence(commit, table_id).await?;
+    }
+    Ok(done)
 }
 
 /// An incremental append (design §3.2, linear MVs): the mark check, `SkippedEmpty` for
@@ -623,6 +688,7 @@ pub async fn commit_append<S: MvSink + ?Sized>(
         return Ok(done);
     }
     if rows.iter().all(|b| b.num_rows() == 0) {
+        sink.admit_fence(commit, table_id).await?;
         return Ok(SinkCommit::SkippedEmpty);
     }
     let check = sink.check(checked, commit.mark(), table_id).await?;

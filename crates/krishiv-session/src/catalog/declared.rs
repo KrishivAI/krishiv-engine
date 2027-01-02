@@ -111,17 +111,7 @@ impl QueryCatalog {
         let (Some(table), Some(query)) = (loads.loaded(key), loads.inputs()) else {
             return Ok(());
         };
-        let mut inputs: ScanInputs = query.inputs.clone();
-        if query.confine {
-            inputs.paths = Arc::new(ConfinedPaths::new(
-                Arc::clone(&inputs.paths),
-                PathPrefixPolicy::from_config(
-                    &inputs.config,
-                    Arc::new(krishiv_plan::analyzer::AllowAll),
-                )?,
-                key.name(),
-            ));
-        }
+        let inputs = query.scan_inputs(key.name())?;
         let opened = if target || query.write {
             table.open_for_write(inputs)
         } else {
@@ -130,6 +120,24 @@ impl QueryCatalog {
         let provider = run_on(&self.scans.runtime, opened).await?;
         loads.put_opened(key.clone(), provider);
         Ok(())
+    }
+
+    /// The declared table this query loaded as `key`, opened as the target of a streaming query;
+    /// `None` for a table that takes none.
+    ///
+    /// # Errors
+    /// As [`Self::open_write_target`].
+    #[cfg(feature = "streaming")]
+    pub(crate) async fn open_stream_target(
+        &self,
+        key: &DeclaredKey,
+    ) -> Result<Option<Arc<dyn crate::stream_target::StreamTarget>>, KrishivError> {
+        let loads = self.system.catalogs.loads();
+        let (Some(table), Some(query)) = (loads.loaded(key), loads.inputs()) else {
+            return Ok(None);
+        };
+        let opened = table.open_stream_target(query.scan_inputs(key.name())?);
+        run_on(&self.scans.runtime, opened).await
     }
 }
 
