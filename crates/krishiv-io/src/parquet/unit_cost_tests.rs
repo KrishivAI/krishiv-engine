@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use arrow_array::builder::{BooleanBuilder, ListBuilder};
+use arrow_array::builder::{BooleanBuilder, LargeListBuilder, ListBuilder};
 use arrow_array::{ArrayRef, Int32Array, RecordBatch, StringArray};
 use parquet::basic::Compression;
 use parquet::file::properties::{EnabledStatistics, WriterProperties};
@@ -61,11 +61,11 @@ fn a_cost_has_the_bytes_between_the_columns() {
         .build();
     let file = env.put("gap.parquet", write(&[batch], props));
 
-    let both = costs(&env, &file, &["a", "b"])[0];
+    let both = costs(&env, &file, &["a", "b"]).remove(0);
     assert!(both.stored < 8 << 10, "{both:?}");
     assert!(both.gaps >= WIDE as u64, "{both:?}");
     assert!(both.reserved(false) >= both.stored + both.gaps, "{both:?}");
-    let one = costs(&env, &file, &["a"])[0];
+    let one = costs(&env, &file, &["a"]).remove(0);
     assert_eq!(one.gaps, 0, "{one:?}");
 }
 
@@ -90,7 +90,7 @@ fn a_filtered_cost_has_the_requests_before_the_columns() {
         .set_compression(Compression::UNCOMPRESSED)
         .build();
     let file = env.put("probe.parquet", write(&[batch], props));
-    let all = costs(&env, &file, &["a", "b"])[0];
+    let all = costs(&env, &file, &["a", "b"]).remove(0);
     assert!(all.probes >= WIDE as u64, "{all:?}");
     assert!(all.filtered_gaps >= all.gaps, "{all:?}");
     assert!(all.reserved(true) >= all.probes, "{all:?}");
@@ -99,7 +99,7 @@ fn a_filtered_cost_has_the_requests_before_the_columns() {
         ("bloomFilter", "false"),
         ("dictionaryFilter", "false"),
     ];
-    let none = costs_with(&env, &file, &["a", "b"], &off)[0];
+    let none = costs_with(&env, &file, &["a", "b"], &off).remove(0);
     assert_eq!(none.probes, 0, "{none:?}");
 }
 
@@ -168,10 +168,10 @@ fn a_cost_has_a_repeated_text_for_every_row_or_no_size() {
             .build();
         env.put(name, write(std::slice::from_ref(&batch), props))
     };
-    let with = costs(&env, &file("with.parquet", EnabledStatistics::Page), &[])[0];
+    let with = costs(&env, &file("with.parquet", EnabledStatistics::Page), &[]).remove(0);
     assert!(with.stored < 64 << 10, "{with:?}");
     assert!(with.decoded.unwrap() >= 1_000 * (8 << 10), "{with:?}");
-    let without = costs(&env, &file("without.parquet", EnabledStatistics::None), &[])[0];
+    let without = costs(&env, &file("without.parquet", EnabledStatistics::None), &[]).remove(0);
     assert_eq!(without.decoded, None, "{without:?}");
 }
 
@@ -196,11 +196,11 @@ fn a_cost_has_the_decoded_size_of_its_columns_only() {
         .set_compression(Compression::SNAPPY)
         .build();
     let file = env.put("text.parquet", write(&[batch], props));
-    let text = costs(&env, &file, &["text"])[0];
+    let text = costs(&env, &file, &["text"]).remove(0);
     let decoded = text.decoded.unwrap();
     assert!(decoded >= 100 * (4 << 10), "{text:?}");
     assert!(text.stored < decoded / 4, "{text:?}");
-    let a = costs(&env, &file, &["a"])[0];
+    let a = costs(&env, &file, &["a"]).remove(0);
     assert!((400..4 << 10).contains(&a.decoded.unwrap()), "{a:?}");
 }
 
@@ -300,15 +300,84 @@ fn a_filtered_cost_has_a_kept_dictionary_twice() {
         .set_compression(Compression::UNCOMPRESSED)
         .build();
     let file = env.put("kept.parquet", write(&[batch], props));
-    let both = costs(&env, &file, &["a", "b"])[0];
+    let both = costs(&env, &file, &["a", "b"]).remove(0);
     assert_eq!(both.gaps, 0, "{both:?}");
     assert!(both.filtered_gaps >= 20_000, "{both:?}");
     // No column is before it, so no request takes it along.
-    let b = costs(&env, &file, &["b"])[0];
+    let b = costs(&env, &file, &["b"]).remove(0);
     assert_eq!(b.filtered_gaps, 0, "{b:?}");
     let off = [("dictionaryFilter", "false")];
-    let off = costs_with(&env, &file, &["a", "b"], &off)[0];
+    let off = costs_with(&env, &file, &["a", "b"], &off).remove(0);
     assert_eq!(off.filtered_gaps, 0, "{off:?}");
+}
+
+/// The gap before the column and its dictionary are together more than one
+/// request may waste, so none has both.
+#[test]
+fn a_filtered_cost_has_no_dictionary_too_far_from_the_columns() {
+    let env = Env::new();
+    let few: ArrayRef = Arc::new(Int32Array::from_iter_values((0..4_000).map(|i| i % 4)));
+    let text = |distinct: usize, len: usize| -> ArrayRef {
+        Arc::new(StringArray::from_iter_values(
+            (0..4_000).map(|i| format!("{:04}", i % distinct).repeat(len / 4)),
+        ))
+    };
+    // A column of 100,000 bytes between them, more than the 64 KiB allowed.
+    let batch = RecordBatch::try_from_iter([
+        ("a", few),
+        ("between", text(100, 1_000)),
+        ("b", text(20, 1_000)),
+    ])
+    .unwrap();
+    let props = WriterProperties::builder()
+        .set_compression(Compression::UNCOMPRESSED)
+        .build();
+    let file = env.put("far.parquet", write(&[batch], props));
+    let far = costs(&env, &file, &["a", "b"]).remove(0);
+    assert_eq!(far.filtered_gaps, 0, "{far:?}");
+}
+
+/// The ends in a large list take 8 bytes.
+#[test]
+fn a_cost_has_the_ends_of_large_lists() {
+    const ROWS: usize = 50;
+    const INNER: usize = 200;
+    let env = Env::new();
+    let mut lists = LargeListBuilder::new(LargeListBuilder::new(BooleanBuilder::new()));
+    for _ in 0..ROWS {
+        for _ in 0..INNER {
+            lists.values().values().append_value(true);
+            lists.values().append(true);
+        }
+        lists.append(true);
+    }
+    let batch = RecordBatch::try_from_iter([("l", Arc::new(lists.finish()) as ArrayRef)]).unwrap();
+    let file = env.put("large.parquet", write(&[batch], WriterProperties::new()));
+    let decoded = costs(&env, &file, &[])[0].decoded.unwrap();
+    let ends = (8 * ROWS * INNER) as u64;
+    assert!((ends..2 * ends).contains(&decoded), "{decoded} {ends}");
+}
+
+/// Each column of text or lists has its own bytes, and short text may take
+/// none besides the 16 of each value.
+#[test]
+fn a_cost_has_the_bytes_of_each_text_column() {
+    let env = Env::new();
+    let text = |len: usize| -> ArrayRef {
+        Arc::new(StringArray::from_iter_values(
+            (0..1_000).map(|i| format!("{i:04}").repeat(len / 4)),
+        ))
+    };
+    let n: ArrayRef = Arc::new(Int32Array::from_iter_values(0..1_000));
+    let batch = RecordBatch::try_from_iter([("n", n), ("a", text(12)), ("b", text(200))]).unwrap();
+    let file = env.put("each.parquet", write(&[batch], WriterProperties::new()));
+    let columns = costs(&env, &file, &[]).remove(0).columns;
+    let names: Vec<&str> = columns.iter().map(|c| &*c.path).collect();
+    assert_eq!(names, ["a", "b"]);
+    assert_eq!(columns[0].least, 16_000);
+    assert!((28_000..29_000).contains(&columns[0].most), "{columns:?}");
+    assert_eq!(columns[1].least, 204_000);
+    assert!((216_000..217_000).contains(&columns[1].most), "{columns:?}");
 }
 
 /// A scan does not read a Bloom filter larger than an eighth of its column.

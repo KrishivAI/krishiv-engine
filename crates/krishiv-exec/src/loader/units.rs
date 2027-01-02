@@ -205,7 +205,7 @@ async fn file_costs(
             }
             costs
                 .get(&(unit.group as usize))
-                .copied()
+                .cloned()
                 .ok_or_else(|| changed(unit.name(), "the file no longer has it"))
         })
         .collect()
@@ -439,24 +439,30 @@ struct Spare {
     arrays: u64,
     /// The bits that say which values are null, for each row.
     null_bits: u64,
+    /// The arrays of values that are text or in a list: each can have one
+    /// column's.
+    copies: u64,
 }
 
 impl Spare {
-    fn add(&mut self, field: &Field, a_row: u64) {
+    fn add(&mut self, field: &Field, a_row: u64, in_list: bool) {
         self.arrays += 1;
         if field.is_nullable() {
             self.null_bits = self.null_bits.saturating_add(a_row);
         }
         match field.data_type() {
-            DataType::Struct(fields) => fields.iter().for_each(|f| self.add(f, a_row)),
+            DataType::Struct(fields) => {
+                fields.iter().for_each(|f| self.add(f, a_row, in_list));
+            }
             DataType::FixedSizeList(item, n) => {
                 let items = u64::try_from(*n).unwrap_or(0);
-                self.add(item, a_row.saturating_mul(items));
+                self.add(item, a_row.saturating_mul(items), in_list);
             }
             // How many items a row has is not in the type.
             DataType::List(item) | DataType::LargeList(item) | DataType::Map(item, _) => {
-                self.add(item, 0);
+                self.add(item, 0, true);
             }
+            other if in_list || !is_fixed(other) => self.copies += 1,
             _ => {}
         }
     }
@@ -510,7 +516,7 @@ async fn measure(
         longest = longest.max(batch.num_rows() as u64);
         spare = Spare::default();
         for field in batch.schema().fields() {
-            spare.add(field, 1);
+            spare.add(field, 1, false);
         }
     }
     Ok(Kept {
@@ -640,14 +646,14 @@ async fn measure_inputs(
 /// of: the one with the most rows, the one with the most bytes in the columns
 /// it reads, and the one with the most of those bytes a row. They may be the
 /// same unit.
-struct Samples {
+pub(super) struct Samples {
     longest: usize,
     largest: usize,
     widest: usize,
 }
 
 impl Samples {
-    fn of(units: &[LoaderUnit], costs: &[UnitCost]) -> Option<Self> {
+    pub(super) fn of(units: &[LoaderUnit], costs: &[UnitCost]) -> Option<Self> {
         let kept = || (0..units.len()).filter(|&i| units[i].size.rows > 0);
         // Stored bytes a row of `a` against `b`, without dividing.
         let wider = |&a: &usize, &b: &usize| {
@@ -663,7 +669,7 @@ impl Samples {
     }
 
     /// The units to measure, each once.
-    fn each(&self) -> Vec<usize> {
+    pub(super) fn each(&self) -> Vec<usize> {
         let mut all = vec![self.longest, self.largest, self.widest];
         all.sort_unstable();
         all.dedup();
@@ -744,6 +750,25 @@ async fn measure_whole(
     Ok(kept)
 }
 
+/// The most bytes that one column of text or lists can take more in a unit of
+/// `rows` rows and the cost `cost` than in as many rows of a unit of `of_rows`
+/// rows and the cost `of`.
+fn growth(of: &UnitCost, of_rows: u64, cost: &UnitCost, rows: u64) -> u64 {
+    let least = |at: usize, path: &str| {
+        // Units of one schema have their columns in one order.
+        let same = of.columns.get(at).filter(|c| *c.path == *path);
+        let same = same.or_else(|| of.columns.iter().find(|c| *c.path == *path));
+        // Rounded down: one byte less than rounded up.
+        same.map_or(0, |c| scale(c.least, of_rows, rows).saturating_sub(1))
+    };
+    cost.columns
+        .iter()
+        .enumerate()
+        .map(|(at, c)| c.most.saturating_sub(least(at, &c.path)))
+        .max()
+        .unwrap_or(0)
+}
+
 /// The bytes a query that keeps every row gives of each unit.
 ///
 /// The unit with the most rows is read, and every unit of few rows
@@ -751,17 +776,15 @@ async fn measure_whole(
 /// Text and lists do not: the units `samples` names are read too, and the
 /// others estimated from them ([`Samples::spread`]). The footers have how large
 /// the columns are decoded ([`UnitCost::decoded`]), and a unit takes at least
-/// that. Where its rows are larger than those of the longest unit, what they
-/// have more may be one text that the query gives in every column of its
-/// result, so it counts once for each ([`Spare::arrays`]). Where either is more
-/// than twice the estimate, there is long text that the samples lack or a large
+/// that. Where a column has longer text or lists than in a measured unit, the
+/// query may give it in every column of its result, so what it has more counts
+/// once for each ([`growth`], [`Spare::copies`]). Where either is more than
+/// twice the estimate, there is long text that the samples lack or a large
 /// column the query only reads; the footer does not say which, so that unit is
 /// read. So is one whose footer does not have the size.
 ///
-/// The estimate has two limits. Text that is not in the file, which the query
-/// makes or takes from a file's partition, is as long as in the samples. And
-/// the sizes are those of all columns together: where one has longer text and
-/// another shorter, the rows look the same.
+/// The estimate has one limit: text that is not in the file, which the query
+/// makes or takes from a file's partition, is as long as in the samples.
 async fn whole_bytes(
     reader: &dyn UnitReader,
     units: &[LoaderUnit],
@@ -796,16 +819,20 @@ async fn whole_bytes(
         let least = if longest.fixed {
             Some(0)
         } else {
+            // Each measured unit gives a limit, so the lowest is one.
+            let limit = measured
+                .iter()
+                .filter(|(at, _)| costs[*at].decoded.is_some())
+                .map(|&(at, Measured { whole, .. })| {
+                    let of = units[at].group_rows;
+                    let more = growth(&costs[at], of, &costs[i], rows);
+                    scale(whole, of, rows).saturating_add(more.saturating_mul(longest.spare.copies))
+                })
+                .min();
             costs[i]
                 .decoded
-                .zip(costs[samples.longest].decoded)
-                .map(|(decoded, of_longest)| {
-                    let same = scale(of_longest, longest.rows, rows);
-                    let more = decoded.saturating_sub(same);
-                    scale(longest.bytes, longest.rows, rows)
-                        .saturating_add(more.saturating_mul(longest.spare.arrays))
-                        .max(decoded)
-                })
+                .zip(limit)
+                .map(|(decoded, limit)| limit.max(decoded))
         };
         match least {
             Some(least) if rows >= SMALL_UNIT_ROWS && least / 2 <= *size => {

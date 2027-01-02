@@ -83,9 +83,9 @@ pub use csv::CsvFormat;
 pub use error::{FormatError, FormatResult, Result, check_declared_schema};
 pub use excel::ExcelFormat;
 pub use format::{
-    AsyncDecoder, Capabilities, Decoder, Encoder, FileFormat, FileMetadata, Granularity,
-    MetadataNeeds, PushReadAt, ReadAt, ScanUnit, ScanUnitMetrics, Splittable, Step, UnitPlan,
-    UnitWeight, WrittenFile,
+    AsyncDecoder, Capabilities, ColumnBytes, Decoder, Encoder, FileFormat, FileMetadata,
+    Granularity, MetadataNeeds, PushReadAt, ReadAt, ScanUnit, ScanUnitMetrics, Splittable, Step,
+    UnitPlan, UnitWeight, WrittenFile,
 };
 #[cfg(target_os = "linux")]
 pub use io::anchored_dir::AnchoredDir;

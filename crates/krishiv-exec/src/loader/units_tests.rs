@@ -9,12 +9,12 @@ use arrow_buffer::{Buffer, ScalarBuffer};
 use arrow_data::ByteView;
 use futures::StreamExt;
 use futures::stream::{self, BoxStream};
-use krishiv_io::{StoreId, UnitCost, VersionToken};
+use krishiv_io::{ColumnBytes, StoreId, UnitCost, VersionToken};
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 
 use super::*;
 use crate::error::Result;
-use crate::loader::units::owned_views;
+use crate::loader::units::{Samples, owned_views};
 use crate::physical::SplitFileRef;
 
 const MIB: u64 = 1 << 20;
@@ -326,6 +326,7 @@ async fn long_text_outside_the_samples_is_measured() {
         let mut costs = costs(&units);
         for (cost, unit) in costs.iter_mut().zip(&units) {
             cost.decoded = Some(32 * unit.group_rows);
+            cost.columns = vec![text_column("s", 16, unit.group_rows)];
         }
         costs[3].decoded = decoded;
         costs[4].decoded = decoded;
@@ -337,45 +338,70 @@ async fn long_text_outside_the_samples_is_measured() {
     }
 }
 
-/// The footer counts a text once that the query gives four times. So text a
-/// little longer than in the samples can make much longer rows.
+/// The cost of a column of text, every value `len` bytes.
+fn text_column(name: &str, len: u64, rows: u64) -> ColumnBytes {
+    ColumnBytes {
+        path: name.into(),
+        least: (16 + len.saturating_sub(12)) * rows,
+        most: (16 + len) * rows,
+    }
+}
+
+/// The footer has a text once that the query gives four times. So text a
+/// little longer than in the samples can make much longer rows, also where
+/// another column has shorter text, or where it no longer fits in the 16 bytes
+/// every text has.
 #[tokio::test]
 async fn text_given_more_than_once_is_covered_in_units_not_read() {
-    // The long text is as small in the file as the short one.
-    let groups = [(20_000, 2_000), (10_000, 1_000), (10_000, 1_000)];
-    for long in [40_usize, 200] {
-        let text = [16, 16, long];
-        let batches: Vec<RecordBatch> = groups
+    // The last unit has the fewest bytes in the file, so it is no sample.
+    let groups = [(20_000, 2_000), (10_000, 100_000), (10_000, 900)];
+    // The lengths of `a`, given four times, and `b`: in the samples and there.
+    for (samples, last) in [
+        ([16, 16], [16, 16]),
+        ([16, 16], [40, 16]),
+        ([16, 16], [200, 16]),
+        ([12, 12], [13, 12]),
+        ([16, 200], [200, 16]),
+    ] {
+        let lengths = [samples, samples, last];
+        // In small batches: an estimate has room for one of them.
+        let batches: Vec<Vec<RecordBatch>> = groups
             .iter()
-            .zip(text)
-            .map(|(&(rows, _), len)| {
-                let rows = usize::try_from(rows).unwrap();
-                let column: ArrayRef = Arc::new(StringViewArray::from_iter_values(
-                    std::iter::repeat_n("x".repeat(len), rows),
-                ));
-                let copies = ["a", "b", "c", "d"].map(|name| (name, Arc::clone(&column)));
-                RecordBatch::try_from_iter(copies).unwrap()
+            .zip(lengths)
+            .map(|(&(rows, _), lengths)| {
+                let [a, b] = lengths.map(|len| -> ArrayRef {
+                    Arc::new(StringViewArray::from_iter_values(std::iter::repeat_n(
+                        "x".repeat(usize::try_from(len).unwrap()),
+                        1_000,
+                    )))
+                });
+                let copies = ["a", "a2", "a3", "a4"].map(|name| (name, Arc::clone(&a)));
+                let batch = RecordBatch::try_from_iter(copies.into_iter().chain([("b", b)]));
+                vec![batch.unwrap(); usize::try_from(rows / 1_000).unwrap()]
             })
             .collect();
-        let taken = owned_views(batches[2].clone())
-            .unwrap()
-            .get_array_memory_size() as u64;
+        let taken: u64 = (batches[2].iter())
+            .map(|b| owned_views(b.clone()).unwrap().get_array_memory_size() as u64)
+            .sum();
         let mut units = units(&groups);
         let mut costs = costs(&units);
-        for ((cost, unit), len) in costs.iter_mut().zip(&units).zip(text) {
-            cost.decoded = Some((16 + len as u64) * unit.group_rows);
+        for ((cost, unit), [a, b]) in costs.iter_mut().zip(&units).zip(lengths) {
+            let rows = unit.group_rows;
+            cost.columns = vec![text_column("a", a, rows), text_column("b", b, rows)];
+            cost.decoded = Some(cost.columns.iter().map(|c| c.most).sum());
         }
         let reader = BatchReader(batches);
         let pool = pool(64 * MIB);
         count_rows(&reader, &mut units, false, 1, Arc::clone(&pool))
             .await
             .unwrap();
+        assert!(!Samples::of(&units, &costs).unwrap().each().contains(&2));
         measure_units(&reader, &mut units, &costs, false, 1, pool)
             .await
             .unwrap();
         let size = units[2].size;
-        assert!(size.bytes >= taken, "{long}: {taken} {size:?}");
-        assert!(size.bytes <= 2 * taken, "{long}: {taken} {size:?}");
+        assert!(size.bytes >= taken, "{last:?}: {taken} {size:?}");
+        assert!(size.bytes <= 2 * taken, "{last:?}: {taken} {size:?}");
     }
 }
 
@@ -385,6 +411,7 @@ fn a_cost_has_every_part_of_what_a_scan_holds() {
     let cost = UnitCost {
         stored: 1,
         decoded: Some(1_000),
+        columns: Vec::new(),
         decoding: 20,
         gaps: 300,
         filtered_gaps: 600,
@@ -405,11 +432,12 @@ fn a_cost_has_every_part_of_what_a_scan_holds() {
 
 /// Gives `batches[unit]`.
 #[derive(Debug)]
-struct BatchReader(Vec<RecordBatch>);
+struct BatchReader(Vec<Vec<RecordBatch>>);
 
 impl UnitReader for BatchReader {
     fn read(&self, unit: &LoaderUnit) -> BoxStream<'static, Result<RecordBatch>> {
-        stream::iter([Ok(self.0[unit.group as usize].clone())]).boxed()
+        let batches = self.0[unit.group as usize].clone();
+        stream::iter(batches.into_iter().map(Ok)).boxed()
     }
 
     fn read_inputs(&self, unit: &LoaderUnit) -> BoxStream<'static, Result<RecordBatch>> {
@@ -440,7 +468,7 @@ async fn rows_of_one_width_cover_what_their_arrays_take() {
         .collect();
     let mut units = units(&[(100_000, 13_000), (1, 10), (90_000, 12_000), (1, 10)]);
     let costs = costs(&units);
-    let reader = BatchReader(batches);
+    let reader = BatchReader(batches.into_iter().map(|b| vec![b]).collect());
     let pool = pool(MIB);
     count_rows(&reader, &mut units, false, 2, Arc::clone(&pool))
         .await

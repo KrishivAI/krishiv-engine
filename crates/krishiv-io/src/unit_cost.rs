@@ -4,14 +4,14 @@
 use std::ops::Range;
 
 use crate::error::Result;
-use crate::format::{FileFormat, MetadataNeeds, Step, UnitPlan};
+use crate::format::{ColumnBytes, FileFormat, MetadataNeeds, Step, UnitPlan};
 use crate::io::{ByteRange, FileRef, IoContext};
 use crate::options::FormatOptions;
 use crate::request::ScanRequest;
 use crate::schema_map::SchemaMapper;
 
 /// The bytes a decoder holds for one unit, for the columns it reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct UnitCost {
     /// The columns' bytes in the file.
     pub stored: u64,
@@ -19,6 +19,9 @@ pub struct UnitCost {
     /// `None` if the metadata does not say
     /// ([`UnitWeight::decoded`](crate::UnitWeight::decoded)).
     pub decoded: Option<u64>,
+    /// Those of each column of text or lists
+    /// ([`UnitWeight::columns`](crate::UnitWeight::columns)).
+    pub columns: Vec<ColumnBytes>,
     /// Decompressed pages and the batch being built
     /// ([`Decoder::next_decode_bytes`](crate::Decoder::next_decode_bytes)).
     pub decoding: u64,
@@ -121,6 +124,7 @@ pub async fn unit_costs(
             let weight = weights.get(index);
             cost.decoded = weight.and_then(|w| w.decoded);
             if let Some(weight) = weight {
+                cost.columns.clone_from(&weight.columns);
                 cost.page_skipping = weight.page_skipping;
                 cost.probes = (weight.probes.iter())
                     .fold(io.gap_limit(file, &weight.probes), |n, r| {
@@ -163,6 +167,14 @@ fn read_again(
     let last = ranges.iter().map(|r| r.end).max().unwrap_or(0);
     dictionaries
         .iter()
-        .map(|d| io.gap_limit(file, &[first..d.start, d.end..last]))
+        .map(|d| {
+            // The columns may already have a gap before this one.
+            let before = ranges.iter().map(|r| r.end).filter(|end| *end <= d.start);
+            let Some(before) = before.max() else {
+                return 0;
+            };
+            io.gap_limit(file, &[first..before, d.end..last])
+                .saturating_sub(d.start - before)
+        })
         .fold(0, u64::saturating_add)
 }

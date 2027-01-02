@@ -32,7 +32,7 @@ use arrow_array::{
     Array, ArrayRef, LargeListArray, ListArray, MapArray, RecordBatch, RecordBatchOptions,
     StructArray,
 };
-use arrow_schema::{DataType, Field, SchemaRef, TimeUnit};
+use arrow_schema::{DataType, Field, Schema, SchemaRef, TimeUnit};
 use bytes::Bytes;
 use parquet::DecodeResult;
 use parquet::arrow::arrow_reader::{
@@ -56,7 +56,7 @@ use super::page_stage::{Offsets, PageStage};
 use super::row_filter::{CACHE_BYTES, LateMaterialization, Worth};
 use super::{bloom_probe, dict_probe, index_guard};
 use crate::error::{FormatError, FormatResult};
-use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan, UnitWeight};
+use crate::format::{ColumnBytes, Decoder, ScanUnitMetrics, Step, UnitPlan, UnitWeight};
 use crate::options::FormatOptions;
 use crate::request::{ColumnPath, Projector, PushdownExpr, RowFilterPolicy, ScanRequest};
 use crate::runtime_filter::ScanFilter;
@@ -1697,16 +1697,18 @@ fn sparse_bytes(sparse: &[SparseChunk]) -> usize {
 /// optional text size of a page adds 8 bytes and is stored in one at least.
 const OFFSET_INDEX_GROWTH: u64 = 7;
 
-/// The bytes the values of `col` take decoded, `rows` being those of its row
-/// group: numbers by their count and width, text by its length and 16 bytes a
-/// value to find it. `None` for text whose length the footer does not have.
-fn decoded_bytes(col: &ColumnChunkMetaData, rows: u64) -> Option<u64> {
+/// The least and the most bytes the values of `col` take decoded, `rows` being
+/// those of its row group: numbers by their count and width, text by its length
+/// and 16 bytes a value to find it. An end of a list takes `end` bytes. `None`
+/// for text whose length the footer does not have.
+fn decoded_bytes(col: &ColumnChunkMetaData, rows: u64, end: u64) -> Option<(u64, u64)> {
     let values = u64::try_from(col.num_values()).ok()?;
     let descr = col.column_descr();
     let decimal = descr.converted_type() == ConvertedType::DECIMAL
         || matches!(descr.logical_type_ref(), Some(LogicalType::Decimal { .. }));
-    let fixed = |width: u64| values.saturating_mul(width);
-    let data = match descr.physical_type() {
+    // The text, and what of it may not be text or not need a place of its own.
+    let (mut text, mut unsure) = (0, 0);
+    let bits = match descr.physical_type() {
         PhysicalType::BYTE_ARRAY => {
             // These store every value whole. A dictionary stores a repeated
             // one once, and a delta a part that two share.
@@ -1716,21 +1718,24 @@ fn decoded_bytes(col: &ColumnChunkMetaData, rows: u64) -> Option<u64> {
                     Encoding::PLAIN | Encoding::RLE | Encoding::DELTA_LENGTH_BYTE_ARRAY
                 )
             };
-            let text = match col.unencoded_byte_array_data_bytes() {
-                Some(bytes) => u64::try_from(bytes).ok()?,
-                None if col.encodings().all(whole) => {
-                    u64::try_from(col.uncompressed_size()).ok()?
-                }
+            (text, unsure) = match col.unencoded_byte_array_data_bytes() {
+                Some(bytes) => (u64::try_from(bytes).ok()?, values.saturating_mul(12)),
+                // With the length of each, 4 bytes.
+                None if col.encodings().all(whole) => (
+                    u64::try_from(col.uncompressed_size()).ok()?,
+                    values.saturating_mul(16),
+                ),
                 None => return None,
             };
-            text.saturating_add(fixed(16))
+            128
         }
-        _ if decimal => fixed(16),
-        PhysicalType::BOOLEAN => values.div_ceil(8),
-        PhysicalType::INT32 | PhysicalType::FLOAT => fixed(4),
-        PhysicalType::INT64 | PhysicalType::DOUBLE | PhysicalType::INT96 => fixed(8),
-        PhysicalType::FIXED_LEN_BYTE_ARRAY => fixed(16 + u64::try_from(descr.type_length()).ok()?),
+        _ if decimal => 128,
+        PhysicalType::BOOLEAN => 1,
+        PhysicalType::INT32 | PhysicalType::FLOAT => 32,
+        PhysicalType::INT64 | PhysicalType::DOUBLE | PhysicalType::INT96 => 64,
+        PhysicalType::FIXED_LEN_BYTE_ARRAY => 128 + 8 * u64::try_from(descr.type_length()).ok()?,
     };
+    let wide = |values: u64| values.saturating_mul(bits).div_ceil(8);
     let nulls = if descr.max_def_level() > 0 {
         // A list or struct around the values can be null too.
         let levels = u64::try_from(descr.max_def_level()).ok()?;
@@ -1738,15 +1743,19 @@ fn decoded_bytes(col: &ColumnChunkMetaData, rows: u64) -> Option<u64> {
     } else {
         0
     };
-    // Where each list ends.
-    let lists = list_count(col, rows).saturating_mul(4);
-    Some(data.saturating_add(nulls).saturating_add(lists))
+    let (lists, innermost) = list_counts(col, rows);
+    // A list without an item counts as a value.
+    let least = wide(values.saturating_sub(innermost)).saturating_add(text.saturating_sub(unsure));
+    let most = [text, nulls, lists.saturating_mul(end)]
+        .into_iter()
+        .fold(wide(values), u64::saturating_add);
+    Some((least, most))
 }
 
 /// The most lists the values of `col` are in, those in other lists too: one a
 /// row, and for each level below that as many as the footer's histogram has
-/// starts of, or without one as there are values.
-fn list_count(col: &ColumnChunkMetaData, rows: u64) -> u64 {
+/// starts of, or without one as there are values. Also those of the last level.
+fn list_counts(col: &ColumnChunkMetaData, rows: u64) -> (u64, u64) {
     let levels = usize::try_from(col.column_descr().max_rep_level()).unwrap_or(0);
     let values = u64::try_from(col.num_values()).unwrap_or(0);
     let starts = |depth: usize| {
@@ -1761,7 +1770,30 @@ fn list_count(col: &ColumnChunkMetaData, rows: u64) -> u64 {
             1 => rows,
             _ => starts(depth).map_or(values, |n| n.min(values)),
         })
-        .fold(0, u64::saturating_add)
+        .fold((0, 0), |(sum, _), n| (sum.saturating_add(n), n))
+}
+
+/// The bytes each list of the leaf `path` takes to say where it ends: 8 if the
+/// file's Arrow schema has a large list in that column.
+fn end_bytes(schema: &Schema, path: &[String]) -> u64 {
+    fn has_large(t: &DataType) -> bool {
+        match t {
+            DataType::LargeList(_) => true,
+            DataType::List(f) | DataType::Map(f, _) | DataType::FixedSizeList(f, _) => {
+                has_large(f.data_type())
+            }
+            DataType::Struct(fields) => fields.iter().any(|f| has_large(f.data_type())),
+            _ => false,
+        }
+    }
+    let root = path
+        .first()
+        .and_then(|name| schema.field_with_name(name).ok());
+    if root.is_some_and(|f| has_large(f.data_type())) {
+        8
+    } else {
+        4
+    }
 }
 
 /// [`FileMetadata::unit_weights`](crate::FileMetadata::unit_weights): the
@@ -1776,7 +1808,17 @@ pub(super) fn unit_weights(
     let on = |name| o.bool(name).unwrap_or(true);
     let (page, bloom, dict) = (on("pageIndex"), on("bloomFilter"), on("dictionaryFilter"));
     let footer = meta.reader.metadata();
-    let leaves = projection_mask(meta, columns, &[]).1;
+    // Each with its path, shared by the units, and its [`end_bytes`].
+    let descr = footer.file_metadata().schema_descr();
+    let leaves: Vec<(usize, Arc<str>, u64)> = projection_mask(meta, columns, &[])
+        .1
+        .into_iter()
+        .map(|leaf| {
+            let path = descr.column(leaf).path().clone();
+            let end = end_bytes(&meta.schema, path.parts());
+            (leaf, Arc::from(path.string()), end)
+        })
+        .collect();
     // Once for the file: it walks every chunk of every row group.
     let copy = footer.memory_size() as u64;
     // An entry of the page index (its key with it) and of `sparse`.
@@ -1794,10 +1836,23 @@ pub(super) fn unit_weights(
             let (mut probes, mut dictionaries) = (Vec::new(), Vec::new());
             // Pages are skipped only if every column has an offset index.
             let mut skipping = page.then(|| copy.saturating_add(index));
-            for c in leaves.iter().filter_map(|&l| rg.columns().get(l)) {
+            let mut columns = Vec::new();
+            for (leaf, path, end) in &leaves {
+                let Some(c) = rg.columns().get(*leaf) else {
+                    continue;
+                };
+                let bytes = decoded_bytes(c, rows, *end);
                 decoded = decoded
-                    .zip(decoded_bytes(c, rows))
-                    .map(|(sum, n)| sum.saturating_add(n));
+                    .zip(bytes)
+                    .map(|(sum, (_, most))| sum.saturating_add(most));
+                let d = c.column_descr();
+                if d.max_rep_level() > 0 || d.physical_type() == PhysicalType::BYTE_ARRAY {
+                    columns.extend(bytes.map(|(least, most)| ColumnBytes {
+                        path: Arc::clone(path),
+                        least,
+                        most,
+                    }));
+                }
                 let (start, len) = c.byte_range();
                 let declared = start
                     .checked_add(len)
@@ -1823,6 +1878,7 @@ pub(super) fn unit_weights(
             probes.extend(dictionaries.iter().cloned());
             UnitWeight {
                 decoded,
+                columns,
                 page_skipping: skipping.unwrap_or(0),
                 probes,
                 dictionaries,

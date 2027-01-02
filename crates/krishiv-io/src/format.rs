@@ -219,6 +219,19 @@ impl MetadataNeeds {
     }
 }
 
+/// What the values of one column of text or lists take decoded in a unit, each
+/// row with its own copy of a text that the file stores once for many.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnBytes {
+    /// The column's path in the file.
+    pub path: std::sync::Arc<str>,
+    /// The least. A text of up to 12 bytes takes none besides the 16 that every
+    /// one has, and how many are so short the metadata does not say.
+    pub least: u64,
+    /// The most.
+    pub most: u64,
+}
+
 /// What the metadata says about some columns of one unit
 /// ([`FileMetadata::unit_weights`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -226,6 +239,9 @@ pub struct UnitWeight {
     /// Their values decoded, each row with its own copy of a text that the
     /// file stores once for many. `None` when the metadata does not say.
     pub decoded: Option<u64>,
+    /// Those of the columns whose rows are not all of one size. Without a
+    /// column whose size the metadata does not say, as `decoded` is then `None`.
+    pub columns: Vec<ColumnBytes>,
     /// The most a decoder of the unit alone keeps to skip pages: the
     /// metadata it reads with and where each page is. 0 when it cannot skip
     /// any.
