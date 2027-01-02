@@ -1,0 +1,24 @@
+---
+source: crates/krishiv-optimizer/tests/it/ivm_join_order.rs
+expression: inc.delta().to_string()
+---
+Linear #1: Project [l_quantity#4, o_orderdate#20, c_name#26, n_name#34]
++- DeltaJoin #2: Join Inner, (l_orderkey#0 == o_orderkey#16)
+   :- Arrange #3 [l_orderkey#0]: Filter isnotnull(l_orderkey#0)
+   :  +- Linear #4: Filter isnotnull(l_orderkey#0)
+   :     +- DeltaScan #5 (-, -]: Scan spark_catalog.default.lineitem [l_orderkey#0, l_quantity#4]
+   +- Arrange #6 [o_orderkey#16]: Project [o_orderkey#16, o_orderdate#20, c_name#26, n_name#34]
+      +- Linear #7: Project [o_orderkey#16, o_orderdate#20, c_name#26, n_name#34]
+         +- DeltaJoin #8: Join Inner, (o_custkey#17 == c_custkey#25)
+            :- Arrange #9 [o_custkey#17]: Filter (isnotnull(o_orderkey#16) and isnotnull(o_custkey#17))
+            :  +- Linear #10: Filter (isnotnull(o_orderkey#16) and isnotnull(o_custkey#17))
+            :     +- DeltaScan #11 (-, -]: Scan spark_catalog.default.orders [o_orderkey#16, o_custkey#17, o_orderdate#20]
+            +- Arrange #12 [c_custkey#25]: Project [c_custkey#25, c_name#26, n_name#34]
+               +- Linear #13: Project [c_custkey#25, c_name#26, n_name#34]
+                  +- DeltaJoin #14: Join Inner, (c_nationkey#28 == n_nationkey#33)
+                     :- Arrange #15 [c_nationkey#28]: Filter (isnotnull(c_custkey#25) and isnotnull(c_nationkey#28))
+                     :  +- Linear #16: Filter (isnotnull(c_custkey#25) and isnotnull(c_nationkey#28))
+                     :     +- DeltaScan #17 (-, -]: Scan spark_catalog.default.customer [c_custkey#25, c_name#26, c_nationkey#28]
+                     +- Arrange #18 [n_nationkey#33]: Filter isnotnull(n_nationkey#33)
+                        +- Linear #19: Filter isnotnull(n_nationkey#33)
+                           +- DeltaScan #20 (-, -]: Scan spark_catalog.default.nation [n_nationkey#33, n_name#34]

@@ -152,8 +152,8 @@ pub struct EngineRuntime {
     /// The connectors' streaming sources, by `readStream` format.
     #[cfg(feature = "streaming")]
     pub(crate) stream_sources: crate::stream_sources::StreamSources,
-    /// The block cache of durable streaming state, one for every query of the runtime. Its memory is
-    /// reserved from `memory_tree` only while a query uses it.
+    /// The block cache of durable state, one for every streaming query and view refresh of the runtime. Its memory is
+    /// the runtime's, reserved only while one of them runs.
     #[cfg(feature = "streaming")]
     pub(crate) state_cache: Arc<krishiv_stream::recovery::StateCache>,
     /// Whether the runtime was built for one session that owns it (the
@@ -1527,9 +1527,7 @@ impl EngineRuntime {
                 ("version".to_owned(), env!("CARGO_PKG_VERSION").to_owned()),
                 (
                     "git_sha".to_owned(),
-                    option_env!("KRISHIV_GIT_SHA")
-                        .unwrap_or("unknown")
-                        .to_owned(),
+                    crate::build_info().commit.unwrap_or("unknown").to_owned(),
                 ),
             ],
             || Some(1),

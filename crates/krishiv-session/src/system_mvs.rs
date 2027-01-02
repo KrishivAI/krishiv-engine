@@ -157,10 +157,10 @@ mod data {
 mod data {
     use std::collections::{BTreeSet, HashMap};
 
-    use krishiv_plan::ivm::reason::{IncrementalMode, RefreshReason};
+    use krishiv_plan::ivm::reason::RefreshReason;
 
     use super::{RefreshRow, Sources, ViewRow};
-    use crate::mv::choose::mode_of;
+    use crate::mv::choose::next_is_full;
     use crate::mv::data_time::root_key;
     use crate::mv::store::{MvEntry, MvOwner, MvStorage, RefreshOutcome, RefreshRecord};
 
@@ -199,20 +199,15 @@ mod data {
         }
     }
 
-    /// The name of a refresh that recomputes the query, or that applies the sources' changes.
-    fn kind(full: bool) -> &'static str {
-        if full { "full" } else { "incremental" }
+    /// `full` or `incremental`.
+    fn kind_text(full: bool) -> String {
+        if full { "full" } else { "incremental" }.to_owned()
     }
 
-    /// Whether the refresh recomputed the query, or failed after it was known that it must: it then has the
-    /// reasons for it. One that had nothing to do recomputed nothing.
-    fn was_full(record: &RefreshRecord) -> bool {
+    /// Whether a refresh recomputed the view. A recompute always has its reasons in the history; a refresh
+    /// that found nothing new recomputed nothing.
+    fn recomputed(record: &RefreshRecord) -> bool {
         record.outcome != RefreshOutcome::Skipped && !record.reasons.is_empty()
-    }
-
-    /// Whether the next refresh can only recompute the query: there is no saved state to go on from.
-    fn next_is_full(entry: &MvEntry) -> bool {
-        mode_of(&entry.definition) == IncrementalMode::Never || entry.state.root.is_none()
     }
 
     /// The rows of the view's table, when its current version is the one a full refresh wrote: any other
@@ -220,7 +215,7 @@ mod data {
     fn row_count(entry: &MvEntry, history: &[RefreshRecord]) -> Option<i64> {
         let newest = (history.iter().rev())
             .find(|r| matches!(r.outcome, RefreshOutcome::Committed { .. }))
-            .filter(|r| was_full(r) && !r.rows_are_a_sum)?;
+            .filter(|r| recomputed(r) && !r.rows_are_a_sum)?;
         match newest.outcome {
             RefreshOutcome::Committed {
                 table_version,
@@ -289,9 +284,9 @@ mod data {
                 ViewRow {
                     name: crate::pipelines::quoted(&entry.name),
                     state: state.to_owned(),
-                    refresh_mode: kind(next_is_full(&entry)).to_owned(),
+                    refresh_mode: kind_text(next_is_full(&entry)),
                     last_refresh_at: last.and_then(end_us),
-                    last_refresh_kind: last.map(|r| kind(was_full(r)).to_owned()),
+                    last_refresh_kind: last.map(|r| kind_text(recomputed(r))),
                     last_refresh_reason: reason.cloned(),
                     last_refresh_reason_text: reason.map(|id| reason_text(id)),
                     // An entry written before `source_tables` has the versions only.
@@ -325,7 +320,7 @@ mod data {
                     refresh_id: format!("{}-{}", entry.id, record.started_us),
                     started_at: record.started_us,
                     finished_at: end_us(record),
-                    kind: kind(was_full(record)).to_owned(),
+                    kind: kind_text(recomputed(record)),
                     reason_text: reason_text(&reason),
                     reason,
                     duration_ms: i64::try_from(record.duration_us / 1000).ok(),

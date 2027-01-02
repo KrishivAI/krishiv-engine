@@ -469,6 +469,7 @@ fn a_recompute_gives_up_the_saved_state_and_marks_its_sources() {
             location: "file:///state".to_owned(),
             query_id: OLD.to_owned(),
             epoch: 0,
+            source_rows: std::collections::BTreeMap::new(),
         });
     });
     edit_definition(&session, |d| d.incremental = "NEVER".to_owned());

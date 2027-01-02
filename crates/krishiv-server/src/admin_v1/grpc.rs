@@ -20,10 +20,11 @@ use super::{
     GetCapabilitiesResponse, GetConfigRequest, GetConfigResponse, GetDiagnosticBundleRequest,
     GetDiagnosticBundleResponse, GetDrainStatusRequest, GetDrainStatusResponse, GetLoadRequest,
     GetLoadResponse, GetPipelineRequest, GetPipelineResponse, GetPipelineRunRequest,
-    GetPipelineRunResponse, GetReadinessRequest, GetReadinessResponse,
-    GetResourceGroupConfigRequest, GetResourceGroupConfigResponse, GetVersionRequest,
-    GetVersionResponse, KillSessionRequest, KillSessionResponse, LiftRevocationRequest,
-    LiftRevocationResponse, ListPipelineRunsRequest, ListPipelineRunsResponse,
+    GetPipelineRunResponse, GetQueryRequest, GetQueryResponse, GetReadinessRequest,
+    GetReadinessResponse, GetResourceGroupConfigRequest, GetResourceGroupConfigResponse,
+    GetVersionRequest, GetVersionResponse, KillSessionRequest, KillSessionResponse,
+    LiftRevocationRequest, LiftRevocationResponse, ListPartitionAdviceRequest,
+    ListPartitionAdviceResponse, ListPipelineRunsRequest, ListPipelineRunsResponse,
     ListPipelinesRequest, ListPipelinesResponse, ListQueriesRequest, ListQueriesResponse,
     ListResourceGroupsRequest, ListResourceGroupsResponse, ListRevocationsRequest,
     ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse, ListStreamsRequest,
@@ -267,6 +268,20 @@ impl AdminService for Service {
         request: tonic::Request<ListStreamsRequest>,
     ) -> Result<tonic::Response<ListStreamsResponse>, Status> {
         self.run("ListStreams", request).await
+    }
+
+    async fn get_query(
+        &self,
+        request: tonic::Request<GetQueryRequest>,
+    ) -> Result<tonic::Response<GetQueryResponse>, Status> {
+        self.run("GetQuery", request).await
+    }
+
+    async fn list_partition_advice(
+        &self,
+        request: tonic::Request<ListPartitionAdviceRequest>,
+    ) -> Result<tonic::Response<ListPartitionAdviceResponse>, Status> {
+        self.run("ListPartitionAdvice", request).await
     }
 
     async fn list_pipelines(

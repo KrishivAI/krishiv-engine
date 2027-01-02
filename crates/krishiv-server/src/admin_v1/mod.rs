@@ -35,6 +35,8 @@ mod session_admin_revocations;
 #[cfg(feature = "session")]
 mod session_admin_streams;
 #[cfg(feature = "session")]
+mod session_admin_views;
+#[cfg(feature = "session")]
 pub use session_admin::{DrainOps, SessionAdmin};
 
 use std::collections::BTreeMap;
@@ -67,16 +69,18 @@ pub use pb::{
     GetCapabilitiesResponse, GetConfigRequest, GetConfigResponse, GetDiagnosticBundleRequest,
     GetDiagnosticBundleResponse, GetDrainStatusRequest, GetDrainStatusResponse, GetLoadRequest,
     GetLoadResponse, GetPipelineRequest, GetPipelineResponse, GetPipelineRunRequest,
-    GetPipelineRunResponse, GetReadinessRequest, GetReadinessResponse,
-    GetResourceGroupConfigRequest, GetResourceGroupConfigResponse, GetVersionRequest,
-    GetVersionResponse, KillSessionRequest, KillSessionResponse, LiftRevocationRequest,
-    LiftRevocationResponse, ListPipelineRunsRequest, ListPipelineRunsResponse,
+    GetPipelineRunResponse, GetQueryRequest, GetQueryResponse, GetReadinessRequest,
+    GetReadinessResponse, GetResourceGroupConfigRequest, GetResourceGroupConfigResponse,
+    GetVersionRequest, GetVersionResponse, KillSessionRequest, KillSessionResponse,
+    LiftRevocationRequest, LiftRevocationResponse, ListPartitionAdviceRequest,
+    ListPartitionAdviceResponse, ListPipelineRunsRequest, ListPipelineRunsResponse,
     ListPipelinesRequest, ListPipelinesResponse, ListQueriesRequest, ListQueriesResponse,
     ListResourceGroupsRequest, ListResourceGroupsResponse, ListRevocationsRequest,
     ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse, ListStreamsRequest,
-    ListStreamsResponse, LoadHistogram, ObjectName, PausePipelineRequest, PausePipelineResponse,
-    Pipeline, PipelineMemberRun, PipelineRun, Query, ReadinessCheck, RefreshPipelineRequest,
-    RefreshPipelineResponse, ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
+    ListStreamsResponse, LoadHistogram, ObjectName, PartitionAdvice, PausePipelineRequest,
+    PausePipelineResponse, Pipeline, PipelineMemberRun, PipelineRun, Query, QueryHint,
+    QueryOperator, QueryPlanNode, ReadinessCheck, RefreshPipelineRequest, RefreshPipelineResponse,
+    ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
     ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResourceGroup,
     ResumePipelineRequest, ResumePipelineResponse, ResumeServingRequest, ResumeServingResponse,
     Revocation, RevokeCredentialsRequest, RevokeCredentialsResponse, RunPipelineRequest,
@@ -93,7 +97,7 @@ mod tests;
 /// The revision of this surface: an integer that grows whenever the descriptor snapshot changes
 /// (design §6.3; `cargo xtask admin-api` requires the increase). `GetVersion` returns it and
 /// `system.capabilities` carries it in the `("surface", "admin.v1", <revision>, ..)` row.
-pub const ADMIN_V1_REVISION: i64 = 12;
+pub const ADMIN_V1_REVISION: i64 = 13;
 
 /// Whether the surface is still `preview` (design D8): until the first release that ships it a
 /// non-additive change is possible.
@@ -515,6 +519,24 @@ pub trait AdminApi: Send + Sync + 'static {
         _request: ListStreamsRequest,
     ) -> BoxFuture<'_, AdminResult<ListStreamsResponse>> {
         unsupported("ListStreams")
+    }
+
+    /// `GetQuery`: one of the caller's own queries, or anybody's with `Monitor`.
+    fn get_query(
+        &self,
+        _call: &Call,
+        _request: GetQueryRequest,
+    ) -> BoxFuture<'_, AdminResult<GetQueryResponse>> {
+        unsupported("GetQuery")
+    }
+
+    /// `ListPartitionAdvice` (`Monitor`).
+    fn list_partition_advice(
+        &self,
+        _call: &Call,
+        _request: ListPartitionAdviceRequest,
+    ) -> BoxFuture<'_, AdminResult<ListPartitionAdviceResponse>> {
+        unsupported("ListPartitionAdvice")
     }
 
     /// `ListPipelines`.

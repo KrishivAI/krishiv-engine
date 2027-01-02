@@ -26,6 +26,8 @@ impl AdminApi for Api {
                 admin_v1_revision: ADMIN_V1_REVISION,
                 preview: PREVIEW,
                 member_id: "m-1".to_owned(),
+                commit: String::new(),
+                development_build: false,
             })
         }
         .boxed()
