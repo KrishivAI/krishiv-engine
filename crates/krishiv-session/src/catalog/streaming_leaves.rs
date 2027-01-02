@@ -61,6 +61,7 @@ pub(super) fn streaming_leaves(root: &PhysNode) -> (Vec<&krishiv_exec::physical:
             | PhysNode::WindowGroupLimit { input, .. }
             | PhysNode::Aggregate { input, .. }
             | PhysNode::PythonEval { input, .. }
+            | PhysNode::AiEval { input, .. }
             | PhysNode::PythonMap { input, .. }
             | PhysNode::PythonGroupMap { input, .. }
             | PhysNode::PythonCoGroupMap { input, .. }

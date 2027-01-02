@@ -79,6 +79,11 @@ fn usage(from_ms: i64, to_ms: i64) -> UsageRecord {
         spill_files: None,
         peak_memory_bytes: None,
         result_cache_hit: false,
+        ai_calls: None,
+        ai_tokens_in: None,
+        ai_tokens_out: None,
+        ai_cost: None,
+        ai_cache_hits: None,
     }
 }
 

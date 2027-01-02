@@ -87,6 +87,7 @@ impl Session {
                     history: None,
                     advisor: None,
                     withhold_operators: false,
+                    ai_usage: None,
                 }),
                 None,
             ),

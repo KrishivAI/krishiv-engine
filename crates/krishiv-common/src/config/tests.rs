@@ -6,6 +6,7 @@ use std::time::Duration;
 use super::*;
 use crate::error::ErrorClass;
 
+mod ai;
 mod groups;
 mod handled_booleans;
 mod orc;
@@ -1175,6 +1176,38 @@ fn time_parser_policy_parses_and_defaults() {
             .and_then(ConfigValue::as_str),
         Some("LEGACY")
     );
+}
+
+#[test]
+fn amounts_are_read_without_rounding() {
+    use super::parse_millionths;
+    for (text, millionths) in [
+        ("0", 0),
+        ("3", 3_000_000),
+        ("2.50", 2_500_000),
+        ("0.000001", 1),
+        ("0.1", 100_000),
+        ("18446744073709.551615", u64::MAX),
+    ] {
+        assert_eq!(parse_millionths(text), Some(millionths), "{text}");
+    }
+    for text in [
+        "",
+        ".",
+        ".5",
+        "5.",
+        "+1",
+        "-1",
+        "1e3",
+        "1 ",
+        "1_0",
+        "0.0000001",
+        "1.2.3",
+        "18446744073709.551616",
+        "٣",
+    ] {
+        assert_eq!(parse_millionths(text), None, "{text}");
+    }
 }
 
 #[test]

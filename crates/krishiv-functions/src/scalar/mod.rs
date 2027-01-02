@@ -36,6 +36,7 @@ mod avro;
 mod bitmap;
 mod bitwise;
 mod chars;
+mod chunk;
 mod codec;
 mod collation;
 mod collection;
@@ -578,6 +579,7 @@ const FAMILIES: &[(&[&str], Binder)] = &[
     (text43::NAMES, text43::bind),
     (r#struct::NAMES, r#struct::bind),
     (url::NAMES, url::bind),
+    (chunk::NAMES, chunk::bind),
     (geo::NAMES, geo::bind),
     (variant::NAMES, variant::bind),
     (csv::NAMES, csv::bind),
@@ -608,7 +610,7 @@ pub fn scalar_names() -> Vec<&'static str> {
 
 /// Whether the result of the scalar function `name` depends only on its
 /// arguments and `spark.sql.ansi.enabled`: the string (with its character and
-/// encoding families), math, arithmetic, interval, struct and map families, and the zone-free
+/// encoding families and `chunk_text`), math, arithmetic, interval, struct and map families, and the zone-free
 /// JSON functions (`schema_of_json`, `json_array_length`, `json_object_keys`,
 /// `get_json_object`; `from_json` and `to_json` read the session time zone for
 /// timestamps, and the map family also reads
@@ -633,6 +635,7 @@ pub fn is_argument_pure(name: &str) -> bool {
     [
         string::NAMES,
         chars::NAMES,
+        chunk::NAMES,
         codec::NAMES,
         text43::NAMES,
         math::NAMES,

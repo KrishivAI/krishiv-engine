@@ -439,6 +439,94 @@ Spark's `aggregate`: folds the array from `initialValue` with `merge(acc, elemen
 aggregate(column: ColumnOrName, initialValue: ColumnOrName, merge: (acc: Column, x: Column) => Column, finish?: (acc: Column) => Column): Column
 ```
 
+### `aiClassify`
+
+Spark's `ai_classify`.
+
+```ts
+aiClassify(input: ColumnOrName, labels: Column, model?: Column | string, options?: Column): Column
+```
+
+### `aiComplete`
+
+Spark's `ai_complete`.
+
+```ts
+aiComplete(input: ColumnOrName, model?: Column | string, response_format?: Column | string, options?: Column): Column
+```
+
+### `aiCountTokens`
+
+Spark's `ai_count_tokens`.
+
+```ts
+aiCountTokens(input: ColumnOrName, model?: Column | string): Column
+```
+
+### `aiEmbed`
+
+Spark's `ai_embed`.
+
+```ts
+aiEmbed(input: ColumnOrName, model?: Column | string): Column
+```
+
+### `aiExtract`
+
+Spark's `ai_extract`.
+
+```ts
+aiExtract(input: ColumnOrName, fields: Column | string, model?: Column | string, options?: Column): Column
+```
+
+### `aiFilter`
+
+Spark's `ai_filter`.
+
+```ts
+aiFilter(predicate_prompt: Column | string, input: ColumnOrName): Column
+```
+
+### `aiRedact`
+
+Spark's `ai_redact`.
+
+```ts
+aiRedact(input: ColumnOrName, categories?: Column, model?: Column | string, options?: Column): Column
+```
+
+### `aiSentiment`
+
+Spark's `ai_sentiment`.
+
+```ts
+aiSentiment(input: ColumnOrName, model?: Column | string, options?: Column): Column
+```
+
+### `aiSimilarity`
+
+Spark's `ai_similarity`.
+
+```ts
+aiSimilarity(a: ColumnOrName, b: ColumnOrName, model?: Column | string): Column
+```
+
+### `aiSummarize`
+
+Spark's `ai_summarize`.
+
+```ts
+aiSummarize(input: ColumnOrName, max_words?: Column | number | bigint, model?: Column | string, options?: Column): Column
+```
+
+### `aiTranslate`
+
+Spark's `ai_translate`.
+
+```ts
+aiTranslate(input: ColumnOrName, to_lang: Column | string, from_lang?: Column | string, model?: Column | string, options?: Column): Column
+```
+
 ### `anyValue`
 
 Spark's `any_value`.
@@ -907,6 +995,14 @@ Spark's `chr`.
 
 ```ts
 chr(n: ColumnOrName): Column
+```
+
+### `chunkText`
+
+Spark's `chunk_text`.
+
+```ts
+chunkText(text: ColumnOrName, max_chars: Column | number | bigint, overlap?: Column | number | bigint, separators?: Column): Column
 ```
 
 ### `coalesce`
@@ -3779,6 +3875,70 @@ Spark's `try_aes_decrypt`.
 
 ```ts
 tryAesDecrypt(input: ColumnOrName, key: ColumnOrName, mode?: ColumnOrName, padding?: ColumnOrName, aad?: ColumnOrName): Column
+```
+
+### `tryAiClassify`
+
+Spark's `try_ai_classify`.
+
+```ts
+tryAiClassify(input: ColumnOrName, labels: Column, model?: Column | string, options?: Column): Column
+```
+
+### `tryAiComplete`
+
+Spark's `try_ai_complete`.
+
+```ts
+tryAiComplete(input: ColumnOrName, model?: Column | string, response_format?: Column | string, options?: Column): Column
+```
+
+### `tryAiExtract`
+
+Spark's `try_ai_extract`.
+
+```ts
+tryAiExtract(input: ColumnOrName, fields: Column | string, model?: Column | string, options?: Column): Column
+```
+
+### `tryAiFilter`
+
+Spark's `try_ai_filter`.
+
+```ts
+tryAiFilter(predicate_prompt: Column | string, input: ColumnOrName): Column
+```
+
+### `tryAiRedact`
+
+Spark's `try_ai_redact`.
+
+```ts
+tryAiRedact(input: ColumnOrName, categories?: Column, model?: Column | string, options?: Column): Column
+```
+
+### `tryAiSentiment`
+
+Spark's `try_ai_sentiment`.
+
+```ts
+tryAiSentiment(input: ColumnOrName, model?: Column | string, options?: Column): Column
+```
+
+### `tryAiSummarize`
+
+Spark's `try_ai_summarize`.
+
+```ts
+tryAiSummarize(input: ColumnOrName, max_words?: Column | number | bigint, model?: Column | string, options?: Column): Column
+```
+
+### `tryAiTranslate`
+
+Spark's `try_ai_translate`.
+
+```ts
+tryAiTranslate(input: ColumnOrName, to_lang: Column | string, from_lang?: Column | string, model?: Column | string, options?: Column): Column
 ```
 
 ### `tryAvg`

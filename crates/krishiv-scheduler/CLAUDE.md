@@ -15,7 +15,8 @@ Paths are relative to this crate.
   `single`. A runtime filter whose producer and scan are in different fragments is dropped on both sides until
   P2-T177 unit 2 carries values across stages. Refuses unpinned hash exchanges, a hash exchange on a key the routing hash cannot hash
   (`HashScheme::routes`: nested, 256-bit decimal, time of day, day-time and month-day-nano intervals; checked when
-  the plan is cut, so no map task fails on it), and a nondeterministic shared plan read by several stages. `Stage::dealable` lists the scans its tasks may split (`streaming_scans`: probe sides only);
+  the plan is cut, so no map task fails on it), and a nondeterministic shared plan read by several stages, and any model call (`PhysNode::AiEval`: its limits and answers
+  belong to one process). `Stage::dealable` lists the scans its tasks may split (`streaming_scans`: probe sides only);
   `stage_tasks` refuses splits dealt for any other scan, and a task without an entry for one of these.
 - `src/split.rs` `split_nested_loops` (design P2-T052b, 2026-11-06): before fragmenting, a nested-loop join returning
   build rows over a broadcast becomes `Union[Exchange(RoundRobin)(NLJ{marks}), Exchange(RoundRobin)(UnmatchedBuild)]`;

@@ -37,11 +37,15 @@ pub mod admin_v1;
 mod advice;
 pub mod drain;
 pub mod embed;
+#[cfg(feature = "ai-gateway")]
+pub mod gateway_token;
 pub mod guard;
 pub mod internal;
 #[cfg(feature = "mcp-http")]
 pub mod mcp_http;
 pub mod pages;
+#[cfg(feature = "access-check")]
+mod platform_http;
 pub mod readiness;
 mod serve;
 mod streams;

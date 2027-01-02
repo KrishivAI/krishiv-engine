@@ -150,7 +150,8 @@ fn every_call_declared(e: &Expr) -> bool {
                 }
                 FunctionId::Udf { .. }
                 | FunctionId::PythonUdf { .. }
-                | FunctionId::WasmUdf { .. } => false,
+                | FunctionId::WasmUdf { .. }
+                | FunctionId::Ai(_) => false,
             };
             if !declared {
                 ok = false;
@@ -419,8 +420,11 @@ fn function_never_raises(id: &FunctionId, args: &[std::sync::Arc<Expr>], ansi: b
             }),
             _ => false,
         },
-        // User code may raise (or fail its contract): never assumed pure.
-        FunctionId::Udf { .. } | FunctionId::PythonUdf { .. } | FunctionId::WasmUdf { .. } => false,
+        // User code may raise (or fail its contract), and a request may fail: never assumed pure.
+        FunctionId::Udf { .. }
+        | FunctionId::PythonUdf { .. }
+        | FunctionId::WasmUdf { .. }
+        | FunctionId::Ai(_) => false,
     }
 }
 
@@ -847,7 +851,7 @@ mod tests {
             &named("startswith", vec![s.clone(), s.clone()], DataType::Boolean),
             false
         ));
-        // User code may raise (or fail its contract): never assumed pure.
+        // User code may raise (or fail its contract), and a request may fail: never assumed pure.
         let udf = call(
             FunctionId::Udf {
                 name: "my_udf".to_owned(),

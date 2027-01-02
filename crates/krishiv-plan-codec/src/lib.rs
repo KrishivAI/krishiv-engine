@@ -68,6 +68,7 @@
 
 #![forbid(unsafe_code)]
 
+mod ai_eval;
 mod arrow;
 mod decode;
 mod decode_aggregate;

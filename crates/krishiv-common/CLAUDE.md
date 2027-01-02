@@ -18,6 +18,7 @@ Paths are relative to this crate.
 - `src/config/registry/optimizer.rs` the optimizer entries
 - `src/config/registry/experimental.rs` the `krishiv.experimental.*` switches that belong to no other topic
 - `src/config/registry/io.rs` the `krishiv.io.*` request, coalescing, Parquet-read, cache and access-root entries (`maxConcurrentRequests` to `credentialsRefreshSkew`)
+- `src/config/registry/ai.rs` the `krishiv.ai.*` entries; an `Amount` value stays a `ConfigValue::String`
 - `src/config/registry/python.rs` the Python UDF entries (`maxRecordsPerBatch`, `pythonUDF.arrow.enabled`, `krishiv.python.udf.threads`)
 - `src/config/registry/lineage.rs` the `krishiv.lineage.*` entries (`columns.enabled`)
 - `src/config/registry/result_cache.rs` the `krishiv.resultCache.*` entries
@@ -27,6 +28,7 @@ Paths are relative to this crate.
 - `src/config/registry/stream.rs` the `krishiv.stream.*` entries: the streaming runtime (`minInputBytes`, `receiverBytes`, `maxFrameBytes`, `krishiv.experimental.unalignedCheckpoints`), and retention and recovery read when a streaming query starts (`minEpochsToRetain`, `recovery.onCorruptCheckpoint`, `verifyState`, `maxFailedStarts`, `maxAncestors`, `closeTimeout`), the writer token (`writerToken`) and `stateFormatUpgrade`, and epochs and late rows (`maxEpochInterval`, `krishiv.experimental.stream.adaptEpochs`, `delivery`, `lateRows`)
 - `src/config/registry/secrets.rs` the two `krishiv.secrets.*` settings (`refreshInterval`, `maxStaleIntervals`); the scopes are declarations, parsed in krishiv-session
 - `src/config/registry/server.rs` the `krishiv.server.*` and Connect listener entries, and `krishiv.workload.resourceGroups.file`
+- `src/token_price.rs` `TokenPrice` (a model's declared price per million tokens) and `Cost`, exact integer arithmetic, `to_f64()` only for display
 - `src/config/registry/udf.rs` the `krishiv.udf.*` entries of WebAssembly, JavaScript and TypeScript functions: the switch, the memory limits and the batch time limit
 - `src/config/registry_join.rs` join entries re-exported by `config`: hash join (`rowLayout`, `fuseProbeSelect`, `idleSpillAfter`, `coalesceInput`), sort-merge join (`strategy`, `smj.bufferBytes`), Spark 4.3 ASOF JOIN (`spark.sql.join.asofJoin.enabled`, `sortMergeAsOfJoin.enabled`)
 - `src/config/mod.rs` configuration types and lookup
@@ -36,6 +38,7 @@ Paths are relative to this crate.
 - `src/error/mod.rs` error type carrying a Spark error class and SQLSTATE; `KrishivError::reproducing_spark_internal` marks a Spark internal error Krishiv reproduces on purpose (`spark_internal_reproduced`, metric-view design §5: user audience, so clients get its text; `is_spark_internal_reproduced` for whatever counts internal errors as bugs; Flight SQL logs a marked one at `debug`); `for_its_client_only` marks an error of a data source that was given secrets, and whatever keeps error texts for other principals takes `text_for_others` of it; `with_message_withheld` puts a note in place of a message that cannot be masked; `src/error/template.rs` message templates; `src/error/render.rs` `render_with_context` (message plus the SQL span: the summary text is engine-defined, the offsets follow the Spark 4.2.0 goldens)
 - `build.rs` generates the error registry from `vendored/spark-error-conditions*.json` (4.2.1 and 4.3.0), `vendored/delta-error-classes.json`, `vendored/kafka-error-conditions.json` and `krishiv-error-classes.json`
 - `error-extra-parameters.json` the parameters Spark passes with a class although its message names none of them (`CAST_INVALID_INPUT` and `CAST_OVERFLOW` pass `ansiConfig`, Spark 4.3.0 `QueryExecutionErrors`/`DataTypeErrors`), each with its fixed value; the generated `From` impl appends them, so call sites do not set them
+- `src/secret_ref.rs` `env:`/`file:` secret references, the one reader of private secret files
 - `src/secret/mod.rs` typed secrets; `OptionValue::from_user` is the single classifier (ADR 0038)
 - `src/redact.rs` redaction of untyped free text
 - `src/access_control.rs` (P3-T062) the IR of `GRANT` / `REVOKE` / `SHOW GRANTS` / role statements (`AccessCommand`, `GrantObject`, `Grantee`, `Privilege`, `GRANTABLE`), here so the parser can build without `krishiv-plan`; `krishiv_plan::analyzer` re-exports it

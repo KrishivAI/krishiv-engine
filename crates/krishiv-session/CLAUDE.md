@@ -145,6 +145,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/system/capabilities.rs` the rows of `system.capabilities`: build, stored formats, surfaces, cargo features
 - `src/config_defaults.rs` `EngineRuntime::set_config_defaults` / `config_defaults` and `config_listing`
 - `src/system_groups.rs` the `system.resource_groups` table
+- `src/system_ai_calls.rs` the `system.ai.calls` table and its ring of rows
 - `src/system_pipelines.rs` the `system.pipelines` and `system.pipeline_runs` tables
 - `src/python_udfs.rs` the session's Python UDF registrations and the encoded name of an unregistered UDF's call
 - `src/wasm_udfs.rs` `CREATE TEMPORARY FUNCTION ... LANGUAGE`: the session's WebAssembly functions

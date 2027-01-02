@@ -91,10 +91,10 @@ they need user approval; pushes use `git push -u origin p<n>/<branch>`.
 ## Layering (ADR 0026; enforced by `cargo xtask layering`)
 A crate depends only on crates in the same or a lower layer.
 - L0 common
-- L1 types, memory; SDKs udf-sdk, connector-sdk (L1: depend on L0–L1 only)
+- L1 types, memory; SDKs udf-sdk, connector-sdk, ai-sdk (L1: depend on L0–L1 only)
 - L2 kernels, functions, io, aws
 - L3 sql, plan, optimizer
-- L4 exec, plan-codec, state, stream, sql-wasm
+- L4 ai, exec, plan-codec, state, stream, sql-wasm
 - L5 metadata, shuffle, scheduler, connectors-{kafka,kinesis,pulsar,nats,redis,fluss,mqtt,pubsub,rabbitmq,iceberg,delta,cdc}
 - L6 connect, flight-sql, mcp, assistant, server, python, ui-assets
 - L7 krishiv (facade), krishiv-cli (binary `krishiv`), krishiv-cluster-operator (Kubernetes operator, own binary); test

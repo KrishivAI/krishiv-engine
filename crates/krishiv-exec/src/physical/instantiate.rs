@@ -79,6 +79,7 @@ use crate::values::{
     BroadcastBuild, BuildMarks, LocalValues, Partial, Producer, Publication, Value, ValueService,
 };
 
+mod ai_eval;
 mod detached;
 mod distributed;
 mod expand;
@@ -143,6 +144,8 @@ pub struct WorkerContext {
     udfs: Option<Arc<UdfLibrary>>,
     /// Resolves the Python UDFs a plan names (design P2-T059).
     python: Option<Arc<dyn crate::python_eval::UdfRuntime>>,
+    /// Resolves the models the AI functions of a plan name.
+    ai: Option<Arc<dyn crate::ai_eval::AiRuntime>>,
     /// Resolves the WebAssembly UDFs a plan names.
     wasm: Option<Arc<dyn crate::python_eval::UdfRuntime>>,
     relations: Option<Arc<krishiv_memory::RelationStore>>,
@@ -249,6 +252,7 @@ impl WorkerContext {
             tables,
             udfs: None,
             python: None,
+            ai: None,
             wasm: None,
             relations: None,
             spill: None,
@@ -1110,6 +1114,7 @@ impl Instantiation<'_> {
                 "a stream lookup join reached batch instantiation".to_owned(),
             )),
             PhysNode::PythonEval { .. } => self.python_eval(n),
+            PhysNode::AiEval { .. } => self.ai_eval(n),
             PhysNode::PythonMap { .. }
             | PhysNode::PythonGroupMap { .. }
             | PhysNode::PythonCoGroupMap { .. }

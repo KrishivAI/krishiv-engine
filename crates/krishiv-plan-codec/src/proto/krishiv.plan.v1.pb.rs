@@ -169,7 +169,7 @@ pub struct ExplainNode {
 pub struct Node {
     #[prost(
         oneof = "node::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 49, 44, 45, 46, 47, 48, 50, 51"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 52, 49, 44, 45, 46, 47, 48, 50, 51"
     )]
     pub kind: ::core::option::Option<node::Kind>,
 }
@@ -292,6 +292,9 @@ pub mod node {
         /// feature: nested_loop_split
         #[prost(message, tag = "43")]
         UnmatchedBuild(super::UnmatchedBuildNode),
+        /// feature: ai_functions
+        #[prost(message, tag = "52")]
+        AiEval(super::AiEvalNode),
         /// feature: stream_join_v1
         #[prost(message, tag = "49")]
         StreamSymmetricJoin(super::StreamSymmetricJoinNode),
@@ -1088,6 +1091,34 @@ pub struct PythonCall {
     #[prost(uint32, tag = "1")]
     pub call: u32,
     #[prost(uint64, tag = "2")]
+    pub output: u64,
+}
+/// feature: ai_functions
+/// The rows of `input`, then one column per model call.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AiEvalNode {
+    #[prost(uint32, tag = "1")]
+    pub input: u32,
+    #[prost(uint64, repeated, tag = "2")]
+    pub layout: ::prost::alloc::vec::Vec<u64>,
+    #[prost(message, repeated, tag = "3")]
+    pub calls: ::prost::alloc::vec::Vec<AiEvalCall>,
+}
+/// feature: ai_functions
+/// One call of an `AiEvalNode`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AiEvalCall {
+    /// The call expression, whose function is an `AiFunctionCall`.
+    #[prost(uint32, tag = "1")]
+    pub call: u32,
+    /// The ANSI mode its arguments are evaluated in; absent, the query's.
+    #[prost(bool, optional, tag = "2")]
+    pub ansi: ::core::option::Option<bool>,
+    /// True on the rows that send a request; absent, every row sends one.
+    #[prost(uint32, optional, tag = "3")]
+    pub guard: ::core::option::Option<u32>,
+    /// The attribute of its output column.
+    #[prost(uint64, tag = "4")]
     pub output: u64,
 }
 /// feature: exchange_source
@@ -2430,7 +2461,7 @@ pub struct Function {
     pub deterministic: bool,
     /// A canonical operator name (`==`, `and`, ...), a registry function, or
     /// a session UDF.
-    #[prost(oneof = "function::Id", tags = "1, 2, 10, 11, 12")]
+    #[prost(oneof = "function::Id", tags = "1, 2, 10, 11, 12, 13")]
     pub id: ::core::option::Option<function::Id>,
 }
 /// Nested message and enum types in `Function`.
@@ -2452,6 +2483,9 @@ pub mod function {
         /// feature: wasm_udf
         #[prost(message, tag = "12")]
         WasmUdf(super::WasmUdfFunction),
+        /// feature: ai_functions
+        #[prost(message, tag = "13")]
+        Ai(super::AiFunctionCall),
     }
 }
 /// A function of the registry, by name and registry id. A worker must run
@@ -2498,6 +2532,28 @@ pub struct PythonUdfFunction {
 pub struct PythonUdfArgName {
     #[prost(string, optional, tag = "1")]
     pub name: ::core::option::Option<::prost::alloc::string::String>,
+}
+/// A call of a model by its declared name. The process that runs the call
+/// resolves the name through its own provider registry: an endpoint, a header
+/// or a credential is never part of a plan.
+/// feature: ai_functions
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AiFunctionCall {
+    #[prost(enumeration = "AiFunctionKind", tag = "1")]
+    pub function: i32,
+    /// The `try_` form: a failed row gives an error value.
+    #[prost(bool, tag = "2")]
+    pub is_try: bool,
+    #[prost(string, tag = "3")]
+    pub model: ::prost::alloc::string::String,
+    #[prost(uint32, tag = "4")]
+    pub template_version: u32,
+    /// The answer's schema as the query wrote it.
+    #[prost(string, optional, tag = "5")]
+    pub response_format: ::core::option::Option<::prost::alloc::string::String>,
+    /// The named options, in key order, each key once.
+    #[prost(message, repeated, tag = "6")]
+    pub options: ::prost::alloc::vec::Vec<MapLiteralEntry>,
 }
 /// A session-registered WebAssembly UDF (Rust, JavaScript or any language
 /// compiled to a module), by name and registration version. The plan never
@@ -4013,6 +4069,67 @@ impl FunctionKind {
             "FUNCTION_KIND_AGGREGATE" => Some(Self::Aggregate),
             "FUNCTION_KIND_WINDOW" => Some(Self::Window),
             "FUNCTION_KIND_GENERATOR" => Some(Self::Generator),
+            _ => None,
+        }
+    }
+}
+/// feature: ai_functions
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum AiFunctionKind {
+    Unspecified = 0,
+    Complete = 1,
+    Embed = 2,
+    CountTokens = 3,
+    /// feature: ai_tasks
+    Classify = 4,
+    /// feature: ai_tasks
+    Extract = 5,
+    /// feature: ai_tasks
+    Summarize = 6,
+    /// feature: ai_tasks
+    Translate = 7,
+    /// feature: ai_tasks
+    Sentiment = 8,
+    /// feature: ai_tasks
+    Redact = 9,
+    /// feature: ai_tasks
+    Filter = 10,
+}
+impl AiFunctionKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "AI_FUNCTION_KIND_UNSPECIFIED",
+            Self::Complete => "AI_FUNCTION_KIND_COMPLETE",
+            Self::Embed => "AI_FUNCTION_KIND_EMBED",
+            Self::CountTokens => "AI_FUNCTION_KIND_COUNT_TOKENS",
+            Self::Classify => "AI_FUNCTION_KIND_CLASSIFY",
+            Self::Extract => "AI_FUNCTION_KIND_EXTRACT",
+            Self::Summarize => "AI_FUNCTION_KIND_SUMMARIZE",
+            Self::Translate => "AI_FUNCTION_KIND_TRANSLATE",
+            Self::Sentiment => "AI_FUNCTION_KIND_SENTIMENT",
+            Self::Redact => "AI_FUNCTION_KIND_REDACT",
+            Self::Filter => "AI_FUNCTION_KIND_FILTER",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "AI_FUNCTION_KIND_UNSPECIFIED" => Some(Self::Unspecified),
+            "AI_FUNCTION_KIND_COMPLETE" => Some(Self::Complete),
+            "AI_FUNCTION_KIND_EMBED" => Some(Self::Embed),
+            "AI_FUNCTION_KIND_COUNT_TOKENS" => Some(Self::CountTokens),
+            "AI_FUNCTION_KIND_CLASSIFY" => Some(Self::Classify),
+            "AI_FUNCTION_KIND_EXTRACT" => Some(Self::Extract),
+            "AI_FUNCTION_KIND_SUMMARIZE" => Some(Self::Summarize),
+            "AI_FUNCTION_KIND_TRANSLATE" => Some(Self::Translate),
+            "AI_FUNCTION_KIND_SENTIMENT" => Some(Self::Sentiment),
+            "AI_FUNCTION_KIND_REDACT" => Some(Self::Redact),
+            "AI_FUNCTION_KIND_FILTER" => Some(Self::Filter),
             _ => None,
         }
     }

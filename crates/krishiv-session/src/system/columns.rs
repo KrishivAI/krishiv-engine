@@ -9,6 +9,9 @@ use arrow_array::{ArrayRef, Int32Array, Int64Array};
 use arrow_schema::DataType as ArrowType;
 use krishiv_types::DataType;
 
+use super::Kind;
+use krishiv_plan::analyzer::TableColumn;
+
 /// The element field and the struct fields of an Arrow list of structs; `None` for any other type (which an
 /// array of structs never maps to).
 fn list_of_struct(t: ArrowType) -> Option<(arrow_schema::FieldRef, arrow_schema::Fields)> {
@@ -216,6 +219,49 @@ pub(crate) fn member_runs_column(
         ],
         None,
     );
+    let offsets = OffsetBuffer::from_lengths(rows.iter().map(|r| r.len()));
+    Arc::new(ListArray::new(element, offsets, Arc::new(values), None))
+}
+
+/// The column descriptions of a table layout.
+pub(super) fn described(layout: Vec<(&'static str, Kind, bool)>) -> Vec<TableColumn> {
+    layout
+        .into_iter()
+        .map(|(name, kind, nullable)| TableColumn {
+            name: name.to_owned(),
+            data_type: match kind {
+                Kind::Text => DataType::String,
+                Kind::Long => DataType::Long,
+                Kind::Int => DataType::Integer,
+                Kind::Flag => DataType::Boolean,
+                Kind::Time => DataType::Timestamp,
+                Kind::Double => DataType::Double,
+                Kind::Labels => super::labels_type(),
+                Kind::IntList => {
+                    DataType::Array(krishiv_types::ArrayType::new(DataType::Integer, false).into())
+                }
+                Kind::Buckets => buckets_type(),
+                Kind::Hints => hints_type(),
+                Kind::TextList => text_list_type(),
+                Kind::MemberRuns => member_runs_type(),
+                Kind::Objects => objects_type(),
+            },
+            nullable,
+            char_varchar: None,
+        })
+        .collect()
+}
+
+/// An `ARRAY<INT>` column.
+pub(super) fn int_list_column(rows: &[&[i32]]) -> ArrayRef {
+    use arrow_array::ListArray;
+    use arrow_buffer::OffsetBuffer;
+    let ArrowType::List(element) =
+        DataType::Array(krishiv_types::ArrayType::new(DataType::Integer, false).into()).to_arrow()
+    else {
+        unreachable!("an array type maps to a list")
+    };
+    let values = Int32Array::from_iter_values(rows.iter().flat_map(|r| r.iter().copied()));
     let offsets = OffsetBuffer::from_lengths(rows.iter().map(|r| r.len()));
     Arc::new(ListArray::new(element, offsets, Arc::new(values), None))
 }

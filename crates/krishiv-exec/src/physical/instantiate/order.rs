@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use crate::physical::PhysNode;
 
 /// Whether `n` streams a `range` through row-wise nodes only (filters,
-/// projections, limits and Python UDF calls), so its rows reach a `LIMIT` or
+/// projections, limits, Python UDF and model calls), so its rows reach a `LIMIT` or
 /// the result in a defined order.
 pub(super) fn reads_range_in_order(n: &PhysNode) -> bool {
     match n {
@@ -17,7 +17,8 @@ pub(super) fn reads_range_in_order(n: &PhysNode) -> bool {
         | PhysNode::Project { input, .. }
         | PhysNode::Limit { input, .. }
         | PhysNode::Sample { input, .. }
-        | PhysNode::PythonEval { input, .. } => reads_range_in_order(input),
+        | PhysNode::PythonEval { input, .. }
+        | PhysNode::AiEval { input, .. } => reads_range_in_order(input),
         _ => false,
     }
 }
@@ -57,7 +58,7 @@ pub(super) fn limit_reads_in_order(input: &PhysNode, offset: u64, limit: u64) ->
         || (reads_scan_in_order(input) && offset.saturating_add(limit) <= SCAN_LIMIT_IN_ORDER_ROWS)
 }
 
-/// The `PythonEval` nodes (by address) whose output must keep the order of
+/// The `PythonEval` and `AiEval` nodes (by address) whose output must keep the order of
 /// the `range` below them: those a `LIMIT`, or `result` (the plan's root,
 /// when given), reads the range through. Any other one reads its
 /// results with several drivers, since nothing above needs the order. The
@@ -69,7 +70,7 @@ pub(super) fn range_ordered_evals<'a>(
 ) -> HashSet<usize> {
     fn chain(n: &PhysNode, out: &mut HashSet<usize>) {
         match n {
-            PhysNode::PythonEval { input, .. } => {
+            PhysNode::PythonEval { input, .. } | PhysNode::AiEval { input, .. } => {
                 out.insert(std::ptr::from_ref(n).addr());
                 chain(input, out);
             }

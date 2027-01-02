@@ -85,6 +85,8 @@ impl PhysNode {
             | Self::PythonCoGroupMap { .. }
             | Self::PythonUdtf { .. }
             | Self::PythonAggregate { .. }
+            // Asks a model: a second run spends again and may get another answer.
+            | Self::AiEval { .. }
             // Metrics are folded per attempt, and a limit counts the first rows.
             | Self::CollectMetrics { .. }
             // The files hold the rows in the order they came, under names of their own.

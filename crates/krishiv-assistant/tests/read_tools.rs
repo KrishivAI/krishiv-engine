@@ -284,17 +284,38 @@ async fn the_query_history_reaches_no_answer() {
 }
 
 /// A function that calls a service can spend money and send data, so ADR 0071 has the tools refuse
-/// it. The registry has none, and no mark for one: the first that comes needs its refusal in
-/// `read_check.rs`, and this test says so.
-#[test]
-fn no_function_calls_a_service() {
-    let functions = krishiv_functions::registry::builtins().functions();
-    let outside: Vec<&str> = functions
+/// it: every one the registry marks as having an effect, also through a view and in a subquery.
+#[tokio::test]
+async fn a_query_that_calls_a_model_is_refused() {
+    let registry = krishiv_functions::registry::builtins();
+    let unmarked: Vec<&str> = registry
+        .functions()
         .iter()
         .map(|f| f.name)
-        .filter(|n| n.starts_with("ai_") || n.starts_with("http"))
+        .filter(|n| n.starts_with("ai_") || n.starts_with("try_ai_") || n.starts_with("http"))
+        .filter(|n| !registry.side_effects(n))
         .collect();
-    assert_eq!(outside, [""; 0], "refuse these in read_check.rs");
+    assert_eq!(unmarked, [""; 0]);
+
+    let (_dir, s) = user("1g").await;
+    run(
+        &s,
+        "CREATE VIEW asks AS SELECT ai_complete('hello', 'm') AS a",
+    )
+    .await;
+    let t = ReadTools::new(&s).unwrap();
+    for sql in [
+        "SELECT ai_complete('hello', 'm')",
+        "SELECT ai_count_tokens('hello', 'm')",
+        "SELECT 1 WHERE EXISTS (SELECT ai_embed('hello', 'm'))",
+        "SELECT * FROM asks",
+        "EXPLAIN ANALYZE SELECT ai_complete('hello', 'm')",
+    ] {
+        let e = call(&t, "run_query", json!({ "sql": sql }))
+            .await
+            .unwrap_err();
+        assert!(e.contains("calls a model"), "{sql}: {e}");
+    }
 }
 
 /// Tools whose queries read at most `bytes`.

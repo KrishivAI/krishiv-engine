@@ -4558,6 +4558,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "krishiv-ai"
+version = "0.3.0"
+dependencies = [
+ "async-trait",
+ "krishiv-ai-sdk",
+ "krishiv-common",
+ "krishiv-workspace-hack",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "krishiv-ai-sdk"
+version = "0.3.0"
+dependencies = [
+ "async-trait",
+ "krishiv-common",
+ "krishiv-workspace-hack",
+ "proptest",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "krishiv-alloc"
 version = "0.3.0"
 dependencies = [
@@ -4686,6 +4711,7 @@ dependencies = [
  "getrandom 0.4.3",
  "jiff 1.1.1",
  "krishiv",
+ "krishiv-ai",
  "krishiv-alloc",
  "krishiv-catalogs",
  "krishiv-client",
@@ -5258,12 +5284,14 @@ dependencies = [
  "arrow-row",
  "arrow-schema 60.2.0",
  "arrow-select 60.2.0",
+ "async-trait",
  "codspeed-criterion-compat",
  "console-subscriber",
  "foldhash",
  "futures",
  "hashbrown 0.17.1",
  "insta",
+ "krishiv-ai-sdk",
  "krishiv-common",
  "krishiv-connector-sdk",
  "krishiv-functions",
@@ -5744,11 +5772,13 @@ dependencies = [
  "arrow-array 60.2.0",
  "arrow-cast 60.2.0",
  "arrow-schema 60.2.0",
+ "async-trait",
  "axum",
  "futures",
  "getrandom 0.4.3",
  "hyper-util",
  "krishiv-access-proto",
+ "krishiv-ai",
  "krishiv-common",
  "krishiv-connect-server",
  "krishiv-exec",
@@ -5786,6 +5816,7 @@ dependencies = [
  "arrow-cast 60.2.0",
  "arrow-schema 60.2.0",
  "arrow-select 60.2.0",
+ "async-trait",
  "aws-lc-rs",
  "bytes",
  "chrono",
@@ -5793,6 +5824,8 @@ dependencies = [
  "http",
  "iana-time-zone",
  "insta",
+ "krishiv-ai",
+ "krishiv-ai-sdk",
  "krishiv-alloc",
  "krishiv-common",
  "krishiv-connector-sdk",
@@ -6229,6 +6262,7 @@ dependencies = [
  "ouroboros",
  "parking_lot 0.12.5",
  "parking_lot_core 0.9.12",
+ "percent-encoding",
  "postgres-protocol",
  "potential_utf",
  "proc-macro2",

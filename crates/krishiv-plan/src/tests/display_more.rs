@@ -323,3 +323,55 @@ fn cuts_respect_character_boundaries() {
     let shown = huge.to_string();
     assert!(shown.ends_with("...(truncated)"), "{}", shown.len());
 }
+
+/// Two expressions that differ only past the display's limit have different identities, whether
+/// the long text is a model call's option or a literal, and equal ones stay equal.
+#[test]
+fn a_long_identity_covers_the_whole_expression() {
+    let asked = |input: &str, last: char| {
+        let mut call = crate::AiCall::new(crate::AiFunction::Complete, "m");
+        let system = format!("{}{last}", "x".repeat(70_000));
+        call.options.insert("system".to_owned(), system);
+        let call = call.over(vec![col(input)], DataType::String);
+        Expr::new(ExprNode::Resolved(ResolvedExpr::Function(call)))
+    };
+    let text = |e: &Expr| crate::identity_string(e);
+    assert_eq!(text(&asked("a", 'x')), text(&asked("a", 'x')));
+    assert_ne!(text(&asked("a", 'x')), text(&asked("b", 'x')));
+    assert_ne!(text(&asked("a", 'x')), text(&asked("a", 'y')));
+
+    let long =
+        |last: char| -> Expr { Literal::String(format!("{}{last}", "x".repeat(70_000))).into() };
+    assert_ne!(text(&long('a')), text(&long('b')));
+    assert!(long('a').to_string().ends_with("...(truncated)"));
+}
+
+/// The identity of an expression whose subtrees are shared 60 levels deep is found in linear
+/// time, and does not depend on what is shared.
+#[test]
+fn the_identity_of_a_shared_expression_is_linear() {
+    let tower = |leaf: &str| {
+        (0..60).fold(col(leaf), |e, _| {
+            Arc::new(Expr::builtin(
+                Builtin::And,
+                vec![Expr::clone(&e), Expr::clone(&e)],
+            ))
+        })
+    };
+    let (a, b) = (tower("a"), tower("b"));
+    assert_eq!(
+        crate::identity_string(&a),
+        crate::identity_string(&tower("a"))
+    );
+    assert_ne!(crate::identity_string(&a), crate::identity_string(&b));
+}
+
+/// A model call is reported as a user function, so a session that runs built-ins only refuses it.
+#[test]
+fn a_model_call_is_not_a_built_in_function() {
+    let call =
+        crate::AiCall::new(crate::AiFunction::Complete, "m").over(vec![col("a")], DataType::String);
+    let call = Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(call))));
+    let plan = crate::LogicalPlan::new(crate::PlanNode::OneRowRelation).filter(call);
+    assert!(crate::user_function(&plan).is_some());
+}

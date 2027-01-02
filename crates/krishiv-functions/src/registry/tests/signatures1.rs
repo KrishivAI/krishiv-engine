@@ -16,7 +16,7 @@ fn every_definition_is_in_sparks_catalog() {
     let names: Vec<&str> = r.functions().iter().map(|d| d.name).collect();
     assert!(names.windows(2).all(|w| w[0] < w[1]));
     for d in r.functions() {
-        if is_grammar_only(d.name) {
+        if is_grammar_only(d.name) || is_krishiv_only(d.name) {
             assert!(r.spark_function(d.name).is_none(), "{}", d.name);
             continue;
         }

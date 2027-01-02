@@ -95,6 +95,7 @@ once_cell = { version = "1", features = ["parking_lot"] }
 ouroboros = { version = "0.18" }
 parking_lot = { version = "0.12", features = ["nightly"] }
 parking_lot_core = { version = "0.9", default-features = false, features = ["nightly"] }
+percent-encoding = { version = "2" }
 postgres-protocol = { version = "0.6" }
 potential_utf = { version = "0.1", default-features = false, features = ["alloc", "zerovec"] }
 prost = { version = "0.14", features = ["no-recursion-limit"] }

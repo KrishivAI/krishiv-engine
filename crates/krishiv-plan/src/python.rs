@@ -67,6 +67,8 @@ pub fn plan_is_deterministic(plan: &crate::LogicalPlan) -> bool {
 /// The name of the first user function (native, SDK or Python; scalar, aggregate, table or relation)
 /// the analyzed `plan` runs, subquery plans included; `None` when it runs built-in functions only.
 /// SQL functions are not reported: analysis has replaced their calls with their bodies.
+/// A model call is reported too: it sends rows outside and costs money, so a session that
+/// runs built-in functions only refuses it.
 #[must_use]
 pub fn user_function(plan: &crate::LogicalPlan) -> Option<&str> {
     first_function(plan, true)
@@ -98,6 +100,8 @@ fn first_function(plan: &crate::LogicalPlan, native: bool) -> Option<&str> {
                         Some(name.as_str())
                     }
                     FunctionId::Udf { name, .. } => native.then_some(name.as_str()),
+                    // Not code a client sent: Krishiv sends the request.
+                    FunctionId::Ai(call) => native.then(|| call.name()),
                     FunctionId::Builtin(_) | FunctionId::Registry { .. } => None,
                 },
                 _ => None,

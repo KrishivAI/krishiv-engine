@@ -1181,6 +1181,11 @@ fn m_expr(e: &mut Arc<Expr>, w: &mut Walk) -> bool {
                         thread_safe: *thread_safe,
                         arg_names: arg_names.clone(),
                     },
+                    FunctionId::Ai(call) => {
+                        let mut call = call.clone();
+                        call.model.push('x');
+                        FunctionId::Ai(call)
+                    }
                     FunctionId::WasmUdf {
                         name,
                         version,

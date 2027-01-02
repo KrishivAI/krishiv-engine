@@ -151,6 +151,8 @@ pub enum Constant {
     /// A `MAP<STRING, STRING>` with its entries in order, `None` for a NULL
     /// value (an options map); `map()` is the empty list.
     StringMap(Vec<(String, Option<String>)>),
+    /// An array of strings, its elements in order.
+    StringArray(Vec<Option<String>>),
 }
 
 /// The type of a value, as function signatures see it.

@@ -47,6 +47,7 @@ variants!(
     ReplicateRows,
     Generate,
     PythonEval,
+    AiEval,
     CollectMetrics,
     PythonMap,
     PythonGroupMap,
@@ -103,6 +104,7 @@ fn variant_of(node: &PhysNode) -> Variant {
         PhysNode::ReplicateRows { .. } => Variant::ReplicateRows,
         PhysNode::Generate { .. } => Variant::Generate,
         PhysNode::PythonEval { .. } => Variant::PythonEval,
+        PhysNode::AiEval { .. } => Variant::AiEval,
         PhysNode::CollectMetrics { .. } => Variant::CollectMetrics,
         PhysNode::PythonMap { .. } => Variant::PythonMap,
         PhysNode::PythonUdtf { .. } => Variant::PythonUdtf,
@@ -812,6 +814,9 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "exchange_source"
             | "rust_udf"
             | "python_udf"
+            | "ai_functions"
+            | "ai_tasks"
+            | "ai_embed"
             | "sample"
             | "python_map"
             | "python_group_map"
@@ -1628,10 +1633,10 @@ fn limits_bound_size_and_depth() {
         max_depth: 2000,
         ..Limits::default()
     };
-    assert_eq!(
-        decode_with(&bytes, &roomy, &ReaderFeatures::all()).unwrap(),
-        deep
-    );
+    let read = decode_with(&bytes, &roomy, &ReaderFeatures::all()).unwrap();
+    // Compared as bytes: the derived `==` of a plan this deep does not fit
+    // the test thread's stack in a debug build.
+    assert!(encode(&read).unwrap() == bytes);
 }
 
 #[test]
@@ -2002,6 +2007,60 @@ fn every_table_write_mode_and_operation_round_trips() {
     for plan in plans {
         assert_eq!(format!("{:?}", round_trip(&plan)), format!("{plan:?}"));
     }
+}
+
+/// The inventory's model calls, with the first call's identity changed by `edit`.
+fn model_call_with(edit: impl FnOnce(&mut krishiv_plan::AiCall)) -> PhysicalPlan {
+    use krishiv_plan::{ExprNode, FunctionId, ResolvedExpr};
+    let mut node = inventory::ai_eval();
+    let PhysNode::AiEval { calls, .. } = &mut node else {
+        unreachable!("the inventory's node")
+    };
+    let mut call = Expr::clone(&calls[0].call);
+    let ExprNode::Resolved(ResolvedExpr::Function(f)) = &mut call.node else {
+        unreachable!("a function call")
+    };
+    let FunctionId::Ai(ai) = &mut f.id else {
+        unreachable!("a model call")
+    };
+    edit(ai);
+    calls[0].call = Arc::new(call);
+    plan_of(node)
+}
+
+/// A credential in any text of a model call is refused without naming it, and only a count passes as `max_tokens`.
+#[test]
+fn a_secret_in_a_model_call_is_refused_without_naming_it() {
+    let canary = "canary-51d0-hunter2";
+    let url = format!("https://user:{canary}@host/v1");
+    for (key, value) in [
+        ("api_key", canary),
+        ("max_tokens", canary),
+        ("system", url.as_str()),
+    ] {
+        let plan = model_call_with(|c| {
+            c.options.insert(key.to_owned(), value.to_owned());
+        });
+        let err = encode(&plan).unwrap_err();
+        let text = format!("{err} {err:?}");
+        assert!(text.contains(&format!("`{key}`")), "{text}");
+        assert!(!text.contains(canary), "{text}");
+    }
+    for plan in [
+        model_call_with(|c| c.model.clone_from(&url)),
+        model_call_with(|c| c.response_format = Some(url.clone())),
+    ] {
+        let err = encode(&plan).unwrap_err();
+        assert!(!format!("{err} {err:?}").contains(canary));
+    }
+    // The planner accepts spaces around the count.
+    for count in ["64", " 64 "] {
+        let plan = model_call_with(|c| {
+            c.options.insert("max_tokens".to_owned(), count.to_owned());
+        });
+        assert!(encode(&plan).is_ok(), "{count:?}");
+    }
+    assert!(encode(&model_call_with(|_| ())).is_ok());
 }
 
 /// The case `table_write_branch` with the target `canonical` in place of its

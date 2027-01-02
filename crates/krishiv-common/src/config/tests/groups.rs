@@ -4,10 +4,16 @@ use super::*;
 
 /// Keys that hold a credential word without having to do with credentials, each with its reason. A false match
 /// is listed here; the words below are never narrowed.
-const NOT_A_CREDENTIAL: &[(&str, &str)] = &[(
-    "krishiv.mcp.limits.perToken",
-    "a call rate limit per token; it holds no token and says nothing about one",
-)];
+const NOT_A_CREDENTIAL: &[(&str, &str)] = &[
+    (
+        "krishiv.mcp.limits.perToken",
+        "a call rate limit per token; it holds no token and says nothing about one",
+    ),
+    (
+        "krishiv.ai.query.maxTokens",
+        "the most model tokens one query may use; a count, not a credential",
+    ),
+];
 
 fn holds_credential_word(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
@@ -55,6 +61,8 @@ fn prefix_groups_ignore_letter_case() {
         "Spark.SQL.Catalog.prod.token",
         "spark.datasource.x",
         "krishiv.security.x",
+        "krishiv.ai.provider.acme.apiKey",
+        "Krishiv.AI.Provider.acme.baseUrl",
     ] {
         assert!(prefix_group(key).is_some(), "{key}");
     }

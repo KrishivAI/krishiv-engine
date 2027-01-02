@@ -27,6 +27,7 @@ Stability: experimental since 0.3 for the tables and their columns. A minor rele
 | `system.caches` | cached relations and checkpoints of the session |
 | `system.resource_groups` | each resource group's limits and current load ([Resource groups](../deploy/resource-groups.md)) |
 | `system.partition_advice` | the partition column the query history suggests for each table |
+| `system.ai.calls` | one per request to an AI model ([below](#systemaicalls)) |
 | `system.pipelines` | one per deployed pipeline: owner, state, deployed version, member counts and last run; the owner sees their own, `MANAGE` on the cluster sees all ([Declarative pipelines](../guides/pipelines.md#manage-a-pipeline)) |
 | `system.pipeline_runs` | one per pipeline run: trigger, refresh selection, status, error class and per-member outcome; the same visibility |
 | `system.materialized_views` | one per materialized view: state, last refresh and why, freshness, sources and last error; the owner sees their own, `MANAGE` on the cluster sees all ([below](#systemmaterialized_views-and-systemmv_refreshes)) |
@@ -98,6 +99,32 @@ GROUP BY principal;
 `client_trace_id` and `client_span_id` in `system.queries` are the trace and span of the `traceparent` header the
 client sent with the request, or else of the trace set for its session; `trace_id` holds the same trace id. All three
 are null when there is neither.
+
+## `system.ai.calls`
+
+Experimental since 0.4. What the [AI functions](../guides/ai-functions.md) sent to models. There is a row for each
+request, also one that failed or was sent again, and a row for the inputs of a batch that were answered without a
+request. The server keeps the newest 10,000 rows in memory. When they are full, the user with the most rows loses the
+oldest one. A restart empties the table.
+
+A user sees their own rows. The `MONITOR` privilege shows the rows of all users. No row holds an input, an answer or an
+option of the call.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `query_id` | STRING | the query that made the call |
+| `principal` | STRING | the user who ran it |
+| `function` | STRING | the function in the query, for example `ai_complete` |
+| `model` | STRING | the declared name of the model |
+| `provider` | STRING | the provider that serves it |
+| `template_version` | INT | the version of the prompt template of the function |
+| `started_at` | TIMESTAMP | when the request was sent |
+| `latency_ms` | BIGINT | how long the provider took |
+| `rows` | BIGINT | the inputs in the request, or the inputs answered without one |
+| `tokens_in`, `tokens_out` | BIGINT | the tokens the provider reported, else NULL |
+| `cached` | BOOLEAN | true when no request was sent |
+| `cost` | DOUBLE | the cost at the declared prices; NULL without a price or without reported tokens |
+| `error` | STRING | why the request, or the first input in it that failed, failed; else NULL |
 
 ## `system.materialized_views` and `system.mv_refreshes`
 

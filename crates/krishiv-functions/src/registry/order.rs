@@ -206,6 +206,7 @@ pub(super) const ALWAYS: &[&str] = &[
     "char_length",
     "character_length",
     "chr",
+    "chunk_text",
     "coalesce",
     "collation",
     "concat_ws",
@@ -602,6 +603,17 @@ pub(super) const BY_TYPE: &[(&str, OrderRule)] = &[
 pub(super) const NEVER: &[&str] = &[
     "__product",
     "aes_encrypt",
+    "ai_classify",
+    "ai_complete",
+    "ai_count_tokens",
+    "ai_embed",
+    "ai_extract",
+    "ai_filter",
+    "ai_redact",
+    "ai_sentiment",
+    "ai_similarity",
+    "ai_summarize",
+    "ai_translate",
     "any_value",
     "approx_count_distinct",
     "approx_percentile",
@@ -679,6 +691,14 @@ pub(super) const NEVER: &[&str] = &[
     "theta_intersection_agg",
     "theta_sketch_agg",
     "theta_union_agg",
+    "try_ai_classify",
+    "try_ai_complete",
+    "try_ai_extract",
+    "try_ai_filter",
+    "try_ai_redact",
+    "try_ai_sentiment",
+    "try_ai_summarize",
+    "try_ai_translate",
     "try_avg",
     "tuple_intersection_agg_double",
     "tuple_intersection_agg_integer",
@@ -696,9 +716,28 @@ pub(super) const NEVER: &[&str] = &[
 ];
 
 /// The functions a call of which has an effect outside the query (a request to a model or a web
-/// server), so that running a task twice does it twice. Sorted. Empty today: the `ai_*` functions
-/// and `url_download` belong here when they are added.
-pub(super) const SIDE_EFFECTS: &[&str] = &[];
+/// server), so that running a task twice does it twice. Sorted. `url_download` belongs here when it is added.
+pub(super) const SIDE_EFFECTS: &[&str] = &[
+    "ai_classify",
+    "ai_complete",
+    "ai_count_tokens",
+    "ai_embed",
+    "ai_extract",
+    "ai_filter",
+    "ai_redact",
+    "ai_sentiment",
+    "ai_similarity",
+    "ai_summarize",
+    "ai_translate",
+    "try_ai_classify",
+    "try_ai_complete",
+    "try_ai_extract",
+    "try_ai_filter",
+    "try_ai_redact",
+    "try_ai_sentiment",
+    "try_ai_summarize",
+    "try_ai_translate",
+];
 
 /// The decision for `name` (lower case), if one was made.
 pub(super) fn decision(name: &str) -> Option<OrderRule> {

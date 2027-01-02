@@ -26,6 +26,13 @@ pub(crate) fn collect_metrics_op(
         }
         .into());
     }
+    // Nor does it run a model call.
+    if has_ai_eval(measure) {
+        return Err(krishiv_common::error::KrishivUnsupportedFeature {
+            feature: "an AI function in an observed metric (Dataset.observe)".to_owned(),
+        }
+        .into());
+    }
     let PhysNode::Project {
         input: aggregate,
         layout: post_layout,
@@ -68,14 +75,6 @@ pub(crate) fn collect_metrics_op(
             let s = p.schema();
             (Some(p), s)
         }
-        // A registered Python UDF in a metric's argument plans a `PythonEval` stage under the
-        // projection; the observing operator folds rows in place and does not run stages.
-        other if has_python_eval(other) => {
-            return Err(krishiv_common::error::KrishivUnsupportedFeature {
-                feature: "a Python UDF in an observed metric (Dataset.observe)".to_owned(),
-            }
-            .into());
-        }
         _ => return Err(bad()),
     };
     let partial = AggregatePlan {
@@ -102,6 +101,15 @@ pub(crate) fn collect_metrics_op(
         },
     )
     .map(|op| op as Arc<dyn Operator>)
+}
+
+/// Whether `node` or a node below it is an `AiEval`.
+fn has_ai_eval(node: &PhysNode) -> bool {
+    match node {
+        PhysNode::AiEval { .. } => true,
+        PhysNode::Project { input, .. } | PhysNode::Aggregate { input, .. } => has_ai_eval(input),
+        _ => false,
+    }
 }
 
 /// Whether `node` or a node below it is a `PythonEval`.

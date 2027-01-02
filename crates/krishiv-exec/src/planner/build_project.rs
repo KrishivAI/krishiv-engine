@@ -114,7 +114,7 @@ impl Planner<'_> {
             self.demand = super::build::node_demand(node);
             let planned = self.plan(input)?;
             let (planned, exprs) = self.finalize_states(planned, exprs)?;
-            let (planned, exprs) = self.extract_python(planned, &exprs)?;
+            let (planned, exprs) = self.extract_calls(planned, &exprs)?;
             return self.project(planned, &exprs);
         }
         if !exprs.iter().all(|e| is_column(e)) {
@@ -140,7 +140,7 @@ impl Planner<'_> {
             super::build::no_runtime_filters_under(&mut planned);
         }
         let exprs = self.moved_exprs(node, exprs);
-        let (planned, exprs) = self.extract_python(planned, &exprs)?;
+        let (planned, exprs) = self.extract_calls(planned, &exprs)?;
         self.project(planned, &exprs)
     }
 

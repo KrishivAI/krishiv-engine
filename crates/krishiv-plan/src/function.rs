@@ -391,6 +391,10 @@ pub enum FunctionId {
         /// compares them exactly.
         arg_names: Vec<Option<String>>,
     },
+    /// A call of a model (I13): plan data only, resolved to a provider by the
+    /// process that runs it. Build one with [`AiCall::over`](crate::AiCall::over),
+    /// which marks the call nondeterministic.
+    Ai(Box<crate::AiCall>),
     /// A session-registered WebAssembly UDF (a module, or a script and the
     /// module that interprets it): a plan reference by name, registration
     /// version and content digest, never the code. The worker resolves it
@@ -681,6 +685,7 @@ impl FunctionId {
             | Self::Udf { name, .. }
             | Self::PythonUdf { name, .. }
             | Self::WasmUdf { name, .. } => name,
+            Self::Ai(call) => call.name(),
         }
     }
 

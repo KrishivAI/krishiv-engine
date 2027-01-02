@@ -47,10 +47,7 @@ use krishiv_udf_pool::{Launcher, Owner, Pool, PoolConfig, PythonPayload, Session
 use serde_json::Value;
 
 /// Cases that differ from Spark 4.2.0, with the reason.
-const KNOWN_GAPS: &[(&str, &str)] = &[(
-    "analyze/udtf300/argument_array",
-    "the analyzer does not fold `array(1, 2)`, so `analyze` sees it as no constant (`value` None, `isConstantExpression` false)",
-)];
+const KNOWN_GAPS: &[(&str, &str)] = &[];
 
 /// Cases Krishiv answers differently on purpose (`docs/concepts/known-differences.md`, "Python table
 /// functions"): Spark 4.2.0 fails them with a JVM `NullPointerException` (a `terminate` row joined with no input

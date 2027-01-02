@@ -613,8 +613,6 @@ analysis time. They match PySpark 4.2.0's answers (`python/tests/pyspark_udf/udt
 - An `@arrow_udtf` (302) result with a NULL in a column declared `NOT NULL`: Spark 4.2.0's JVM fails reading the
   batch (`IllegalStateException`, no error class); Krishiv refuses it as a result unlike the declared schema
   (`PYTHON_EXCEPTION`).
-- A constant argument the analyzer does not fold (`array(1, 2)`) reaches `analyze` as no constant (`value` is
-  `None`, `isConstantExpression` false); Spark folds it.
 - `analyze`'s result is limited to 64 MiB (as the worker encodes it, the pickled `AnalyzeResult` as hex); a larger
   one fails the call with `TABLE_VALUED_FUNCTION_FAILED_TO_ANALYZE_IN_PYTHON`. Spark sets no limit.
 - A constant `BINARY` argument reaches `analyze` as `bytes`, Spark's default

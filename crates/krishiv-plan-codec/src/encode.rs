@@ -186,7 +186,7 @@ pub(crate) struct Encoder {
     pub(crate) nested: Cell<bool>,
 }
 
-fn layout(layout: &[AttrId]) -> Vec<u64> {
+pub(crate) fn layout(layout: &[AttrId]) -> Vec<u64> {
     layout.iter().map(|a| a.0).collect()
 }
 
@@ -369,6 +369,7 @@ impl Encoder {
                     })
                     .collect::<Result<_>>()?,
             }),
+            PhysNode::AiEval { .. } => Kind::AiEval(self.ai_eval(node)?),
             PhysNode::PythonMap { input, udf } => Kind::PythonMap(pb::PythonMapNode {
                 input: self.node_index(input)?,
                 udf: Some(self.python_relation(udf)?),
@@ -936,7 +937,7 @@ impl Encoder {
 
     /// The index of `root`'s entry in the expression table, writing it and
     /// the entries below it first.
-    fn expr(&mut self, root: &Arc<Expr>) -> Result<u32> {
+    pub(crate) fn expr(&mut self, root: &Arc<Expr>) -> Result<u32> {
         let mut stack = vec![(root, false)];
         while let Some((e, ready)) = stack.pop() {
             let key = Arc::as_ptr(e);
@@ -1113,6 +1114,7 @@ impl Encoder {
                     .map(|n| pb::PythonUdfArgName { name: n.clone() })
                     .collect(),
             }),
+            FunctionId::Ai(call) => pb::function::Id::Ai(crate::ai_eval::encode_call(call)?),
             FunctionId::WasmUdf {
                 name,
                 version,

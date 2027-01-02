@@ -23,9 +23,8 @@
 //! does not refuse the open it came with.
 
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use krishiv_common::config::{
@@ -45,11 +44,13 @@ use krishiv_session::session_grant::{
 };
 use serde_json::{Map, Value, json};
 
+use crate::platform_http::PlatformClient;
+
 /// The whole call's deadline (r-next §2 default; the platform's budget is p99 20 ms).
 pub const TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The largest answer body read; a longer one is "away".
-pub const MAX_BODY: usize = 64 * 1024;
+pub const MAX_BODY: usize = crate::platform_http::MAX_BODY;
 
 /// `krishiv.platform.accessCheck.*` and `krishiv.compute.id`, read once at startup.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,7 +164,7 @@ fn is_loopback(authority: &str) -> bool {
     host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
-fn invalid(entry: &ConfigEntry, value: &str, reason: &str) -> KrishivError {
+pub(crate) fn invalid(entry: &ConfigEntry, value: &str, reason: &str) -> KrishivError {
     KrishivInvalidConfigValue {
         value: format!("'{value}'"),
         key: format!("\"{}\"", entry.key),
@@ -175,39 +176,12 @@ fn invalid(entry: &ConfigEntry, value: &str, reason: &str) -> KrishivError {
 /// The check over HTTP (module docs).
 #[derive(Debug)]
 pub struct HttpAccessCheck {
-    client: Mutex<Built>,
-    url: String,
+    platform: PlatformClient,
     renew_url: String,
     close_url: String,
     compute_id: String,
     grants: bool,
-    token_file: PathBuf,
-    ca_file: Option<PathBuf>,
     timeout: Duration,
-}
-
-/// The client and the stamp of the CA file it was built from (`None` without a CA file).
-#[derive(Debug)]
-struct Built {
-    client: reqwest::Client,
-    ca_stamp: Option<FileStamp>,
-}
-
-/// What tells a rewritten CA file: its modification time and length.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct FileStamp {
-    modified: Option<SystemTime>,
-    len: u64,
-}
-
-impl FileStamp {
-    fn of(path: &Path) -> std::io::Result<Self> {
-        let meta = std::fs::metadata(path)?;
-        Ok(Self {
-            modified: meta.modified().ok(),
-            len: meta.len(),
-        })
-    }
 }
 
 impl HttpAccessCheck {
@@ -228,78 +202,22 @@ impl HttpAccessCheck {
         config: &AccessCheckConfig,
         timeout: Duration,
     ) -> Result<Self, KrishivError> {
-        let built = build(&config.url, config.ca_file.as_deref(), timeout)?;
+        let platform =
+            PlatformClient::new("platform access check", config.url.clone(), config, timeout)?;
         Ok(Self {
-            client: Mutex::new(built),
-            url: config.url.clone(),
+            platform,
             renew_url: beside(&config.url, "session-grants:renew"),
             close_url: beside(&config.url, "session-grants:close"),
             compute_id: config.compute_id.clone(),
             grants: config.grants,
-            token_file: config.token_file.clone(),
-            ca_file: config.ca_file.clone(),
             timeout,
         })
     }
 
-    /// The client to call with. The platform rewrites the CA file in place during the member's
-    /// life (computes.md `update_trust`), so a changed file builds a new client; a file that no
-    /// longer reads (a missing one included) or holds no certificate keeps the last good client,
-    /// logged once per change.
-    fn client(&self) -> reqwest::Client {
-        let mut built = self
-            .client
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(path) = &self.ca_file {
-            let now = match FileStamp::of(path) {
-                Ok(stamp) => Some(stamp),
-                Err(e) => {
-                    if built.ca_stamp.take().is_some() {
-                        tracing::warn!(
-                            target: "krishiv::connect",
-                            ca_file = %path.display(),
-                            error = %e,
-                            "platform access check: the CA file cannot be read; the last good one serves on"
-                        );
-                    }
-                    None
-                }
-            };
-            if now.is_some() && now != built.ca_stamp {
-                match build(&self.url, Some(path), self.timeout) {
-                    Ok(fresh) => {
-                        tracing::info!(
-                            target: "krishiv::connect",
-                            ca_file = %path.display(),
-                            "platform access check: the CA file changed; client rebuilt"
-                        );
-                        *built = fresh;
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            target: "krishiv::connect",
-                            ca_file = %path.display(),
-                            error = %e,
-                            "platform access check: the changed CA file is not usable; the last good one serves on"
-                        );
-                        built.ca_stamp = now;
-                    }
-                }
-            }
-        }
-        built.client.clone()
-    }
-
     /// The CA file stamp the current client was built from (tests).
     #[cfg(test)]
-    fn built_stamp(&self) -> Option<(Option<SystemTime>, u64)> {
-        self.client
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .ca_stamp
-            .as_ref()
-            .map(|s| (s.modified, s.len))
+    fn built_stamp(&self) -> Option<(Option<std::time::SystemTime>, u64)> {
+        self.platform.built_stamp()
     }
 
     async fn call(&self, request: &AccessCheckRequest) -> Result<AccessCheckAnswer, PlatformAway> {
@@ -308,7 +226,7 @@ impl HttpAccessCheck {
         if self.grants {
             body["grant"] = json!(true);
         }
-        let body = self.post(&self.url, &body).await?;
+        let body = self.post(self.platform.url(), &body).await?;
         parse_answer(&body, asked_at)
     }
 
@@ -339,44 +257,21 @@ impl HttpAccessCheck {
 
     /// Posts `body` to `url` with the member token; the answer's body of a 200 (or an empty 204).
     async fn post(&self, url: &str, body: &Value) -> Result<Vec<u8>, PlatformAway> {
-        let token = tokio::fs::read_to_string(&self.token_file)
+        let (status, body) = self
+            .platform
+            .post_to(url, body.to_string(), self.timeout)
             .await
-            .map_err(|e| PlatformAway::new(format!("cannot read the member token file: {e}")))?;
-        let token = token.trim();
-        if token.is_empty() {
-            return Err(PlatformAway::new("the member token file is empty"));
-        }
-        let mut response = self
-            .client()
-            .post(url)
-            .bearer_auth(token)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(body.to_string())
-            .send()
-            .await
-            .map_err(|e| PlatformAway::new(format!("request failed: {e}")))?;
-        let status = response.status();
+            .map_err(PlatformAway::new)?;
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
             // The member's own credential refused (an expired or revoked member token, review
             // finding 6), apart from a platform that did not answer.
             return Err(PlatformAway::new(format!(
                 "status {status}: platformd refused this compute's member token ({})",
-                self.token_file.display()
+                self.platform.token_file().display()
             )));
         }
         if status != reqwest::StatusCode::OK && status != reqwest::StatusCode::NO_CONTENT {
             return Err(PlatformAway::new(format!("status {status}")));
-        }
-        let mut body = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|e| PlatformAway::new(format!("reading the answer failed: {e}")))?
-        {
-            if body.len() + chunk.len() > MAX_BODY {
-                return Err(PlatformAway::new("the answer is too long"));
-            }
-            body.extend_from_slice(&chunk);
         }
         Ok(body)
     }
@@ -490,49 +385,6 @@ impl SessionOpenCheck for HttpAccessCheck {
     ) -> BoxFuture<'a, Result<AccessCheckAnswer, PlatformAway>> {
         Box::pin(self.call(request))
     }
-}
-
-/// The client for `url`, trusting only `ca_file`'s roots when set, and the stamp of that file.
-fn build(url: &str, ca_file: Option<&Path>, timeout: Duration) -> Result<Built, KrishivError> {
-    let ca_stamp = ca_file.and_then(|p| FileStamp::of(p).ok());
-    let mut builder = reqwest::Client::builder()
-        .timeout(timeout)
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .https_only(url.starts_with("https://"));
-    if let Some(path) = ca_file {
-        let shown = path.display().to_string();
-        let pem = std::fs::read(path).map_err(|e| {
-            invalid(
-                &PLATFORM_ACCESS_CHECK_CA_FILE,
-                &shown,
-                &format!("cannot read it: {e}"),
-            )
-        })?;
-        let certs = reqwest::Certificate::from_pem_bundle(&pem).map_err(|_| {
-            invalid(
-                &PLATFORM_ACCESS_CHECK_CA_FILE,
-                &shown,
-                "it is not a PEM bundle of certificates",
-            )
-        })?;
-        if certs.is_empty() {
-            return Err(invalid(
-                &PLATFORM_ACCESS_CHECK_CA_FILE,
-                &shown,
-                "it holds no certificate",
-            ));
-        }
-        builder = builder.tls_certs_only(certs);
-    }
-    let client = builder.build().map_err(|e| {
-        invalid(
-            &PLATFORM_ACCESS_CHECK_URL,
-            "<redacted>",
-            &format!("cannot build the HTTP client: {e}"),
-        )
-    })?;
-    Ok(Built { client, ca_stamp })
 }
 
 /// The request's JSON (r-next §2): `actor`, `jti` and `program` only when set.

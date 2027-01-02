@@ -135,6 +135,7 @@
 
 #![forbid(unsafe_code)]
 
+mod ai;
 pub mod analyzer;
 mod barrier;
 pub mod cache;
@@ -202,6 +203,7 @@ pub(crate) fn written_parts(name: &[String]) -> &[String] {
     }
 }
 
+pub use ai::{AiCall, AiFunction, ai_call, calls_a_model};
 pub use barrier::PolicyRef;
 pub use cache::{
     CacheKey, normalized_plan_hash, normalized_subtree_hash, plan_shape_hash, semantic_plan_hash,

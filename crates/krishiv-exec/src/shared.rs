@@ -810,9 +810,11 @@ impl Source for SharedSource {
                     internal("a shared plan was read before it was built".to_owned())
                 })?;
                 if !state.is::<SinkGlobal>() {
-                    // A `PythonEval` or a Python relation node keeps its
-                    // rows in a shared plan's list.
-                    state = match crate::python_relation::sink::store_state(&state) {
+                    // A `PythonEval`, a Python relation node or an `AiEval`
+                    // keeps its rows in a shared plan's list.
+                    state = match crate::python_relation::sink::store_state(&state)
+                        .or_else(|| crate::ai_eval::store_state(&state))
+                    {
                         Some(store) => store,
                         None => crate::python_eval::store_state(&state)?,
                     };

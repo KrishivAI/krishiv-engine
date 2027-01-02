@@ -243,6 +243,7 @@ impl Session {
             python_udfs,
             wasm_udfs,
             python_runtime: Mutex::new(seed.python_runtime),
+            ai: crate::ai::SessionAi::default(),
             persisted_functions: Mutex::new(None),
             connectors: Arc::new(seed.connectors),
             sql_functions: seed.sql_functions,

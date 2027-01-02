@@ -82,7 +82,8 @@ fn call_holds(f: &ResolvedFunction, raw_type: Option<&DataType>, ansi: bool) -> 
         }
         // A module gets a whole batch of rows, and its instance keeps its memory from one batch to
         // the next. Marked deterministic or not, its result can depend on both the order and the cut.
-        FunctionId::WasmUdf { .. } => false,
+        // A request to a model (`Ai`): running it again spends again and may answer otherwise.
+        FunctionId::WasmUdf { .. } | FunctionId::Ai(_) => false,
         FunctionId::Registry { name, .. } => {
             let types = match raw_type {
                 Some(t) => vec![t.clone()],

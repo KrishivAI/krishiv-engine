@@ -45,6 +45,7 @@ impl PhysNode {
             | Self::WindowGroupLimit { input, .. }
             | Self::Aggregate { input, .. }
             | Self::PythonEval { input, .. }
+            | Self::AiEval { input, .. }
             | Self::CollectMetrics { input, .. }
             | Self::PythonMap { input, .. }
             | Self::PythonGroupMap { input, .. }
@@ -127,6 +128,7 @@ impl PhysNode {
             | Self::WindowGroupLimit { input, .. }
             | Self::Aggregate { input, .. }
             | Self::PythonEval { input, .. }
+            | Self::AiEval { input, .. }
             | Self::CollectMetrics { input, .. }
             | Self::PythonMap { input, .. }
             | Self::PythonGroupMap { input, .. }

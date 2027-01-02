@@ -57,6 +57,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/fingerprint.rs` `plan_fingerprint` (`plan_fp`) and `key_fingerprint`; a new `ResolutionConf` field must be written into it
 - `src/cache/stable.rs` the spelled, versioned tags of types, literals and enums in the normalized encoding (never `Debug` text)
 - `src/analyzer/resolve.rs` Resolve stage (`free_ids.rs`: the first free attribute id; `src/plan/keep.rs`: plan keep-alive handles); `src/analyzer/builtins.rs` `BuiltinFunctions`
+- `src/ai.rs`, `src/analyzer/exprs/ai.rs`, `src/analyzer/exprs/ai_tasks.rs` AI calls: the call identity, the analysis of the AI functions, and the task functions rendered to a system prompt
 - `src/tests/inventory.rs` node inventory checked by the tests
 
 ## Extension points

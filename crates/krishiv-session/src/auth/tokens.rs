@@ -20,9 +20,7 @@ use super::secret_ref::invalid;
 /// The shortest secret accepted, in bytes (design §3.2; threat model T-A4).
 pub(crate) const MIN_SECRET_BYTES: usize = 32;
 
-/// The longest secret accepted, in bytes: the longest bearer token the server hashes
-/// (design §3.3's JWT cap), so every configured secret can be presented.
-pub(crate) const MAX_SECRET_BYTES: usize = 16 * 1024;
+pub(crate) use krishiv_common::secret_ref::MAX_SECRET_BYTES;
 
 /// One stored token.
 #[derive(Debug, Clone)]
