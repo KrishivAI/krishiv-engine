@@ -60,7 +60,7 @@ use krishiv_memory::{ConsumerHandle, MemoryPool, Reservation};
 use serde_json::Value;
 
 use super::delta_apply::FileGuard;
-use super::locate::{self, Ordered};
+use super::locate::{self, Ordered, SortKeys};
 use super::{DeltaMvTable, LogState, delta, internal};
 use crate::commit::writer::WriterTxn;
 use crate::commit::{CommitOperation, ReadSet, RetryLimits, SinkTxn, StagedCommit, commit};
@@ -70,6 +70,21 @@ use crate::error::from_kernel;
 use crate::features::{WriteProtocol, check_write, snapshot_error};
 use crate::write::files::{DriverWriter, FileLimits, Plan, Written, delete_files, file_uuid};
 use crate::write::sink::{select_removes, snapshot_plan};
+
+/// `f` on the log pool, holding `held` until it is done: a query cancelled meanwhile drops the
+/// future, and `f` runs on with the memory it was given.
+pub(super) async fn held_blocking<T, F>(
+    engine: &DeltaEngine,
+    held: Reservation,
+    f: F,
+) -> Result<(T, Reservation), KrishivError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    // The result comes first: it is dropped before the reservation when nobody takes it.
+    engine.delta_blocking(move |_| (f(), held)).await
+}
 
 /// What an MV sink writes with: the memory pool its writer reserves from and the commit
 /// loop's bounds.
@@ -232,22 +247,18 @@ impl DeltaMvTable {
         columns: Vec<usize>,
         rows: &[RecordBatch],
     ) -> Result<Written, KrishivError> {
-        if let Some(room) = Ordered::room(rows, &columns) {
-            // A consumer of its own, as in `write_inserts`: dropping it gives the whole grant back.
-            let consumer = ConsumerHandle::register(Arc::clone(&w.pool), "delta MV sort", None);
-            let mut held = consumer.reservation();
+        if let Some((keys, room)) = SortKeys::of(rows, &columns) {
+            // A consumer of its own, as in `write_inserts`: it goes with the reservation, and the
+            // whole grant goes back.
+            let mut held =
+                ConsumerHandle::register(Arc::clone(&w.pool), "delta MV sort", None).reservation();
             if held.try_grow(room).is_ok() {
-                let all = rows.to_vec();
-                let ordered = engine
-                    .delta_blocking(move |_| Ordered::of(all, &columns))
-                    .await?;
-                if let Some(ordered) = ordered {
-                    held.shrink(held.size().saturating_sub(ordered.held()));
-                    if let Some(written) =
+                let (order, mut held) = held_blocking(engine, held, move || keys.order()).await?;
+                if let Some(ordered) = order.and_then(|order| Ordered::of(rows, order))
+                    && let Some(written) =
                         Self::write_ordered(engine, w, plan, &ordered, &mut held).await?
-                    {
-                        return Ok(written);
-                    }
+                {
+                    return Ok(written);
                 }
             }
         }
@@ -260,26 +271,32 @@ impl DeltaMvTable {
         engine: &DeltaEngine,
         w: &MvWriter,
         plan: &Plan,
-        ordered: &Ordered,
+        ordered: &Ordered<'_>,
         held: &mut Reservation,
     ) -> Result<Option<Written>, KrishivError> {
         let refused = |e: &KrishivError| e.error_class() == ErrorClass::UnableToAcquireMemory;
         let consumer = ConsumerHandle::register(Arc::clone(&w.pool), "delta MV sink", None);
         let mut writer = DriverWriter::new(engine.clone(), consumer.reservation());
-        for start in ordered.starts() {
-            // The writer reserves for its own copies; the chunk is one more.
-            let chunk = ordered.chunk(start).filter(|chunk| {
-                held.shrink(held.size().saturating_sub(ordered.held()));
-                held.try_grow(chunk.get_array_memory_size()).is_ok()
-            });
-            let Some(chunk) = chunk else {
+        let mut start = 0;
+        while start < ordered.len() {
+            // The writer reserves for its own copies; the chunk is one more, and has its room
+            // before it is made.
+            held.shrink(held.size().saturating_sub(ordered.held()));
+            let chunk = ordered
+                .pick(start)
+                .filter(|pick| held.try_grow(pick.room()).is_ok())
+                .and_then(|pick| Some((pick.len(), pick.batch()?)));
+            let Some((rows, chunk)) = chunk else {
                 writer.abort().await;
                 return Ok(None);
             };
+            let kept = ordered.held().saturating_add(chunk.get_array_memory_size());
+            held.shrink(held.size().saturating_sub(kept));
             if let Err(e) = Self::write_batch(&mut writer, plan, &chunk).await {
                 writer.abort().await;
                 return if refused(&e) { Ok(None) } else { Err(e) };
             }
+            start += rows;
         }
         match Self::finish_rows(writer, plan).await {
             Err(e) if refused(&e) => Ok(None),

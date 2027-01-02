@@ -122,6 +122,11 @@ impl Env {
 
     /// A table at version 0 as the MV's first refresh creates it, no file yet.
     fn bare() -> Self {
+        Self::bare_of(&base_fields())
+    }
+
+    /// [`Env::bare`] with the columns `fields`.
+    fn bare_of(fields: &Value) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("t");
         std::fs::create_dir_all(dir.join("_delta_log")).unwrap();
@@ -129,7 +134,7 @@ impl Env {
         env.commit(&[
             info("CREATE TABLE", &json!({})),
             protocol(&["deletionVectors"]),
-            metadata(TABLE_ID, &base_fields(), &[], &mv_config()),
+            metadata(TABLE_ID, fields, &[], &mv_config()),
         ]);
         env
     }

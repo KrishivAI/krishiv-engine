@@ -32,7 +32,9 @@ use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
-use arrow_array::{Array, ArrayRef, Int64Array, RecordBatch, StringViewArray, UInt32Array};
+use arrow_array::{
+    Array, ArrayRef, Int64Array, OffsetSizeTrait, RecordBatch, StringViewArray, UInt32Array,
+};
 use arrow_ord::sort::{SortColumn, lexsort_to_indices, sort_to_indices};
 use arrow_schema::{DataType as ArrowType, SchemaRef, TimeUnit};
 use delta_kernel::SnapshotRef;
@@ -676,6 +678,10 @@ pub(super) fn sorted(
     if !sortable(rows) {
         return None;
     }
+    // A view's strings may share their bytes, and the writer gives every row its own.
+    if joined_bytes(inserts).is_none_or(|bytes| bytes > JOINED_BYTES) {
+        return None;
+    }
     let bytes: usize = inserts.iter().map(RecordBatch::get_array_memory_size).sum();
     // Twice for the rows joined and then taken in order, twice for the writer: a change whose
     // batches fit one by one must not fail because they were sorted.
@@ -717,51 +723,148 @@ fn order_of(keys: Vec<ArrayRef>) -> Option<UInt32Array> {
 /// What Arrow's sort holds per row beside the keys: the row numbers, and for one key a pair of row
 /// number and value (a string's is 16 bytes), twice while they are merged.
 const SORT_ROW: usize = 48;
-/// The most rows of [`Ordered::chunk`].
+/// The most rows of [`Ordered::pick`].
 const CHUNK_ROWS: usize = 8_192;
-/// The bytes [`Ordered::chunk`] aims at when rows are wide.
+/// The most bytes of [`Ordered::pick`], unless one row has more.
 const CHUNK_BYTES: usize = 16 << 20;
+/// The most bytes [`sorted`] joins in one batch: Delta's strings have 32-bit offsets.
+const JOINED_BYTES: usize = 1 << 30;
 
-/// The rows of a whole view in the order of some of their columns, for a full refresh. Only those
-/// columns are copied to sort them: the rows stay in their batches, and [`Ordered::chunk`] copies a
-/// few at a time.
-#[derive(Debug)]
-pub(super) struct Ordered {
-    rows: Vec<RecordBatch>,
-    /// The number of rows before the end of each batch.
-    ends: Vec<usize>,
-    order: UInt32Array,
-    chunk: usize,
+/// The bytes the row `row` of `array` takes in an array that shares nothing with another row; `None`
+/// for a type whose copy is not sized here.
+fn row_bytes(array: &dyn Array, row: usize) -> Option<usize> {
+    /// The bytes of the rows `range` of `values`.
+    fn sum(values: &dyn Array, range: std::ops::Range<usize>) -> Option<usize> {
+        range.into_iter().try_fold(0_usize, |sum, i| {
+            Some(sum.saturating_add(row_bytes(values, i)?))
+        })
+    }
+    fn view(views: &[u128], row: usize) -> Option<usize> {
+        // The low 32 bits are the length.
+        let length = *views.get(row)? & u128::from(u32::MAX);
+        Some(usize::try_from(length).ok()?.saturating_add(16))
+    }
+    fn offsets<O: OffsetSizeTrait>(offsets: &[O], row: usize) -> Option<std::ops::Range<usize>> {
+        Some(offsets.get(row)?.as_usize()..offsets.get(row.checked_add(1)?)?.as_usize())
+    }
+    let data_type = array.data_type();
+    let bytes = match data_type {
+        ArrowType::Null => 0,
+        ArrowType::Boolean => 1,
+        ArrowType::Utf8View => view(array.as_string_view().views(), row)?,
+        ArrowType::BinaryView => view(array.as_binary_view().views(), row)?,
+        ArrowType::Utf8 => offsets(array.as_string::<i32>().value_offsets(), row)?.len() + 4,
+        ArrowType::LargeUtf8 => offsets(array.as_string::<i64>().value_offsets(), row)?.len() + 8,
+        ArrowType::Binary => offsets(array.as_binary::<i32>().value_offsets(), row)?.len() + 4,
+        ArrowType::LargeBinary => offsets(array.as_binary::<i64>().value_offsets(), row)?.len() + 8,
+        ArrowType::FixedSizeBinary(width) => usize::try_from(*width).ok()?,
+        ArrowType::List(_) => {
+            let list = array.as_list::<i32>();
+            sum(list.values(), offsets(list.value_offsets(), row)?)?.saturating_add(4)
+        }
+        ArrowType::LargeList(_) => {
+            let list = array.as_list::<i64>();
+            sum(list.values(), offsets(list.value_offsets(), row)?)?.saturating_add(8)
+        }
+        ArrowType::Map(..) => {
+            let map = array.as_map();
+            sum(map.entries(), offsets(map.value_offsets(), row)?)?.saturating_add(4)
+        }
+        ArrowType::Struct(_) => array
+            .as_struct()
+            .columns()
+            .iter()
+            .try_fold(0_usize, |sum, c| {
+                Some(sum.saturating_add(row_bytes(c, row)?))
+            })?,
+        _ => data_type.primitive_width()?,
+    };
+    // One more for whether the value is NULL.
+    Some(bytes.saturating_add(1))
 }
 
-impl Ordered {
-    /// The bytes [`Ordered::of`] needs beside `rows`; `None` when there is nothing to sort, or more
-    /// rows than Arrow numbers.
-    pub(super) fn room(rows: &[RecordBatch], columns: &[usize]) -> Option<usize> {
+/// The bytes the row `row` of `batch` takes in a batch of its own.
+fn batch_row_bytes(batch: &RecordBatch, row: usize) -> Option<usize> {
+    batch.columns().iter().try_fold(0_usize, |sum, c| {
+        Some(sum.saturating_add(row_bytes(c, row)?))
+    })
+}
+
+/// The bytes of all rows of `batches` when no two share any.
+fn joined_bytes(batches: &[RecordBatch]) -> Option<usize> {
+    batches
+        .iter()
+        .flat_map(|b| (0..b.num_rows()).map(move |row| batch_row_bytes(b, row)))
+        .try_fold(0_usize, |sum, bytes| Some(sum.saturating_add(bytes?)))
+}
+
+/// The columns a full refresh is sorted by, each in the parts its batches have. The sort holds these
+/// and not the batches, which are the caller's.
+#[derive(Debug)]
+pub(super) struct SortKeys(Vec<Vec<ArrayRef>>);
+
+impl SortKeys {
+    /// The columns `columns` of `rows`, and the bytes [`SortKeys::order`] needs; `None` when there is
+    /// nothing to sort, or more rows than Arrow numbers.
+    pub(super) fn of(rows: &[RecordBatch], columns: &[usize]) -> Option<(Self, usize)> {
         let count: usize = rows.iter().map(RecordBatch::num_rows).sum();
         if count == 0 || columns.is_empty() || !sortable(count) {
             return None;
         }
-        let keys: usize = rows
+        let keys: Option<Vec<Vec<ArrayRef>>> = columns
             .iter()
-            .flat_map(|b| columns.iter().filter_map(|i| b.columns().get(*i)))
+            .map(|i| rows.iter().map(|b| b.columns().get(*i).cloned()).collect())
+            .collect();
+        let keys = keys?;
+        let bytes: usize = keys
+            .iter()
+            .flatten()
             .map(Array::get_array_memory_size)
             .sum();
-        Some(keys.saturating_add(count.saturating_mul(SORT_ROW)))
+        // The parts stay until they are joined: the caller may give its rows up meanwhile.
+        let room = bytes.saturating_add(bytes.max(count.saturating_mul(SORT_ROW)));
+        Some((Self(keys), room))
     }
 
-    /// `rows` in the order of `columns`; `None` when Arrow cannot sort them.
-    pub(super) fn of(rows: Vec<RecordBatch>, columns: &[usize]) -> Option<Self> {
-        let rows: Vec<RecordBatch> = rows.into_iter().filter(|b| b.num_rows() > 0).collect();
-        let mut keys = Vec::with_capacity(columns.len());
-        for i in columns {
-            let parts: Option<Vec<&dyn Array>> = rows
-                .iter()
-                .map(|b| b.columns().get(*i).map(AsRef::as_ref))
-                .collect();
-            keys.push(arrow_select::concat::concat(&parts?).ok()?);
-        }
-        let order = order_of(keys)?;
+    /// The order of the rows, the first column first; `None` when Arrow cannot sort them.
+    pub(super) fn order(self) -> Option<UInt32Array> {
+        let joined: Option<Vec<ArrayRef>> = self
+            .0
+            .into_iter()
+            .map(|parts| {
+                let parts: Vec<&dyn Array> = parts.iter().map(AsRef::as_ref).collect();
+                arrow_select::concat::concat(&parts).ok()
+            })
+            .collect();
+        order_of(joined?)
+    }
+}
+
+/// The rows of a whole view in the order of some of their columns, for a full refresh. Only those
+/// columns are copied to sort them: the rows stay in their batches, and [`Ordered::pick`] names a
+/// few at a time to be copied.
+#[derive(Debug)]
+pub(super) struct Ordered<'a> {
+    rows: &'a [RecordBatch],
+    /// The number of rows before the end of each batch.
+    ends: Vec<usize>,
+    order: UInt32Array,
+}
+
+/// The next rows of an [`Ordered`], not copied yet.
+#[derive(Debug)]
+pub(super) struct Pick<'a> {
+    /// The batches the rows are in, numbered as they are met: a string view keeps the buffers of
+    /// every array it was given.
+    used: Vec<&'a RecordBatch>,
+    /// The batch and the row in it.
+    rows: Vec<(usize, usize)>,
+    bytes: usize,
+}
+
+impl<'a> Ordered<'a> {
+    /// `rows` in the order `order`; `None` when it is not an order of all of them.
+    pub(super) fn of(rows: &'a [RecordBatch], order: UInt32Array) -> Option<Self> {
         let mut count = 0_usize;
         let ends = rows
             .iter()
@@ -770,14 +873,11 @@ impl Ordered {
                 count
             })
             .collect();
-        let bytes: usize = rows.iter().map(RecordBatch::get_array_memory_size).sum();
-        let chunk = (CHUNK_BYTES / (bytes / count.max(1)).max(1)).clamp(1, CHUNK_ROWS);
-        (order.len() == count).then_some(Self {
-            rows,
-            ends,
-            order,
-            chunk,
-        })
+        (order.len() == count).then_some(Self { rows, ends, order })
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.order.len()
     }
 
     /// The bytes held beside the rows.
@@ -785,38 +885,58 @@ impl Ordered {
         self.order.get_array_memory_size()
     }
 
-    /// The first row of every chunk.
-    pub(super) fn starts(&self) -> impl Iterator<Item = usize> + use<> {
-        (0..self.order.len()).step_by(self.chunk)
-    }
-
-    /// The rows from `start` of the order on, at most one chunk; `None` when Arrow cannot put them
-    /// in one batch.
-    pub(super) fn chunk(&self, start: usize) -> Option<RecordBatch> {
-        let order = self.order.values();
-        let end = start.saturating_add(self.chunk).min(order.len());
-        let mut picked = Vec::with_capacity(end.saturating_sub(start));
-        // The batches the chunk takes rows from, numbered as they are met: a string view keeps the
-        // buffers of every array it was given.
-        let mut used: Vec<&RecordBatch> = Vec::new();
+    /// The rows from `start` of the order on, as many as one chunk takes. Copies nothing. `None` at
+    /// the end, or when a row cannot be sized.
+    pub(super) fn pick(&self, start: usize) -> Option<Pick<'a>> {
+        let mut pick = Pick {
+            used: Vec::new(),
+            rows: Vec::new(),
+            bytes: 0,
+        };
         let mut number = vec![None; self.rows.len()];
-        for row in order.get(start..end)? {
+        for row in self.order.values().get(start..)?.iter().take(CHUNK_ROWS) {
             let row = usize::try_from(*row).ok()?;
-            let batch = self.ends.partition_point(|end| *end <= row);
-            let first = batch
+            let at = self.ends.partition_point(|end| *end <= row);
+            let first = at
                 .checked_sub(1)
                 .and_then(|b| self.ends.get(b))
                 .map_or(0, |end| *end);
-            let number = number.get_mut(batch)?;
+            let batch = self.rows.get(at)?;
+            let bytes = pick
+                .bytes
+                .saturating_add(batch_row_bytes(batch, row - first)?);
+            if bytes > CHUNK_BYTES && !pick.rows.is_empty() {
+                break;
+            }
+            pick.bytes = bytes;
+            let number = number.get_mut(at)?;
             let n = if let Some(n) = *number {
                 n
             } else {
-                used.push(self.rows.get(batch)?);
-                *number.insert(used.len() - 1)
+                pick.used.push(batch);
+                *number.insert(pick.used.len() - 1)
             };
-            picked.push((n, row - first));
+            pick.rows.push((n, row - first));
         }
-        let chunk = arrow_select::interleave::interleave_record_batch(&used, &picked).ok()?;
+        (!pick.rows.is_empty()).then_some(pick)
+    }
+}
+
+impl Pick<'_> {
+    pub(super) fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// The bytes [`Pick::batch`] needs at most: a list grows by doubling, and the views are made
+    /// twice.
+    pub(super) fn room(&self) -> usize {
+        self.bytes.saturating_mul(2)
+    }
+
+    /// The rows as one batch; `None` when Arrow cannot put them in one.
+    pub(super) fn batch(&self) -> Option<RecordBatch> {
+        let chunk =
+            arrow_select::interleave::interleave_record_batch(&self.used, &self.rows).ok()?;
         // The views point into the buffers of all those batches, and a buffer counts whole.
         let columns = chunk.columns().iter().map(|c| match c.data_type() {
             ArrowType::Utf8View => Arc::new(c.as_string_view().gc()) as ArrayRef,

@@ -397,9 +397,9 @@ fn a_merge_without_room_to_sort_writes_its_inserts_as_they_are() {
     assert!(!keys.is_sorted(), "the pool had room to sort");
 }
 
-/// A full refresh in the order of `k`, in a pool of `limit` bytes: the keys as the table holds them.
-fn refreshed_in_order(limit: usize, rows: Vec<RecordBatch>) -> Vec<i64> {
-    let env = Env::bare();
+/// A full refresh of the empty table `env` in the order of `k`, in a pool of `limit` bytes: the keys as
+/// the table holds them.
+fn refreshed_in_order(env: &Env, limit: usize, rows: Vec<RecordBatch>) -> Vec<i64> {
     let pool: Arc<dyn krishiv_memory::MemoryPool> =
         krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig {
             limit: Some(limit),
@@ -429,7 +429,7 @@ fn refreshed_in_order(limit: usize, rows: Vec<RecordBatch>) -> Vec<i64> {
         .unwrap();
     committed(&done);
     assert_eq!(env.data_files(), 1, "no file of a given-up attempt stays");
-    live_rows(&env, &env.open_latest())
+    live_rows(env, &env.open_latest())
         .iter()
         .flat_map(|b| b.column(0).as_primitive::<Int64Type>().values().to_vec())
         .collect()
@@ -447,12 +447,90 @@ fn a_full_refresh_writes_its_rows_in_the_order_asked_for() {
     };
     let bytes: usize = rows().iter().map(RecordBatch::get_array_memory_size).sum();
     let sorted: Vec<i64> = (0..20_000).collect();
-    assert_eq!(refreshed_in_order(64 << 20, rows()), sorted);
+    assert_eq!(refreshed_in_order(&Env::bare(), 64 << 20, rows()), sorted);
     // Room for the writer and not for the sort.
-    let mut kept = refreshed_in_order(bytes * 2, rows());
+    let mut kept = refreshed_in_order(&Env::bare(), bytes * 2, rows());
     assert!(!kept.is_sorted(), "the pool had room to sort");
     kept.sort_unstable();
     assert_eq!(kept, sorted);
+}
+
+/// A refresh that is cancelled while its rows are sorted drops the future, and the sort runs on.
+#[test]
+fn a_cancelled_sort_keeps_its_memory_until_it_ends() {
+    let env = Env::bare();
+    let pool: Arc<dyn krishiv_memory::MemoryPool> =
+        krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig {
+            limit: Some(1 << 20),
+            spill_scratch_reserve: 0,
+            quantum: 1,
+            ..krishiv_memory::MemoryConfig::default()
+        });
+    let register = |name| krishiv_memory::ConsumerHandle::register(Arc::clone(&pool), name, None);
+    let mut held = register("sort").reservation();
+    held.try_grow(1 << 20).unwrap();
+    let (started, has_started) = std::sync::mpsc::channel();
+    let (end, may_end) = std::sync::mpsc::channel::<()>();
+    let (ended, has_ended) = std::sync::mpsc::channel();
+    let wait = std::time::Duration::from_secs(30);
+    let engine = env.mv.engine.clone();
+    let task = env.rt.spawn(async move {
+        super::super::sink::held_blocking(&engine, held, move || {
+            started.send(()).unwrap();
+            may_end.recv_timeout(wait).unwrap();
+            SendOnDrop(ended)
+        })
+        .await
+        .map(|_| ())
+    });
+    has_started.recv_timeout(wait).unwrap();
+    task.abort();
+    assert!(env.rt.block_on(task).unwrap_err().is_cancelled());
+    let mut other = register("other").reservation();
+    assert!(other.try_grow(1 << 19).is_err(), "the sort still runs");
+    end.send(()).unwrap();
+    has_ended.recv_timeout(wait).unwrap();
+    // The reservation goes right after the result.
+    let deadline = std::time::Instant::now() + wait;
+    while other.try_grow(1 << 19).is_err() {
+        assert!(std::time::Instant::now() < deadline, "the memory stays");
+        std::thread::yield_now();
+    }
+}
+
+/// Says when it is dropped.
+struct SendOnDrop(std::sync::mpsc::Sender<()>);
+
+impl Drop for SendOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+/// Rows that share their strings are written in order, each with its own copy.
+#[test]
+fn a_full_refresh_of_rows_that_share_their_strings_lands() {
+    let rows = || -> Vec<RecordBatch> {
+        (0..4_i64)
+            .map(|b| {
+                let value = "x".repeat(64 << 10);
+                let one = arrow_array::StringViewArray::from(vec![value.as_str()]);
+                let (_, buffers, _) = one.clone().into_parts();
+                let views = vec![one.views()[0]; 256];
+                let strings = arrow_array::StringViewArray::new(views.into(), buffers, None);
+                let keys: arrow_array::Int64Array = (0..256).map(|i| Some(i * 4 + b)).collect();
+                RecordBatch::try_from_iter_with_nullable([
+                    ("k", Arc::new(keys) as arrow_array::ArrayRef, true),
+                    ("s", Arc::new(strings) as arrow_array::ArrayRef, true),
+                ])
+                .unwrap()
+            })
+            .collect()
+    };
+    let sorted: Vec<i64> = (0..1_024).collect();
+    let text = json!({"name": "s", "type": "string", "nullable": true, "metadata": {}});
+    let env = Env::bare_of(&json!([field("k", true), text]));
+    assert_eq!(refreshed_in_order(&env, 1 << 30, rows()), sorted);
 }
 
 /// A grant is rounded up to the pool's quantum, so the sorted copy can keep room that the check

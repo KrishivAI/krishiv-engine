@@ -387,6 +387,120 @@ fn many_values_are_tested_as_the_range_they_lie_in() {
     );
 }
 
+fn ordered<'a>(rows: &'a [RecordBatch], columns: &[usize]) -> Ordered<'a> {
+    let (keys, _) = SortKeys::of(rows, columns).unwrap();
+    Ordered::of(rows, keys.order().unwrap()).unwrap()
+}
+
+/// All rows of `ordered`, chunk by chunk.
+fn picks<'a>(ordered: &Ordered<'a>) -> Vec<Pick<'a>> {
+    let mut picks: Vec<Pick<'a>> = Vec::new();
+    let mut start = 0;
+    while start < ordered.len() {
+        let pick = ordered.pick(start).unwrap();
+        start += pick.len();
+        picks.push(pick);
+    }
+    assert!(ordered.pick(start).is_none());
+    picks
+}
+
+/// Batches whose rows all show the same 256 KiB string: each is small, and 2 GiB with a copy per row.
+fn shared_strings() -> Vec<RecordBatch> {
+    (0..8_i64)
+        .map(|b| {
+            let value = "x".repeat(256 << 10);
+            let one = StringViewArray::from(vec![value.as_str()]);
+            let (_, buffers, _) = one.clone().into_parts();
+            let views = vec![one.views()[0]; 1_024];
+            let strings = StringViewArray::new(views.into(), buffers, None);
+            let keys: Int64Array = (0..1_024).map(|i| Some(i * 8 + b)).collect();
+            RecordBatch::try_from_iter([
+                ("k", Arc::new(keys) as ArrayRef),
+                ("s", Arc::new(strings) as ArrayRef),
+            ])
+            .unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn a_chunk_is_cut_by_the_bytes_its_rows_get_and_not_by_those_they_share() {
+    let rows = shared_strings();
+    let shared: usize = rows.iter().map(RecordBatch::get_array_memory_size).sum();
+    assert!(shared < CHUNK_BYTES, "{shared}");
+    let ordered = ordered(&rows, &[0]);
+    let picks = picks(&ordered);
+    assert!(picks.iter().all(|pick| pick.bytes <= CHUNK_BYTES));
+    assert_eq!(picks.iter().map(Pick::len).sum::<usize>(), 8 * 1_024);
+    let first = picks[0].batch().unwrap();
+    assert_eq!(first.num_rows(), 63);
+    assert!(first.get_array_memory_size() > CHUNK_BYTES / 2);
+    assert!(first.get_array_memory_size() <= picks[0].room());
+    // One batch of them all would not fit Delta's 32-bit offsets.
+    assert!(joined_bytes(&rows).unwrap() > JOINED_BYTES);
+}
+
+/// The estimate a chunk is reserved by covers the chunk, for each type a view's rows have.
+#[test]
+fn a_chunk_takes_no_more_than_the_room_asked_for_it() {
+    use arrow_array::builder::{
+        Int32Builder, ListBuilder, MapBuilder, StringBuilder, StringViewBuilder,
+    };
+    use arrow_array::{BinaryArray, BooleanArray, Decimal128Array, StructArray};
+    let n = 4_000_i64;
+    let text = |i: i64| "text ".repeat(usize::try_from(i % 9).unwrap());
+    let mut list = ListBuilder::new(StringBuilder::new());
+    let mut map = MapBuilder::new(None, StringBuilder::new(), Int32Builder::new());
+    let mut views = StringViewBuilder::new();
+    for i in 0..n {
+        for j in 0..i % 4 {
+            list.values().append_value(text(i + j));
+            map.keys().append_value(text(j + 1));
+            map.values().append_option((j > 0).then_some(1));
+        }
+        list.append(i % 5 > 0);
+        map.append(true).unwrap();
+        views.append_option((i % 7 > 0).then(|| text(i)));
+    }
+    let id: ArrayRef = Arc::new(Int64Array::from_iter_values((0..n).rev()));
+    let flag: ArrayRef = Arc::new((0..n).map(|i| Some(i % 2 > 0)).collect::<BooleanArray>());
+    let bytes = BinaryArray::from_iter_values((0..n).map(text));
+    let batch = RecordBatch::try_from_iter([
+        ("id", Arc::clone(&id)),
+        ("flag", Arc::clone(&flag)),
+        ("bytes", Arc::new(bytes) as ArrayRef),
+        (
+            "decimal",
+            Arc::new(Decimal128Array::from_iter_values((0..n).map(i128::from))) as ArrayRef,
+        ),
+        ("list", Arc::new(list.finish()) as ArrayRef),
+        ("map", Arc::new(map.finish()) as ArrayRef),
+        ("view", Arc::new(views.finish()) as ArrayRef),
+        (
+            "struct",
+            Arc::new(StructArray::try_from(vec![("id", id), ("flag", flag)]).unwrap()) as ArrayRef,
+        ),
+    ])
+    .unwrap();
+    let rows = [batch];
+    let ordered = ordered(&rows, &[0]);
+    let picks = picks(&ordered);
+    assert_eq!(picks.len(), 1);
+    let chunk = picks[0].batch().unwrap();
+    assert_eq!(chunk.num_rows(), 4_000);
+    let (got, room) = (chunk.get_array_memory_size(), picks[0].room());
+    assert!(got <= room, "{got} > {room}");
+}
+
+/// A row that cannot be sized is not handed out: the rows are then written as they are.
+#[test]
+fn a_dictionary_is_not_sized() {
+    let values: arrow_array::DictionaryArray<arrow_array::types::Int32Type> =
+        ["a", "b", "a"].into_iter().collect();
+    assert!(row_bytes(&values, 0).is_none());
+}
+
 /// Every row once, whatever batch it came from, with its other columns beside it.
 #[test]
 fn a_whole_view_is_handed_out_in_the_order_of_its_columns() {
@@ -407,11 +521,9 @@ fn a_whole_view_is_handed_out_in_the_order_of_its_columns() {
         batch(9_000, 1),
         batch(9_001, 11_010),
     ];
-    assert!(Ordered::room(&rows, &[1, 0]).is_some());
-    let ordered = Ordered::of(rows.clone(), &[1, 0]).unwrap();
-    let chunks: Vec<RecordBatch> = ordered
-        .starts()
-        .map(|s| ordered.chunk(s).unwrap())
+    let chunks: Vec<RecordBatch> = picks(&ordered(&rows, &[1, 0]))
+        .iter()
+        .map(|pick| pick.batch().unwrap())
         .collect();
     assert_eq!(chunks.len(), 3);
     let pairs = |batches: &[RecordBatch]| -> Vec<(Option<String>, i64)> {
@@ -446,12 +558,12 @@ fn nothing_to_sort_needs_no_room() {
     let empty = RecordBatch::new_empty(Arc::new(arrow_schema::Schema::new(vec![
         arrow_schema::Field::new("k", ArrowType::Int64, true),
     ])));
-    assert!(Ordered::room(&[], &[0]).is_none());
-    assert!(Ordered::room(std::slice::from_ref(&empty), &[0]).is_none());
+    assert!(SortKeys::of(&[], &[0]).is_none());
+    assert!(SortKeys::of(std::slice::from_ref(&empty), &[0]).is_none());
     let one = RecordBatch::try_from_iter([("k", Arc::new(Int64Array::from(vec![1])) as ArrayRef)])
         .unwrap();
-    assert!(Ordered::room(std::slice::from_ref(&one), &[]).is_none());
-    assert!(Ordered::room(&[one], &[0]).is_some());
+    assert!(SortKeys::of(std::slice::from_ref(&one), &[]).is_none());
+    assert!(SortKeys::of(&[one], &[0]).is_some());
 }
 
 /// Arrow's sort numbers rows with 32 bits. Above that its order is cut short, and a merge that wrote
