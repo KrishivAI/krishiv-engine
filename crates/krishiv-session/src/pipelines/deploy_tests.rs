@@ -6,6 +6,7 @@ use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 
+use krishiv_common::config::Config;
 use krishiv_common::error::KrishivError;
 use krishiv_plan::analyzer::{
     AccessDecision, AccessPolicy, AllowAll, DenyAll, PolicyVersion, Principal, PrincipalKind,
@@ -16,6 +17,8 @@ use crate::Session;
 use crate::catalog::CATALOG;
 use crate::grants::{Grants, GrantsPolicy, MemoryGrantStore};
 use crate::pipelines::deploy::{GATE, Gate, Point};
+use crate::pipelines::durable;
+use crate::pipelines::store::DeployNames;
 use crate::pipelines::{
     DatasetName, Decision, Definition, DeployPlan, DeployRequest, Effect, FlowSpec, MemberClass,
     MemberKind, MemberSpec, PipelineGraph, PipelineKey, Surface,
@@ -1184,6 +1187,69 @@ fn a_managed_root_that_is_no_location_stops_the_start() {
     );
 }
 
+#[test]
+fn a_catalog_location_that_cannot_be_used_stops_the_start() {
+    let root = "file:///srv/pipelines";
+    for location in [
+        "not a location",
+        "file:/srv/pipelines/",
+        "file:///srv",
+        "file:///srv/pipelines/catalog",
+    ] {
+        let error = Session::builder()
+            .config("krishiv.pipeline.managedStorageRoot", root)
+            .config("krishiv.pipeline.catalogLocation", location)
+            .build()
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.error_class().name(),
+            "KRISHIV_INVALID_CONFIG_VALUE",
+            "{error}"
+        );
+        assert!(!error.to_string().contains(location), "{error}");
+    }
+}
+
+/// Where the local file store cannot keep sessions out of a folder, the catalog has to be in an object store.
+#[test]
+fn a_local_catalog_needs_a_store_that_keeps_sessions_out() {
+    let config = |location: &str| {
+        let mut config = Config::new();
+        config
+            .set("krishiv.pipeline.catalogLocation", location)
+            .unwrap();
+        config
+    };
+    #[cfg(unix)]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap().join("catalog");
+        let local = config(&format!("file://{}", folder.display()));
+        assert!(durable::place_where(&local, true).unwrap().is_some());
+    }
+    let local = config("file:///srv/pipelines/catalog");
+    let error = durable::place_where(&local, false).err().unwrap();
+    assert_eq!(
+        error.error_class().name(),
+        "KRISHIV_INVALID_CONFIG_VALUE",
+        "{error}"
+    );
+    let error = error.to_string();
+    assert!(error.contains("object store"), "{error}");
+    assert!(!error.contains("/srv/pipelines"), "{error}");
+
+    let remote = config("s3://bucket/krishiv/pipelines");
+    for keeps_out in [true, false] {
+        assert!(durable::place_where(&remote, keeps_out).unwrap().is_some());
+    }
+    assert!(
+        durable::place_where(&Config::new(), false)
+            .unwrap()
+            .is_none()
+    );
+}
+
 /// A request for one materialized view filtered by `filter`, with the deploy keys of the graph.
 fn keyed(f: &Fixture, filter: u32, id: Option<&str>, parent: Option<&str>) -> DeployRequest {
     let sql = format!("SELECT k FROM src WHERE k > {filter}");
@@ -1316,6 +1382,54 @@ async fn a_first_deploy_overtaken_by_its_repeat_returns_that_version() {
     }
 }
 
+/// Its dataset belongs to the pipeline the other deploy made, which is this same pipeline.
+#[tokio::test]
+async fn a_first_deploy_overtaken_by_another_graph_is_told_of_the_race() {
+    for at in [Point::AfterSnapshot, Point::BeforeWrite] {
+        for (parent, class) in [
+            (None, "KRISHIV_PIPELINE_CONCURRENT_DEPLOY"),
+            (Some("0"), "KRISHIV_PIPELINE_STALE_PARENT"),
+        ] {
+            let f = Fixture::new().await;
+            let mut late = keyed(&f, 1, None, parent);
+            late.key = PipelineKey::Name("daily".to_owned());
+            late.surface = Surface::Api;
+            let mut first = keyed(&f, 0, None, None);
+            first.key = PipelineKey::Name("daily".to_owned());
+            first.surface = Surface::Api;
+            let (late, first) = overtaken(
+                at,
+                Box::pin(f.session.pipelines().deploy(late)),
+                Box::pin(deploy(&f.session, first)),
+            )
+            .await;
+            assert_eq!(first.version, Some(1));
+            assert_eq!(late.unwrap_err().error_class().name(), class);
+        }
+    }
+}
+
+/// The loser may not manage the pipeline the other deploy made: it is not told that there is one.
+#[tokio::test]
+async fn a_first_deploy_overtaken_by_another_owner_is_denied_the_storage() {
+    for at in [Point::AfterSnapshot, Point::BeforeWrite] {
+        for parent in [None, Some("0")] {
+            let f = Fixture::new().await;
+            let other = f.as_user("other", &[("cluster", Privilege::Manage)]);
+            let (late, first) = overtaken(
+                at,
+                Box::pin(other.pipelines().deploy(keyed(&f, 1, None, parent))),
+                Box::pin(deploy(&f.session, keyed(&f, 0, None, None))),
+            )
+            .await;
+            assert_eq!(first.version, Some(1));
+            let late = late.unwrap_err();
+            let class = late.error_class().name();
+            assert_eq!(class, "KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED", "{late}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_unchanged_deploy_answers_with_the_version_recorded_for_its_id() {
     let f = Fixture::new().await;
@@ -1330,6 +1444,33 @@ async fn an_unchanged_deploy_answers_with_the_version_recorded_for_its_id() {
     )
     .await;
     assert_eq!(held.version, Some(2));
+}
+
+#[tokio::test]
+async fn an_unchanged_deploy_overtaken_by_a_transfer_records_nothing() {
+    let f = Fixture::new().await;
+    let first = deploy(&f.session, keyed(&f, 0, None, None)).await;
+    let id = first.pipeline_id.unwrap();
+    let owner = f.as_user("owner", &[("cluster", Privilege::Manage)]);
+    let key = PipelineKey::Id(id.clone());
+    let (held, ()) = overtaken(
+        Point::BeforeWrite,
+        Box::pin(owner.pipelines().deploy(keyed(&f, 0, Some("x"), None))),
+        async {
+            let pipelines = f.session.pipelines();
+            let moved = pipelines.transfer(&key, PrincipalKind::User, "heir").await;
+            assert_eq!(moved.unwrap().owner, "heir");
+        },
+    )
+    .await;
+    let class = held.unwrap_err().error_class().name();
+    assert_eq!(class, "KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED");
+    let names = DeployNames {
+        deploy_id: Some("x".to_owned()),
+        writer: None,
+    };
+    let store = &f.session.state.runtime.catalog_store;
+    assert_eq!(store.pipelines(|c| c.version_of_deploy(&id, &names)), None);
 }
 
 #[tokio::test]

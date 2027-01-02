@@ -63,9 +63,15 @@ pub(super) type SinkFactory =
 
 /// Where a query keeps its checkpoint.
 pub(super) enum Checkpoint {
-    /// The location the user gave, already authorized: the root its files are written through,
-    /// and the same place for the query's state.
-    At(CheckpointRoot, CheckpointLocation),
+    /// The location the user gave, already authorized.
+    At {
+        root: CheckpointRoot,
+        /// The whole location, with its scheme: a pipeline run records it, and `root` alone names only the path in its
+        /// store.
+        location: String,
+        /// The same place for the query's state.
+        place: CheckpointLocation,
+    },
     /// A folder of the session's scratch space, for sinks that need no location.
     Temporary,
 }
@@ -244,12 +250,17 @@ pub(super) async fn start(
     let run_id = new_query_id().to_string();
     let executor = Arc::clone(state.runtime.executor());
 
-    let (temp, root, location) = match checkpoint {
-        Checkpoint::At(root, location) => (None, root, Some(location)),
+    let (temp, root, location, place) = match checkpoint {
+        Checkpoint::At {
+            root,
+            location,
+            place,
+        } => (None, root, location, Some(place)),
         Checkpoint::Temporary => {
             let (temp, root) = TempCheckpoint::create(state, &run_id)?;
-            // No location: a query that cannot be restarted keeps its state in memory.
-            (Some(temp), root, None)
+            let location = format!("file:{}", temp.dir.display());
+            // No place for state: a query that cannot be restarted keeps its state in memory.
+            (Some(temp), root, location, None)
         }
     };
     // The checkpoint knows the query's id: a restart from it is the same query.
@@ -289,7 +300,7 @@ pub(super) async fn start(
     } else {
         // After the metadata is written: the state store opens a directory that exists.
         let query_state =
-            QueryState::choose(location.as_ref(), true, &config, &state.runtime.state_cache)?;
+            QueryState::choose(place.as_ref(), true, &config, &state.runtime.state_cache)?;
         start.state_backends = query_state.names();
         let plan = StatePlan {
             query: metadata.query_id,
@@ -348,7 +359,10 @@ pub(super) async fn start(
         });
         let sink = sink(&launch)?;
         let flow = flow
-            .map(|flow| flow.begin(metadata.query_id.to_string(), root.location()))
+            .map(|flow| {
+                let begun = flow.begin(metadata.query_id.to_string(), location);
+                executor.io_handle().block_on(begun)
+            })
             .transpose()?;
         let observer: &dyn StartObserver = match &flow {
             Some(flow) => flow,

@@ -3,9 +3,15 @@
 //!
 //! A refresh runs the member's query as the pipeline's owner and replaces the whole table with
 //! its rows. The commit carries the member's mark ([`mark_id`]) and the next epoch, so a commit
-//! that is tried again is not made twice. The table must exist, in a declared catalog that takes
-//! writes, without a `NOT NULL` column; both are checked before the query runs. The owner's right
-//! to modify the table is asked again at each refresh, before the table is loaded. The rows are
+//! that is tried again is not made twice. With a durable pipeline catalog the epochs of a server
+//! start at its term, above those of every server before it, and a server that was replaced is
+//! refused before the query runs: what it still commits after that is below the epoch of the new
+//! one, so a table never goes back to the older rows. The commit also depends on the table as it
+//! was when the epoch was read: after a commit of another pipeline it is refused, so a replaced
+//! server does not write over a table that moved to another pipeline. A server that still has the
+//! catalog then reads the table again and commits with the next epoch, a bounded number of times.
+//! The table must exist, in a declared catalog that takes writes, without a `NOT NULL` column; both are checked before
+//! the query runs. The owner's right to modify the table is asked again at each refresh, before the table is loaded. The rows are
 //! held in memory, charged to the session's pool, until the commit, which drops what the caches
 //! hold of the table. The query reads its sources and never a cached result, and a resource
 //! group's result caps do not stop it.
@@ -20,8 +26,12 @@ use arrow_array::RecordBatch;
 use arrow_schema::{DataType, Field, FieldRef, Fields, Schema, SchemaRef};
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
-use krishiv_common::error::{InternalError, KrishivError, KrishivMvTableMetadataUnsupported};
-use krishiv_exec::mv_table::{MvCommit, SinkCommit, SinkMark, TableCheck, commit_overwrite};
+use krishiv_common::error::{
+    ErrorClass, InternalError, KrishivError, KrishivMvTableMetadataUnsupported,
+};
+use krishiv_exec::mv_table::{
+    MvCommit, MvSink, SinkCommit, SinkMark, TableCheck, commit_overwrite,
+};
 use krishiv_memory::MemoryPool;
 use krishiv_plan::analyzer::{Privilege, Securable, TableIdent};
 use krishiv_types::StructType;
@@ -29,11 +39,14 @@ use sha2::{Digest as _, Sha256};
 
 use super::analysis;
 use super::diff::quoted;
-use super::record::{Member, StoredDefinition, StoredFormat, StoredKind};
+use super::record::{Member, PipelineDeployment, StoredDefinition, StoredFormat, StoredKind};
 use super::run::{RefreshJob, RefreshKind, Refresher, case_sensitive, stored_request};
 use super::work::OpenWork;
 use crate::DataFrame;
 use crate::rows_reservation::RowsReservation;
+
+/// How often a refresh commits its rows when another commit came between.
+const COMMIT_ATTEMPTS: usize = 5;
 
 /// Computes a member again in full, whatever kind of refresh it needs.
 pub(super) struct FullRefresher;
@@ -109,26 +122,35 @@ async fn refresh(job: RefreshJob<'_>, unanswered: &mut bool) -> Result<String, K
         mark_id(&deployment.pipeline_id, &member.ident),
         "0".to_owned(),
     )?;
-    let epoch = target
-        .sink
-        .newest_own_commit(&mark)
-        .await?
-        .map_or(0, |c| c.epoch)
-        .checked_add(1)
-        .ok_or_else(|| internal("the refresh epochs of a dataset are used up".to_owned()))?;
+    let sink = target.sink.as_ref();
+    let tenure = owner.state.runtime.catalog_store.pipeline_tenure();
+    let mut commit = next_commit(owner, deployment, member, sink, &mark).await?;
     // Held until the commit: the rows stay charged while they are written.
     let (schema, rows, _reservation) =
         rows(&df, spec.schema.as_ref(), sensitive, &session.state.memory).await?;
-    let commit = MvCommit::new(mark, epoch, BTreeMap::new());
-    let sink = target.sink.as_ref();
-    *unanswered = true;
-    let done = commit_overwrite(sink, &commit, &target.table_id, schema, rows).await;
-    *unanswered = done.is_err();
-    // As after the other write paths. Also after an error: the catalog may have taken the commit.
-    session
-        .state
-        .cache
-        .invalidate_table(&member.ident.join("."));
+    let mut attempt = 1;
+    let done = loop {
+        *unanswered = true;
+        let (schema, rows) = (Arc::clone(&schema), rows.clone());
+        let done = commit_overwrite(sink, &commit, &target.table_id, schema, rows).await;
+        *unanswered = done.is_err();
+        // As after the other write paths. Also after an error: the catalog may have taken the commit.
+        session
+            .state
+            .cache
+            .invalidate_table(&member.ident.join("."));
+        let Some(tenure) = tenure.filter(|_| overtaken(&done)) else {
+            break done;
+        };
+        // Another commit came between. When it is a newer server's, this server was replaced.
+        tenure.check().await?;
+        if attempt == COMMIT_ATTEMPTS {
+            break done;
+        }
+        attempt += 1;
+        commit = next_commit(owner, deployment, member, sink, &mark).await?;
+    };
+    let epoch = commit.epoch();
     let version = match done? {
         SinkCommit::Committed { version } => version,
         SinkCommit::NotClean(TableCheck::MetadataChanged { change, .. }) => {
@@ -157,6 +179,65 @@ async fn refresh(job: RefreshJob<'_>, unanswered: &mut bool) -> Result<String, K
         "refreshed a pipeline dataset in full"
     );
     Ok(refresh)
+}
+
+/// The commit of the next epoch, on the table as it is now. Refused when a deploy took the member out of the pipeline
+/// since the run's version, also when it is back: another pipeline may have had the table in between, and a deploy does
+/// not wait for the runs at work.
+async fn next_commit(
+    owner: &crate::Session,
+    deployment: &PipelineDeployment,
+    member: &Member,
+    sink: &dyn MvSink,
+    mark: &SinkMark,
+) -> Result<MvCommit, KrishivError> {
+    let store = &owner.state.runtime.catalog_store;
+    let seen = sink.seen(mark).await?;
+    // After the table is read: a server that takes over later begins above every epoch this one could have read, and
+    // what it commits for another pipeline comes after the head this one saw.
+    let term = match store.pipeline_tenure() {
+        Some(tenure) => {
+            tenure.check().await?;
+            tenure.term()
+        }
+        None => 0,
+    };
+    // Also after the table is read: a pipeline that takes the member later commits after that head.
+    let (pipeline, name) = (&deployment.pipeline_id, &member.ident);
+    let (moved, kept) = store.pipelines(|catalog| {
+        let owner = catalog.owner_of(name);
+        let kept = catalog.still_has(pipeline, name, deployment.version);
+        (owner.is_some_and(|id| id != pipeline), kept)
+    });
+    if moved {
+        return Err(super::deploy::dataset_owned(name));
+    }
+    if !kept {
+        return Err(super::run::selection_invalid(format!(
+            "a deploy took {} out of the pipeline after the run began. Start a new run.",
+            quoted(name)
+        )));
+    }
+    let epoch = next_epoch(seen.newest_own.map(|c| c.epoch), term)
+        .ok_or_else(|| internal("the refresh epochs of a dataset are used up".to_owned()))?;
+    Ok(MvCommit::new(mark.clone(), epoch, BTreeMap::new()).with_seen(seen.head))
+}
+
+/// Whether `done` was not committed because of another commit: one with this epoch or a later one, or one of another
+/// pipeline.
+fn overtaken(done: &Result<SinkCommit, KrishivError>) -> bool {
+    match done {
+        Ok(SinkCommit::NoOp { .. }) => true,
+        Ok(_) => false,
+        Err(e) => e.error_class() == ErrorClass::KrishivIcebergCommitConflict,
+    }
+}
+
+/// The epoch after `newest`, and at least the first of `term`. A catalog restored from an older state can have a term
+/// below the epochs its tables hold; those still count on.
+fn next_epoch(newest: Option<u64>, term: u64) -> Option<u64> {
+    let first = u64::from(u32::try_from(term).ok()?) << 32;
+    Some(newest.unwrap_or(0).checked_add(1)?.max(first))
 }
 
 /// Asks again what the deploy asked: the right may be revoked since, or the owner another.
@@ -319,6 +400,20 @@ mod tests {
 
     use super::*;
     use crate::Session;
+
+    #[test]
+    fn an_epoch_is_after_the_newest_one_and_within_the_term() {
+        assert_eq!(next_epoch(None, 0), Some(1));
+        assert_eq!(next_epoch(Some(7), 0), Some(8));
+        assert_eq!(next_epoch(None, 3), Some(3 << 32));
+        // The newest one is of the server before, and then of this one.
+        assert_eq!(next_epoch(Some((2 << 32) + 9), 3), Some(3 << 32));
+        assert_eq!(next_epoch(Some(3 << 32), 3), Some((3 << 32) + 1));
+        // A catalog restored from an older state.
+        assert_eq!(next_epoch(Some((8 << 32) + 4), 3), Some((8 << 32) + 5));
+        assert_eq!(next_epoch(Some(u64::MAX), 3), None);
+        assert_eq!(next_epoch(None, 1 << 32), None);
+    }
 
     #[test]
     fn a_refresh_charges_its_rows_and_stops_at_the_memory_limit() {

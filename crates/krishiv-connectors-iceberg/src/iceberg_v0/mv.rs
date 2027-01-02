@@ -21,7 +21,8 @@
 //! `append`, `overwrite` or `delete` is `ModifiedExternally`, naming the mark it carries.
 //!
 //! `newest_own_commit` walks the ref's ancestry from the head for the newest snapshot carrying
-//! the mark; its tags are the summary's `krishiv.*` entries.
+//! the mark; its tags are the summary's `krishiv.*` entries. `seen` gives it with the ref's head,
+//! both from one load.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -31,7 +32,8 @@ use futures::future::BoxFuture;
 use iceberg::spec::{NestedFieldRef, Operation, Snapshot, StructType, TableMetadata, Type};
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::mv_table::{
-    ConstraintChange, MetadataChange, MvTable, OwnCommit, SinkMark, TableCheck, TableVersion,
+    ConstraintChange, MetadataChange, MvTable, OwnCommit, SinkMark, TableCheck, TableSeen,
+    TableVersion,
 };
 
 use super::commit::CommitTable;
@@ -125,6 +127,15 @@ impl IcebergMvTable {
         let metadata = self.committer.load(true).await?;
         newest_own(&metadata, &self.ref_name, own)
     }
+
+    async fn run_seen(&self, own: &SinkMark) -> Result<TableSeen, KrishivError> {
+        let metadata = self.committer.load(true).await?;
+        let head = head_id(&metadata, &self.ref_name)?;
+        Ok(TableSeen {
+            head: version_at(&metadata, &self.ref_name, head),
+            newest_own: newest_own(&metadata, &self.ref_name, own)?,
+        })
+    }
 }
 
 impl MvTable for IcebergMvTable {
@@ -142,6 +153,10 @@ impl MvTable for IcebergMvTable {
         own: &'a SinkMark,
     ) -> BoxFuture<'a, Result<Option<OwnCommit>, KrishivError>> {
         self.run_newest_own(own).boxed()
+    }
+
+    fn seen<'a>(&'a self, own: &'a SinkMark) -> BoxFuture<'a, Result<TableSeen, KrishivError>> {
+        self.run_seen(own).boxed()
     }
 }
 

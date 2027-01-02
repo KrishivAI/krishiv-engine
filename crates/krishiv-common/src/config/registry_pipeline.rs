@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The `krishiv.pipeline.*` entries: what a deploy does with
-//! a changed definition, and how many deployed versions a pipeline keeps (design `0.4-M4-pipeline-deploy.md` §4.3
-//! and §5).
+//! a changed definition, how much of its history a pipeline keeps, and where the pipelines are kept (design
+//! `0.4-M4-pipeline-deploy.md` §4.3 and §5).
 
 use super::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
@@ -11,6 +11,7 @@ pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
     &PIPELINE_DEPLOYMENT_RETENTION,
     &PIPELINE_HISTORY_RETENTION,
     &PIPELINE_MANAGED_STORAGE_ROOT,
+    &PIPELINE_CATALOG_LOCATION,
 ];
 
 /// `krishiv.pipeline.onDefinitionChange`.
@@ -51,7 +52,8 @@ pub static PIPELINE_HISTORY_RETENTION: ConfigEntry = ConfigEntry {
     value_type: ValueType::PositiveInt,
     default: Some(ConfigValue::Int(1000)),
     doc: "How many run records the catalog keeps for each declarative pipeline. The oldest \
-          finished runs are dropped first; a run that is queued or running is never dropped.",
+          finished runs are dropped first; a run that is queued or running is never dropped, \
+          nor is the newest run of each streaming flow, which names the flow's checkpoint.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     group: ConfigGroup::General,
@@ -65,6 +67,26 @@ pub static PIPELINE_MANAGED_STORAGE_ROOT: ConfigEntry = ConfigEntry {
     value_type: ValueType::String,
     default: None,
     doc: "A URI such as s3://bucket/pipelines. A pipeline whose storage is a direct child folder of it needs no WRITE FILES on that path, from the caller or the owner. All other checks stay. It gives nobody access to the folder outside the engine.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.pipeline.catalogLocation`.
+pub static PIPELINE_CATALOG_LOCATION: ConfigEntry = ConfigEntry {
+    key: "krishiv.pipeline.catalogLocation",
+    value_type: ValueType::String,
+    default: None,
+    doc: "A URI such as s3://bucket/krishiv/pipelines or file:///var/lib/krishiv/pipelines, where \
+          the server keeps its pipelines: ids, deployed versions and runs. A file: location works \
+          on Unix only: elsewhere the server does not start with one, use an object store. Unset, \
+          they are in memory only and a restart loses them. One server uses a location at a time: a server \
+          started on it replaces the one before, which then refuses every pipeline call. The \
+          server reads and writes it with its own fs.* settings; no session can read or write it, \
+          whatever its rights. It must not contain, equal or lie under \
+          krishiv.pipeline.managedStorageRoot.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     group: ConfigGroup::Security,

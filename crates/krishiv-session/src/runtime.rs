@@ -60,7 +60,7 @@ pub struct RunningStatements {
 /// ```
 pub struct EngineRuntime {
     /// The run lock of each pipeline.
-    pub(crate) pipeline_runs: crate::pipelines::run::RunLocks,
+    pub(crate) pipeline_runs: Arc<crate::pipelines::run::RunLocks>,
     /// Sends `progress` events; before `history`, so it stops before the event sinks do.
     _sampler: Option<crate::progress::Sampler>,
     /// The configuration the runtime was built with, as given: every session
@@ -80,6 +80,8 @@ pub struct EngineRuntime {
     pub(crate) formats: Arc<FormatRegistry>,
     /// The canonical folders of `krishiv.io.local.allowedRoots`; empty when the local store is not confined.
     pub(crate) local_roots: Arc<[std::path::PathBuf]>,
+    /// Whether the local store checks what it opens, so that no reader may open a local file by its path.
+    pub(crate) local_confined: bool,
     /// The worker-local index of the next query: unique across the
     /// runtime's sessions, so they share one runner.
     query_index: AtomicU64,
@@ -104,6 +106,8 @@ pub struct EngineRuntime {
     /// The permanent catalog and the managed tables' warehouse, shared by
     /// every session of the runtime (Spark's `SharedState`).
     pub(crate) catalog_store: Arc<InMemoryCatalogStore>,
+    /// Where the durable pipeline catalog is, which no session may reach.
+    pub(crate) catalog_place: Option<crate::access::pipeline_catalog::CatalogPlace>,
     pub(crate) warehouse: Arc<Warehouse>,
     /// The statement-timeout timer, started by the first query with a limit.
     deadlines: OnceLock<Deadlines>,
@@ -582,15 +586,21 @@ impl EngineRuntime {
         );
         io.attach_memory(&(Arc::<TreePool>::clone(&memory_tree) as Arc<dyn MemoryPool>));
         let local_roots: Arc<[std::path::PathBuf]> = crate::access::allowed_roots(&config)?.into();
+        let catalog_place = crate::pipelines::durable::place(&config)?;
         // With `krishiv.io.local.allowedRoots` set (server mode), neither reads nor listings follow
         // a link out of the roots (ADR 0046 §3a): the policy checks the paths as written, the store
-        // the file or directory it opens, and what a glob or directory read finds below it.
+        // the file or directory it opens, and what a glob or directory read finds below it. It keeps out of the
+        // pipeline catalog in the same way, with roots or without.
         #[cfg(unix)]
         {
             let local = if local_roots.is_empty() {
                 krishiv_io::SettledLocalFileSystem::new()
             } else {
                 krishiv_io::SettledLocalFileSystem::confined(local_roots.to_vec())
+            };
+            let local = match catalog_place.as_ref().and_then(|place| place.folder()) {
+                Some(folder) => local.keeping_out(folder.to_owned()),
+                None => local,
             };
             let local = Arc::new(local);
             io.register_whole_listing_store(
@@ -676,16 +686,31 @@ impl EngineRuntime {
         let history = Arc::new(QueryHistory::new(capacity).with_events(events));
         let sampler = interval.and_then(|d| crate::progress::Sampler::start(&history, d));
         let work = Arc::new(crate::work_clock::WorkClock::default());
+        let config = Arc::new(config);
+        let catalog_store = Arc::new(InMemoryCatalogStore::with_hub(Arc::clone(&invalidation)));
+        let pipeline_runs = Arc::new(crate::pipelines::run::RunLocks::new());
+        // Last of what can refuse the start: from here on an older server's pipeline changes fail.
+        let formats = Arc::new(crate::vortex::formats()?);
+        if let Some(opened) =
+            crate::pipelines::durable::open(&config, &io, &*executor, pipeline_runs.instance())?
+        {
+            catalog_store.keep_pipelines(opened, &*executor);
+        }
         let runtime = Self {
             pairs,
-            config: Arc::new(config),
+            config,
             runner: QueryRunner::new(Arc::clone(&executor)),
             executor,
             memory_tree,
             metrics,
             spill: Arc::new(Mutex::new(None)),
-            formats: Arc::new(crate::vortex::formats()?),
-            pipeline_runs: crate::pipelines::run::RunLocks::new(),
+            formats,
+            pipeline_runs,
+            local_confined: cfg!(unix)
+                && (!local_roots.is_empty()
+                    || catalog_place
+                        .as_ref()
+                        .is_some_and(|place| place.folder().is_some())),
             local_roots,
             query_index: AtomicU64::new(0),
             session_seq: AtomicU64::new(0),
@@ -694,7 +719,8 @@ impl EngineRuntime {
             _sampler: sampler,
             profile_history,
             records,
-            catalog_store: Arc::new(InMemoryCatalogStore::with_hub(Arc::clone(&invalidation))),
+            catalog_store,
+            catalog_place,
             invalidation,
             warehouse: Arc::new(Warehouse::default()),
             results,

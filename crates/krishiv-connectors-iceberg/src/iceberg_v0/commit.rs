@@ -121,7 +121,7 @@ use super::filter::FilterError;
 use super::scan::{read_manifest_files, snapshot_refs};
 use super::statistics_file::skipped;
 use super::storage::delete_or_warn;
-use super::validate::{Validation, validate};
+use super::validate::{SeenChange, Validation, validate};
 
 /// The check named by a conflict whose overwrite found a file to remove no
 /// longer live (Java's `failMissingDeletePaths`).
@@ -547,6 +547,7 @@ impl Loop<'_> {
         }
         self.check_ingest_mark(new, &current)?;
         self.check_writer(&current)?;
+        self.check_seen(&current)?;
         // An explicit start validates the first attempt too (Java's
         // `validate` runs on every `apply`); S0 itself has nothing between.
         if self.validation.start.is_some() {
@@ -692,6 +693,7 @@ impl Loop<'_> {
                         self.check_history(&m, base)?;
                         self.resolve(&m);
                         self.check_writer(&m)?;
+                        self.check_seen(&m)?;
                         self.check_rebase(&m)?;
                         self.check_ingest_mark(new, &m)?;
                         self.validate(&m).await?;
@@ -792,6 +794,7 @@ impl Loop<'_> {
             self.check_history(&m, base)?;
             self.resolve(&m);
             self.check_writer(&m)?;
+            self.check_seen(&m)?;
             if matches!(self.head(&m), Some(head) if head != base) {
                 return Ok(Probe::Moved(m));
             }
@@ -937,6 +940,29 @@ impl Loop<'_> {
         self.validation
             .admit_writer(m, self.ids.branch, &self.table.name())
             .map_err(End::Error)
+    }
+
+    /// No other sink's commit came after the head the caller decided on
+    /// ([`Validation::marked_since_seen`]). Runs where [`Self::check_writer`] does, but not in
+    /// [`Self::found`]: a write that is in the table already stays this one. A replaced table
+    /// is left to [`Self::check_rebase`].
+    fn check_seen(&self, m: &TableMetadata) -> Result<(), End> {
+        if m.uuid().to_string() != self.s0_uuid {
+            return Ok(());
+        }
+        let (at, message) = match self.validation.marked_since_seen(m, self.ids.branch) {
+            None => return Ok(()),
+            Some(SeenChange::Marked(id, mark)) => (
+                Some(id),
+                format!("{mark} committed to the table after this write was decided."),
+            ),
+            Some(SeenChange::Gone(head)) => (
+                head,
+                "the head this write was decided on is no longer in the branch's history."
+                    .to_owned(),
+            ),
+        };
+        Err(self.conflict_at(at, "commits of other sinks", message))
     }
 
     /// After a request based on `base` whose snapshot is not in `m`: "not applied" follows only

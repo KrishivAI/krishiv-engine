@@ -179,12 +179,14 @@ pub(super) fn data_changed_since(commit: &MvCommit, head: Option<i64>) -> Valida
 /// The overwrite's validation: no data check (§2.5: unconditional on the data; the removals
 /// are re-applied to every attempt's base, so the sink's own group below `c` that landed is
 /// removed too), a rebase onto a head with a `required` field refused, and the sink's own
-/// group at `c` or above taken as this one, landed (§3.2 step 5).
-fn overwrite_validation(commit: &MvCommit) -> Validation {
+/// group at `c` or above taken as this one, landed (§3.2 step 5). `seen` is the head the
+/// commit depends on, if it does (`MvCommit::with_seen`).
+fn overwrite_validation(commit: &MvCommit, seen: Option<Option<i64>>) -> Validation {
     Validation {
         no_required_fields: true,
         own_mark: Some((commit.mark().clone(), commit.epoch())),
         writer: commit.writer().cloned(),
+        seen,
         ..Validation::none()
     }
 }
@@ -293,7 +295,7 @@ impl IcebergMvTable {
                 ..
             } if *ref_name == self.ref_name => Ok(*snapshot_id),
             other => Err(internal(format!(
-                "the MV append to the Iceberg table {} at ref `{}` was given {other:?}",
+                "the MV write to the Iceberg table {} at ref `{}` was given {other:?}",
                 self.committer.name(),
                 self.ref_name
             ))),
@@ -419,6 +421,13 @@ impl IcebergMvTable {
             if let Some(refused) = refused_head(&base, &self.ref_name, table_id)? {
                 return Ok(SinkCommit::NotClean(refused));
             }
+            let seen = match commit.seen() {
+                Some(head) => {
+                    self.same_table(head, &base)?;
+                    Some(self.head_snapshot(head)?)
+                }
+                None => None,
+            };
             let head_schema = base.current_schema();
             let target = mv_schema(&q, head_schema, base.last_column_id())?;
             let (schema, writing) = if same_columns(&target, head_schema) {
@@ -445,7 +454,7 @@ impl IcebergMvTable {
                     &base,
                     Some((&writing, schema, fresh_after)),
                     rows.clone(),
-                    overwrite_validation(commit),
+                    overwrite_validation(commit, seen),
                 )
                 .await;
             return match result {

@@ -21,13 +21,15 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use krishiv_common::error::{KrishivError, TableOrViewAlreadyExists};
 use krishiv_types::DataType;
 use std::sync::Arc;
 
+use crate::pipelines::catalog_file::Tenure;
+use crate::pipelines::durable::{Opened, Writer};
 use crate::pipelines::store::{DeployRefused, DeployWrite, PipelineCatalog};
 use crate::sql_functions::Entry;
 
@@ -616,6 +618,22 @@ pub(crate) struct InMemoryCatalogStore {
     /// tables never wait (entries are weak: a lock lives while a statement holds it).
     partition_locks:
         Mutex<std::collections::HashMap<PathBuf, std::sync::Weak<tokio::sync::RwLock<()>>>>,
+    /// Set for good when the pipelines are kept in files: only its writer changes them then.
+    durable: OnceLock<DurablePipelines>,
+    /// Set for good once another server took the durable pipelines over.
+    replaced: OnceLock<KrishivError>,
+    /// Whether the log was told that deployed pipelines end with the process.
+    warned: AtomicBool,
+}
+
+#[derive(Debug)]
+struct DurablePipelines {
+    catalog_id: String,
+    tenure: Tenure,
+    writer: Writer,
+    /// The writer's files, whose creates a test can make fail.
+    #[cfg(test)]
+    files: crate::pipelines::catalog_file::files::Files,
 }
 
 #[derive(Debug)]
@@ -651,6 +669,9 @@ impl InMemoryCatalogStore {
             }),
             epoch: AtomicU64::new(0),
             partition_locks: Mutex::default(),
+            durable: OnceLock::new(),
+            replaced: OnceLock::new(),
+            warned: AtomicBool::new(false),
         }
     }
 
@@ -715,12 +736,86 @@ impl InMemoryCatalogStore {
         self.epoch.fetch_add(1, Ordering::AcqRel);
     }
 
+    /// Takes over the pipelines of `opened`, whose writer makes every change from now on.
+    pub(crate) fn keep_pipelines(
+        self: &Arc<Self>,
+        opened: Opened,
+        executor: &dyn krishiv_exec::Executor,
+    ) {
+        self.lock().pipelines = opened.catalog().clone();
+        let catalog_id = opened.catalog_id().to_owned();
+        self.durable.get_or_init(|| DurablePipelines {
+            catalog_id,
+            tenure: opened.tenure(),
+            #[cfg(test)]
+            files: opened.files(),
+            writer: opened.start(Arc::downgrade(self), executor),
+        });
+    }
+
+    /// The id of the durable pipeline catalog, `None` when pipelines are in memory only.
+    pub(crate) fn pipeline_catalog_id(&self) -> Option<&str> {
+        Some(&self.durable.get()?.catalog_id)
+    }
+
+    /// This server's hold on the durable pipeline catalog, `None` when pipelines are in memory only.
+    pub(crate) fn pipeline_tenure(&self) -> Option<&Tenure> {
+        Some(&self.durable.get()?.tenure)
+    }
+
+    /// The files of the durable pipeline catalog.
+    #[cfg(test)]
+    pub(crate) fn pipeline_files(&self) -> &crate::pipelines::catalog_file::files::Files {
+        &self.durable.get().unwrap().files
+    }
+
+    /// Refuses every pipeline call once another server took the durable pipelines over.
+    ///
+    /// # Errors
+    /// `KRISHIV_PIPELINE_CATALOG_REPLACED`.
+    pub(crate) fn check_pipelines(&self) -> Result<(), KrishivError> {
+        self.replaced.get().cloned().map_or(Ok(()), Err)
+    }
+
+    /// Shows what the writer wrote. `deployed` when plans can depend on it.
+    pub(crate) fn show_pipelines(&self, pipelines: PipelineCatalog, deployed: bool) {
+        self.lock().pipelines = pipelines;
+        if deployed {
+            self.bump();
+        }
+    }
+
+    /// Ends this server's use of the durable pipelines with `error`.
+    pub(crate) fn lose_pipelines(&self, pipelines: PipelineCatalog, error: KrishivError) {
+        let _ = self.replaced.set(error);
+        self.show_pipelines(pipelines, false);
+    }
+
     /// Records a pipeline deployment in one write (see [`PipelineCatalog::deploy`]). A refused one
     /// changes nothing, the epoch included.
-    pub(crate) fn deploy_pipeline(&self, write: DeployWrite) -> Result<(), DeployRefused> {
-        self.lock().pipelines.deploy(write)?;
-        self.bump();
-        Ok(())
+    ///
+    /// # Errors
+    /// The outer one when the durable catalog could not be written: nothing is deployed.
+    pub(crate) async fn deploy_pipeline(
+        &self,
+        write: DeployWrite,
+    ) -> Result<Result<(), DeployRefused>, KrishivError> {
+        if let Some(durable) = self.durable.get() {
+            let deploy = move |catalog: &mut PipelineCatalog| catalog.deploy(write);
+            return durable.writer.send(deploy, Result::is_ok).wait().await;
+        }
+        let deployed = self.lock().pipelines.deploy(write);
+        if deployed.is_ok() {
+            self.bump();
+            if !self.warned.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    "deployed pipelines and their runs are kept in memory and end with this process; set {} to keep \
+                     them",
+                    krishiv_common::config::PIPELINE_CATALOG_LOCATION.key
+                );
+            }
+        }
+        Ok(deployed)
     }
 
     /// Reads the pipelines at one moment. `read` runs under the catalog's lock: it only copies out
@@ -729,8 +824,42 @@ impl InMemoryCatalogStore {
         read(&self.lock().pipelines)
     }
 
-    /// Changes what the pipelines' runs and lifecycle record. No epoch: none of it changes a plan.
+    /// Changes what the pipelines' runs and lifecycle record, and returns once that is written. No epoch: none of it
+    /// changes a plan. The change is made also when the caller stops waiting.
+    ///
+    /// # Errors
+    /// `KRISHIV_PIPELINE_CATALOG_UNAVAILABLE` or `KRISHIV_PIPELINE_CATALOG_REPLACED` when the durable catalog could
+    /// not be written: nothing changed.
+    pub(crate) async fn commit_pipelines<R: Send + 'static>(
+        &self,
+        write: impl FnOnce(&mut PipelineCatalog) -> R + Send + 'static,
+    ) -> Result<R, KrishivError> {
+        match self.durable.get() {
+            Some(durable) => durable.writer.send(write, |_| false).wait().await,
+            None => Ok(write(&mut self.lock().pipelines)),
+        }
+    }
+
+    /// [`commit_pipelines`](Self::commit_pipelines) for a caller that cannot wait, such as a `Drop`. While the durable
+    /// catalog cannot be written, `write` is made again to its newest state, so it only changes the catalog. `done`
+    /// runs once, after the change shows.
+    pub(crate) fn hand_over(
+        &self,
+        write: impl Fn(&mut PipelineCatalog) + Send + 'static,
+        done: impl FnOnce() + Send + 'static,
+    ) {
+        if let Some(durable) = self.durable.get() {
+            durable.writer.owe(write, done);
+        } else {
+            write(&mut self.lock().pipelines);
+            done();
+        }
+    }
+
+    /// Changes the pipelines of a server that keeps them in memory.
+    #[cfg(test)]
     pub(crate) fn change_pipelines<R>(&self, write: impl FnOnce(&mut PipelineCatalog) -> R) -> R {
+        assert!(self.durable.get().is_none(), "only the writer changes them");
         write(&mut self.lock().pipelines)
     }
 

@@ -99,7 +99,7 @@ fn two_first_deploys_of_one_name_make_one_pipeline() {
 fn a_deploy_prepared_for_the_previous_owner_is_refused() {
     let mut catalog = PipelineCatalog::default();
     catalog.deploy(write("p", 1, &[])).unwrap();
-    catalog.rows.get_mut("p").unwrap().owner = OwnerIdentity {
+    catalog.row_mut("p").owner = OwnerIdentity {
         name: "bob".to_owned(),
         ..ann()
     };
@@ -178,13 +178,24 @@ fn a_dataset_belongs_to_one_pipeline_until_it_is_removed() {
     assert_eq!(state(&catalog), before);
 
     // removed_member_can_join_other_pipeline
+    assert!(catalog.still_has("p", &name("c.s.a"), 1));
     catalog.deploy(write("p", 2, &[("c.s.b", None)])).unwrap();
     assert_eq!(catalog.owner_of(&name("c.s.a")), None);
+    assert!(!catalog.still_has("p", &name("c.s.a"), 1));
     let row = catalog.row("p").unwrap();
     assert_eq!(row.untag_pending, BTreeSet::from([name("c.s.a")]));
     catalog.deploy(write("q", 1, &[("c.s.a", None)])).unwrap();
     assert_eq!(catalog.owner_of(&name("c.s.a")), Some("q"));
     assert_eq!(catalog.owner_of(&name("c.s.b")), Some("p"));
+
+    // Back in the first pipeline, it is another membership than the one of version 1.
+    catalog.deploy(write("q", 2, &[])).unwrap();
+    catalog
+        .deploy(write("p", 3, &[("c.s.a", None), ("c.s.b", None)]))
+        .unwrap();
+    assert!(!catalog.still_has("p", &name("c.s.a"), 1));
+    assert!(catalog.still_has("p", &name("c.s.a"), 3));
+    assert!(catalog.still_has("p", &name("c.s.b"), 1));
 }
 
 #[test]
@@ -283,7 +294,7 @@ fn aged_out_full_refresh_still_applied() {
 #[test]
 fn a_covered_full_refresh_does_not_strengthen_a_later_keep() {
     let mut catalog = history(&[None, KEEP], Some(1));
-    let row = catalog.rows.get_mut("p").unwrap();
+    let row = catalog.row_mut("p");
     row.carried_decisions = BTreeMap::from([
         (
             name("c.s.a"),
@@ -304,7 +315,7 @@ fn a_covered_full_refresh_does_not_strengthen_a_later_keep() {
     let keep = Arc::clone(catalog.deployment("p", 2).unwrap());
     let members = BTreeSet::from([&keep.members[0].ident]);
     let refreshed = BTreeMap::from([(name("c.s.a"), 1)]);
-    let row = catalog.rows.get_mut("p").unwrap();
+    let row = catalog.row_mut("p");
     carry(row, &[Arc::clone(&keep)], &members, &refreshed);
     assert_eq!(
         row.carried_decisions,
@@ -318,14 +329,24 @@ fn a_covered_full_refresh_does_not_strengthen_a_later_keep() {
     );
 }
 
-#[test]
-fn a_refused_deploy_leaves_the_catalog_epoch() {
+#[tokio::test]
+async fn a_refused_deploy_leaves_the_catalog_epoch() {
     use crate::store::{CatalogStore, InMemoryCatalogStore};
 
     let store = InMemoryCatalogStore::default();
-    store.deploy_pipeline(write("p", 1, &[])).unwrap();
+    store
+        .deploy_pipeline(write("p", 1, &[]))
+        .await
+        .unwrap()
+        .unwrap();
     let epoch = store.epoch();
-    assert!(store.deploy_pipeline(write("p", 1, &[])).is_err());
+    assert!(
+        store
+            .deploy_pipeline(write("p", 1, &[]))
+            .await
+            .unwrap()
+            .is_err()
+    );
     assert_eq!(store.epoch(), epoch);
     assert_eq!(store.pipelines(|p| p.versions("p").count()), 1);
 }
@@ -351,7 +372,7 @@ fn a_full_refresh_is_pending_until_a_refresh_under_its_version_or_later() {
 fn a_carried_full_refresh_is_pending_too() {
     let a = name("c.s.a");
     let mut catalog = history(&[None], Some(1));
-    let row = catalog.rows.get_mut("p").unwrap();
+    let row = catalog.row_mut("p");
     row.carried_decisions = BTreeMap::from([(
         a.clone(),
         CarriedDecision {
@@ -365,4 +386,20 @@ fn a_carried_full_refresh_is_pending_too() {
     };
     assert!(at(4));
     assert!(!at(5));
+}
+
+#[test]
+fn a_pipeline_keeps_its_first_hundred_display_names() {
+    let mut catalog = PipelineCatalog::default();
+    catalog.deploy(write("p", 1, &[])).unwrap();
+    for n in (0..MAX_ALIASES).rev() {
+        catalog.offer_alias("p", format!("n{n:03}"));
+    }
+    let full = catalog.clone();
+    catalog.offer_alias("p", "a".to_owned());
+    catalog.offer_alias("p", "n000".to_owned());
+    assert!(catalog.changed_since(&full).is_empty());
+    assert_eq!(catalog.id_of_name_or_alias("a"), None);
+    assert_eq!(catalog.id_of_name_or_alias("n099"), Some("p"));
+    assert_eq!(catalog.alias_of("p"), Some("n000"));
 }

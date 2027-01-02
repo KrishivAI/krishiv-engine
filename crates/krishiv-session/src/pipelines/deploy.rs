@@ -36,13 +36,14 @@ use super::record::{
     DefFp, Member, OwnerIdentity, OwnerKind, PipelineDeployment, StoredDecision, StoredFormat,
 };
 use super::run::{named_member, with_readers};
-use super::storage::{canonical_storage, is_managed, located};
+use super::storage::{canonical_storage, holds_catalog, is_managed, located};
+use super::store::runs::LifecycleRefused;
 use super::store::{
     DeployNames, DeployRefused, DeployWrite, PipelineCatalog, PipelineRow, Retention, StorageClaim,
 };
 use super::{
     DatasetName, Decision, DeployPlan, DeployRequest, Effect, MemberKind, MemberSpec, PipelineKey,
-    RunWriter, Surface,
+    RunWriter, Surface, marker,
 };
 use crate::Session;
 use crate::access::GLOBAL_TEMP;
@@ -385,7 +386,7 @@ struct Existing {
 /// The pipeline a deploy of `prepared` changes, if it exists.
 fn existing_pipeline(catalog: &PipelineCatalog, prepared: &Prepared) -> Option<Existing> {
     let id = match (&prepared.storage, &prepared.request.key) {
-        (Some(uri), _) => catalog.storage_mapping(uri).map(|m| m.pipeline_id.clone()),
+        (Some(uri), _) => catalog.storage_mapping(uri).map(|m| m.pipeline_id),
         (None, PipelineKey::Name(name)) if !prepared.storage_less() => {
             catalog.id_of_name(name).map(str::to_owned)
         }
@@ -404,39 +405,51 @@ fn existing_pipeline(catalog: &PipelineCatalog, prepared: &Prepared) -> Option<E
 /// `KRISHIV_PIPELINE_WRITER_INVALID` when the request was used with another token or left the history.
 /// `KRISHIV_PIPELINE_CONCURRENT_DEPLOY` when a start was deployed but got no run, and a newer graph replaced its own: a run
 /// now would be one of that other graph.
-fn made_before(
+async fn made_before(
     session: &Session,
     prepared: &Prepared,
-    id: &str,
+    existing: &Existing,
 ) -> Result<Option<u64>, KrishivError> {
     let request = &prepared.request;
+    let id = existing.id.as_str();
     let store = &session.state.runtime.catalog_store;
-    let refused = |why| super::lifecycle::refusal(why, &key_text(request));
-    store.change_pipelines(|catalog| {
-        let Some(writer) = prepared.writer() else {
-            return Ok(catalog.version_of_deploy(id, &prepared.names));
-        };
-        let first = request.first_sent.as_ref();
-        if let Some(run) = catalog.run_of_start(id, writer, first).map_err(refused)? {
-            return Ok(Some(run.version));
-        }
-        let known = catalog.version_of_request(id, writer).map_err(refused)?;
-        let Some(version) = known.or_else(|| catalog.version_of_deploy(id, &prepared.names)) else {
-            return Ok(None);
-        };
-        let current = catalog.row(id).map(|row| row.current_version);
-        if current != Some(version) {
-            return Err(concurrent(request, current));
-        }
-        if known.is_none() {
-            let start = DeployNames {
-                deploy_id: None,
-                writer: Some(writer.clone()),
+    let Some(writer) = prepared.writer().cloned() else {
+        return Ok(store.pipelines(|catalog| catalog.version_of_deploy(id, &prepared.names)));
+    };
+    let (pipeline, names) = (id.to_owned(), prepared.names.clone());
+    let first_sent = request.first_sent.clone();
+    let owner = existing.row.owner.clone();
+    let found = store
+        .commit_pipelines(move |catalog| -> Result<_, LifecycleRefused> {
+            // The caller was allowed by this owner; after a transfer the request is checked again from the start.
+            if let Some(row) = catalog.row(&pipeline).filter(|row| row.owner != owner) {
+                return Ok(Err(Some(row.current_version)));
+            }
+            if let Some(run) = catalog.run_of_start(&pipeline, &writer, first_sent.as_ref())? {
+                return Ok(Ok(Some(run.version)));
+            }
+            let known = catalog.version_of_request(&pipeline, &writer)?;
+            let Some(version) = known.or_else(|| catalog.version_of_deploy(&pipeline, &names))
+            else {
+                return Ok(Ok(None));
             };
-            catalog.record_unchanged_deploy(id, &start, version);
-        }
-        Ok(Some(version))
-    })
+            let current = catalog.row(&pipeline).map(|row| row.current_version);
+            if current != Some(version) {
+                return Ok(Err(current));
+            }
+            if known.is_none() {
+                let start = DeployNames {
+                    deploy_id: None,
+                    writer: Some(writer),
+                };
+                catalog.record_unchanged_deploy(&pipeline, &start, version);
+            }
+            Ok(Ok(Some(version)))
+        })
+        .await?;
+    found
+        .map_err(|why| super::lifecycle::refusal(why, &key_text(request)))?
+        .map_err(|current| concurrent(request, current))
 }
 
 /// The answer to `prepared` when another send of it was recorded while it ran. The pipeline is
@@ -445,18 +458,19 @@ async fn sent_twice(
     session: &Session,
     prepared: &Prepared,
 ) -> Result<Option<DeployPlan>, KrishivError> {
-    if prepared.names == DeployNames::default() {
-        return Ok(None);
-    }
     let store = &session.state.runtime.catalog_store;
     let Some(winner) = store.pipelines(|catalog| existing_pipeline(catalog, prepared)) else {
         return Ok(None);
     };
+    // Also for a deploy without names: what it is refused with tells the version of the winner.
     authorize_pipeline(session, prepared, Some(&winner)).await?;
+    if prepared.names == DeployNames::default() {
+        return Ok(None);
+    }
     if let Some(writer) = &prepared.request.writer {
         writer.check_scope(&winner.id, &key_text(&prepared.request))?;
     }
-    let version = made_before(session, prepared, &winner.id)?;
+    let version = made_before(session, prepared, &winner).await?;
     Ok(version.map(|version| repeated(store, winner.id, version)))
 }
 
@@ -524,7 +538,7 @@ async fn attempt(
         }
     };
     if let Some(found) = &existing
-        && let Some(version) = made_before(session, prepared, &found.id)?
+        && let Some(version) = made_before(session, prepared, found).await?
     {
         return Ok(Some(repeated(store, found.id.clone(), version)));
     }
@@ -537,11 +551,12 @@ async fn attempt(
     if conflict {
         return Err(identity_conflict());
     }
-    if existing.is_none()
-        && let Some(uri) = &prepared.storage
-    {
-        check_location(session, &located(uri), request.adopt).await?;
-    }
+    let adopted_marker = match &prepared.storage {
+        Some(uri) if existing.is_none() => {
+            check_location(session, &located(uri), request.adopt, chosen.as_deref()).await?
+        }
+        _ => None,
+    };
 
     let owner = existing
         .as_ref()
@@ -649,24 +664,37 @@ async fn attempt(
     pause(Point::BeforeWrite).await;
     if changes.no_op {
         let version = existing.as_ref().map(|e| e.row.current_version);
-        if let (Some(id), Some(version)) = (&existing_id, version) {
-            let current = store.change_pipelines(|catalog| {
-                let current = catalog.row(id).map(|row| row.current_version);
-                // A start runs what is current, so its graph must still be that.
-                let moved = prepared.writer().is_some() && current != Some(version);
-                if moved || catalog.sent_before(id, &prepared.names, request.first_sent.as_ref()) {
-                    return Err(current);
-                }
-                // A new display name of an unchanged pipeline is still registered.
-                if let (PipelineKey::Storage(_), Some(alias)) =
-                    (&request.key, &request.display_name)
-                {
-                    catalog.offer_alias(id, alias.clone());
-                }
-                catalog.record_unchanged_deploy(id, &prepared.names, version);
-                Ok(())
-            });
-            if let Err(current) = current {
+        if let (Some(found), Some(version)) = (&existing, version) {
+            let (pipeline, names) = (found.id.clone(), prepared.names.clone());
+            let owner = found.row.owner.clone();
+            let (starts, first_sent) = (prepared.writer().is_some(), request.first_sent.clone());
+            // A new display name of an unchanged pipeline is still registered.
+            let alias = match request.key {
+                PipelineKey::Storage(_) => request.display_name.clone(),
+                PipelineKey::Name(_) | PipelineKey::Id(_) => None,
+            };
+            let recorded = store
+                .commit_pipelines(move |catalog| {
+                    let row = catalog.row(&pipeline);
+                    let current = row.map(|row| row.current_version);
+                    // A start runs what is current, so its graph must still be that.
+                    let moved = starts && current != Some(version);
+                    // The caller was allowed by the owner of then.
+                    let transferred = row.is_some_and(|row| row.owner != owner);
+                    if moved
+                        || transferred
+                        || catalog.sent_before(&pipeline, &names, first_sent.as_ref())
+                    {
+                        return Err(current);
+                    }
+                    if let Some(alias) = alias {
+                        catalog.offer_alias(&pipeline, alias);
+                    }
+                    catalog.record_unchanged_deploy(&pipeline, &names, version);
+                    Ok(())
+                })
+                .await?;
+            if let Err(current) = recorded {
                 let made = sent_twice(session, prepared).await?;
                 return made.map(Some).ok_or_else(|| concurrent(&request, current));
             }
@@ -695,7 +723,7 @@ async fn attempt(
         storage: match (&existing, &prepared.storage) {
             (None, Some(uri)) => Some(StorageClaim {
                 uri: uri.clone(),
-                adopted_marker: None,
+                adopted_marker,
                 read_at,
             }),
             _ => None,
@@ -707,7 +735,7 @@ async fn attempt(
         },
         first_sent: request.first_sent.clone(),
     };
-    match store.deploy_pipeline(write) {
+    match store.deploy_pipeline(write).await? {
         Ok(()) => Ok(Some(plan(
             &changes,
             &shape,
@@ -814,7 +842,7 @@ fn identity_conflict() -> KrishivError {
     .into()
 }
 
-fn dataset_owned(member: &DatasetName) -> KrishivError {
+pub(super) fn dataset_owned(member: &DatasetName) -> KrishivError {
     KrishivPipelineDatasetOwned {
         member: quoted(member),
     }
@@ -861,6 +889,11 @@ async fn authorize_pipeline(
     existing: Option<&Existing>,
 ) -> Result<(), KrishivError> {
     let denied = || KrishivError::from(KrishivPipelineStorageAccessDenied {});
+    if let Some(uri) = &prepared.storage
+        && holds_catalog(&session.query_env().config, uri)
+    {
+        return Err(denied());
+    }
     // A direct child of the server's managed storage root needs no `WRITE FILES` (design M4 §6).
     if let Some(uri) = &prepared.storage
         && !is_managed(&session.query_env().config, uri)
@@ -880,11 +913,18 @@ async fn authorize_pipeline(
     }
 }
 
-/// Refuses a location that holds what a pipeline wrote and that this catalog maps to none.
+/// Refuses a location that holds what a pipeline wrote and that this catalog maps to none. Returns the pipeline that the
+/// marker at the location names, when the deploy may take it over.
 ///
-/// The catalog has no lasting id yet, so every marker here is another catalog's: it is refused with
-/// `adopt` too, which takes a `checkpoints/` tree only.
-async fn check_location(session: &Session, uri: &str, adopt: bool) -> Result<(), KrishivError> {
+/// That is a marker this durable catalog wrote (its record was lost, or an older state restored): with `adopt`, or
+/// when it names `chosen`, the id the caller's writer picked, whose own data this is then. Every other marker is
+/// refused with `adopt` too, which otherwise takes a `checkpoints/` tree only.
+async fn check_location(
+    session: &Session,
+    uri: &str,
+    adopt: bool,
+    chosen: Option<&str>,
+) -> Result<Option<String>, KrishivError> {
     let refused = || KrishivError::from(KrishivPipelineStorageNotEmpty {});
     let env = session.query_env();
     let at = object_paths(session, &env.config).locate(uri)?;
@@ -892,16 +932,26 @@ async fn check_location(session: &Session, uri: &str, adopt: bool) -> Result<(),
         return Err(refused());
     }
     let Some(objects) = env.io.list_directory(&at.store, &at.path).await? else {
-        return Ok(());
+        return Ok(None);
     };
-    let checkpoints = at.path.clone().join("checkpoints");
-    for object in objects {
-        let marker = object.location.filename() == Some(MARKER);
-        if marker || (!adopt && object.location.prefix_matches(&checkpoints)) {
-            return Err(refused());
-        }
+    let own = at.path.clone().join(MARKER);
+    let mut marked = None;
+    if objects.iter().any(|object| object.location == own) {
+        let catalog_id = session.state.runtime.catalog_store.pipeline_catalog_id();
+        let found = env.io.get_object(&at.store, &own).await?;
+        let pipeline = found.and_then(|found| marker::pipeline_of(&found, catalog_id));
+        marked = Some(pipeline.ok_or_else(refused)?);
     }
-    Ok(())
+    let adopt = adopt || (marked.is_some() && marked.as_deref() == chosen);
+    let checkpoints = at.path.clone().join("checkpoints");
+    let foreign = objects.iter().any(|object| {
+        let below = object.location != own && object.location.filename() == Some(MARKER);
+        below || (!adopt && object.location.prefix_matches(&checkpoints))
+    });
+    if foreign || (marked.is_some() && !adopt) {
+        return Err(refused());
+    }
+    Ok(marked)
 }
 
 /// How a query of `session` places paths.
@@ -1019,6 +1069,30 @@ pub(super) fn is_unowned_table(session: &Session, name: &DatasetName) -> bool {
         .is_some_and(|table| !table.properties.contains_key(TAG))
 }
 
+/// The refusal of a deploy whose dataset `member` belongs to the pipeline `owner`. That may be this very pipeline, made by
+/// another first deploy since the catalog was read: its version is told only to a caller who may manage it.
+async fn owned_by(
+    session: &Session,
+    prepared: &Prepared,
+    existing: Option<&Existing>,
+    owner: &str,
+    member: &DatasetName,
+) -> KrishivError {
+    let store = &session.state.runtime.catalog_store;
+    let made = store.pipelines(|catalog| existing_pipeline(catalog, prepared));
+    let Some(made) = made.filter(|made| existing.is_none() && made.id == owner) else {
+        return dataset_owned(member);
+    };
+    if let Err(denied) = authorize_pipeline(session, prepared, Some(&made)).await {
+        return denied;
+    }
+    let version = Some(made.row.current_version);
+    match prepared.expected_parent {
+        Some(expected) => stale_parent(&prepared.request, expected, version),
+        None => concurrent(&prepared.request, version),
+    }
+}
+
 /// Checks that the caller may write each table and that no one else holds it. A table that no
 /// pipeline has written is adopted, as in Spark; a view or a table of another pipeline is refused.
 async fn check_targets(
@@ -1041,7 +1115,7 @@ async fn check_targets(
         };
         let owned_by_other = || {
             let owner = store.pipelines(|c| c.owner_of(&member.name).map(str::to_owned));
-            owner.is_some() && owner.as_deref() != id
+            owner.filter(|owner| Some(owner.as_str()) != id)
         };
         if catalog != crate::catalog::CATALOG {
             // The table exists already: the engine creates none in a declared catalog, whose
@@ -1053,8 +1127,8 @@ async fn check_targets(
             };
             require(session, &Securable::Table(ident), Privilege::Modify).await?;
             session.declared_insert_target(&member.name).await?;
-            if owned_by_other() {
-                return Err(dataset_owned(&member.name));
+            if let Some(owner) = owned_by_other() {
+                return Err(owned_by(session, prepared, existing, &owner, &member.name).await);
             }
             continue;
         }
@@ -1077,8 +1151,8 @@ async fn check_targets(
                 quoted(&member.name)
             )));
         }
-        if owned_by_other() {
-            return Err(dataset_owned(&member.name));
+        if let Some(owner) = owned_by_other() {
+            return Err(owned_by(session, prepared, existing, &owner, &member.name).await);
         }
         match table {
             None => {

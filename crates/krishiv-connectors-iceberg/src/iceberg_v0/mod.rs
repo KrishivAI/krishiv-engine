@@ -153,6 +153,8 @@ mod mv_race_tests;
 #[cfg(test)]
 mod mv_schema_tests;
 #[cfg(test)]
+mod mv_seen_tests;
+#[cfg(test)]
 mod mv_sink_tests;
 #[cfg(test)]
 mod mv_tests;

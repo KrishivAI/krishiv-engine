@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use super::super::super::record::Fp128;
 use super::super::super::record::tests::{ann, name, sample, view};
-use super::super::super::run_record::EntryWrite;
 use super::super::super::run_record::tests::finished;
+use super::super::super::run_record::{EntryWrite, FlowRun};
 use super::super::{DeployNames, DeployWrite, MAX_UNCHANGED_DEPLOY_IDS, Retention};
 use super::*;
 
@@ -47,6 +47,18 @@ pub(crate) fn deploy(catalog: &mut PipelineCatalog, version: u64) {
             first_sent: None,
         })
         .unwrap();
+}
+
+fn flow_run(name: &str) -> FlowRun {
+    FlowRun {
+        flow: name.to_owned(),
+        query_id: "q".to_owned(),
+        checkpoint_root: format!("file:///c/{name}"),
+        start_slot: None,
+        entry: EntryWrite::Written,
+        checkpoint_enforced: true,
+        sinks: BTreeMap::new(),
+    }
 }
 
 fn deployed() -> PipelineCatalog {
@@ -131,9 +143,9 @@ pub(crate) fn finish_in(session: &crate::Session, status: RunStatus) {
 pub(crate) fn abandon_in(session: &crate::Session) {
     let runtime = &session.state.runtime;
     let instance = &runtime.pipeline_runs.instance;
-    let closed = runtime
-        .catalog_store
-        .change_pipelines(|catalog| catalog.abandon_runs(instance, |_| abandoned(), 9));
+    let closed = runtime.catalog_store.change_pipelines(|catalog| {
+        catalog.abandon_runs(instance, |_, _| abandoned(), |_, _| BTreeSet::new(), 9)
+    });
     assert_eq!(closed, 1);
 }
 
@@ -258,8 +270,29 @@ fn history_drops_the_oldest_ended_runs_and_never_an_open_one() {
         catalog.finish_run("p", id, end(RunStatus::Succeeded));
     }
     catalog.queue_run(request("r4", &[]), 2, |_| false).unwrap();
-    let kept: Vec<_> = catalog.runs["p"].iter().map(|run| &run.run_id).collect();
+    let kept: Vec<_> = catalog.runs_of("p").iter().map(|run| &run.run_id).collect();
     assert_eq!(kept, ["open", "r4"]);
+}
+
+#[test]
+fn history_keeps_the_newest_run_of_each_flow() {
+    let mut catalog = deployed();
+    for (id, flows) in [
+        ("both", &["f", "g"][..]),
+        ("f only", &["f"]),
+        ("f again", &["f"]),
+        ("none", &[]),
+    ] {
+        catalog.queue_run(request(id, &[]), 100, |_| false).unwrap();
+        let run = catalog.run_mut("p", id).unwrap();
+        run.flows = flows.iter().map(|name| flow_run(name)).collect();
+        catalog.start_run("p", id, 5).unwrap().unwrap();
+        catalog.finish_run("p", id, end(RunStatus::Succeeded));
+    }
+    catalog.queue_run(request("r", &[]), 1, |_| false).unwrap();
+    let kept: Vec<_> = catalog.runs_of("p").iter().map(|run| &run.run_id).collect();
+    // `both` is the newest run of `g`, `f again` that of `f`.
+    assert_eq!(kept, ["both", "f again", "r"]);
 }
 
 #[test]
@@ -268,6 +301,9 @@ fn only_the_open_runs_of_a_gone_instance_are_abandoned() {
     running(&mut catalog, "ended");
     catalog.finish_run("p", "ended", end(RunStatus::Succeeded));
     running(&mut catalog, "left");
+    catalog
+        .queue_run(request("waits", &[]), 100, |_| false)
+        .unwrap();
     let elsewhere = RunRecord {
         instance: "i-2".to_owned(),
         ..request("live", &[])
@@ -275,7 +311,19 @@ fn only_the_open_runs_of_a_gone_instance_are_abandoned() {
     catalog.queue_run(elsewhere, 100, |_| false).unwrap();
     catalog.start_run("p", "live", 5).unwrap().unwrap();
 
-    assert_eq!(catalog.abandon_runs("i-1", |_| abandoned(), 8), 1);
+    // What the running one may have refreshed and did not say; a name the pipeline does not have is left out.
+    let [member, ..] = catalog.deployment("p", 1).unwrap().members.as_slice() else {
+        panic!("the pipeline has a member");
+    };
+    let member = member.ident.clone();
+    let reached = |_: &PipelineImage, run: &RunRecord| {
+        assert_eq!(run.run_id, "left");
+        BTreeSet::from([member.clone(), vec!["gone".to_owned()]])
+    };
+    let closed = catalog.abandon_runs("i-1", |_, _| abandoned(), reached, 8);
+    assert_eq!(closed, 2);
+    assert_eq!(catalog.out_of_step("p"), BTreeSet::from([member]));
+    assert_eq!(status(&catalog, "waits"), RunStatus::Failed);
     let left = catalog.run("p", "left").unwrap();
     assert_eq!(
         (left.status, left.ended_at, &left.error),
@@ -334,7 +382,7 @@ fn a_stop_cancels_the_waiting_run_and_ends_the_running_one() {
 fn after_a_transfer_only_the_new_owner_resumes() {
     let mut catalog = deployed();
     let run = running(&mut catalog, "r1");
-    let row = catalog.rows.get_mut("p").unwrap();
+    let row = catalog.row_mut("p");
     row.owner = bob();
     row.awaiting_owner = Some(bob());
     assert!(!catalog.run_may_continue(&run));
@@ -434,7 +482,7 @@ fn a_repeated_request_gets_its_run_in_every_state() {
     catalog.finish_run("p", "r1", end(RunStatus::Succeeded));
     assert_eq!(queue(&mut catalog, written("r4", 1, "q1")).unwrap(), "r1");
     assert_eq!(status(&catalog, "r1"), RunStatus::Succeeded);
-    assert_eq!(catalog.runs["p"].len(), 1, "a repeat records nothing");
+    assert_eq!(catalog.runs_of("p").len(), 1, "a repeat records nothing");
 
     // Another token is another start, whatever became of the first one.
     let refused = queue(&mut catalog, written("r5", 2, "q1")).unwrap_err();
@@ -442,7 +490,7 @@ fn a_repeated_request_gets_its_run_in_every_state() {
         matches!(&refused, LifecycleRefused::RequestInUse(id) if id == "q1"),
         "{refused:?}"
     );
-    assert_eq!(catalog.runs["p"].len(), 1);
+    assert_eq!(catalog.runs_of("p").len(), 1);
 }
 
 #[test]
@@ -463,12 +511,13 @@ fn the_request_of_a_dropped_run_starts_no_other() {
         matches!(&refused, Err(LifecycleRefused::RequestExpired(id)) if id == "q0"),
         "{refused:?}"
     );
-    assert_eq!(catalog.runs["p"].len(), 1);
+    assert_eq!(catalog.runs_of("p").len(), 1);
 
     // Only so many are kept: the oldest is forgotten first.
     run(&mut catalog, MAX_DROPPED_REQUESTS + 1);
-    assert_eq!(catalog.dropped_requests["p"].len(), MAX_DROPPED_REQUESTS);
-    assert!(!catalog.dropped_requests["p"].contains(&"q0".to_owned()));
+    let dropped = catalog.image("p").unwrap().dropped_requests;
+    assert_eq!(dropped.len(), MAX_DROPPED_REQUESTS);
+    assert!(!dropped.contains(&"q0".to_owned()));
     // And it is known how many were forgotten; the run still in the history has its id there.
     let all = MAX_DROPPED_REQUESTS as u64 + 1;
     assert_eq!(catalog.requests_dropped("p"), (all, 1));
@@ -532,7 +581,7 @@ fn a_queued_run_keeps_the_graph_its_request_deployed() {
         catalog.record_unchanged_deploy("p", &names(later), 1);
     }
     assert_eq!(
-        catalog.unchanged_deploys["p"].len(),
+        catalog.image("p").unwrap().unchanged_deploys.len(),
         MAX_UNCHANGED_DEPLOY_IDS + 1
     );
     deploy(&mut catalog, 2);
@@ -590,7 +639,7 @@ fn a_waiting_start_takes_no_place_of_a_newer_deploy_id() {
     unchanged(&mut catalog, ["last".to_owned()].into_iter());
     assert!(!knows_deploy(&catalog, "waits"));
     assert_eq!(
-        catalog.unchanged_deploys["p"].len(),
+        catalog.image("p").unwrap().unchanged_deploys.len(),
         MAX_UNCHANGED_DEPLOY_IDS
     );
 }
@@ -621,7 +670,7 @@ fn starts_without_a_deploy_id_take_no_place_of_one() {
     }
     assert!(knows_deploy(&catalog, "first"), "no later deploy id");
     assert_eq!(
-        catalog.unchanged_deploys["p"].len(),
+        catalog.image("p").unwrap().unchanged_deploys.len(),
         MAX_UNCHANGED_DEPLOY_IDS + 1,
         "the starts have a limit of their own"
     );
@@ -666,7 +715,7 @@ fn a_forgotten_request_is_counted_once() {
     assert_eq!(catalog.run_of_start("p", &writer, Some(&first)), Ok(None));
     assert!(!knows_deploy(&catalog, "q0"));
     assert_eq!(
-        catalog.forgotten_but_named["p"].len(),
+        catalog.image("p").unwrap().forgotten_but_named.len(),
         0,
         "no deploy names them"
     );

@@ -24,7 +24,7 @@ pub(crate) fn lock_beside(path: &Path) -> io::Result<std::fs::File> {
     Ok(lock)
 }
 
-/// How many taken temporary names [`replace`] passes over before it gives up.
+/// How many taken temporary names [`write_beside`] passes over before it gives up.
 const MAX_TAKEN_NAMES: u32 = 1024;
 
 /// Writes `bytes` to a temporary file beside `path` (owner-only on Unix), syncs it, renames it over `path` and syncs
@@ -33,11 +33,60 @@ const MAX_TAKEN_NAMES: u32 = 1024;
 /// # Errors
 /// The I/O error. `path` then holds its old contents, or the new ones when only the directory sync failed.
 pub(crate) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    use std::io::Write as _;
-    let dir = path
-        .parent()
+    let tmp = write_beside(path, bytes)?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    sync_dir(parent(path))
+}
+
+/// Creates `path` with `bytes`, as [`replace`] but never over anything already there: of two processes that create
+/// one path, one wins. A crash leaves the whole file or none.
+///
+/// # Errors
+/// `AlreadyExists` when something is at `path`, or the I/O error (the file can then exist, when only the directory
+/// sync failed).
+pub(crate) fn create_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let tmp = write_beside(path, bytes)?;
+    // A rename would replace the file of another process; a second link to the same file never does.
+    let linked = std::fs::hard_link(&tmp, path);
+    let _ = std::fs::remove_file(&tmp);
+    linked?;
+    sync_dir(parent(path))
+}
+
+/// Creates the directory `dir` and its missing parents, for the owner only on Unix, and syncs the directory each is in.
+///
+/// # Errors
+/// The I/O error.
+pub(crate) fn create_dir(dir: &Path) -> io::Result<()> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    let above = parent(dir);
+    create_dir(above)?;
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    match builder.create(dir) {
+        // Another thread or process made it.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => {}
+        made => made?,
+    }
+    sync_dir(above)
+}
+
+fn parent(path: &Path) -> &Path {
+    path.parent()
         .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+        .unwrap_or(Path::new("."))
+}
+
+/// Writes `bytes` to a new temporary file beside `path`, owner-only on Unix, and syncs it.
+fn write_beside(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    use std::io::Write as _;
+    let dir = parent(path);
     let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     // A fresh name, created exclusively: a file or link planted at a fixed name is never followed or reused, and the
     // new file gets its mode.
@@ -63,18 +112,12 @@ pub(crate) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
             Err(e) => return Err(e),
         }
     };
-    let written = file
-        .write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .and_then(|()| {
-            drop(file);
-            std::fs::rename(&tmp, path)
-        });
-    if let Err(e) = written {
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
-    sync_dir(dir)
+    Ok(tmp)
 }
 
 /// Creates `path` with `bytes`, owner-only on Unix, and syncs it and its directory. Never overwrites or follows
@@ -95,11 +138,7 @@ pub(crate) fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = std::fs::remove_file(path);
         return Err(e);
     }
-    let dir = path
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    if let Err(e) = sync_dir(dir) {
+    if let Err(e) = sync_dir(parent(path)) {
         let _ = std::fs::remove_file(path);
         return Err(e);
     }

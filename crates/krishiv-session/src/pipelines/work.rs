@@ -30,8 +30,12 @@ pub(crate) enum AtWork {
 #[derive(Debug, Default)]
 struct Held {
     open: usize,
+    /// Work that has ended, but not yet in the run's record.
+    ending: usize,
     /// One was dropped part-way: what it began may finish later.
     lost: bool,
+    /// The run's end is on its way to its record: nothing may begin any more.
+    closed: bool,
 }
 
 /// The open work of this process's runs, by run id. Taken inside the catalog's lock, never around it.
@@ -43,12 +47,15 @@ impl RunWork {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether some work of the run is open.
+    /// Whether some work of the run is open, or its end not recorded.
     pub(super) fn is_open(&self, run_id: &str) -> bool {
-        self.held().get(run_id).is_some_and(|held| held.open > 0)
+        self.held()
+            .get(run_id)
+            .is_some_and(|held| held.open > 0 || held.ending > 0)
     }
 
-    /// [`PipelineCatalog::finish_run`], which claims an end by the run itself only when no work of it is left.
+    /// [`PipelineCatalog::finish_run`], which claims an end by the run itself only when no work of it is left. May be
+    /// called again when the catalog could not be written.
     pub(super) fn finish(
         &self,
         catalog: &mut PipelineCatalog,
@@ -60,35 +67,57 @@ impl RunWork {
             return;
         }
         let mut held = self.held();
-        let Some(work) = held.get(run_id) else {
-            return;
-        };
-        catalog.show_end(pipeline, run_id, false);
-        if work.open == 0 {
-            held.remove(run_id);
+        let work = held.entry(run_id.to_owned()).or_default();
+        work.closed = true;
+        if work.open > 0 || work.lost {
+            catalog.show_end(pipeline, run_id, false);
         }
     }
 
-    /// Ends one piece of work, and the claim about its run when it was the last one of a closed run.
-    fn end(&self, catalog: &mut PipelineCatalog, pipeline: &str, run_id: &str, settled: bool) {
+    /// Counts one piece of work of the run, unless the run is about to be closed.
+    fn open(&self, run_id: &str) -> bool {
         let mut held = self.held();
-        let Some(work) = held.get_mut(run_id) else {
-            return;
-        };
-        work.open = work.open.saturating_sub(1);
-        work.lost |= !settled;
-        if work.open > 0 {
-            return;
+        let work = held.entry(run_id.to_owned()).or_default();
+        if !work.closed {
+            work.open += 1;
         }
-        let lost = work.lost;
-        let closed = catalog
-            .run(pipeline, run_id)
-            .is_none_or(|run| !run.is_open());
-        if closed && !lost {
+        !work.closed
+    }
+
+    /// One piece of work has ended; [`recorded`](Self::recorded) follows once the run's record tells it.
+    fn end(&self, run_id: &str, settled: bool) {
+        if let Some(work) = self.held().get_mut(run_id) {
+            work.open = work.open.saturating_sub(1);
+            work.ending += 1;
+            work.lost |= !settled;
+        }
+    }
+
+    /// Claims the end of a closed run once its last work has ended.
+    fn show(&self, catalog: &mut PipelineCatalog, pipeline: &str, run_id: &str) {
+        let over = self
+            .held()
+            .get(run_id)
+            .is_some_and(|work| work.open == 0 && !work.lost);
+        if over {
             catalog.show_end(pipeline, run_id, true);
         }
+    }
+
+    fn recorded(&self, run_id: &str) {
+        if let Some(work) = self.held().get_mut(run_id) {
+            work.ending = work.ending.saturating_sub(1);
+        }
+    }
+
+    /// Forgets a run that has nothing left to remember, by the record that readers see.
+    pub(super) fn forget(&self, shown: &PipelineCatalog, pipeline: &str, run_id: &str) {
+        let open = shown.run(pipeline, run_id).is_some_and(RunRecord::is_open);
+        let mut held = self.held();
         // An open run that lost work must still end as one that did.
-        if closed || !lost {
+        if held.get(run_id).is_some_and(|work| {
+            work.open == 0 && work.ending == 0 && !(open && (work.lost || work.closed))
+        }) {
             held.remove(run_id);
         }
     }
@@ -131,13 +160,9 @@ impl OpenWork {
         runtime: &Arc<EngineRuntime>,
         run: &RunRecord,
     ) -> Result<Self, KrishivError> {
-        let running = runtime.catalog_store.change_pipelines(|catalog| {
-            let running = catalog.is_running(&run.pipeline_id, &run.run_id);
-            if running {
-                let mut held = runtime.pipeline_runs.work.held();
-                held.entry(run.run_id.clone()).or_default().open += 1;
-            }
-            running
+        let running = runtime.catalog_store.pipelines(|catalog| {
+            catalog.is_running(&run.pipeline_id, &run.run_id)
+                && runtime.pipeline_runs.work.open(&run.run_id)
         });
         if !running {
             return Err(over(&run.run_id));
@@ -167,10 +192,16 @@ impl Drop for OpenWork {
         let Some(runtime) = self.runtime.upgrade() else {
             return;
         };
-        runtime.catalog_store.change_pipelines(|catalog| {
-            let work = &runtime.pipeline_runs.work;
-            work.end(catalog, &self.pipeline, &self.run, self.settled);
-        });
+        let runs = Arc::clone(&runtime.pipeline_runs);
+        runs.work.end(&self.run, self.settled);
+        let (pipeline, run) = (self.pipeline.clone(), self.run.clone());
+        runs.hand_over(
+            &runtime.catalog_store,
+            &self.pipeline,
+            &self.run,
+            move |runs, catalog| runs.work.show(catalog, &pipeline, &run),
+            |runs, run| runs.work.recorded(run),
+        );
     }
 }
 

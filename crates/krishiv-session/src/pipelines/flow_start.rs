@@ -69,8 +69,9 @@ impl FlowStart {
     /// Records that the flow's start begins at `checkpoint_root`.
     ///
     /// # Errors
-    /// `OPERATION_CANCELED` when the run has ended: the query must not start.
-    pub(crate) fn begin(
+    /// `OPERATION_CANCELED` when the run has ended, and the error of a catalog that cannot be written: the query must
+    /// not start.
+    pub(crate) async fn begin(
         self,
         query_id: String,
         checkpoint_root: String,
@@ -100,10 +101,12 @@ impl FlowStart {
             },
             told: Mutex::new(false),
         };
-        recorder.record(&StartOutcome {
-            entry: StartEntry::Unknown,
-            report: None,
-        })?;
+        recorder
+            .record(&StartOutcome {
+                entry: StartEntry::Unknown,
+                report: None,
+            })
+            .await?;
         recorder.start.work.start();
         Ok(recorder)
     }
@@ -124,16 +127,24 @@ impl FlowRecorder {
     pub(crate) fn ended(self) {
         let told = *self.told.lock().unwrap_or_else(PoisonError::into_inner);
         if !told {
-            // The query has ended either way, and its own error is the one to report.
-            let _over = self.record(&StartOutcome {
+            let flow = self.flow(&StartOutcome {
                 entry: StartEntry::NotWritten,
                 report: None,
             });
+            let (pipeline, run) = (self.start.pipeline.clone(), self.start.run.clone());
+            if let Some(runtime) = self.start.runtime.upgrade() {
+                runtime.catalog_store.hand_over(
+                    // The query has ended either way.
+                    move |catalog| _ = catalog.record_flow(&pipeline, &run, flow.clone()),
+                    || {},
+                );
+            }
         }
         self.start.work.settle();
     }
 
-    fn record(&self, outcome: &StartOutcome) -> Result<(), KrishivError> {
+    /// The flow after `outcome`.
+    fn flow(&self, outcome: &StartOutcome) -> FlowRun {
         let mut flow = self.before.clone();
         match outcome.entry {
             StartEntry::Written { slot } => {
@@ -153,11 +164,19 @@ impl FlowRecorder {
                 .map(|(sink, enforced)| (sink.to_string(), *enforced))
                 .collect();
         }
-        let running = self.start.runtime.upgrade().is_some_and(|runtime| {
-            runtime.catalog_store.change_pipelines(|catalog| {
-                catalog.record_flow(&self.start.pipeline, &self.start.run, flow)
-            })
-        });
+        flow
+    }
+
+    async fn record(&self, outcome: &StartOutcome) -> Result<(), KrishivError> {
+        let (pipeline, run) = (self.start.pipeline.clone(), self.start.run.clone());
+        let store = self.start.runtime.upgrade();
+        let Some(store) = store.map(|runtime| Arc::clone(&runtime.catalog_store)) else {
+            return Err(over(&run));
+        };
+        let flow = self.flow(outcome);
+        let running = store
+            .commit_pipelines(move |catalog| catalog.record_flow(&pipeline, &run, flow))
+            .await?;
         if running {
             Ok(())
         } else {
@@ -169,8 +188,7 @@ impl FlowRecorder {
 impl StartObserver for FlowRecorder {
     fn start_ended(&self, outcome: StartOutcome) -> BoxFuture<'_, Result<(), KrishivError>> {
         *self.told.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        let recorded = self.record(&outcome);
-        Box::pin(std::future::ready(recorded))
+        Box::pin(async move { self.record(&outcome).await })
     }
 }
 

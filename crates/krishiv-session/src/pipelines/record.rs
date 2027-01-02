@@ -21,13 +21,6 @@ use super::{
 use crate::{Principal, PrincipalKind};
 
 /// The version [`PipelineDeployment::encode`] writes. A build reads this one and the one before.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "written once a catalog keeps the record (M4 commit 5)"
-    )
-)]
 pub(crate) const ENTRY_FORMAT_VERSION: u32 = 1;
 
 /// Who owns or deployed a pipeline: the parts of a principal that identify it.
@@ -479,26 +472,12 @@ pub(crate) struct PipelineDeployment {
 }
 
 /// The version of a document, read before the rest of it.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "written once a catalog keeps the record (M4 commit 5)"
-    )
-)]
 #[derive(Deserialize)]
 struct Header {
     entry_format_version: u32,
 }
 
 /// A document as it is written.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "written once a catalog keeps the record (M4 commit 5)"
-    )
-)]
 #[derive(Serialize)]
 struct DocumentOut<'a> {
     entry_format_version: u32,
@@ -506,13 +485,6 @@ struct DocumentOut<'a> {
 }
 
 /// A document of version 1.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "written once a catalog keeps the record (M4 commit 5)"
-    )
-)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DocumentV1 {
@@ -521,13 +493,6 @@ struct DocumentV1 {
     deployment: PipelineDeployment,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "written once a catalog keeps the record (M4 commit 5)"
-    )
-)]
 impl PipelineDeployment {
     /// The stored form.
     pub(crate) fn encode(&self) -> Result<Vec<u8>, KrishivError> {
@@ -564,13 +529,6 @@ impl PipelineDeployment {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "written once a catalog keeps the record (M4 commit 5)"
-    )
-)]
 fn unreadable(reason: String) -> KrishivError {
     KrishivPipelineRecordUnreadable { reason }.into()
 }

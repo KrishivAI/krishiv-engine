@@ -7,25 +7,65 @@
 
 use std::fmt::Write as _;
 
-use krishiv_common::config::{Config, ConfigValue, PIPELINE_MANAGED_STORAGE_ROOT};
+use krishiv_common::config::{
+    Config, ConfigEntry, ConfigValue, PIPELINE_CATALOG_LOCATION, PIPELINE_MANAGED_STORAGE_ROOT,
+};
 use krishiv_common::error::{KrishivError, KrishivPipelineStorageInvalid};
+
+use super::store::contains;
 
 /// The canonical form of `krishiv.pipeline.managedStorageRoot`, `None` when it is not set.
 ///
 /// # Errors
 /// `KRISHIV_INVALID_CONFIG_VALUE` for a value that is no storage location. The error never repeats it.
 pub(crate) fn managed_root(config: &Config) -> Result<Option<String>, KrishivError> {
-    let entry = &PIPELINE_MANAGED_STORAGE_ROOT;
-    let Some(root) = config.get(entry).and_then(ConfigValue::as_str) else {
+    location(config, &PIPELINE_MANAGED_STORAGE_ROOT)
+}
+
+/// The canonical form of `krishiv.pipeline.catalogLocation`, `None` when it is not set.
+///
+/// # Errors
+/// `KRISHIV_INVALID_CONFIG_VALUE` for a value that is no storage location, or that equals, contains or lies under
+/// the managed storage root, where callers without a right on the path deploy. The error never repeats it.
+pub(crate) fn catalog_location(config: &Config) -> Result<Option<String>, KrishivError> {
+    let entry = &PIPELINE_CATALOG_LOCATION;
+    let Some(catalog) = location(config, entry)? else {
         return Ok(None);
     };
-    canonical_storage(root).map(Some).map_err(|_| {
+    if managed_root(config)?.is_some_and(|root| overlap(&root, &catalog)) {
+        return Err(crate::egress::invalid(
+            entry.key,
+            "(redacted)",
+            "it must not contain, equal or lie under krishiv.pipeline.managedStorageRoot",
+        ));
+    }
+    Ok(Some(catalog))
+}
+
+fn location(config: &Config, entry: &ConfigEntry) -> Result<Option<String>, KrishivError> {
+    let Some(uri) = config.get(entry).and_then(ConfigValue::as_str) else {
+        return Ok(None);
+    };
+    canonical_storage(uri).map(Some).map_err(|_| {
         crate::egress::invalid(
             entry.key,
             "(redacted)",
             "it must be a storage URI, such as s3://bucket/pipelines",
         )
     })
+}
+
+/// Whether one of two canonical locations contains the other.
+fn overlap(a: &str, b: &str) -> bool {
+    contains(a, b) || contains(b, a)
+}
+
+/// Whether `storage`, in its canonical form, would share files with the server's pipeline catalog.
+pub(super) fn holds_catalog(config: &Config, storage: &str) -> bool {
+    catalog_location(config)
+        .ok()
+        .flatten()
+        .is_some_and(|catalog| overlap(&catalog, storage))
 }
 
 /// Whether `storage`, in its canonical form, is a direct child folder of the managed storage root.
@@ -124,7 +164,7 @@ fn azure(authority: &str) -> Result<String, KrishivError> {
 /// The path that canonical storage URI names: a local file system and an object store both take
 /// a path or key as written, so the URI's escapes are read back here. `%2F` is no separator and
 /// stays; so does a path whose bytes are no UTF-8.
-pub(super) fn located(uri: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn located(uri: &str) -> std::borrow::Cow<'_, str> {
     if !uri.contains('%') {
         return uri.into();
     }

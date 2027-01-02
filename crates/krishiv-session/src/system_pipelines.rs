@@ -21,6 +21,10 @@ fn visible(sources: &Sources) -> Vec<VisiblePipeline> {
     let Some(caller) = OwnerIdentity::of(&source.principal) else {
         return Vec::new();
     };
+    // The rows are another server's now, and may have changed there.
+    if source.store.check_pipelines().is_err() {
+        return Vec::new();
+    }
     let all = sources.monitor.manages();
     source
         .store

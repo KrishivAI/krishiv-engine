@@ -121,7 +121,11 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
             if matches!(request.target, Target::Memory) {
                 restoring = memory_restart(&session, &root, &location, request.mode).await?;
             }
-            Checkpoint::At(root, place)
+            Checkpoint::At {
+                root,
+                location,
+                place,
+            }
         }
         None => Checkpoint::Temporary,
     };

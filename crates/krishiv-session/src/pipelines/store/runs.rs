@@ -4,13 +4,14 @@
 
 use std::sync::Arc;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::super::record::{DefFp, OwnerIdentity};
 #[cfg(any(test, feature = "streaming"))]
 use super::super::run_record::FlowRun;
 use super::super::run_record::{EndedBy, MemberOutcome, RunError, RunRecord, Selections};
 use super::super::{DatasetName, FirstSent, RunStatus, RunWriter};
+use super::PipelineImage;
 use super::{MAX_DROPPED_REQUESTS, PipelineCatalog, PipelineRow, PipelineState};
 
 /// Why the catalog refused to start a run or change a pipeline's state.
@@ -76,8 +77,7 @@ impl PipelineCatalog {
         waited: impl Fn(&str) -> bool,
     ) -> Result<String, LifecycleRefused> {
         let row = self
-            .rows
-            .get(&run.pipeline_id)
+            .row(&run.pipeline_id)
             .ok_or(LifecycleRefused::NotFound)?;
         if let Some(writer) = &run.writer
             && let Some(repeated) = self.run_of_request(&run.pipeline_id, writer)?
@@ -90,7 +90,10 @@ impl PipelineCatalog {
         run.run_as = row.owner.clone();
         run.status = RunStatus::Queued;
         let members = self.member_names(&run.pipeline_id, run.version);
-        let runs = self.runs.entry(run.pipeline_id.clone()).or_default();
+        let pipeline = self
+            .pipeline_mut(&run.pipeline_id)
+            .ok_or(LifecycleRefused::NotFound)?;
+        let runs = &mut pipeline.runs;
         if let Some(waiting) = runs.iter_mut().find(|other| {
             other.status == RunStatus::Queued
                 && other.instance == run.instance
@@ -99,14 +102,27 @@ impl PipelineCatalog {
             waiting.selections = joined(&waiting.selections, &run.selections, &members);
             return Ok(waiting.run_id.clone());
         }
-        let run_id = run.run_id.clone();
-        let pipeline_id = run.pipeline_id.clone();
+        let (run_id, pipeline_id) = (run.run_id.clone(), run.pipeline_id.clone());
         runs.push(run);
-        // The newest `keep` stay; an open run, or one a caller still waits for, is never dropped.
+        // The newest run of each flow names the checkpoint the flow goes on from.
+        let mut flows = HashSet::new();
+        let mut newest = HashSet::new();
+        for run in runs.iter().rev() {
+            for flow in &run.flows {
+                if flows.insert(flow.flow.clone()) {
+                    newest.insert(run.run_id.clone());
+                }
+            }
+        }
+        // The newest `keep` stay; an open run, one a caller still waits for, or the newest of a flow is never
+        // dropped.
         let mut excess = runs.len().saturating_sub(keep);
         let mut dropped = Vec::new();
         runs.retain(|run| {
-            let drop = excess > 0 && !run.is_open() && !waited(&run.run_id);
+            let drop = excess > 0
+                && !run.is_open()
+                && !waited(&run.run_id)
+                && !newest.contains(&run.run_id);
             excess -= usize::from(drop);
             if drop {
                 dropped.extend(run.writer.as_ref().map(|by| by.request_id.clone()));
@@ -122,10 +138,10 @@ impl PipelineCatalog {
         if dropped.is_empty() {
             return;
         }
-        let requests = self
-            .dropped_requests
-            .entry(pipeline_id.to_owned())
-            .or_default();
+        let Some(pipeline) = self.pipeline_mut(pipeline_id) else {
+            return;
+        };
+        let requests = &mut pipeline.dropped_requests;
         for request in dropped {
             if !requests.contains(&request) {
                 requests.push_back(request);
@@ -136,30 +152,13 @@ impl PipelineCatalog {
             return;
         }
         let forgotten: Vec<String> = requests.drain(..excess).collect();
-        *self
-            .forgotten_requests
-            .entry(pipeline_id.to_owned())
-            .or_default() += excess as u64;
-        let named = self.named_requests(pipeline_id);
+        pipeline.forgotten_requests += excess as u64;
+        let named = pipeline.named_requests();
         let still_named: Vec<String> = forgotten
             .into_iter()
             .filter(|request| named.contains(request.as_str()))
             .collect();
-        self.forgotten_but_named
-            .entry(pipeline_id.to_owned())
-            .or_default()
-            .extend(still_named);
-    }
-
-    /// The request ids that a kept version or a remembered unchanged deploy of the pipeline names.
-    fn named_requests(&self, pipeline_id: &str) -> BTreeSet<&str> {
-        let made = self.deployments.get(pipeline_id).into_iter().flatten();
-        let made = made.map(|(_, deployment)| &deployment.writer);
-        let unchanged = self.unchanged_deploys.get(pipeline_id);
-        let unchanged = unchanged.into_iter().flatten();
-        made.chain(unchanged.map(|(names, _)| &names.writer))
-            .filter_map(|writer| Some(writer.as_ref()?.request_id.as_str()))
-            .collect()
+        pipeline.forgotten_but_named.extend(still_named);
     }
 
     /// Keeps the requests of `writers`, whose deploys the catalog just gave up, as used: their graphs must not replace
@@ -178,10 +177,11 @@ impl PipelineCatalog {
             .map(|writer| writer.request_id)
             .collect();
         // Before the ids just lost are added: one that was forgotten already is not among them.
-        if let Some(mut ids) = self.forgotten_but_named.remove(pipeline_id) {
-            let named = self.named_requests(pipeline_id);
+        if let Some(pipeline) = self.pipeline_mut(pipeline_id) {
+            let mut ids = std::mem::take(&mut pipeline.forgotten_but_named);
+            let named = pipeline.named_requests();
             ids.retain(|id| named.contains(id.as_str()));
-            self.forgotten_but_named.insert(pipeline_id.to_owned(), ids);
+            pipeline.forgotten_but_named = ids;
         }
         self.drop_requests(pipeline_id, lost);
     }
@@ -189,13 +189,11 @@ impl PipelineCatalog {
     /// How many request ids the pipeline ever dropped, and how many of these, the oldest, it forgot. A request first
     /// used when it had dropped `n` may be forgotten only once more than `n` are.
     pub(crate) fn requests_dropped(&self, pipeline_id: &str) -> (u64, u64) {
-        let forgotten = self.forgotten_requests.get(pipeline_id).copied();
-        let forgotten = forgotten.unwrap_or_default();
-        let kept = self.dropped_requests.get(pipeline_id);
-        (
-            forgotten + kept.map_or(0, |ids| ids.len() as u64),
-            forgotten,
-        )
+        self.pipeline(pipeline_id).map_or((0, 0), |pipeline| {
+            let forgotten = pipeline.forgotten_requests;
+            let kept = pipeline.dropped_requests.len() as u64;
+            (forgotten + kept, forgotten)
+        })
     }
 
     /// Turns a queued run into the running one, at the version and owner of this moment. `Ok(None)` when the run no
@@ -207,10 +205,7 @@ impl PipelineCatalog {
         run_id: &str,
         now: i64,
     ) -> Result<Option<RunRecord>, LifecycleRefused> {
-        let row = self
-            .rows
-            .get(pipeline_id)
-            .ok_or(LifecycleRefused::NotFound)?;
+        let row = self.row(pipeline_id).ok_or(LifecycleRefused::NotFound)?;
         let (version, owner) = (row.current_version, row.owner.clone());
         let admitted = row.admits_run().and_then(|()| {
             let run = self.run(pipeline_id, run_id);
@@ -244,7 +239,7 @@ impl PipelineCatalog {
     /// Whether a running run may go on to its next member: it still runs as the owner of an unstopped pipeline,
     /// no stop asked it to end (a later resume does not take that back), and nobody closed its record.
     pub(crate) fn run_may_continue(&self, run: &RunRecord) -> bool {
-        self.rows.get(&run.pipeline_id).is_some_and(|row| {
+        self.row(&run.pipeline_id).is_some_and(|row| {
             row.owner == run.run_as
                 && row.awaiting_owner.is_none()
                 && row.state != PipelineState::Stopped
@@ -282,7 +277,7 @@ impl PipelineCatalog {
         }
     }
 
-    /// Records what became of one member of a running run.
+    /// Records what became of one member of a running run, once: a run refreshes a member one time.
     pub(crate) fn record_member(
         &mut self,
         pipeline_id: &str,
@@ -292,6 +287,7 @@ impl PipelineCatalog {
         if let Some(run) = self
             .run_mut(pipeline_id, run_id)
             .filter(|run| run.status == RunStatus::Running)
+            && run.members.iter().all(|done| done.member != outcome.member)
         {
             run.members.push(outcome);
         }
@@ -300,9 +296,13 @@ impl PipelineCatalog {
     /// Writes a run's end if its record is still open; `false` when something else closed it first. An end with an
     /// epoch puts every member back in step.
     pub(crate) fn finish_run(&mut self, pipeline_id: &str, run_id: &str, end: RunEnd) -> bool {
-        let Some(run) = self
-            .run_mut(pipeline_id, run_id)
-            .filter(|run| run.is_open())
+        let Some(pipeline) = self.pipeline_mut(pipeline_id) else {
+            return false;
+        };
+        let Some(run) = pipeline
+            .runs
+            .iter_mut()
+            .find(|run| run.run_id == run_id && run.is_open())
         else {
             return false;
         };
@@ -311,39 +311,68 @@ impl PipelineCatalog {
         run.epoch = end.epoch;
         run.ended_at = Some(end.at);
         run.ended_by = Some(EndedBy::Run);
-        self.stopping.remove(run_id);
         if let Some(epoch) = end.epoch {
-            self.epochs.insert(pipeline_id.to_owned(), epoch);
-            self.out_of_step.remove(pipeline_id);
+            pipeline.epoch = Some(epoch);
+            pipeline.out_of_step.clear();
         }
+        self.stopping.remove(run_id);
         true
+    }
+
+    /// The servers that open runs name.
+    pub(crate) fn instances_at_work(&self) -> BTreeSet<String> {
+        self.pipelines
+            .values()
+            .flat_map(|pipeline| &pipeline.runs)
+            .filter(|run| run.is_open())
+            .map(|run| run.instance.clone())
+            .collect()
+    }
+
+    /// Asks every running run to end at its next member. Its record stays as it is.
+    pub(crate) fn stop_runs(&mut self) {
+        let running = self
+            .pipelines
+            .values()
+            .flat_map(|pipeline| &pipeline.runs)
+            .filter(|run| run.status == RunStatus::Running)
+            .map(|run| run.run_id.clone());
+        self.stopping.extend(running);
     }
 
     /// Fails the open runs `instance` left behind, and returns how many there were. The caller has evidence that the
     /// instance is gone: its own restart, or its absence from the registry; a run's age is none.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "called once a durable catalog keeps the record")
-    )]
+    ///
+    /// A run that was running may have refreshed a member and not said so. `reached` gives the members it may have
+    /// refreshed; those the pipeline still has are out of step until the next epoch.
     pub(crate) fn abandon_runs(
         &mut self,
         instance: &str,
-        error: impl Fn(&RunRecord) -> RunError,
+        error: impl Fn(&PipelineImage, &RunRecord) -> RunError,
+        reached: impl Fn(&PipelineImage, &RunRecord) -> BTreeSet<DatasetName>,
         now: i64,
     ) -> usize {
         let mut abandoned = 0;
-        for run in self
-            .runs
-            .values_mut()
-            .flatten()
-            .filter(|run| run.is_open() && run.instance == instance)
-        {
-            run.error = Some(error(run));
-            run.status = RunStatus::Failed;
-            run.ended_at = Some(now);
-            run.ended_by = Some(EndedBy::Abandoned);
-            self.stopping.remove(&run.run_id);
-            abandoned += 1;
+        let left = |run: &RunRecord| run.is_open() && run.instance == instance;
+        for pipeline in self.pipelines.values_mut() {
+            if !pipeline.runs.iter().any(left) {
+                continue;
+            }
+            let before = Arc::clone(pipeline);
+            let pipeline = Arc::make_mut(pipeline);
+            for run in pipeline.runs.iter_mut().filter(|run| left(run)) {
+                if run.status == RunStatus::Running {
+                    let mut reached = reached(&before, run);
+                    reached.retain(|member| before.still_has(member, run.version));
+                    pipeline.out_of_step.append(&mut reached);
+                }
+                run.error = Some(error(&before, run));
+                run.status = RunStatus::Failed;
+                run.ended_at = Some(now);
+                run.ended_by = Some(EndedBy::Abandoned);
+                self.stopping.remove(&run.run_id);
+                abandoned += 1;
+            }
         }
         abandoned
     }
@@ -358,27 +387,26 @@ impl PipelineCatalog {
         foreign_code: impl FnOnce(&super::PipelineDeployment, &OwnerIdentity) -> Vec<DatasetName>,
         now: i64,
     ) -> Result<(), LifecycleRefused> {
-        let row = self
-            .rows
+        let pipeline = self
+            .pipelines
             .get_mut(pipeline_id)
+            .map(Arc::make_mut)
             .ok_or(LifecycleRefused::NotFound)?;
+        let row = &mut pipeline.row;
         match change {
             // A stopped pipeline stays stopped: a pause would only loosen it.
             StateChange::Pause if row.state == PipelineState::Stopped => {}
             StateChange::Pause => row.state = PipelineState::Paused,
             StateChange::Stop => {
                 row.state = PipelineState::Stopped;
-                self.halt_runs(pipeline_id, now);
+                halt_runs(&mut pipeline.runs, &mut self.stopping, now);
             }
             StateChange::Resume => {
                 if let Some(awaited) = &row.awaiting_owner {
                     if awaited != caller {
                         return Err(LifecycleRefused::AwaitingOwner);
                     }
-                    let current = self
-                        .deployments
-                        .get(pipeline_id)
-                        .and_then(|all| all.get(&row.current_version));
+                    let current = pipeline.deployments.get(&row.current_version);
                     let foreign = current
                         .map(|current| foreign_code(current, caller))
                         .unwrap_or_default();
@@ -424,24 +452,6 @@ impl PipelineCatalog {
         }
     }
 
-    /// Ends the runs of a pipeline that stops: a queued one has nothing to finish, a running one
-    /// ends itself at its next member.
-    fn halt_runs(&mut self, pipeline_id: &str, now: i64) {
-        for run in self.runs.get_mut(pipeline_id).into_iter().flatten() {
-            match run.status {
-                RunStatus::Queued => {
-                    run.status = RunStatus::Cancelled;
-                    run.ended_at = Some(now);
-                    run.ended_by = Some(EndedBy::Run);
-                }
-                RunStatus::Running => {
-                    self.stopping.insert(run.run_id.clone());
-                }
-                _ => {}
-            }
-        }
-    }
-
     /// Gives a pipeline to `to` in one write: a new version that records the owner, the pipeline
     /// stopped, and `to` awaited. The owner it already has changes nothing.
     pub(crate) fn transfer(
@@ -451,18 +461,17 @@ impl PipelineCatalog {
         by: &OwnerIdentity,
         now: i64,
     ) -> Result<(), LifecycleRefused> {
-        let row = self
-            .rows
+        let pipeline = self
+            .pipelines
             .get_mut(pipeline_id)
+            .map(Arc::make_mut)
             .ok_or(LifecycleRefused::NotFound)?;
+        let row = &mut pipeline.row;
         if row.owner == to {
             return Ok(());
         }
-        let versions = self
+        let current = pipeline
             .deployments
-            .get_mut(pipeline_id)
-            .ok_or(LifecycleRefused::NotFound)?;
-        let current = versions
             .get(&row.current_version)
             .ok_or(LifecycleRefused::NotFound)?;
         let mut next = super::PipelineDeployment::clone(current);
@@ -479,15 +488,14 @@ impl PipelineCatalog {
         row.owner = to.clone();
         row.awaiting_owner = Some(to);
         row.state = PipelineState::Stopped;
-        versions.insert(next.version, Arc::new(next));
-        self.halt_runs(pipeline_id, now);
+        pipeline.deployments.insert(next.version, Arc::new(next));
+        halt_runs(&mut pipeline.runs, &mut self.stopping, now);
         Ok(())
     }
 
     /// One run's record.
     pub(crate) fn run(&self, pipeline_id: &str, run_id: &str) -> Option<&RunRecord> {
-        self.runs
-            .get(pipeline_id)?
+        self.runs_of(pipeline_id)
             .iter()
             .find(|run| run.run_id == run_id)
     }
@@ -499,11 +507,9 @@ impl PipelineCatalog {
         pipeline_id: &str,
         writer: &RunWriter,
     ) -> Result<Option<&RunRecord>, LifecycleRefused> {
-        let found = self.runs.get(pipeline_id).and_then(|runs| {
-            runs.iter().find_map(|run| {
-                let by = run.writer.as_ref()?;
-                (by.request_id == writer.request_id).then_some((run, by.token))
-            })
+        let found = self.runs_of(pipeline_id).iter().find_map(|run| {
+            let by = run.writer.as_ref()?;
+            (by.request_id == writer.request_id).then_some((run, by.token))
         });
         match found {
             Some((_, token)) if token != writer.token => {
@@ -511,11 +517,11 @@ impl PipelineCatalog {
             }
             Some((run, _)) => Ok(Some(run)),
             None => {
-                let dropped = self.dropped_requests.get(pipeline_id);
-                let forgotten = self.forgotten_but_named.get(pipeline_id);
-                if dropped.is_some_and(|ids| ids.contains(&writer.request_id))
-                    || forgotten.is_some_and(|ids| ids.contains(&writer.request_id))
-                {
+                let used = self.pipeline(pipeline_id).is_some_and(|pipeline| {
+                    pipeline.dropped_requests.contains(&writer.request_id)
+                        || pipeline.forgotten_but_named.contains(&writer.request_id)
+                });
+                if used {
                     return Err(LifecycleRefused::RequestExpired(writer.request_id.clone()));
                 }
                 // A deploy that got no run holds the request id for its token too.
@@ -554,14 +560,14 @@ impl PipelineCatalog {
         pipeline_id: &str,
         writer: &RunWriter,
     ) -> Result<Option<u64>, LifecycleRefused> {
-        let made = self.deployments.get(pipeline_id).into_iter().flatten();
-        let made = made.rev().map(|(version, d)| (&d.writer, *version));
-        let unchanged = self
+        let Some(pipeline) = self.pipeline(pipeline_id) else {
+            return Ok(None);
+        };
+        let made = pipeline.deployments.iter().rev();
+        let made = made.map(|(version, d)| (&d.writer, *version));
+        let unchanged = pipeline
             .unchanged_deploys
-            .get(pipeline_id)
-            .into_iter()
-            .flatten();
-        let unchanged = unchanged
+            .iter()
             .rev()
             .map(|(names, version)| (&names.writer, *version));
         let found = made.chain(unchanged).find_map(|(by, version)| {
@@ -578,10 +584,8 @@ impl PipelineCatalog {
 
     /// The versions open runs still read: a deploy keeps them.
     pub(super) fn versions_in_use(&self, pipeline_id: &str) -> BTreeSet<u64> {
-        self.runs
-            .get(pipeline_id)
-            .into_iter()
-            .flatten()
+        self.runs_of(pipeline_id)
+            .iter()
             .filter(|run| run.is_open())
             .map(|run| run.version)
             .collect()
@@ -589,24 +593,28 @@ impl PipelineCatalog {
 
     /// The version each member was last refreshed at; a member that never was is absent.
     pub(crate) fn refreshed_versions(&self, pipeline_id: &str) -> BTreeMap<DatasetName, u64> {
-        self.refreshed.get(pipeline_id).cloned().unwrap_or_default()
+        self.pipeline(pipeline_id)
+            .map(|pipeline| pipeline.refreshed.clone())
+            .unwrap_or_default()
     }
 
     /// The definition a member was last refreshed with.
     pub(crate) fn refreshed_def(&self, pipeline_id: &str, member: &DatasetName) -> Option<DefFp> {
-        self.refreshed_defs.get(pipeline_id)?.get(member).copied()
+        self.pipeline(pipeline_id)?
+            .refreshed_defs
+            .get(member)
+            .copied()
     }
 
     /// The last epoch the pipeline committed, also when the history no longer holds its run.
     pub(crate) fn last_epoch(&self, pipeline_id: &str) -> Option<u64> {
-        self.epochs.get(pipeline_id).copied()
+        self.pipeline(pipeline_id)?.epoch
     }
 
     /// The members refreshed since the last epoch.
     pub(crate) fn out_of_step(&self, pipeline_id: &str) -> BTreeSet<DatasetName> {
-        self.out_of_step
-            .get(pipeline_id)
-            .cloned()
+        self.pipeline(pipeline_id)
+            .map(|pipeline| pipeline.out_of_step.clone())
             .unwrap_or_default()
     }
 
@@ -618,40 +626,26 @@ impl PipelineCatalog {
         version: u64,
         def: DefFp,
     ) {
-        let removed = self.removed_at.get(pipeline_id);
-        if removed
-            .and_then(|all| all.get(member))
-            .is_some_and(|at| *at > version)
-        {
+        let Some(pipeline) = self.pipeline_mut(pipeline_id) else {
+            return;
+        };
+        if pipeline.removed_since(member, version) {
             return;
         }
-        self.refreshed_defs
-            .entry(pipeline_id.to_owned())
-            .or_default()
-            .insert(member.clone(), def);
-        self.refreshed
-            .entry(pipeline_id.to_owned())
-            .or_default()
-            .insert(member.clone(), version);
-        self.out_of_step
-            .entry(pipeline_id.to_owned())
-            .or_default()
-            .insert(member.clone());
+        pipeline.refreshed_defs.insert(member.clone(), def);
+        pipeline.refreshed.insert(member.clone(), version);
+        pipeline.out_of_step.insert(member.clone());
     }
 
     fn run_mut(&mut self, pipeline_id: &str, run_id: &str) -> Option<&mut RunRecord> {
-        self.runs
-            .get_mut(pipeline_id)?
+        self.pipeline_mut(pipeline_id)?
+            .runs
             .iter_mut()
             .find(|run| run.run_id == run_id)
     }
 
     fn member_names(&self, pipeline_id: &str, version: u64) -> BTreeSet<DatasetName> {
-        let deployment = self
-            .deployments
-            .get(pipeline_id)
-            .and_then(|all| all.get(&version));
-        deployment
+        self.deployment(pipeline_id, version)
             .map(|found| {
                 found
                     .members
@@ -660,6 +654,24 @@ impl PipelineCatalog {
                     .collect()
             })
             .unwrap_or_default()
+    }
+}
+
+/// Ends the runs of a pipeline that stops: a queued one has nothing to finish, a running one
+/// ends itself at its next member.
+fn halt_runs(runs: &mut [RunRecord], stopping: &mut BTreeSet<String>, now: i64) {
+    for run in runs {
+        match run.status {
+            RunStatus::Queued => {
+                run.status = RunStatus::Cancelled;
+                run.ended_at = Some(now);
+                run.ended_by = Some(EndedBy::Run);
+            }
+            RunStatus::Running => {
+                stopping.insert(run.run_id.clone());
+            }
+            _ => {}
+        }
     }
 }
 

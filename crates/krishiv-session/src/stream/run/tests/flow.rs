@@ -117,6 +117,9 @@ fn a_flow_records_its_entry_and_what_its_sink_enforces() {
         (EntryWrite::Written, Some(0))
     );
     assert!(flow.checkpoint_enforced);
+    // The whole location, so that the checkpoint can be opened from the record alone.
+    let recorded = format!("file:{}", location.path().display());
+    assert_eq!(flow.checkpoint_root, recorded);
     // A user's function cannot refuse an older writer, so neither does the run.
     assert_eq!(flow.sinks.values().copied().collect::<Vec<_>>(), [false]);
     assert!(!run_now(&server.session).is_enforced());

@@ -22,11 +22,11 @@ use super::tests::path;
 use super::write_tests::catalog;
 use crate::iceberg_rest::test_server::Server;
 
-const TARGET: &str = "SELECT id, name FROM lake.db.t";
+pub(super) const TARGET: &str = "SELECT id, name FROM lake.db.t";
 
 /// The test table under `dir`, every field optional: a materialized view's rows may hold nulls,
 /// so its sink refuses a `required` field.
-fn optional_table(dir: &std::path::Path) -> WrittenTable {
+pub(super) fn optional_table(dir: &std::path::Path) -> WrittenTable {
     let mut table = write_table(dir).unwrap();
     for schema in table.metadata["schemas"].as_array_mut().unwrap() {
         for field in schema["fields"].as_array_mut().unwrap() {
@@ -52,7 +52,7 @@ fn session_with(
 }
 
 /// [`session_with`] under `policy`.
-fn session_of(
+pub(super) fn session_of(
     policy: Option<Arc<dyn AccessPolicy>>,
     server: &Server,
     warehouse: &std::path::Path,
@@ -74,33 +74,49 @@ fn session_of(
     )
 }
 
-fn sql(s: &Session, text: &str) {
+pub(super) fn sql(s: &Session, text: &str) {
     block_on(async { s.sql(text).await?.collect().await })
         .unwrap_or_else(|e| panic!("{text}: {e}"));
 }
 
-fn key() -> PipelineKey {
-    PipelineKey::Name("p".to_owned())
+/// Deploys the pipeline `p`: the materialized view `lake.db.t` over `query`.
+pub(super) fn deploy(s: &Session, query: &str) -> Result<(), KrishivError> {
+    deploy_as(s, "p", view_of(query))
 }
 
-/// Deploys the pipeline `p`: the materialized view `lake.db.t` over `query`.
-fn deploy(s: &Session, query: &str) -> Result<(), KrishivError> {
+/// The materialized view `lake.db.t` over `query`.
+pub(super) fn view_of(query: &str) -> MemberSpec {
     let name = ["lake", "db", "t"].map(str::to_owned).to_vec();
     let mut member = MemberSpec::new(name, MemberKind::MaterializedView);
     member.source = Some(Definition::Sql(query.to_owned()));
+    member
+}
+
+/// Deploys `member` as the only one of `pipeline`.
+pub(super) fn deploy_as(
+    s: &Session,
+    pipeline: &str,
+    member: MemberSpec,
+) -> Result<(), KrishivError> {
     let mut graph = PipelineGraph::default();
     graph.members.push(member);
-    let request = DeployRequest::new(key(), Surface::Api, graph);
+    let key = PipelineKey::Name(pipeline.to_owned());
+    let request = DeployRequest::new(key, Surface::Api, graph);
     block_on(s.pipelines().deploy(request)).map(|_| ())
 }
 
-fn run(s: &Session) -> Result<RunStatus, KrishivError> {
-    let request = RunRequest::new(key(), RunTrigger::Manual);
+pub(super) fn run(s: &Session) -> Result<RunStatus, KrishivError> {
+    run_of(s, "p")
+}
+
+pub(super) fn run_of(s: &Session, pipeline: &str) -> Result<RunStatus, KrishivError> {
+    let key = PipelineKey::Name(pipeline.to_owned());
+    let request = RunRequest::new(key, RunTrigger::Manual);
     block_on(s.pipelines().run(request, &mut |_| {})).map(|r| r.status)
 }
 
 /// How many snapshots the catalog was sent.
-fn snapshots(server: &Server) -> usize {
+pub(super) fn snapshots(server: &Server) -> usize {
     server
         .seen()
         .iter()

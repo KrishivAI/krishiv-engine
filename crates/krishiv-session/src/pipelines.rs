@@ -35,9 +35,11 @@ pub use writer::{FirstSent, RunWriter};
 
 mod analysis;
 mod assemble;
+pub(crate) mod catalog_file;
 mod conf;
 mod deploy;
 mod diff;
+pub(crate) mod durable;
 #[cfg(feature = "streaming")]
 pub(crate) mod flow_start;
 mod json;
@@ -54,7 +56,7 @@ pub(crate) mod run_record;
 mod storage;
 
 pub(crate) use analysis::{case_sensitivity, folded};
-pub(crate) use storage::managed_root;
+pub(crate) use storage::{canonical_storage, located, managed_root};
 pub(crate) mod store;
 mod system_tests;
 mod work;
@@ -670,6 +672,7 @@ impl Pipelines<'_> {
     /// of its definitions, `INSUFFICIENT_PERMISSIONS`, and `KRISHIV_UNSUPPORTED_FEATURE` for definitions
     /// given as Spark Connect relations or with client code. A dry run fails as the deploy would.
     pub async fn deploy(&self, request: DeployRequest) -> Result<DeployPlan, KrishivError> {
+        self.session.runtime().catalog_store.check_pipelines()?;
         deploy::deploy(self.session, request).await
     }
 
@@ -689,6 +692,7 @@ impl Pipelines<'_> {
         request: RunRequest,
         events: &mut (dyn FnMut(RunEvent) + Send),
     ) -> Result<PipelineRun, KrishivError> {
+        self.session.runtime().catalog_store.check_pipelines()?;
         run::run(self.session, request, events).await
     }
 
@@ -703,6 +707,7 @@ impl Pipelines<'_> {
     /// awaits its owner, an unknown dataset in the selection and a read-only session. A later failure is in
     /// the run's record.
     pub async fn start(&self, request: RunRequest) -> Result<String, KrishivError> {
+        self.session.runtime().catalog_store.check_pipelines()?;
         run::start(self.session, request).await
     }
 
@@ -713,6 +718,7 @@ impl Pipelines<'_> {
         request: RunRequest,
         events: &mut (dyn FnMut(RunEvent) + Send),
     ) -> Result<run::Ran, KrishivError> {
+        self.session.runtime().catalog_store.check_pipelines()?;
         run::start_to_end(self.session, request, events).await
     }
 
@@ -722,6 +728,7 @@ impl Pipelines<'_> {
         &self,
         request: &RunRequest,
     ) -> Result<Option<DeployPlan>, KrishivError> {
+        self.session.runtime().catalog_store.check_pipelines()?;
         run::repeated(self.session, request).await
     }
 
@@ -730,6 +737,7 @@ impl Pipelines<'_> {
     /// # Errors
     /// `KRISHIV_PIPELINE_NOT_FOUND`, also for a pipeline the caller neither owns nor manages.
     pub async fn stop(&self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> {
+        self.session.runtime().catalog_store.check_pipelines()?;
         lifecycle::change(self.session, key, StateChange::Stop).await
     }
 
@@ -738,6 +746,7 @@ impl Pipelines<'_> {
     /// # Errors
     /// As [`Self::stop`].
     pub async fn pause(&self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> {
+        self.session.runtime().catalog_store.check_pipelines()?;
         lifecycle::change(self.session, key, StateChange::Pause).await
     }
 
@@ -747,6 +756,7 @@ impl Pipelines<'_> {
     /// As [`Self::stop`]; `KRISHIV_PIPELINE_AWAITING_OWNER` for anyone but the new owner, and
     /// `KRISHIV_PIPELINE_USER_CODE_REQUIRES_OWNER` while a member runs code the new owner did not deploy.
     pub async fn resume(&self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> {
+        self.session.runtime().catalog_store.check_pipelines()?;
         lifecycle::change(self.session, key, StateChange::Resume).await
     }
 
@@ -761,6 +771,7 @@ impl Pipelines<'_> {
         kind: PrincipalKind,
         owner: &str,
     ) -> Result<PipelineStatus, KrishivError> {
+        self.session.runtime().catalog_store.check_pipelines()?;
         lifecycle::transfer(self.session, key, kind, owner).await
     }
 
@@ -769,6 +780,7 @@ impl Pipelines<'_> {
     /// # Errors
     /// As [`Self::stop`].
     pub async fn status(&self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> {
+        self.session.runtime().catalog_store.check_pipelines()?;
         lifecycle::status(self.session, key).await
     }
 
@@ -778,6 +790,7 @@ impl Pipelines<'_> {
     /// # Errors
     /// As [`Self::stop`].
     pub async fn is_owner(&self, key: &PipelineKey) -> Result<bool, KrishivError> {
+        self.session.runtime().catalog_store.check_pipelines()?;
         Ok(lifecycle::resolve(self.session, key).await?.owned)
     }
 
@@ -786,6 +799,7 @@ impl Pipelines<'_> {
     /// # Errors
     /// A failure of the access policy.
     pub async fn list(&self) -> Result<Vec<PipelineStatus>, KrishivError> {
+        self.session.runtime().catalog_store.check_pipelines()?;
         lifecycle::list(self.session).await
     }
 
@@ -798,6 +812,7 @@ impl Pipelines<'_> {
         key: &PipelineKey,
         limit: usize,
     ) -> Result<Vec<RunRecord>, KrishivError> {
+        self.session.runtime().catalog_store.check_pipelines()?;
         lifecycle::runs(self.session, key, limit).await
     }
 }
