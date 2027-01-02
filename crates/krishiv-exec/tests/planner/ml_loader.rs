@@ -417,6 +417,19 @@ fn an_unfiltered_plan_takes_its_counts_from_the_footers() {
 #[test]
 fn decoded_bytes_cover_the_columns_a_query_only_reads() {
     let table = Table::new();
+    // Long enough to be more than a small batch of numbers is allocated for.
+    for (name, first, rows, group) in FILES {
+        let text = (first..first + rows).map(|id| format!("row number {id}").repeat(100));
+        let batch = RecordBatch::try_from_iter([
+            (
+                "id",
+                Arc::new(Int64Array::from_iter_values(first..first + rows)) as _,
+            ),
+            ("s", Arc::new(StringArray::from_iter_values(text)) as _),
+        ])
+        .unwrap();
+        write_batch(&table.dir.path().join(name), &batch, group, None);
+    }
     let executor = executor(2);
     let decoded = |sql: &str, filtered: bool| -> Vec<UnitSize> {
         let mut units = table.units();
@@ -443,7 +456,8 @@ fn decoded_bytes_cover_the_columns_a_query_only_reads() {
     assert!(
         text.iter()
             .zip(&id)
-            .all(|(text, id)| text.decoded_bytes > id.decoded_bytes)
+            .all(|(text, id)| text.decoded_bytes > id.decoded_bytes),
+        "{text:?} {id:?}"
     );
     // Read by an expression only, and by a filter only.
     covers("SELECT length(s) AS n FROM t", false, &text);

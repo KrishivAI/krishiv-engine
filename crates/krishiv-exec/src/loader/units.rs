@@ -10,9 +10,9 @@
 //! - [`list_costs`] has what the scan itself holds for each unit with rows,
 //!   from the footers ([`UnitCost`]).
 //! - [`measure_units`] fills in the bytes. Without a filter one unit is decoded
-//!   to learn them, and more when the query gives text or lists. Either way the
-//!   columns the scan reads are measured on up to three units, for the memory
-//!   decoding takes.
+//!   to learn them, the small ones, and more when the query gives text or lists.
+//!   Either way the columns the scan reads are measured on up to three units,
+//!   for the memory decoding takes.
 //! - [`bind_units`] is the check a saved plan makes before it reads: every
 //!   file it names is still there, unchanged.
 //! - [`UnitReader`] reads one unit's rows in file order. [`PlanUnitReader`]
@@ -27,7 +27,7 @@ use std::sync::Arc;
 use arrow_array::{Array as _, RecordBatch};
 use arrow_buffer::{Buffer, NullBuffer};
 use arrow_data::ArrayData;
-use arrow_schema::{DataType, Schema};
+use arrow_schema::{DataType, Field, Schema};
 use futures::stream::{self, BoxStream};
 use futures::{StreamExt, TryStreamExt};
 use krishiv_common::error::{KrishivError, KrishivMlLoaderUnitChanged};
@@ -417,7 +417,65 @@ struct Kept {
     bytes: u64,
     /// Every row takes the same bytes, whatever its values are.
     fixed: bool,
+    /// What a batch of them may take besides its values.
+    spare: Spare,
+    /// The rows of the longest batch.
+    batch: u64,
 }
+
+impl Kept {
+    /// What a unit of `rows` rows may take more than by its rows, going by this
+    /// one. A batch is allocated for as many rows as the longest one has, and
+    /// the last of a unit can have few.
+    fn spare_bytes(&self, rows: u64) -> u64 {
+        scale(self.bytes, self.rows, self.batch).saturating_add(self.spare.bytes(rows))
+    }
+}
+
+/// What the arrays of a batch take besides the values of its rows.
+#[derive(Debug, Clone, Copy, Default)]
+struct Spare {
+    /// The arrays, those in other arrays too.
+    arrays: u64,
+    /// The bits that say which values are null, for each row.
+    null_bits: u64,
+}
+
+impl Spare {
+    fn add(&mut self, field: &Field, a_row: u64) {
+        self.arrays += 1;
+        if field.is_nullable() {
+            self.null_bits = self.null_bits.saturating_add(a_row);
+        }
+        match field.data_type() {
+            DataType::Struct(fields) => fields.iter().for_each(|f| self.add(f, a_row)),
+            DataType::FixedSizeList(item, n) => {
+                let items = u64::try_from(*n).unwrap_or(0);
+                self.add(item, a_row.saturating_mul(items));
+            }
+            // How many items a row has is not in the type.
+            DataType::List(item) | DataType::LargeList(item) | DataType::Map(item, _) => {
+                self.add(item, 0);
+            }
+            _ => {}
+        }
+    }
+
+    /// The bytes for `rows` rows: [`ARRAY_BYTES`] of each array once, and the
+    /// null bits, which the unit that was read may lack.
+    fn bytes(self, rows: u64) -> u64 {
+        (self.null_bits.saturating_mul(rows) / 8)
+            .saturating_add(self.arrays.saturating_mul(ARRAY_BYTES))
+    }
+}
+
+/// The most an array takes without its values: the array itself, and its
+/// buffers rounded up.
+const ARRAY_BYTES: u64 = 512;
+
+/// A unit with fewer rows is read for its size: what its arrays take besides
+/// the values counts for so few rows.
+const SMALL_UNIT_ROWS: u64 = 8192;
 
 /// Whether values of `data_type` all take the same bytes.
 fn is_fixed(data_type: &DataType) -> bool {
@@ -435,6 +493,7 @@ async fn measure(
     memory: &Arc<ConsumerHandle>,
 ) -> Result<Kept> {
     let (mut rows, mut bytes, mut fixed) = (0_u64, 0_u64, true);
+    let (mut spare, mut longest) = (Spare::default(), 0_u64);
     while let Some(batch) = batches.next().await {
         let batch = owned_views(batch?)?;
         let size = batch.get_array_memory_size();
@@ -448,8 +507,19 @@ async fn measure(
             .fields()
             .iter()
             .all(|f| is_fixed(f.data_type()));
+        longest = longest.max(batch.num_rows() as u64);
+        spare = Spare::default();
+        for field in batch.schema().fields() {
+            spare.add(field, 1);
+        }
     }
-    Ok(Kept { rows, bytes, fixed })
+    Ok(Kept {
+        rows,
+        bytes,
+        fixed,
+        spare,
+        batch: longest,
+    })
 }
 
 /// `bytes` of `rows` rows, scaled to `to` rows and rounded up.
@@ -676,15 +746,17 @@ async fn measure_whole(
 
 /// The bytes a query that keeps every row gives of each unit.
 ///
-/// Rows of one width need one unit read, and the others follow by their rows.
-/// Text and lists do not: the units `samples` names are read, and the others
-/// estimated from them ([`Samples::spread`]). An estimate under half the
-/// uncompressed bytes of the columns may have missed long text that the
-/// samples lack, or there is a large column the query only reads. The footer
-/// does not say which, so such a unit is read as well.
+/// The unit with the most rows is read, and every unit of few rows
+/// ([`SMALL_UNIT_ROWS`]). For rows of one width the others follow by their rows.
+/// Text and lists do not: the units `samples` names are read too, and the
+/// others estimated from them ([`Samples::spread`]). The footers have how large
+/// the columns are decoded ([`UnitCost::decoded`]), and a unit takes at least
+/// that. Where it is more than twice the estimate, there is long text that the
+/// samples lack or a large column the query only reads; the footer does not say
+/// which, so that unit is read. So is one whose footer does not have the size.
 ///
-/// Text that repeats in a dictionary of an unread unit can still make its rows
-/// longer than the estimate.
+/// The estimate has one limit: text that is not in the file, which the query
+/// makes or takes from a file's partition, is as long as in the samples.
 async fn whole_bytes(
     reader: &dyn UnitReader,
     units: &[LoaderUnit],
@@ -694,29 +766,38 @@ async fn whole_bytes(
     memory: &Arc<ConsumerHandle>,
 ) -> Result<Vec<u64>> {
     let longest = measure_whole(reader, &units[samples.longest], memory).await?;
-    if longest.fixed {
-        return Ok(units
+    let mut measured = vec![(samples.longest, Measured::all(longest.bytes))];
+    let mut sizes: Vec<u64> = if longest.fixed {
+        units
             .iter()
             .map(|unit| scale(longest.bytes, longest.rows, unit.group_rows))
-            .collect());
-    }
-    let mut measured = vec![(samples.longest, Measured::all(longest.bytes))];
-    for at in samples.each() {
-        if at != samples.longest {
-            let kept = measure_whole(reader, &units[at], memory).await?;
-            measured.push((at, Measured::all(kept.bytes)));
+            .collect()
+    } else {
+        for at in samples.each() {
+            if at != samples.longest {
+                let kept = measure_whole(reader, &units[at], memory).await?;
+                measured.push((at, Measured::all(kept.bytes)));
+            }
         }
-    }
-    let mut sizes = samples.spread(units, costs, &measured);
+        samples.spread(units, costs, &measured)
+    };
     let mut unsure = Vec::new();
-    for (i, (size, cost)) in sizes.iter_mut().zip(costs).enumerate() {
-        if measured.iter().any(|(at, _)| *at == i) {
+    for (i, size) in sizes.iter_mut().enumerate() {
+        if let Some((_, own)) = measured.iter().find(|(at, _)| *at == i) {
+            *size = own.bytes;
             continue;
         }
-        if cost.uncompressed / 2 > *size {
-            unsure.push(i);
+        let rows = units[i].group_rows;
+        let least = if longest.fixed {
+            Some(0)
         } else {
-            *size = cost.uncompressed.max(*size);
+            costs[i].decoded
+        };
+        match least {
+            Some(least) if rows >= SMALL_UNIT_ROWS && least / 2 <= *size => {
+                *size = least.max(*size).saturating_add(longest.spare_bytes(rows));
+            }
+            _ => unsure.push(i),
         }
     }
     // Collected first, as in `count_rows`.
@@ -781,9 +862,9 @@ pub async fn count_rows(
 /// ([`list_costs`]).
 ///
 /// A query that can drop rows (`filtered`) was run on every unit, which gave
-/// the bytes it keeps. Otherwise one unit is read when every row has the same
-/// width, and else up to three, with those whose uncompressed size in the
-/// footer is far above their estimate.
+/// the bytes it keeps. Otherwise the unit with the most rows is read and every
+/// one of few rows, and for text and lists two more, with those whose footer
+/// has no decoded size or one far above their estimate.
 ///
 /// Decoding a unit holds the columns the query reads, also those it only
 /// filters by or computes from. So `decoded_bytes` is at least what the scan

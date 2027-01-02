@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use arrow_array::{ArrayRef, Int32Array, RecordBatch, StringArray};
 use parquet::basic::Compression;
-use parquet::file::properties::WriterProperties;
+use parquet::file::properties::{EnabledStatistics, WriterProperties};
 
 use super::ParquetFormat;
 use super::tests::{Env, write};
@@ -17,7 +17,11 @@ use crate::{
 
 /// The costs of every row group of `file` for the columns `names`, all if empty.
 fn costs(env: &Env, file: &FileRef, names: &[&str]) -> Vec<UnitCost> {
-    let o = env.options(&[]);
+    costs_with(env, file, names, &[])
+}
+
+fn costs_with(env: &Env, file: &FileRef, names: &[&str], o: &[(&str, &str)]) -> Vec<UnitCost> {
+    let o = env.options(o);
     let meta = env
         .rt
         .block_on(
@@ -64,9 +68,115 @@ fn a_cost_has_the_bytes_between_the_columns() {
     assert_eq!(one.gaps, 0, "{one:?}");
 }
 
+/// A filter on the small columns reads their dictionaries before the columns,
+/// in one request with what lies between them, whatever the settings cut off
+/// the request for the whole columns.
+#[test]
+fn a_filtered_cost_has_the_requests_before_the_columns() {
+    const WIDE: usize = 40_000;
+    let env = Env::new();
+    let small: ArrayRef = Arc::new(Int32Array::from_iter_values((0..100).map(|i| i % 4)));
+    let wide: ArrayRef = Arc::new(StringArray::from_iter_values(
+        (0..100).map(|i| format!("{i:02}").repeat(WIDE / 200)),
+    ));
+    let batch = RecordBatch::try_from_iter([
+        ("a", Arc::clone(&small)),
+        ("wide", wide),
+        ("b", Arc::clone(&small)),
+    ])
+    .unwrap();
+    let props = WriterProperties::builder()
+        .set_compression(Compression::UNCOMPRESSED)
+        .build();
+    let file = env.put("probe.parquet", write(&[batch], props));
+    let all = costs(&env, &file, &["a", "b"])[0];
+    assert!(all.probes >= WIDE as u64, "{all:?}");
+    assert!(all.filtered_gaps >= all.gaps, "{all:?}");
+    assert!(all.reserved(true) >= all.probes, "{all:?}");
+    let off = [
+        ("pageIndex", "false"),
+        ("bloomFilter", "false"),
+        ("dictionaryFilter", "false"),
+    ];
+    let none = costs_with(&env, &file, &["a", "b"], &off)[0];
+    assert_eq!(none.probes, 0, "{none:?}");
+}
+
+/// The gaps of a part of the ranges, which one request for all of them would
+/// not have.
+#[test]
+fn the_gap_limit_covers_every_part_of_the_ranges() {
+    let env = Env::new();
+    let file = env.put("any.parquet", vec![0; 16]);
+    // The second gap is too wide for any request, the others are not.
+    let ranges = [
+        0..100,
+        30_100..30_200,
+        9_000_000..9_000_100,
+        9_040_100..9_040_200,
+    ];
+    let most = env.io.gap_limit(&file, &ranges);
+    assert_eq!(most, 30_000 + 40_000);
+    for part in 0..16_usize {
+        let part: Vec<_> = (ranges.iter().enumerate())
+            .filter(|(i, _)| part & (1 << i) != 0)
+            .map(|(_, r)| r.clone())
+            .collect();
+        let held: u64 = part.iter().map(|r| r.end - r.start).sum();
+        let gaps = env.io.request_bytes(&file, &part) - held;
+        assert!(gaps <= most, "{part:?}: {gaps}");
+    }
+    assert_eq!(env.io.gap_limit(&file, &[]), 0);
+}
+
+/// The copy of the footer is made only to skip pages: not with the option off,
+/// and not for a file without an offset index.
+#[test]
+fn a_cost_has_the_footer_copy_only_if_pages_can_be_skipped() {
+    let env = Env::new();
+    let a: ArrayRef = Arc::new(Int32Array::from_iter_values(0..100));
+    let batch = RecordBatch::try_from_iter([("a", a)]).unwrap();
+    let indexed = env.put(
+        "indexed.parquet",
+        write(
+            std::slice::from_ref(&batch),
+            WriterProperties::builder().build(),
+        ),
+    );
+    assert!(costs(&env, &indexed, &[])[0].page_skipping > 0);
+    let off = [("pageIndex", "false")];
+    assert_eq!(costs_with(&env, &indexed, &[], &off)[0].page_skipping, 0);
+    let props = WriterProperties::builder()
+        .set_statistics_enabled(EnabledStatistics::None)
+        .set_offset_index_disabled(true)
+        .build();
+    let plain = env.put("plain.parquet", write(&[batch], props));
+    assert_eq!(costs(&env, &plain, &[])[0].page_skipping, 0);
+}
+
+/// A dictionary has a repeated text once. The size statistics count it for
+/// every row; without them the footer does not say how long the text is.
+#[test]
+fn a_cost_has_a_repeated_text_for_every_row_or_no_size() {
+    let env = Env::new();
+    let text: ArrayRef = Arc::new(StringArray::from(vec!["x".repeat(8 << 10); 1_000]));
+    let batch = RecordBatch::try_from_iter([("s", text)]).unwrap();
+    let file = |name: &str, statistics| {
+        let props = WriterProperties::builder()
+            .set_statistics_enabled(statistics)
+            .build();
+        env.put(name, write(std::slice::from_ref(&batch), props))
+    };
+    let with = costs(&env, &file("with.parquet", EnabledStatistics::Page), &[])[0];
+    assert!(with.stored < 64 << 10, "{with:?}");
+    assert!(with.decoded.unwrap() >= 1_000 * (8 << 10), "{with:?}");
+    let without = costs(&env, &file("without.parquet", EnabledStatistics::None), &[])[0];
+    assert_eq!(without.decoded, None, "{without:?}");
+}
+
 /// Text that compresses well is small in the file and not in the cost.
 #[test]
-fn a_cost_has_the_uncompressed_size_of_its_columns_only() {
+fn a_cost_has_the_decoded_size_of_its_columns_only() {
     let env = Env::new();
     let batch = RecordBatch::try_from_iter([
         (
@@ -86,10 +196,11 @@ fn a_cost_has_the_uncompressed_size_of_its_columns_only() {
         .build();
     let file = env.put("text.parquet", write(&[batch], props));
     let text = costs(&env, &file, &["text"])[0];
-    assert!(text.uncompressed >= 100 * (4 << 10), "{text:?}");
-    assert!(text.stored < text.uncompressed / 4, "{text:?}");
+    let decoded = text.decoded.unwrap();
+    assert!(decoded >= 100 * (4 << 10), "{text:?}");
+    assert!(text.stored < decoded / 4, "{text:?}");
     let a = costs(&env, &file, &["a"])[0];
-    assert!(a.uncompressed < 4 << 10, "{a:?}");
+    assert!((400..4 << 10).contains(&a.decoded.unwrap()), "{a:?}");
 }
 
 /// A chunk of LZO is decompressed into a chunk of its own first. The decoder

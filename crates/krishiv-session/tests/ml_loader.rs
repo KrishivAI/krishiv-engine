@@ -508,3 +508,49 @@ fn accepted_casts_and_functions_ignore_the_time_zone() {
         assert_eq!(in_zone(zone), utc, "{zone}");
     }
 }
+
+/// The plan's memory limits depend on how much of a file one read takes, so a
+/// process with other settings is seen.
+#[test]
+fn the_settings_have_what_decides_the_size_of_a_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    write(&session(), &dir);
+    let settings = |config: &[(&str, &str)], options: &[(&str, &str)]| {
+        let mut builder = Session::builder();
+        for (key, value) in config {
+            builder = builder.config(*key, *value);
+        }
+        let s = builder.build().unwrap();
+        let mut reader = s.read();
+        for (name, value) in options {
+            reader = reader.option(name, value);
+        }
+        let df = reader.parquet([dir.to_str().unwrap()]);
+        block_on(df.loader_frame()).unwrap().settings().clone()
+    };
+    let usual = settings(&[], &[]);
+    assert_eq!(usual["krishiv.io.coalesceBytes"], "1048576");
+    assert_eq!(usual["krishiv.io.coalesceWasteDivisor"], "16");
+    assert_eq!(usual["krishiv.io.maxRequestBytes"], "16777216");
+    assert!(!usual.contains_key("krishiv.io.coalesceWasteBytes"));
+    for name in ["pageIndex", "bloomFilter", "dictionaryFilter"] {
+        assert_eq!(usual[&format!("krishiv.io.parquet.{name}.enabled")], "true");
+    }
+    let differs = |other: &std::collections::BTreeMap<String, String>| -> Vec<String> {
+        let names = other.iter().filter(|(k, v)| usual.get(*k) != Some(*v));
+        names.map(|(k, _)| k.clone()).collect()
+    };
+    for (key, value) in [
+        ("krishiv.io.coalesceBytes", "4096"),
+        ("krishiv.io.coalesceWasteBytes", "4096"),
+        ("krishiv.io.coalesceWasteDivisor", "3"),
+        ("krishiv.io.maxRequestBytes", "1048576"),
+    ] {
+        assert_eq!(differs(&settings(&[(key, value)], &[])), [key]);
+    }
+    assert_eq!(
+        differs(&settings(&[], &[("pageIndex", "false")])),
+        ["krishiv.io.parquet.pageIndex.enabled"]
+    );
+}

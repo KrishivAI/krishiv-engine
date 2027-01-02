@@ -175,8 +175,12 @@ impl FileMetadata for ParquetMetadata {
         self.row_groups.get(index).map(|g| &g.statistics)
     }
 
-    fn unit_weights(&self, columns: &[ColumnPath]) -> Vec<UnitWeight> {
-        super::decode::unit_weights(self, columns)
+    fn unit_weights(
+        &self,
+        columns: &[ColumnPath],
+        o: &crate::options::FormatOptions,
+    ) -> Vec<UnitWeight> {
+        super::decode::unit_weights(self, columns, o)
     }
 
     fn whole_file(&self) -> Option<&bytes::Bytes> {

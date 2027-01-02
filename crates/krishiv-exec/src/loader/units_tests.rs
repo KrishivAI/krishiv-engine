@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringViewArray};
+use arrow_array::{ArrayRef, BooleanArray, Int64Array, RecordBatch, StringViewArray};
 use arrow_buffer::{Buffer, ScalarBuffer};
 use arrow_data::ByteView;
 use futures::StreamExt;
@@ -305,30 +305,35 @@ async fn every_unit_covers_what_its_scan_reserves() {
 }
 
 /// Long text compresses to fewer bytes than the short text of the other units,
-/// so the unit that has it is none of the samples. Its uncompressed size gives
-/// it away; the last unit has that from a column the query only reads.
+/// so the unit that has it is none of the samples. Its decoded size gives it
+/// away, or that the footer has none; the last unit has that from a column the query only reads.
 #[tokio::test]
 async fn long_text_outside_the_samples_is_measured() {
     let reader = TextReader {
-        text: vec![16, 16, 16, 16 << 10, 16],
+        text: vec![16, 16, 16, 2 << 10, 16],
         gives_text: true,
         ..TextReader::default()
     };
     let mut units = units(&[
-        (5_000, 100),
-        (1_000, 20_000),
-        (10, 1_000),
-        (1_000, 150),
-        (1_000, 150),
+        (50_000, 100),
+        (10_000, 200_000),
+        (100, 10_000),
+        (10_000, 1_500),
+        (10_000, 1_500),
     ]);
-    let mut costs = costs(&units);
-    costs[3].uncompressed = 16 * MIB;
-    costs[4].uncompressed = 16 * MIB;
-    size_units(&reader, &mut units, &costs, false, 1, pool(64 * MIB))
-        .await
-        .unwrap();
-    assert!(units[3].size.bytes >= 1_000 * (16 << 10), "{units:?}");
-    assert!(units[4].size.bytes < MIB, "{units:?}");
+    for decoded in [Some(20 * MIB), None] {
+        let mut costs = costs(&units);
+        for (cost, unit) in costs.iter_mut().zip(&units) {
+            cost.decoded = Some(32 * unit.group_rows);
+        }
+        costs[3].decoded = decoded;
+        costs[4].decoded = decoded;
+        size_units(&reader, &mut units, &costs, false, 1, pool(64 * MIB))
+            .await
+            .unwrap();
+        assert!(units[3].size.bytes >= 10_000 * (2 << 10), "{units:?}");
+        assert!(units[4].size.bytes < MIB, "{units:?}");
+    }
 }
 
 /// What a scan keeps to skip pages counts only for a query with a filter.
@@ -336,12 +341,72 @@ async fn long_text_outside_the_samples_is_measured() {
 fn a_cost_has_every_part_of_what_a_scan_holds() {
     let cost = UnitCost {
         stored: 1,
-        uncompressed: 1_000,
+        decoded: Some(1_000),
         decoding: 20,
         gaps: 300,
+        filtered_gaps: 600,
+        probes: 10,
         rewritten: 4_000,
         page_skipping: 50_000,
     };
     assert_eq!(cost.reserved(false), 4_321);
-    assert_eq!(cost.reserved(true), 54_321);
+    assert_eq!(cost.reserved(true), 54_621);
+    // Freed before the columns are read, so the larger of the two.
+    let probing = UnitCost {
+        probes: 60_000,
+        ..cost
+    };
+    assert_eq!(probing.reserved(false), 4_321);
+    assert_eq!(probing.reserved(true), 60_000);
+}
+
+/// Gives `batches[unit]`.
+#[derive(Debug)]
+struct BatchReader(Vec<RecordBatch>);
+
+impl UnitReader for BatchReader {
+    fn read(&self, unit: &LoaderUnit) -> BoxStream<'static, Result<RecordBatch>> {
+        stream::iter([Ok(self.0[unit.group as usize].clone())]).boxed()
+    }
+
+    fn read_inputs(&self, unit: &LoaderUnit) -> BoxStream<'static, Result<RecordBatch>> {
+        self.read(unit)
+    }
+}
+
+/// Booleans take a bit a row, and an array of them much more than its bits
+/// when it has one row. The third unit has nulls, which the first lacks.
+#[tokio::test]
+async fn rows_of_one_width_cover_what_their_arrays_take() {
+    let flags = |rows: usize, null: bool| {
+        let array: BooleanArray = (0..rows)
+            .map(|i| (!null || i % 2 == 0).then_some(true))
+            .collect();
+        RecordBatch::try_from_iter_with_nullable([("b", Arc::new(array) as ArrayRef, true)])
+            .unwrap()
+    };
+    let batches = vec![
+        flags(100_000, false),
+        flags(1, false),
+        flags(90_000, true),
+        flags(1, false),
+    ];
+    let taken: Vec<u64> = batches
+        .iter()
+        .map(|b| b.get_array_memory_size() as u64)
+        .collect();
+    let mut units = units(&[(100_000, 13_000), (1, 10), (90_000, 12_000), (1, 10)]);
+    let costs = costs(&units);
+    let reader = BatchReader(batches);
+    let pool = pool(MIB);
+    count_rows(&reader, &mut units, false, 2, Arc::clone(&pool))
+        .await
+        .unwrap();
+    measure_units(&reader, &mut units, &costs, false, 2, pool)
+        .await
+        .unwrap();
+    for (unit, taken) in units.iter().zip(taken) {
+        assert!(unit.size.bytes >= taken, "{taken} {:?}", unit.size);
+        assert!(unit.size.bytes <= 2 * taken, "{taken} {:?}", unit.size);
+    }
 }

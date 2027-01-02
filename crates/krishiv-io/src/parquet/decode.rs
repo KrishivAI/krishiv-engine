@@ -43,10 +43,10 @@ use parquet::arrow::push_decoder::{
     ParquetPushDecoder, ParquetPushDecoderBuilder, RowGroupSelection,
 };
 use parquet::arrow::{ProjectionMask, RowNumber};
-use parquet::basic::Compression;
+use parquet::basic::{Compression, ConvertedType, Encoding, LogicalType, Type as PhysicalType};
 use parquet::errors::ParquetError;
-use parquet::file::metadata::ParquetMetaDataBuilder;
 use parquet::file::metadata::page_index::{PageIndex, PageIndexBuilder};
+use parquet::file::metadata::{ColumnChunkMetaData, ParquetMetaDataBuilder};
 use parquet::file::page_index::offset_index::{OffsetIndexMetaData, PageLocation};
 
 use super::calendar::Guard;
@@ -54,6 +54,7 @@ use super::code_stage::CodeStage;
 use super::meta::{ParquetMetadata, spark_read_type};
 use super::page_stage::{Offsets, PageStage};
 use super::row_filter::{CACHE_BYTES, LateMaterialization, Worth};
+use super::{dict_probe, index_guard};
 use crate::error::{FormatError, FormatResult};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan, UnitWeight};
 use crate::options::FormatOptions;
@@ -1696,10 +1697,65 @@ fn sparse_bytes(sparse: &[SparseChunk]) -> usize {
 /// optional text size of a page adds 8 bytes and is stored in one at least.
 const OFFSET_INDEX_GROWTH: u64 = 7;
 
+/// The bytes the values of `col` take decoded, `rows` being those of its row
+/// group: numbers by their count and width, text by its length and 16 bytes a
+/// value to find it. `None` for text whose length the footer does not have.
+fn decoded_bytes(col: &ColumnChunkMetaData, rows: u64) -> Option<u64> {
+    let values = u64::try_from(col.num_values()).ok()?;
+    let descr = col.column_descr();
+    let decimal = descr.converted_type() == ConvertedType::DECIMAL
+        || matches!(descr.logical_type_ref(), Some(LogicalType::Decimal { .. }));
+    let fixed = |width: u64| values.saturating_mul(width);
+    let data = match descr.physical_type() {
+        PhysicalType::BYTE_ARRAY => {
+            // These store every value whole. A dictionary stores a repeated
+            // one once, and a delta a part that two share.
+            let whole = |e: Encoding| {
+                matches!(
+                    e,
+                    Encoding::PLAIN | Encoding::RLE | Encoding::DELTA_LENGTH_BYTE_ARRAY
+                )
+            };
+            let text = match col.unencoded_byte_array_data_bytes() {
+                Some(bytes) => u64::try_from(bytes).ok()?,
+                None if col.encodings().all(whole) => {
+                    u64::try_from(col.uncompressed_size()).ok()?
+                }
+                None => return None,
+            };
+            text.saturating_add(fixed(16))
+        }
+        _ if decimal => fixed(16),
+        PhysicalType::BOOLEAN => values.div_ceil(8),
+        PhysicalType::INT32 | PhysicalType::FLOAT => fixed(4),
+        PhysicalType::INT64 | PhysicalType::DOUBLE | PhysicalType::INT96 => fixed(8),
+        PhysicalType::FIXED_LEN_BYTE_ARRAY => fixed(16 + u64::try_from(descr.type_length()).ok()?),
+    };
+    let nulls = if descr.max_def_level() > 0 {
+        values.div_ceil(8)
+    } else {
+        0
+    };
+    // Where each row's list ends.
+    let lists = if descr.max_rep_level() > 0 {
+        rows.saturating_mul(4)
+    } else {
+        0
+    };
+    Some(data.saturating_add(nulls).saturating_add(lists))
+}
+
 /// [`FileMetadata::unit_weights`](crate::FileMetadata::unit_weights): the
-/// uncompressed sizes of the footer, and what [`ParquetDecoder::attached`]
-/// and [`sparse_bytes`] hold for a row group read alone.
-pub(super) fn unit_weights(meta: &ParquetMetadata, columns: &[ColumnPath]) -> Vec<UnitWeight> {
+/// decoded sizes the footer gives, what [`ParquetDecoder::attached`] and
+/// [`sparse_bytes`] hold for a row group read alone, and the ranges
+/// [`PageStage::plan`] chooses from.
+pub(super) fn unit_weights(
+    meta: &ParquetMetadata,
+    columns: &[ColumnPath],
+    o: &FormatOptions,
+) -> Vec<UnitWeight> {
+    let on = |name| o.bool(name).unwrap_or(true);
+    let (page, bloom, dict) = (on("pageIndex"), on("bloomFilter"), on("dictionaryFilter"));
     let footer = meta.reader.metadata();
     let leaves = projection_mask(meta, columns, &[]).1;
     // Once for the file: it walks every chunk of every row group.
@@ -1714,23 +1770,39 @@ pub(super) fn unit_weights(meta: &ParquetMetadata, columns: &[ColumnPath]) -> Ve
         .row_groups()
         .iter()
         .map(|rg| {
-            let mut weight = UnitWeight {
-                uncompressed: 0,
-                page_skipping: copy.saturating_add(index),
-            };
+            let rows = u64::try_from(rg.num_rows()).unwrap_or(0);
+            let mut decoded = Some(0_u64);
+            let mut probes = Vec::new();
+            // Pages are skipped only if every column has an offset index.
+            let mut skipping = page.then(|| copy.saturating_add(index));
             for c in leaves.iter().filter_map(|&l| rg.columns().get(l)) {
-                let size = u64::try_from(c.uncompressed_size()).unwrap_or(0);
-                weight.uncompressed = weight.uncompressed.saturating_add(size);
-                let stored = c
-                    .offset_index_length()
-                    .and_then(|n| u64::try_from(n).ok())
-                    .unwrap_or(0);
-                weight.page_skipping = weight
-                    .page_skipping
-                    .saturating_add(entry)
-                    .saturating_add(stored.saturating_mul(OFFSET_INDEX_GROWTH));
+                decoded = decoded
+                    .zip(decoded_bytes(c, rows))
+                    .map(|(sum, n)| sum.saturating_add(n));
+                let (start, len) = c.byte_range();
+                let declared = start
+                    .checked_add(len)
+                    .and_then(|end| index_guard::declared(c, meta.size, &(start..end)).ok());
+                let (pages, offsets, filter) = declared.map_or((None, None, None), |d| {
+                    (d.column_index, d.offset_index, d.bloom)
+                });
+                skipping = skipping.zip(offsets.as_ref()).map(|(sum, r)| {
+                    let locations = (r.end - r.start).saturating_mul(OFFSET_INDEX_GROWTH);
+                    sum.saturating_add(entry).saturating_add(locations)
+                });
+                if page {
+                    probes.extend(pages.into_iter().chain(offsets));
+                }
+                probes.extend(filter.filter(|_| bloom));
+                if dict && dict_probe::all_dictionary(c) {
+                    probes.extend(dict_probe::dictionary_range(c, meta.size));
+                }
             }
-            weight
+            UnitWeight {
+                decoded,
+                page_skipping: skipping.unwrap_or(0),
+                probes,
+            }
         })
         .collect()
 }

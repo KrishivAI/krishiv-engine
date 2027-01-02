@@ -221,14 +221,18 @@ impl MetadataNeeds {
 
 /// What the metadata says about some columns of one unit
 /// ([`FileMetadata::unit_weights`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct UnitWeight {
-    /// Their pages without compression. A text that rows share through a
-    /// dictionary counts once.
-    pub uncompressed: u64,
+    /// Their values decoded, each row with its own copy of a text that the
+    /// file stores once for many. `None` when the metadata does not say.
+    pub decoded: Option<u64>,
     /// The most a decoder of the unit alone keeps to skip pages: the
-    /// metadata it reads with and where each page is.
+    /// metadata it reads with and where each page is. 0 when it cannot skip
+    /// any.
     pub page_skipping: u64,
+    /// All that a decoder with a filter may read before the columns, to skip
+    /// pages or the unit.
+    pub probes: Vec<std::ops::Range<u64>>,
 }
 
 /// A file's decoded metadata, cached by the framework. Formats downcast
@@ -261,9 +265,10 @@ pub trait FileMetadata: Any + Send + Sync + fmt::Debug {
         None
     }
     /// The weight of each unit for the columns `columns` of the file, in
-    /// unit order; empty when the format does not record it.
-    fn unit_weights(&self, columns: &[ColumnPath]) -> Vec<UnitWeight> {
-        let _ = columns;
+    /// unit order, when the file is read with the options `o`; empty when the
+    /// format does not record it.
+    fn unit_weights(&self, columns: &[ColumnPath], o: &FormatOptions) -> Vec<UnitWeight> {
+        let _ = (columns, o);
         Vec::new()
     }
     /// The whole file, when reading the metadata already fetched all of it

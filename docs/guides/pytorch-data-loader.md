@@ -34,8 +34,9 @@ plan.save("/shared/run-1.plan")
 rows an epoch leaves out, and for each number of ranks the memory limit Krishiv calculates and the bytes read before
 the first batch. Both numbers are calculated from the files' row groups; see [Not measured yet](#not-measured-yet).
 
-Making a plan reads data. With a filter the query runs once over every row group, to count its rows. Without one a few
-row groups are read for their size, and more when the query gives text or lists that are large once decompressed.
+Making a plan reads data. With a filter the query runs once over every row group, to count its rows. Without one the
+largest row groups and those with fewer than 8,192 rows are read for their size. When the query gives text or lists, so
+are the row groups whose text is long once decoded or whose footer does not say how long it is.
 
 Make the plan once, save it where every rank can read it, and open the same file everywhere. The file holds the names
 of the table's files and the query with its literals, so protect it as you protect the table.
@@ -140,6 +141,10 @@ The plan is checked each time a rank opens it and at each `set_epoch`:
 - New files are left out, with a warning.
 - A missing or rewritten file is an error. Do not rewrite or compact the table while a run reads it.
 - A changed schema, or a session setting that changes results, is an error.
+- So is another value of a setting that decides how much one read takes, because the memory limits are calculated with
+  it: `krishiv.io.coalesceBytes`, `krishiv.io.coalesceWasteBytes`, `krishiv.io.coalesceWasteDivisor`,
+  `krishiv.io.maxRequestBytes`, and for Parquet whether the page index, Bloom filters and dictionaries are used to skip
+  data. Give every rank the values of the session that made the plan.
 
 After such a change, make a new plan. `like` takes the order settings of the old one:
 
@@ -147,7 +152,8 @@ After such a change, make a new plan. `like` takes the order settings of the old
 plan = loader_plan(df, like=LoaderPlan.load(spark, "/shared/run-1.plan"))
 ```
 
-A state of the old plan does not fit the new one, so the run starts at the beginning of an epoch.
+If only a setting of how files are read changed, a state of the old plan fits the new one. After any other change it
+does not, so the run starts at the beginning of an epoch.
 
 ## Not measured yet
 

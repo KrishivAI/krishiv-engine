@@ -7,6 +7,11 @@ use std::fmt;
 use std::sync::Arc;
 
 use arrow_schema::SchemaRef;
+use krishiv_common::config::{
+    ConfigEntry, IO_COALESCE_BYTES, IO_COALESCE_WASTE_BYTES, IO_COALESCE_WASTE_DIVISOR,
+    IO_MAX_REQUEST_BYTES, IO_PARQUET_BLOOM_FILTER_ENABLED, IO_PARQUET_DICTIONARY_FILTER_ENABLED,
+    IO_PARQUET_PAGE_INDEX_ENABLED,
+};
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::loader::{
     LoaderUnit, PlanUnitReader, QueryContexts, UnitReader, check_query, count_rows, list_costs,
@@ -15,7 +20,7 @@ use krishiv_exec::loader::{
 use krishiv_exec::physical::{PhysNode, ScanId, SplitFileRef};
 use krishiv_exec::planner::{FileTable, PhysicalPlan};
 use krishiv_exec::{ExecConfig, Executor, QueryContext, QueryId, WorkloadClass};
-use krishiv_io::{IoContext, MetadataPins};
+use krishiv_io::{FormatOptions, IoConfig, IoContext, MetadataPins};
 use krishiv_plan::analyzer::AnalyzedPlan;
 use object_store::path::Path;
 
@@ -87,7 +92,8 @@ impl LoaderFrame {
         Arc::clone(&self.pool)
     }
 
-    /// The engine settings the query's expressions are evaluated with.
+    /// The engine settings the query's expressions are evaluated with, and those that decide how
+    /// much of a file one read takes: the plan's memory limits are calculated with them.
     #[must_use]
     pub fn settings(&self) -> &BTreeMap<String, String> {
         &self.settings
@@ -182,8 +188,9 @@ impl Session {
         let (_, planned) = self.physical(&analysis.analyzed, env).await?;
         let (plan, footers) = planned.into_parts();
         let scan = only_scan(&plan)?;
-        let settings = loader_settings(&plan);
         let table = env.catalog.only_file_table().ok_or_else(not_files)?;
+        let mut settings = loader_settings(&plan);
+        settings.extend(read_settings(env.io.config(), &table.options()));
         let files = table
             .files()
             .iter()
@@ -228,6 +235,30 @@ impl Session {
             _footers: footers.into(),
         })
     }
+}
+
+/// The settings `krishiv_io::unit_costs` depends on, with the values in use: those of this process's
+/// reads, and the table's read options.
+fn read_settings(io: &IoConfig, options: &FormatOptions) -> BTreeMap<String, String> {
+    let sizes = [
+        (&IO_COALESCE_BYTES, Some(io.coalesce_bytes)),
+        (&IO_COALESCE_WASTE_BYTES, io.coalesce_waste_bytes),
+        (&IO_COALESCE_WASTE_DIVISOR, Some(io.coalesce_waste_divisor)),
+        (&IO_MAX_REQUEST_BYTES, Some(io.max_request_bytes)),
+    ];
+    let switches = [
+        (&IO_PARQUET_PAGE_INDEX_ENABLED, "pageIndex"),
+        (&IO_PARQUET_BLOOM_FILTER_ENABLED, "bloomFilter"),
+        (&IO_PARQUET_DICTIONARY_FILTER_ENABLED, "dictionaryFilter"),
+    ];
+    let named = |entry: &ConfigEntry, value: String| (entry.key.to_owned(), value);
+    let sizes = sizes
+        .into_iter()
+        .filter_map(|(entry, value)| Some(named(entry, value?.to_string())));
+    let switches = switches
+        .into_iter()
+        .filter_map(|(entry, name)| Some(named(entry, options.bool(name)?.to_string())));
+    sizes.chain(switches).collect()
 }
 
 /// The plan's one scan. `check_query` accepts one table only, so another count is a bug.

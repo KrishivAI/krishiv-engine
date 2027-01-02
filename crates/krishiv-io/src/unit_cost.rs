@@ -13,14 +13,24 @@ use crate::schema_map::SchemaMapper;
 pub struct UnitCost {
     /// The columns' bytes in the file.
     pub stored: u64,
-    /// The columns' pages without compression; 0 if the format does not say.
-    pub uncompressed: u64,
+    /// The columns' values decoded, a repeated text as often as it occurs;
+    /// `None` if the metadata does not say
+    /// ([`UnitWeight::decoded`](crate::UnitWeight::decoded)).
+    pub decoded: Option<u64>,
     /// Decompressed pages and the batch being built
     /// ([`Decoder::next_decode_bytes`](crate::Decoder::next_decode_bytes)).
     pub decoding: u64,
-    /// Bytes between the columns that a read takes along
+    /// Bytes between the columns that a read of them takes along
     /// ([`IoContext::request_bytes`]).
     pub gaps: u64,
+    /// The most of them for a scan with a filter, which may read parts of the
+    /// columns ([`IoContext::gap_limit`]).
+    pub filtered_gaps: u64,
+    /// The most a scan with a filter reads before the columns, to skip pages
+    /// or the unit, with the bytes between
+    /// ([`UnitWeight::probes`](crate::UnitWeight::probes)). It is freed before
+    /// the columns are read.
+    pub probes: u64,
     /// Chunks the decoder rewrites before it decodes them
     /// ([`Decoder::rewrite_bytes`](crate::Decoder::rewrite_bytes)).
     pub rewritten: u64,
@@ -34,17 +44,23 @@ impl UnitCost {
     /// the query has a filter.
     #[must_use]
     pub fn reserved(&self, filtered: bool) -> u64 {
-        let skipping = if filtered { self.page_skipping } else { 0 };
-        [self.decoding, self.gaps, self.rewritten, skipping]
+        let (gaps, skipping, probes) = if filtered {
+            (self.filtered_gaps, self.page_skipping, self.probes)
+        } else {
+            (self.gaps, 0, 0)
+        };
+        [self.decoding, gaps, self.rewritten, skipping]
             .into_iter()
             .fold(self.stored, u64::saturating_add)
+            .max(probes)
     }
 }
 
 /// The cost of every unit of `file` that has rows, with the unit's index,
 /// for the columns of the table-level request `req`. Its predicate is not
-/// used: [`UnitCost::page_skipping`] has what one may add. Reads the file's
-/// metadata and no data.
+/// used: [`UnitCost::filtered_gaps`], [`UnitCost::probes`] and
+/// [`UnitCost::page_skipping`] have what one may add. Reads the file's metadata
+/// and no data. The gaps are those of the I/O settings of `io`.
 ///
 /// The numbers are the decoder's own: it is asked what it would read and
 /// hold, and is never given the bytes.
@@ -81,7 +97,7 @@ pub async fn unit_costs(
     let planned = format
         .plan_units(meta.as_ref(), &ByteRange::whole(file.size), &req)
         .map_err(|e| e.into_error(&path))?;
-    let weights = meta.unit_weights(&req.projection);
+    let weights = meta.unit_weights(&req.projection, o);
     let mut costs = Vec::with_capacity(planned.units.len());
     for unit in planned.units.into_iter().filter(|u| u.rows > 0) {
         let index = unit.index;
@@ -90,22 +106,31 @@ pub async fn unit_costs(
             owned: 1,
             pruned_by_statistics: 0,
         };
-        let mut cost = UnitCost::default();
+        let mut cost = UnitCost {
+            decoded: Some(0),
+            ..UnitCost::default()
+        };
         // Without a column to read there is nothing to hold.
         if !req.projection.is_empty() {
             let mut decoder = format
                 .open(io, std::sync::Arc::clone(&meta), alone, &req, o)
                 .await
                 .map_err(|e| e.into_error(&path))?;
-            if let Some(weight) = weights.get(index) {
-                cost.uncompressed = weight.uncompressed;
+            let weight = weights.get(index);
+            cost.decoded = weight.and_then(|w| w.decoded);
+            if let Some(weight) = weight {
                 cost.page_skipping = weight.page_skipping;
+                cost.probes = (weight.probes.iter())
+                    .fold(io.gap_limit(file, &weight.probes), |n, r| {
+                        n.saturating_add(r.end.saturating_sub(r.start))
+                    });
             }
             if let Step::NeedData(ranges) = decoder.step().map_err(|e| e.into_error(&path))? {
                 cost.stored = ranges
                     .iter()
                     .fold(0, |n, r| n.saturating_add(r.end.saturating_sub(r.start)));
                 cost.gaps = io.request_bytes(file, &ranges).saturating_sub(cost.stored);
+                cost.filtered_gaps = io.gap_limit(file, &ranges).max(cost.gaps);
                 cost.decoding = decoder.next_decode_bytes() as u64;
                 cost.rewritten = decoder.rewrite_bytes() as u64;
             }

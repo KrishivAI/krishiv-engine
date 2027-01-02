@@ -263,6 +263,45 @@ proptest! {
         prop_assert_eq!(given - total, order.repeated_rows());
     }
 
+    /// The bound holds for units that take memory besides their rows: for the
+    /// windows, and for a batch at the mean row of its windows.
+    #[test]
+    fn units_with_a_part_of_their_own_stay_within_the_bound(
+        sizes in prop::collection::vec((1_u64..60, 0_u64..20_000), 4..50),
+        share in 1_u64..100,
+        window_units in 1_u32..6,
+        epoch in 0_u64..4,
+        pad: bool,
+    ) {
+        let epoch_end = if pad { EpochEnd::Pad } else { EpochEnd::Drop };
+        let s = OrderSettings { epoch_end, shuffle: false, ..settings(share * 2, 2, window_units) };
+        let units: Vec<UnitSize> = sizes.iter()
+            .map(|(rows, own)| UnitSize { rows: *rows, bytes: rows * 8 + own, decoded_bytes: 0 })
+            .collect();
+        let rows: Vec<u64> = units.iter().map(|u| u.rows).collect();
+        let rank = RankShape { ranks: 1, decode_threads: 1, prefetch_batches: 0 };
+        let bound = MemoryBound::new(&units, &s, &rank).unwrap();
+        let order = EpochOrder::new(&rows, &s, epoch).unwrap();
+        let bytes = |lane: u32, window: usize| -> u64 {
+            order.windows(lane)[window].units.iter().map(|u| units[*u as usize].bytes).sum()
+        };
+        for lane in 0..2 {
+            for window in 0..order.windows(lane).len() {
+                prop_assert!(bytes(lane, window) * 4 <= bound.windows);
+            }
+        }
+        for step in 0..order.steps() {
+            let mut batch = 0;
+            for lane in 0..2 {
+                for slice in order.lane_step(lane, step) {
+                    let rows = u64::from(order.windows(lane)[slice.window].rows);
+                    batch += bytes(lane, slice.window) * slice.places.len() as u64 / rows;
+                }
+            }
+            prop_assert!(batch <= bound.prefetch, "{} {}", batch, bound.prefetch);
+        }
+    }
+
     /// The bound holds for the windows an epoch really builds.
     #[test]
     fn no_window_is_larger_than_the_bound(
@@ -394,6 +433,57 @@ fn memory_bound_counts_its_parts() {
     in_order.shuffle = false;
     let bound = MemoryBound::new(&even_units(40), &in_order, &rank).unwrap();
     assert_eq!(bound.windows, 4 * 2 * 2_100);
+}
+
+/// A group of 10 rows takes what its arrays are allocated for, which is no
+/// reason to take every row of a batch for that wide.
+#[test]
+fn a_tiny_unit_does_not_make_every_row_wide() {
+    let large = UnitSize {
+        rows: 100_000,
+        bytes: 800_000,
+        decoded_bytes: 800_000,
+    };
+    let tiny = UnitSize {
+        rows: 10,
+        bytes: 8_096,
+        decoded_bytes: 8_096,
+    };
+    let rank = RankShape {
+        ranks: 1,
+        decode_threads: 1,
+        prefetch_batches: 0,
+    };
+    let mut units = vec![large; 20];
+    let even = MemoryBound::new(&units, &settings(40_000, 4, 2), &rank).unwrap();
+    units.push(tiny);
+    for epoch_end in [EpochEnd::Drop, EpochEnd::Pad] {
+        let s = OrderSettings {
+            epoch_end,
+            ..settings(40_000, 4, 2)
+        };
+        let bound = MemoryBound::new(&units, &s, &rank).unwrap();
+        assert!(bound.prefetch >= even.prefetch);
+        // 4 lanes, and 3 units at most in a window: 16 KiB for each.
+        assert!(
+            bound.prefetch <= even.prefetch + 4 * 3 * 16_384,
+            "{bound:?}"
+        );
+        assert!(bound.windows <= even.windows * 11 / 10, "{bound:?}");
+    }
+
+    // Units that are all tiny: a batch has the rows of four, a lane.
+    let s = settings(160, 4, 1);
+    let bound = MemoryBound::new(&[tiny; 40], &s, &rank).unwrap();
+    assert!(bound.prefetch >= 16 * 8_096, "{bound:?}");
+
+    // One lane with fewer rows than a batch gives the same rows again.
+    let s = OrderSettings {
+        epoch_end: EpochEnd::Pad,
+        ..settings(1_000, 1, 1)
+    };
+    let bound = MemoryBound::new(&[tiny], &s, &rank).unwrap();
+    assert!(bound.prefetch >= 100 * 8_096, "{bound:?}");
 }
 
 #[test]
