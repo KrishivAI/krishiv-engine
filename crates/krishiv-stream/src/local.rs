@@ -838,6 +838,11 @@ impl CoordinatorIo for LocalIo {
         (self.sources.find(split.source)).is_some_and(|reads| reads.reached(&split.split, at, head))
     }
 
+    fn cut_back(&self, split: &SourceSplit, at: &SourceOffset, latest: &SourceOffset) -> bool {
+        (self.sources.find(split.source))
+            .is_some_and(|reads| reads.cut_back(&split.split, at, latest))
+    }
+
     fn take_gaps(&self, source: SourceId) -> Vec<SourceGap> {
         (self.sources.find(source)).map_or_else(Vec::new, |reads| reads.take_gaps())
     }

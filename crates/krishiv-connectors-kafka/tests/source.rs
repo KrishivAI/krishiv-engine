@@ -644,6 +644,20 @@ async fn a_truncated_partition_is_data_loss() {
         .await
         .expect("moves on");
     assert_eq!(decode(&until[&split("t-0")]), 4);
+    let t0 = split("t-0");
+    assert!(lenient.cut_back(&t0, &start[&t0], &until[&t0]));
+
+    // The same for a topic created again with fewer records than were read.
+    assert!(broker.delete_topic("t"));
+    broker.create_topic("t", 1);
+    fill(&broker, "t", 0, 5).await;
+    let lenient = source(&broker, &[("subscribe", "t"), ("failOnDataLoss", "false")]);
+    let until = lenient
+        .latest_offset(&start, &ReadLimit::All)
+        .await
+        .expect("moves on");
+    assert_eq!(decode(&until[&t0]), 5);
+    assert!(lenient.cut_back(&t0, &start[&t0], &until[&t0]));
 }
 
 #[tokio::test(flavor = "multi_thread")]

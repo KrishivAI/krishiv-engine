@@ -291,6 +291,8 @@ struct FakeIo {
     /// What `latest_offset` answers, and its calls.
     latest: Mutex<Offsets>,
     latest_asked: AtomicUsize,
+    /// The offsets have an order, as Kafka's: a later position reached an earlier one.
+    ordered: AtomicBool,
     /// Every `source_committed` call.
     told: Mutex<Vec<(EpochId, Offsets)>>,
     /// What `source_committed` does from this epoch on.
@@ -332,6 +334,7 @@ impl FakeIo {
             loss_fails: AtomicBool::new(false),
             latest: Mutex::default(),
             latest_asked: AtomicUsize::new(0),
+            ordered: AtomicBool::new(false),
             told: Mutex::new(Vec::new()),
             told_ends: Mutex::new(None),
             destructive: AtomicBool::new(false),
@@ -462,12 +465,22 @@ impl CoordinatorIo for FakeIo {
     fn latest_offset<'a>(
         &'a self,
         _source: SourceId,
-        _start: &'a Offsets,
+        start: &'a Offsets,
         _limit: &'a ReadLimit,
     ) -> BoxFuture<'a, Result<Offsets, KrishivError>> {
         let _n = self.latest_asked.fetch_add(1, Ordering::SeqCst);
-        let latest = self.latest.lock().map(|l| l.clone()).unwrap_or_default();
+        let mut latest = self.latest.lock().map(|l| l.clone()).unwrap_or_default();
+        // As a real source: an answer for the splits asked about only.
+        latest.retain(|split, _| start.contains_key(split));
         Box::pin(async move { Ok(latest) })
+    }
+
+    fn reached(&self, _split: &SourceSplit, at: &SourceOffset, head: &SourceOffset) -> bool {
+        at == head || (self.ordered.load(Ordering::SeqCst) && at.bytes > head.bytes)
+    }
+
+    fn cut_back(&self, _split: &SourceSplit, at: &SourceOffset, latest: &SourceOffset) -> bool {
+        self.ordered.load(Ordering::SeqCst) && at.bytes > latest.bytes
     }
 
     fn splits(&self, _source: SourceId) -> BoxFuture<'_, Result<Vec<SourceSplit>, KrishivError>> {
