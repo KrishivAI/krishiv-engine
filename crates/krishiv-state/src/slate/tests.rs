@@ -1208,27 +1208,18 @@ async fn cold(store: &Arc<HoldStore>) -> Box<dyn StateHandle> {
         .unwrap_or_else(|e| panic!("{e}"))
 }
 
-/// A close asks the store who has the instance. Without an answer it ends all the same, and proves nothing.
-#[tokio::test]
-async fn a_close_ends_when_the_store_does_not_answer() {
-    for silent in [false, true] {
-        let store = Arc::new(HoldStore::new(std::time::Duration::ZERO));
-        let mut h = over_store(&store)
-            .open(&ns(), 1, 0..16, &slots(), None)
-            .await
-            .unwrap_or_else(|e| panic!("{e}"));
-        h.put(key(1, "a"), Bytes::from_static(b"v"));
-        let snapshot = h
-            .commit_epoch(EpochId(1))
-            .await
-            .unwrap_or_else(|e| panic!("{e}"));
-        store.silent.store(silent, Ordering::SeqCst);
-        tokio::time::pause();
-        let closed = tokio::time::timeout(CLOSE_READ * 6, h.close()).await;
-        tokio::time::resume();
-        let closed = closed.unwrap_or_else(|_| panic!("the close still waits"));
-        assert_eq!(closed, (!silent).then_some(snapshot), "{silent}");
-    }
+/// A close asks the store who has the instance. Without an answer the question ends all the same, and proves nothing.
+/// Only the question: SlateDB's own close, which comes first, waits for a store that never answers.
+#[tokio::test(start_paused = true)]
+async fn the_question_for_the_newest_writer_ends_when_the_store_does_not_answer() {
+    let store = Arc::new(HoldStore::new(std::time::Duration::ZERO));
+    store.silent.store(true, Ordering::SeqCst);
+    let admin = over_store(&store).admin(Path::from("q1/state/instance"));
+    let start = tokio::time::Instant::now();
+    let asked = tokio::time::timeout(CLOSE_READ * 6, newest_writer(&admin)).await;
+    assert_eq!(asked.ok(), Some(None));
+    // Not an error that came at once.
+    assert!(start.elapsed() >= CLOSE_READ, "{:?}", start.elapsed());
 }
 
 /// How many rows the 64 groups of a [`cold`] handle hold at `at`.

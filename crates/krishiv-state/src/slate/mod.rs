@@ -151,7 +151,8 @@ const DELETE_SCAN_CONCURRENCY: usize = 16;
 /// that many files.
 const L0_MAX_SSTS: usize = 64;
 
-/// How long a close waits for the newest manifest, which tells whether another writer has the instance.
+/// How long a close waits for the newest manifest, which tells whether another writer has the instance. The time that
+/// SlateDB's own close takes before that has no limit.
 const CLOSE_READ: Duration = Duration::from_secs(10);
 
 /// How often the compactor looks for work, and its worker for a job. At SlateDB's default of 5 s, commits every second
@@ -1295,13 +1296,17 @@ impl StateHandle for SlateDbHandle {
             }
             // SlateDB may not have noticed the newer writer, so ask the store. One that opens after this read is for
             // the caller's record of the runs.
-            // With the store down the read would try for ever, and without an answer there is no proof.
-            let newest = self.admin.read_manifest(None);
-            let newest = tokio::time::timeout(CLOSE_READ, newest).await;
-            let newest = newest.ok()?.ok()??;
-            self.stored.take().filter(|_| newest.writer_epoch() == own)
+            let newest = newest_writer(&self.admin).await;
+            self.stored.take().filter(|_| newest == Some(own))
         })
     }
+}
+
+/// The epoch of the newest writer of the instance, or `None` when the store does not tell it within [`CLOSE_READ`]:
+/// with the store down the read would try for ever.
+async fn newest_writer(admin: &Admin) -> Option<u64> {
+    let manifest = tokio::time::timeout(CLOSE_READ, admin.read_manifest(None)).await;
+    Some(manifest.ok()?.ok()??.writer_epoch())
 }
 
 #[cfg(test)]

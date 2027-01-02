@@ -56,7 +56,7 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   with a pool then keeps nothing until the next claim (databases may still be closing). `stats()` counts hits and misses.
 - `verify.rs`: `VerifyDepth` and `VerifyError`, what `StateBackend::verify` checks before a restore and why it refuses.
 - `StateHandle::close` waits until the handle's background work has stopped and returns the snapshot whose state the
-  closed instance holds exactly (`None` after an uncommitted write, a failure or when a newer writer has the instance, which the close asks the store, for at most ten seconds); a drop closes without waiting.
+  closed instance holds exactly (`None` after an uncommitted write, a failure or when a newer writer has the instance, which the close asks the store, for at most ten seconds; SlateDB's own close before that has no limit); a drop closes without waiting.
 - `slate/` (feature `slatedb`, default on; dependents take it off until a binary needs durable state):
   `SlateDbBackend` over SlateDB 0.18.1, WAL off (ADR 0019 update 2026-12-10). One instance per open handle, but for a
   reopen in place (`reopen.rs`: same key groups, one source, checkpoint still there, no parent outside the root, files of
