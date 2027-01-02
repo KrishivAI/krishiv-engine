@@ -751,19 +751,29 @@ impl Session {
             Statement::DropFunction(f) if !f.temporary => (O::Function(&f.name), false),
             Statement::AlterTable(a) => match &a.action {
                 krishiv_sql::ast::AlterTableAction::RenameTo { name, .. } => {
-                    return self.renamed(O::Table(&a.table), name, false, env);
+                    return self.renamed(statement, O::Table(&a.table), name, false, env);
                 }
                 _ => return None,
             },
             Statement::AlterView(a) => match &a.action {
                 krishiv_sql::ast::AlterViewAction::RenameTo { name, .. } => {
-                    return self.renamed(O::View(&a.name), name, true, env);
+                    return self.renamed(statement, O::View(&a.name), name, true, env);
                 }
                 _ => return None,
             },
             _ => return None,
         };
-        let securable = self.securables_of(object, env).ok()?.into_iter().next()?;
+        let privilege = if created {
+            Privilege::Create
+        } else {
+            Privilege::Drop
+        };
+        let target = krishiv_sql::Target { object, privilege };
+        let securable = self
+            .securables_named_by(statement, target, env)
+            .ok()?
+            .into_iter()
+            .next()?;
         Some(if created {
             OwnerChange::Created(securable)
         } else {
@@ -817,16 +827,25 @@ impl Session {
         Some(OwnerChange::Created(Securable::Table(ident)))
     }
 
-    /// The rename of `object` to `to` (an unqualified new name stays in the object's namespace,
+    /// The rename `statement` makes of `object` to `to` (an unqualified new name stays in the object's namespace,
     /// as Spark's session catalog renames).
     fn renamed(
         &self,
+        statement: &Statement,
         object: krishiv_sql::TargetObject<'_>,
         to: &krishiv_sql::ast::DdlName,
         view: bool,
         env: &QueryEnv,
     ) -> Option<OwnerChange> {
-        let from = self.securables_of(object, env).ok()?.into_iter().next()?;
+        let target = krishiv_sql::Target {
+            object,
+            privilege: Privilege::Drop,
+        };
+        let from = self
+            .securables_named_by(statement, target, env)
+            .ok()?
+            .into_iter()
+            .next()?;
         let (Securable::Table(old) | Securable::View(old)) = &from else {
             return None;
         };

@@ -1296,6 +1296,7 @@ fn a_declared_catalogs_global_temp_is_not_the_shared_one() {
     const MODE: &str = "KRISHIV_SESSION_MODE_NOT_ALLOWED";
     let rt = runtime(DeclMode::Embedded, &LAKE);
     let base = Session::builder().runtime(rt).build().unwrap();
+    run(&base, "CREATE GLOBAL TEMPORARY VIEW v AS SELECT 'x' AS a").unwrap();
     let s = base.new_no_paths_session_with_profile(base.spark_profile());
     for (sql, shared) in [
         ("DROP VIEW lake.global_temp.v", false),
@@ -1308,6 +1309,32 @@ fn a_declared_catalogs_global_temp_is_not_the_shared_one() {
         let e = run(&s, sql).err().unwrap_or_else(|| panic!("{sql}: ran"));
         assert_eq!(e.error_class().name() == MODE, shared, "{sql}: {e}");
     }
+    // With the declared catalog current, a two-part name is what the statement would change: the
+    // view statements take the shared views first, the table statements the catalog's own schema.
+    run(&s, "USE lake").unwrap();
+    for (sql, shared) in [
+        ("DROP TABLE global_temp.t", false),
+        ("DROP TABLE IF EXISTS Global_Temp.t", false),
+        ("TRUNCATE TABLE global_temp.t", false),
+        ("INSERT INTO global_temp.t VALUES (1)", false),
+        ("CREATE TABLE global_temp.t (a INT)", false),
+        ("CREATE VIEW global_temp.w AS SELECT 1 AS a", false),
+        ("ALTER TABLE global_temp.t ADD COLUMNS (b INT)", false),
+        ("ALTER TABLE global_temp.t RENAME TO global_temp.u", false),
+        ("BEGIN DROP TABLE global_temp.t; END", false),
+        ("EXECUTE IMMEDIATE 'DROP TABLE global_temp.t'", false),
+        ("DROP VIEW global_temp.v", true),
+        ("ALTER VIEW global_temp.v AS SELECT 2 AS a", true),
+        ("ALTER TABLE global_temp.v RENAME TO w", true),
+        ("DROP TABLE spark_catalog.global_temp.v", true),
+        ("BEGIN DROP VIEW global_temp.v; END", true),
+    ] {
+        match run(&s, sql) {
+            Ok(_) => assert!(!shared, "{sql}: ran"),
+            Err(e) => assert_eq!(e.error_class().name() == MODE, shared, "{sql}: {e}"),
+        }
+    }
+    assert_eq!(strings(&base, "SELECT a FROM global_temp.v", 0), ["x"]);
 }
 
 /// A declared catalog called `global_temp` does not change what a two-part `global_temp.v` is.

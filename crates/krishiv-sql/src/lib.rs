@@ -60,8 +60,8 @@ pub use check::{TextError, check_text, deepest_nesting, statement_ranges};
 pub use check_rule::{CheckRule, IncompleteReason, OwnOptions, check_rule};
 pub use classify::{
     ExplainKind, StatementClass, Target, TargetObject, classify, classify_with, explain_kind,
-    immediate_statement, immediate_text, needs_cluster_manage, statement_queries,
-    statement_targets,
+    immediate_statement, immediate_text, needs_cluster_manage, script_statements,
+    statement_queries, statement_targets,
 };
 pub use error::{ParseError, parse_exception_suffix};
 #[cfg(feature = "lower")]

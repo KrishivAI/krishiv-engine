@@ -140,7 +140,8 @@ fn a_kept_session_has_its_own_views_and_one_setting() {
     assert_ne!(base.conf().get(key).as_deref(), Some("7"));
     run(&s, "RESET spark.sql.shuffle.partitions").unwrap();
     assert_eq!(s.conf().get(key), base.conf().get(key));
-    run(&s, "DROP VIEW w").unwrap();
+    run(&s, "DROP VIEW session.w").unwrap();
+    run(&s, "SELECT * FROM w").unwrap_err();
     run(&s, "DROP VIEW IF EXISTS v").unwrap();
     run(&s, "SELECT * FROM v").unwrap_err();
     // No other session sees the views or may make its own.
@@ -158,6 +159,8 @@ fn a_kept_session_has_its_own_views_and_one_setting() {
 fn a_kept_read_only_session_runs_nothing_else() {
     let (base, s) = sessions();
     run(&base, "CREATE VIEW stored AS SELECT 1 AS a").unwrap();
+    run(&base, "CREATE DATABASE session").unwrap();
+    run(&base, "CREATE VIEW session.stored AS SELECT 1 AS a").unwrap();
     let s = s.kept_for_statements();
     run(&s, "CREATE TEMPORARY VIEW mine AS SELECT 1 AS a").unwrap();
     for sql in [
@@ -179,6 +182,10 @@ fn a_kept_read_only_session_runs_nothing_else() {
         "CREATE VIEW v AS SELECT 1 AS a",
         "ALTER VIEW mine AS SELECT 2 AS a",
         "DROP VIEW stored",
+        "DROP VIEW session.stored",
+        "DROP TABLE mine",
+        "DROP TABLE session.mine",
+        "ALTER VIEW mine RENAME TO yours",
         "DROP VIEW default.stored",
         "DROP VIEW IF EXISTS global_temp.v",
         "CREATE TEMPORARY FUNCTION f() RETURNS INT RETURN 1",
@@ -191,6 +198,7 @@ fn a_kept_read_only_session_runs_nothing_else() {
         assert_eq!(e.error_class().name(), REFUSED, "{sql}: {e}");
     }
     run(&base, "SELECT * FROM stored").unwrap();
+    run(&base, "SELECT * FROM session.stored").unwrap();
     assert_eq!(value(&s, "SELECT a FROM mine", 0), "1");
     run(&s, "SELECT * FROM v").unwrap_err();
     let frame = block_on(s.sql("SELECT 1 AS a")).unwrap();
@@ -209,6 +217,8 @@ fn another_handle_of_a_kept_session_stays_refused() {
     for sql in [
         "CREATE TEMPORARY VIEW w AS SELECT 1 AS a",
         "DROP VIEW v",
+        "DROP VIEW session.v",
+        "DROP TABLE v",
         "SET spark.sql.shuffle.partitions = 7",
         "RESET spark.sql.shuffle.partitions",
     ] {

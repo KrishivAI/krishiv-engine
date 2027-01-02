@@ -5,7 +5,10 @@
 
 use krishiv_common::error::KrishivError;
 use krishiv_sql::StatementClass;
-use krishiv_sql::ast::{DdlName, DropPermanentView, DropView, ObjectName, Statement};
+use krishiv_sql::ast::{
+    AlterTableAction, AlterViewAction, DdlName, DropPermanentView, DropView, ExplainMode,
+    ObjectName, Statement,
+};
 
 use crate::catalog::is_global_key;
 use crate::dataframe::DataFrame;
@@ -51,8 +54,13 @@ impl Session {
         self.empty_frame().await
     }
 
-    /// The class `statement` runs under: `krishiv_sql::classify_with`, except that a bare
-    /// `DROP VIEW name` of a stored view is `DDL`, the class of the qualified drop it runs as
+    /// The class `statement` runs under: `krishiv_sql::classify_with`, with two exceptions.
+    ///
+    /// In a read-only or no-paths session a statement that drops or renames a temporary view of the
+    /// session is `SESSION` in every spelling, as `DROP VIEW name` of one is (`changes_own_view`):
+    /// the mode decides by what it changes. Other sessions report the class of the text.
+    ///
+    /// A bare `DROP VIEW name` of a stored view is `DDL`, the class of the qualified drop it runs as
     /// ([`Self::stored_drop_view`]), for its access check, the drain refusal, `system.queries`
     /// and the analyze API alike. Where the current namespace holds no stored views (`system`)
     /// the statement keeps its class and fails as before.
@@ -67,7 +75,41 @@ impl Session {
         {
             return StatementClass::Ddl;
         }
+        if self.state.mode.restricted() && self.changes_own_view(statement, env) {
+            return StatementClass::Session;
+        }
         krishiv_sql::classify_with(statement, &env.parser)
+    }
+
+    /// Whether `statement`, which reads as a change of a stored object, drops or renames a temporary
+    /// view of this session: `DROP VIEW session.v`, `DROP TABLE v` or `session.v`, `ALTER VIEW v` or
+    /// `ALTER TABLE v RENAME TO`. Each is resolved as it runs.
+    fn changes_own_view(&self, statement: &Statement, env: &crate::session::QueryEnv) -> bool {
+        let parts = |name: &DdlName| crate::access::ddl_parts(name, env).unwrap_or_default();
+        let bare = |parts: &[String]| matches!(parts, [v] if self.is_temp_name(v, env));
+        let qualified =
+            |parts: &[String]| matches!(self.session_view_target(parts, env), Ok(Some(_)));
+        match statement {
+            Statement::Explain(e) if e.mode == ExplainMode::Analyze => {
+                self.changes_own_view(&e.statement, env)
+            }
+            Statement::DropPermanentView(d) => qualified(&parts(&d.name)),
+            Statement::DropTable(d) => {
+                let parts = parts(&d.name);
+                let derived =
+                    matches!(&*parts, [v] if crate::python_sources::is_python_source_name(v));
+                !derived
+                    && self.declared_parts(parts.clone(), env).is_none()
+                    && (bare(&parts) || qualified(&parts))
+            }
+            Statement::AlterTable(a) => {
+                matches!(a.action, AlterTableAction::RenameTo { .. }) && bare(&parts(&a.table))
+            }
+            Statement::AlterView(a) => {
+                matches!(a.action, AlterViewAction::RenameTo { .. }) && bare(&parts(&a.name))
+            }
+            _ => false,
+        }
     }
 
     /// The `DROP VIEW <current namespace>.<name>` that `DROP VIEW name` stands for when `name`

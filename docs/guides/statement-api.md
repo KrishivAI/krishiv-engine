@@ -64,7 +64,7 @@ as statements in a kept session (`USE`, `SET`); as fields they are a `400`. Canc
 session and its other statements running.
 
 In a read-only or no-paths session a kept session also runs `CREATE [OR REPLACE] TEMPORARY VIEW ... AS SELECT` (at
-most 100 views at once), `DROP VIEW` of such a view, and `SET` and `RESET` of `spark.sql.shuffle.partitions`. Every
+most 100 views at once), `DROP VIEW` of such a view (`v` or `session.v`), and `SET` and `RESET` of `spark.sql.shuffle.partitions`. Every
 other setting, global temporary views and temporary views over files stay refused, and so do these statements without
 a `session_id`, inside a script or `EXECUTE IMMEDIATE`, or sent over Spark Connect to the same session. A view keeps
 its query, not its rows: each read checks your rights, row filters and masks again.

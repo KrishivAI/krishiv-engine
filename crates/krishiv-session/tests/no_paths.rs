@@ -212,6 +212,59 @@ fn a_kept_sessions_script_makes_no_view() {
     run(&s, "CREATE TEMPORARY VIEW v AS SELECT 1 AS a").unwrap();
 }
 
+/// A view of a kept session is changed by that session's own statements only, whatever the spelling:
+/// another handle of it, a script and `EXECUTE IMMEDIATE` have the rules of the mode.
+#[test]
+fn a_kept_view_is_dropped_by_its_own_session_only() {
+    let (_dir, base, s) = sessions();
+    run(&base, "CREATE DATABASE session").unwrap();
+    run(&base, "CREATE VIEW session.stored AS SELECT 5 AS a").unwrap();
+    let kept = s.kept_for_statements();
+    run(&kept, "CREATE TEMPORARY VIEW v AS SELECT 1 AS a").unwrap();
+    for sql in [
+        "DROP VIEW v",
+        "DROP VIEW session.v",
+        "DROP VIEW IF EXISTS Session.V",
+        "DROP VIEW system.session.v",
+        "DROP TABLE v",
+        "DROP TABLE session.v",
+        "DROP TABLE IF EXISTS system.session.v",
+        "ALTER VIEW v RENAME TO w",
+        "ALTER TABLE v RENAME TO w",
+    ] {
+        refused(&s, sql);
+        for inside in [
+            format!("BEGIN {sql}; END"),
+            format!("EXECUTE IMMEDIATE '{sql}'"),
+        ] {
+            // A script's names are placed first, and `system` is the engine's own there.
+            if inside.starts_with("BEGIN") && sql.contains("system.session") {
+                for handle in [&s, &kept] {
+                    let e = run(handle, &inside).unwrap_err();
+                    assert_eq!(e.error_class().name(), "KRISHIV_RESERVED_NAME", "{inside}");
+                }
+                continue;
+            }
+            refused(&s, &inside);
+            refused(&kept, &inside);
+        }
+        // Of these a kept session runs `DROP VIEW` only.
+        if !sql.starts_with("DROP VIEW") {
+            refused(&kept, sql);
+        }
+        assert_eq!(column(&kept, "SELECT a FROM v"), ["1"], "{sql}");
+    }
+    for name in ["session.v", "system.session.v", "Session.V"] {
+        run(&kept, &format!("DROP VIEW {name}")).unwrap_or_else(|e| panic!("{name}: {e}"));
+        run(&kept, "SELECT a FROM v").unwrap_err();
+        run(&kept, "CREATE TEMPORARY VIEW v AS SELECT 1 AS a").unwrap();
+    }
+    // A name that is no view of the session is the stored view of a database `session`.
+    assert_eq!(column(&kept, "SELECT a FROM session.stored"), ["5"]);
+    run(&kept, "DROP VIEW session.stored").unwrap();
+    run(&base, "SELECT a FROM session.stored").unwrap_err();
+}
+
 /// Every session of a principal shares the global temporary views, so a no-paths session changes
 /// none, kept or not.
 #[test]

@@ -23,10 +23,7 @@ use krishiv_plan::analyzer::{
 };
 use krishiv_plan::{SourceId, TableRead};
 use krishiv_sql::ast::{DdlName, ExprKind, Literal, Statement, TableOption};
-use krishiv_sql::{
-    ExplainKind, ParserOptions, StatementClass, Target, TargetObject, parse_multipart_identifier,
-    statement_targets,
-};
+use krishiv_sql::{ExplainKind, StatementClass, Target, TargetObject, parse_multipart_identifier};
 
 mod analysis_stage;
 mod app;
@@ -37,6 +34,7 @@ mod kept_session;
 mod no_paths;
 mod own_refusals;
 mod path_prefix;
+mod placement;
 mod quiet_policy;
 mod read_only;
 mod statement_context;
@@ -53,6 +51,7 @@ pub(crate) use kept_session::{MAX_RESTRICTED_VIEWS, is_kept_setting, too_many_vi
 pub use path_prefix::PathPrefixPolicy;
 pub(crate) use path_prefix::same_place;
 pub use path_prefix::{allowed_roots, overlap, resolve_links};
+use placement::required_targets;
 pub(crate) use quiet_policy::QuietPolicy;
 pub use read_only::ReadOnlyPolicy;
 pub use statement_context::StatementContext;
@@ -200,8 +199,8 @@ impl Session {
         {
             return self.add_targets(securables, &stored, env, skip_unplaced);
         }
-        for target in required_targets(statement, &env.parser) {
-            let placed = match self.securables_of(target.object, env) {
+        for (by, target) in required_targets(statement, &env.parser) {
+            let placed = match self.securables_named_by(by, target, env) {
                 Ok(placed) => placed,
                 Err(_) if skip_unplaced => continue,
                 Err(e) => return Err(e),
@@ -302,29 +301,6 @@ pub(crate) fn merge_reads(securables: &mut Vec<SecurableUse>, used: &[SecurableU
     }
 }
 
-/// What `statement` writes, creates or drops and reads without a query (`statement_targets`), plus
-/// `Manage` on the cluster for every `ADMIN` statement (ADR 0046 §4), whatever else it names: what the
-/// session checks before it runs, and what `statement_info` lists. `options` read the text of an
-/// `EXECUTE IMMEDIATE`.
-///
-/// Dynamic SQL (`EXECUTE IMMEDIATE` of text that cannot be placed, reported `ADMIN`) adds no `Manage`
-/// wherever it stands, in a script or under `EXPLAIN ANALYZE` too (`krishiv_sql::needs_cluster_manage`):
-/// the statement it runs is authorized under its own class when it runs (`execute_immediate.rs`).
-fn required_targets<'s>(statement: &'s Statement, options: &ParserOptions) -> Vec<Target<'s>> {
-    let mut targets = statement_targets(statement);
-    if krishiv_sql::needs_cluster_manage(statement, options)
-        && !targets
-            .iter()
-            .any(|t| t.object == TargetObject::Cluster && t.privilege == Privilege::Manage)
-    {
-        targets.push(Target {
-            object: TargetObject::Cluster,
-            privilege: Privilege::Manage,
-        });
-    }
-    targets
-}
-
 /// The parts of a function name as written.
 fn object_parts(name: &krishiv_sql::ast::ObjectName) -> Vec<String> {
     name.parts.iter().map(|p| p.value.clone()).collect()
@@ -372,7 +348,7 @@ impl Session {
                 class,
                 required_targets(statement, &env.parser)
                     .iter()
-                    .map(|t| t.privilege),
+                    .map(|(_, t)| t.privilege),
             )
             .map_err(|e| audit_read_only(&self.state, class, e))?,
             SessionMode::NoPaths | SessionMode::NoPathsBuiltins => {
@@ -576,12 +552,20 @@ impl Session {
         reject_system_namespace(statement).map_err(denied)?;
         let targets = required_targets(statement, &env.parser);
         let mut checked: Vec<(Securable, Privilege)> = Vec::new();
-        for target in targets {
-            let securables = self.securables_of(target.object, env).map_err(denied)?;
+        for (by, target) in targets {
+            let securables = self.securables_named_by(by, target, env).map_err(denied)?;
             // The last one is the folded name when folding changes it: one write, not one per spelling.
             let last = securables.len().saturating_sub(1);
             // A session's own view is no catalog object: only the others are writes.
             let own_view = self.targets_own_view(statement, target.object, env);
+            // A kept session drops its own view as `DROP VIEW v` does, which asks nothing either.
+            if own_view
+                && class == Some(StatementClass::Session)
+                && matches!(statement, Statement::DropPermanentView(_))
+                && self.kept_restricted()
+            {
+                continue;
+            }
             for (i, securable) in securables.into_iter().enumerate() {
                 let securable = self
                     .branch_write_securable(securable, target.privilege, env)
@@ -1279,11 +1263,34 @@ impl Session {
             })
     }
 
-    /// The securables `object` stands for: as written, then folded.
+    /// The securables `object` stands for: as written, then folded. A two-part `global_temp.x` is
+    /// the shared view; [`Self::securables_named_by`] places it as a statement does.
     pub(crate) fn securables_of(
         &self,
         object: TargetObject<'_>,
         env: &QueryEnv,
+    ) -> Result<Vec<Securable>, KrishivError> {
+        self.place(object, env, false)
+    }
+
+    /// [`Self::securables_of`] for `target`, which `statement` names ([`Self::declared_first`]).
+    pub(crate) fn securables_named_by(
+        &self,
+        statement: &Statement,
+        target: Target<'_>,
+        env: &QueryEnv,
+    ) -> Result<Vec<Securable>, KrishivError> {
+        let declared_first = self.declared_first(statement, target.privilege, env);
+        self.place(target.object, env, declared_first)
+    }
+
+    /// [`Self::securables_of`]; with `declared_first` a two-part `global_temp.x` is a name of the
+    /// current declared catalog, if one is current.
+    fn place(
+        &self,
+        object: TargetObject<'_>,
+        env: &QueryEnv,
+        declared_first: bool,
     ) -> Result<Vec<Securable>, KrishivError> {
         let catalogs = &*env.analysis.catalogs;
         let fold = !env.analysis.conf.case_sensitive;
@@ -1293,6 +1300,7 @@ impl Session {
             // and also when a declared catalog has that name: the statement runs on the view.
             if let [namespace, name] = parts
                 && namespace.eq_ignore_ascii_case(GLOBAL_TEMP)
+                && !(declared_first && self.declared_parts(parts.to_vec(), env).is_some())
             {
                 return Ok(TableIdent {
                     catalog: crate::catalog::CATALOG.to_owned(),

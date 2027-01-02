@@ -109,6 +109,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/access/statement_context.rs` `StatementContext`
 - `src/access/app.rs` app sessions (DP-E2): `AppPolicy`, `Session::refuse_app`; `src/auth/scope.rs` `ScopeGuard` (`krishiv.auth.oidc.scopeCheck`); `tests/app_sessions.rs`
 - `src/access/kept_session.rs` `Session::kept_for_statements`: what a restricted session kept between statements also runs
+- `src/access/placement.rs` `required_targets`, `Session::declared_first`: where a two-part `global_temp.x` is placed
 - `src/access/analysis_stage.rs` `AnalysisStage`
 - `src/access/intersection.rs` `IntersectionPolicy`
 - `src/metric_view.rs` `parse_metric_view_yaml`, and `metric_view_outline` for the catalog crates

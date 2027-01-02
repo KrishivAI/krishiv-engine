@@ -59,7 +59,8 @@ impl Session {
     /// Whether this handle runs `statement` beside what the session's mode runs. A `CreateView` is
     /// always local and over a query; the long form is taken only when it means the same (a
     /// `COMMENT` or a `session.` name), so neither a global view nor one over files (`USING`). A
-    /// `DROP VIEW` of a stored view has the class `DDL`.
+    /// `DROP VIEW` of a stored view has the class `DDL`; of an own view it is taken as `v`, `session.v`
+    /// and `system.session.v`, while `DROP TABLE` and a rename of one stay refused.
     pub(super) fn kept_statement(
         &self,
         statement: &Statement,
@@ -70,7 +71,9 @@ impl Session {
             return false;
         }
         match statement {
-            Statement::CreateView(_) | Statement::DropView(_) => true,
+            Statement::CreateView(_) | Statement::DropView(_) | Statement::DropPermanentView(_) => {
+                true
+            }
             // A name that cannot be read is no such view: the mode's refusal stands.
             Statement::CreatePermanentView(v) => {
                 !v.global

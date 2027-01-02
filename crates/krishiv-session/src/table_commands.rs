@@ -740,6 +740,13 @@ impl Session {
                 .forget_view(&view.name, env.analysis.conf.case_sensitive);
             return self.empty_frame().await;
         }
+        // The check may have seen a view of the session by this name and asked nothing more; it has
+        // gone since, so the name is a stored view's now and is checked as one.
+        if self.kept_restricted() && crate::catalog::session_view_name(&parts).is_some() {
+            let stored = krishiv_sql::ast::Statement::DropPermanentView(d.clone());
+            self.authorize_statement(&stored, krishiv_sql::StatementClass::Ddl, &env)
+                .await?;
+        }
         if let Some(done) = self.declared_drop_view(&d.name, d.if_exists, &env).await? {
             return Ok(done);
         }
