@@ -199,9 +199,11 @@ pub struct CallRecorder {
 
 impl CallRecorder {
     /// What [`Self::through`] returns for a wrapper that passes every call on.
-    pub const ALL: [&'static str; 6] = [
+    pub const ALL: [&'static str; 8] = [
         "single_partition",
+        "answered true",
         "runtime_filters",
+        "answered [FilterId(7)]",
         "parked true",
         "parked false",
         "set_turn true",
@@ -217,7 +219,8 @@ impl CallRecorder {
         lock(&self.calls).push(call.into());
     }
 
-    /// Makes each call once on `outer`, a wrapper of this source, and returns those that arrived.
+    /// Makes each call once on `outer`, a wrapper of this source, and returns those that arrived,
+    /// with what `outer` answered where a call has an answer.
     ///
     /// # Errors
     /// The ones of `outer`'s states.
@@ -226,8 +229,10 @@ impl CallRecorder {
         let global = outer.global_state(&ctx)?;
         let mut local = outer.local_state(&ctx, &global)?;
         lock(&self.calls).clear();
-        outer.single_partition(&global);
-        outer.runtime_filters();
+        let single = outer.single_partition(&global);
+        self.note(format!("answered {single}"));
+        let filters = outer.runtime_filters();
+        self.note(format!("answered {filters:?}"));
         outer.parked(&local, true);
         outer.parked(&local, false);
         let turn = Arc::new(ScanTurn::new());
