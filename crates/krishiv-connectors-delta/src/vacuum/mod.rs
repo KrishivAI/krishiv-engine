@@ -26,6 +26,7 @@ use object_store::path::Path;
 mod commits;
 mod compare;
 mod delete;
+mod floor;
 mod inventory;
 pub(crate) mod last_info;
 mod listing;
@@ -40,6 +41,7 @@ pub use compare::Sorter;
 #[cfg(unix)]
 pub use delete::remove_local;
 pub use delete::{remove_object, run_deletes, under};
+pub use floor::{HistoryFloor, Horizon, horizon};
 pub use inventory::{Inventory, InventoryRows};
 pub use last_info::{LAST_VACUUM_INFO, read as read_last_info, write as write_last_info};
 #[cfg(unix)]
@@ -56,6 +58,9 @@ mod commits_tests;
 mod compare_tests;
 #[cfg(test)]
 mod delete_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod floor_tests;
 #[cfg(test)]
 #[cfg(unix)]
 mod inventory_oracle_tests;

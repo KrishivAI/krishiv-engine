@@ -13,6 +13,8 @@
 //! - [`float_aggregate_class`]: which FP aggregates have such an accumulator and which need the touched-group
 //!   recompute (VAR, STDDEV and the other moments); `EXPLAIN INCREMENTAL` and the planner read it.
 //!
+//! - [`ExactSumParts`]: an [`ExactSum`] as plain numbers, one form per value, for a stored state.
+//!
 //! The batch path does not use these: it keeps Spark's own summation order (Spark-observable, unchanged).
 //!
 //! Layout of [`ExactSum`]: a finite `double` is `m * 2^(e)` with an integer `m < 2^53` and `-1074 <= e <= 971`,
@@ -147,6 +149,26 @@ pub struct ExactSum {
     rows: i128,
 }
 
+/// An [`ExactSum`] as plain numbers: equal sums over equally many rows have equal parts, whatever the order of
+/// their updates. The finite part is `±(words[0] + words[1] * 2^64 + ...) * 2^(64 * first - 1074)`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExactSumParts {
+    /// Whether the finite part is below zero; false for zero.
+    pub negative: bool,
+    /// The place of `words[0]`; zero for an empty `words`.
+    pub first: u8,
+    /// The magnitude of the finite part from its lowest nonzero word to its highest; empty for zero.
+    pub words: Vec<u64>,
+    /// Weighted count of NaN rows.
+    pub nan: i128,
+    /// Weighted count of `+Infinity` rows.
+    pub pos_inf: i128,
+    /// Weighted count of `-Infinity` rows.
+    pub neg_inf: i128,
+    /// Weighted count of every non-NULL row, the special values included.
+    pub rows: i128,
+}
+
 impl Default for ExactSum {
     fn default() -> Self {
         Self::new()
@@ -273,20 +295,20 @@ impl ExactSum {
         self.pending = 0;
     }
 
-    /// Adds another sum's state (partial aggregation).
+    /// Adds another sum's state (partial aggregation). The result is normalised, so sums that only grow by merges
+    /// compare equal exactly when their values, special values and rows do.
     ///
     /// # Errors
     /// `INTERNAL_ERROR` when a weighted count overflows `i128`.
     pub fn merge(&mut self, other: &Self) -> Result<(), KernelError> {
-        // Both sides normalised: every limb below the top is in [0, 2^64), so the sums fit and count as
-        // two additions.
+        // Both sides normalised: every limb below the top is in [0, 2^64), so the sums fit.
         self.normalise();
         let mut other_norm = other.clone();
         other_norm.normalise();
         for (a, b) in self.limbs.iter_mut().zip(other_norm.limbs) {
             *a = a.wrapping_add(b);
         }
-        self.pending = 2;
+        self.normalise();
         self.specials.merge(&other.specials)?;
         self.rows = checked(self.rows, other.rows)?;
         Ok(())
@@ -323,6 +345,82 @@ impl ExactSum {
         Ok(())
     }
 
+    /// The limbs of the magnitude, each in `[0, 2^64)` but the top one, and whether the sum is below zero.
+    fn magnitude(&self) -> ([i128; LIMBS], bool) {
+        let mut n = self.clone();
+        n.normalise();
+        let negative = n.limbs[LIMBS - 1] < 0;
+        if negative {
+            for l in &mut n.limbs {
+                *l = l.wrapping_neg();
+            }
+            n.normalise();
+        }
+        (n.limbs, negative)
+    }
+
+    /// The sum as plain numbers, from which [`Self::from_parts`] makes it again.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` when the finite part is past the words, which takes more than `2^64` rows.
+    pub fn to_parts(&self) -> Result<ExactSumParts, KernelError> {
+        let (limbs, negative) = self.magnitude();
+        let mut words = Vec::with_capacity(LIMBS);
+        for limb in limbs {
+            words.push(u64::try_from(limb).map_err(|_| {
+                KernelError::internal("floating-point sum: the sum is past its last word")
+            })?);
+        }
+        let first = words.iter().position(|w| *w != 0);
+        let last = words.iter().rposition(|w| *w != 0);
+        let (first, words) = match (first, last) {
+            (Some(first), Some(last)) => (first, words[first..=last].to_vec()),
+            _ => (0, Vec::new()),
+        };
+        Ok(ExactSumParts {
+            negative,
+            // Below LIMBS: fits.
+            first: u8::try_from(first).unwrap_or(0),
+            words,
+            nan: self.specials.nan,
+            pos_inf: self.specials.pos_inf,
+            neg_inf: self.specials.neg_inf,
+            rows: self.rows,
+        })
+    }
+
+    /// The sum of `parts`; `None` when they are not in the one form [`Self::to_parts`] gives (words past the
+    /// last one, a zero word at either end, a negative zero).
+    #[must_use]
+    pub fn from_parts(parts: &ExactSumParts) -> Option<Self> {
+        let words = &parts.words;
+        let canonical = match (words.first(), words.last()) {
+            (Some(low), Some(high)) => *low != 0 && *high != 0,
+            _ => parts.first == 0 && !parts.negative,
+        };
+        let first = usize::from(parts.first);
+        if !canonical || first.saturating_add(words.len()) > LIMBS {
+            return None;
+        }
+        let mut sum = Self::new();
+        for (limb, word) in sum.limbs.iter_mut().skip(first).zip(words) {
+            let word = i128::from(*word);
+            *limb = if parts.negative {
+                word.wrapping_neg()
+            } else {
+                word
+            };
+        }
+        sum.normalise();
+        sum.specials = Specials {
+            nan: parts.nan,
+            pos_inf: parts.pos_inf,
+            neg_inf: parts.neg_inf,
+        };
+        sum.rows = parts.rows;
+        Some(sum)
+    }
+
     /// Weighted count of non-NULL rows; zero means SUM and AVG are NULL.
     #[must_use]
     pub fn rows(&self) -> i128 {
@@ -335,16 +433,8 @@ impl ExactSum {
         if let Some(v) = self.specials.result() {
             return v;
         }
-        let mut n = self.clone();
-        n.normalise();
-        let negative = n.limbs[LIMBS - 1] < 0;
-        if negative {
-            for l in &mut n.limbs {
-                *l = l.wrapping_neg();
-            }
-            n.normalise();
-        }
-        let magnitude = round_to_f64(&n.limbs);
+        let (limbs, negative) = self.magnitude();
+        let magnitude = round_to_f64(&limbs);
         if negative { -magnitude } else { magnitude }
     }
 

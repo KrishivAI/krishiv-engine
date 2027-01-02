@@ -40,7 +40,7 @@ mod verify;
 use std::collections::VecDeque;
 use std::fmt;
 use std::ops::Range;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ::slatedb::admin::{Admin, CloneBuilder};
@@ -53,7 +53,7 @@ use ::slatedb::{
     KeyValue, VersionedManifest, WriteBatch,
 };
 use bytes::Bytes;
-use futures::future::{BoxFuture, FutureExt as _};
+use futures::future::{BoxFuture, FutureExt as _, Shared};
 use futures::stream::{self, BoxStream, StreamExt as _, TryStreamExt as _};
 use krishiv_common::config::{Config, ConfigValue, STATE_BLOCK_CACHE_BYTES};
 use krishiv_common::error::{
@@ -64,7 +64,7 @@ use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_types::stream::EpochId;
 use object_store::ObjectStore;
 use object_store::path::Path;
-use tokio::task::JoinHandle;
+use tokio::task::{AbortHandle, JoinHandle};
 use uuid::Uuid;
 
 use self::compaction_store::CompactionStore;
@@ -213,6 +213,44 @@ pub struct SlateDbBackend {
     simulation: Option<simulation::Simulation>,
     /// What the sweep's collector passes have seen.
     passes: Arc<Mutex<retention::Passes>>,
+    /// The closes of dropped handles.
+    closing: Closing,
+}
+
+/// The tasks that close dropped handles, for [`StateBackend::settled`] to wait for.
+///
+/// A task stays in the list until it has finished, not until somebody waits for it: several callers may wait at once,
+/// and one that is cancelled must not take the tasks away from the next.
+#[derive(Clone, Default)]
+struct Closing(Arc<Mutex<Vec<Close>>>);
+
+/// The close of one dropped handle.
+struct Close {
+    task: AbortHandle,
+    /// Ready once the task has stopped, however it did, for any number of waiters.
+    stopped: Shared<BoxFuture<'static, ()>>,
+}
+
+impl Closing {
+    fn add(&self, task: JoinHandle<()>) {
+        let mut tasks = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        // A query that never waits must not collect them.
+        tasks.retain(|close| !close.task.is_finished());
+        tasks.push(Close {
+            task: task.abort_handle(),
+            // A close that failed or panicked has stopped too.
+            stopped: task.map(drop).boxed().shared(),
+        });
+    }
+
+    async fn wait(&self) {
+        let stopped: Vec<_> = (self.0.lock().unwrap_or_else(PoisonError::into_inner).iter())
+            .map(|close| close.stopped.clone())
+            .collect();
+        futures::future::join_all(stopped).await;
+        let mut tasks = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        tasks.retain(|close| !close.task.is_finished());
+    }
 }
 
 impl fmt::Debug for SlateDbBackend {
@@ -243,6 +281,7 @@ impl SlateDbBackend {
             #[cfg(feature = "test-slatedb")]
             simulation: None,
             passes: Arc::default(),
+            closing: Closing::default(),
         }
     }
 
@@ -394,7 +433,7 @@ impl SlateDbBackend {
         groups: Range<u32>,
         slots: &StateSlots,
         from: Option<Restore<'_>>,
-    ) -> Result<Box<dyn StateHandle>> {
+    ) -> Result<SlateDbHandle> {
         if groups.start > groups.end || groups.end > KEY_GROUPS {
             return Err(internal(format!("invalid key-group range {groups:?}")));
         }
@@ -500,8 +539,9 @@ impl SlateDbBackend {
             invalid: None,
             broken: None,
             closed: false,
+            closing: self.closing.clone(),
         };
-        Ok(Box::new(handle))
+        Ok(handle)
     }
 }
 
@@ -625,8 +665,11 @@ impl StateBackend for SlateDbBackend {
         slots: &'a StateSlots,
         from: Option<Restore<'a>>,
     ) -> BoxFuture<'a, Result<Box<dyn StateHandle>>> {
-        self.open_handle(ns, generation, groups, slots, from)
-            .boxed()
+        async move {
+            let handle = self.open_handle(ns, generation, groups, slots, from);
+            Ok(Box::new(handle.await?) as Box<dyn StateHandle>)
+        }
+        .boxed()
     }
 
     fn verify<'a>(
@@ -643,6 +686,10 @@ impl StateBackend for SlateDbBackend {
         retained: &'a [StateSnapshot],
     ) -> BoxFuture<'a, Result<SweepReport>> {
         self.sweep_instances(generation, retained).boxed()
+    }
+
+    fn settled(&self) -> BoxFuture<'_, ()> {
+        self.closing.wait().boxed()
     }
 }
 
@@ -783,6 +830,8 @@ struct SlateDbHandle {
     broken: Option<String>,
     /// Whether `close` ran, so that the drop does nothing.
     closed: bool,
+    /// Where the drop leaves its close.
+    closing: Closing,
 }
 
 impl fmt::Debug for SlateDbHandle {
@@ -797,7 +846,8 @@ impl fmt::Debug for SlateDbHandle {
 
 impl Drop for SlateDbHandle {
     fn drop(&mut self) {
-        if let Some(releasing) = self.releasing.take() {
+        let releasing = self.releasing.take();
+        if let Some(releasing) = &releasing {
             releasing.abort();
         }
         // Stops the instance's background tasks. Nothing uncommitted needs saving: a later open restores a
@@ -807,7 +857,13 @@ impl Drop for SlateDbHandle {
         }
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             let db = self.db.clone();
-            drop(rt.spawn(async move { drop(db.close().await) }));
+            self.closing.add(rt.spawn(async move {
+                // It may be in the middle of a write, which `settled` has to outlast too.
+                if let Some(releasing) = releasing {
+                    drop(releasing.await);
+                }
+                drop(db.close().await);
+            }));
         }
     }
 }
@@ -1222,10 +1278,12 @@ impl StateHandle for SlateDbHandle {
     fn close(mut self: Box<Self>) -> BoxFuture<'static, ()> {
         Box::pin(async move {
             // Not waited for to the end: with the store down it would try for ever. The sweep removes the rest.
-            if let Some(releasing) = self.releasing.take() {
+            // It stays in the handle until it has stopped: a close cancelled here leaves it to the drop.
+            if let Some(releasing) = &mut self.releasing {
                 releasing.abort();
                 drop(releasing.await);
             }
+            self.releasing = None;
             let db = self.db.clone();
             // An error leaves nothing to undo: a later open never reuses this instance. A close
             // cancelled half way leaves `closed` false, so the drop starts it again.

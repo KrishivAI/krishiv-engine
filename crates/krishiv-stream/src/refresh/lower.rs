@@ -6,6 +6,7 @@
 //! an operator, or above a change scan, run in its fragment. The root's fragment writes to the view.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::fmt;
 use std::sync::Arc;
 
@@ -66,8 +67,8 @@ pub struct RefreshState {
     pub backend: Arc<dyn StateBackend>,
     /// The checkpoint each operator starts from; empty for a refresh that reads its tables whole.
     pub restore: BTreeMap<OperatorId, RestoreFrom>,
-    /// The slots of each operator's states. Empty for a plan without a checkpoint: its states then take the first
-    /// slots, in the order the operators are built.
+    /// The slots of each operator's states. One that is not here gets slots of its own, which no checkpoint knows:
+    /// for a plan that is only described.
     pub layouts: BTreeMap<OperatorId, OperatorLayout>,
     /// How aggregates are evaluated.
     pub eval: StreamAggregateEval,
@@ -133,7 +134,6 @@ pub fn lower_refresh(
         layouts: state.layouts.clone(),
     };
     let mut cut = Cut {
-        new_slot: state.layouts.is_empty().then_some(0),
         env,
         bind,
         sources: Vec::new(),
@@ -165,8 +165,6 @@ struct Open {
 
 struct Cut<'a, B> {
     env: IvmEnv<'a>,
-    /// The next slot of a plan whose layouts are made here.
-    new_slot: Option<u32>,
     bind: B,
     sources: Vec<Arc<dyn StreamSource>>,
     fragments: Vec<Fragment>,
@@ -250,20 +248,19 @@ impl<B: FnMut(&StreamDeltaScanPlan) -> Result<ChangeBinding>> Cut<'_, B> {
             edges.push(edge);
             schemas.push(schema);
         }
-        if let Some(next) = &mut self.new_slot {
-            let names = ivm_state_names(node, &schemas)?;
+        let mut names = ivm_state_names(node, &schemas)?;
+        if let Entry::Vacant(layout) = self.env.layouts.entry(id) {
             let names = names.iter().map(String::as_str);
-            let layout = OperatorLayout::assign(names, &BTreeMap::new(), next)?;
-            self.env.layouts.insert(id, layout);
+            layout.insert(OperatorLayout::assign(names, &BTreeMap::new(), &mut 0)?);
         }
         let operator = ivm_operator(node, schemas, &self.env)?;
         let (descriptor, rows) = describe(node, &read, &operator.schema())?;
-        let places = self.env.layouts.get(&id).map(|layout| &layout.states);
-        if !places.is_some_and(|places| places.keys().eq(descriptor.states.keys())) {
+        // The slots of the next refresh are given by the names of the descriptor.
+        names.sort_unstable();
+        if !descriptor.states.keys().eq(&names) {
             return Err(internal(format!(
-                "the descriptor of the {} {} does not name the states it writes",
-                node_name(node),
-                id.0
+                "the operator {} keeps the states {names:?}, and its descriptor names others",
+                stage_name(node)
             )));
         }
         if let Some(place) = self.operators.get_mut(at) {

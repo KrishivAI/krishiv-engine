@@ -112,9 +112,20 @@ impl MvRefresher {
         let started_us = now_us();
         let start = Instant::now();
         let mut reasons = RefreshReasons::new(asked(&stored.entry, request.mode));
+        let mut plan_error = None;
+        let mut cost = None;
         let refreshed = session
-            .refresh_once(stored, request.mode, &mut reasons)
+            .refresh_once(
+                stored,
+                request.mode,
+                &mut reasons,
+                &mut plan_error,
+                &mut cost,
+            )
             .await;
+        // Without the reason, the refresh ended with this error: the outcome names it.
+        let recomputed = (reasons.as_slice()).contains(&RefreshReason::IncrementalPlanFailed);
+        let plan_error = plan_error.filter(|_| recomputed);
         let (outcome, source_versions, data_time_after_us) = match &refreshed {
             Ok(Refreshed::Committed {
                 table_version,
@@ -158,6 +169,8 @@ impl MvRefresher {
             outcome: outcome.clone(),
             data_time_before_us,
             data_time_after_us,
+            plan_error,
+            cost,
             rows_are_a_sum: matches!(
                 &refreshed,
                 Ok(Refreshed::Committed {

@@ -179,17 +179,16 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
         "SELECT sum(s) FROM (SELECT a, sum(c) AS s FROM t GROUP BY ROLLUP (a))",
         INCREMENTAL,
     ),
-    // Recompute-touched-groups annotations.
-    (
-        "SELECT i, sum(d) FROM n GROUP BY i",
-        "incremental [recompute_touched_groups(float_aggregate)]",
-    ),
-    // A non-decimal AVG sums in double (Spark 4.2.0 `Average.sumDataType`).
+    // A sum of doubles is kept exactly (ADR 0017), so it takes rows out.
+    ("SELECT i, sum(d) FROM n GROUP BY i", INCREMENTAL),
+    // An AVG divides its exact sum.
     (
         "SELECT i, avg(l), try_avg(i), avg(ti) FROM n GROUP BY i",
-        "incremental [recompute_touched_groups(float_aggregate)]",
+        INCREMENTAL,
     ),
+    ("SELECT i, avg(l), avg(d) FROM n GROUP BY i", INCREMENTAL),
     (
+        // Recompute-touched-groups annotations.
         "SELECT i, stddev(l), avg(f) FROM n GROUP BY i",
         "incremental [recompute_touched_groups(float_aggregate)]",
     ),
@@ -198,7 +197,7 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
         "incremental [recompute_touched_groups(order_dependent_aggregate)]",
     ),
     (
-        "SELECT i, first(s), sum(d) FROM n GROUP BY i",
+        "SELECT i, first(s), stddev(d) FROM n GROUP BY i",
         "incremental [recompute_touched_groups(float_aggregate), \
          recompute_touched_groups(order_dependent_aggregate)]",
     ),
@@ -240,19 +239,20 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
     // whole node recompute, distinct calls included; a fallback call wins over both; a
     // deterministic FILTER on a regular call is linear.
     (
-        "SELECT i, sum(i), sum(d) FROM n GROUP BY i",
+        "SELECT i, sum(i), stddev(d) FROM n GROUP BY i",
+        "incremental [recompute_touched_groups(float_aggregate)]",
+    ),
+    (
+        "SELECT i, count(DISTINCT s), stddev(d) FROM n GROUP BY i",
         "incremental [recompute_touched_groups(float_aggregate)]",
     ),
     (
         "SELECT i, count(DISTINCT s), avg(d) FROM n GROUP BY i",
-        "incremental [recompute_touched_groups(float_aggregate)]",
+        INCREMENTAL,
     ),
+    ("SELECT i, sum(DISTINCT d) FROM n GROUP BY i", INCREMENTAL),
     (
-        "SELECT i, sum(DISTINCT d) FROM n GROUP BY i",
-        "incremental [recompute_touched_groups(float_aggregate)]",
-    ),
-    (
-        "SELECT i, sum(d), median(l) FROM n GROUP BY i",
+        "SELECT i, stddev(d), median(l) FROM n GROUP BY i",
         "incremental [recompute_touched_groups(float_aggregate), \
          recompute_touched_groups(non_linear_aggregate)]",
     ),
@@ -261,7 +261,7 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
         "incremental [recompute_touched_groups(non_linear_aggregate)]",
     ),
     (
-        "SELECT i, sum(d), min(l) FROM n GROUP BY i",
+        "SELECT i, stddev(d), min(l) FROM n GROUP BY i",
         "incremental [recompute_touched_groups(float_aggregate), \
          recompute_touched_groups(non_linear_aggregate)]",
     ),
@@ -518,7 +518,7 @@ fn corpus_classifies_by_the_rule_table() {
 #[test]
 fn annotations_name_the_aggregate_node() {
     // Project(Aggregate(Scan)): the aggregate is node 1 in pre-order.
-    let plan = support::resolve("SELECT i, sum(d) FROM n GROUP BY i", &support::ctx());
+    let plan = support::resolve("SELECT i, stddev(d) FROM n GROUP BY i", &support::ctx());
     let Classification::Incremental { annotations, .. } = classify(&plan) else {
         panic!("not incremental");
     };
