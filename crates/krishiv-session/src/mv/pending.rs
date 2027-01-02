@@ -6,8 +6,10 @@ use std::collections::BTreeMap;
 
 use krishiv_common::error::KrishivError;
 
+use crate::mv::choose::same_plan;
+use crate::mv::home::is_newer;
 use crate::mv::refresh::internal;
-use crate::mv::store::{AbandonedRoot, MvState, PendingRoot, RootRef, SourceMark};
+use crate::mv::store::{AbandonedRoot, MvEntry, MvState, PendingRoot, RootRef, SourceMark};
 
 /// How long an abandoned root is remembered: as long as the view's table keeps a commit's mark.
 pub(super) const REMEMBER_US: i64 = 14 * 24 * 60 * 60 * 1_000_000;
@@ -27,11 +29,13 @@ pub(super) enum Pending {
     TakeOver,
 }
 
-/// Decides about the pending root of `state` for a refresh whose plan has the fingerprint `plan_fp` and whose
+/// Decides about the pending root of `entry` for a refresh whose plan has the fingerprint `plan_fp` and whose
 /// sources are at `sources`.
 ///
 /// A commit in the table says itself what it read, so it is adopted whatever the sources are now. An epoch that
-/// is only prepared does not: finished later, its rows would be recorded as those of the tables of today.
+/// is only prepared does not: finished later, its rows would be recorded as those of the tables of today. Whether the
+/// versions it read are still in the history of the tables is for the refresh that takes the root over to check, as
+/// only an open source can tell.
 ///
 /// `newest_commit` gives the version of the newest commit with the pending root's mark in the view's table. It is
 /// asked only when the answer matters.
@@ -39,27 +43,26 @@ pub(super) enum Pending {
 /// # Errors
 /// Those of the lookup. Nothing may be concluded from a lookup that failed.
 pub(super) async fn resolve(
-    state: &MvState,
+    entry: &MvEntry,
     plan_fp: &str,
     sources: &BTreeMap<String, SourceMark>,
     newest_commit: impl AsyncFnOnce(&PendingRoot) -> Result<Option<i64>, KrishivError>,
 ) -> Result<Pending, KrishivError> {
+    let state = &entry.state;
     let Some(pending) = &state.pending_root else {
         return Ok(Pending::Nothing);
     };
-    if pending.def_fp != plan_fp {
+    if !same_plan(&pending.def_fp, plan_fp) {
         return Ok(Pending::Abandon);
     }
     if let Some(table_version) = newest_commit(pending).await?
-        && state.table_version.is_none_or(|v| table_version > v)
+        && is_newer(entry, table_version, state.table_version)
     {
         return Ok(Pending::Adopt { table_version });
     }
     let same_tables = !pending.source_reads.is_empty()
         && (pending.source_reads.iter()).all(|(root, began)| {
-            sources
-                .get(root)
-                .is_some_and(|now| now.table_id == began.table_id && now.version >= began.version)
+            (sources.get(root)).is_some_and(|now| now.table_id == began.table_id)
         });
     Ok(if same_tables {
         Pending::TakeOver
@@ -107,7 +110,7 @@ impl MvState {
     }
 
     /// Gives up the pending root. Its refresher may still run elsewhere, so its query id is remembered.
-    pub(super) fn abandon_pending(&mut self, now_us: i64) {
+    pub(crate) fn abandon_pending(&mut self, now_us: i64) {
         if let Some(pending) = self.pending_root.take() {
             self.remember(pending.query_id, now_us);
         }

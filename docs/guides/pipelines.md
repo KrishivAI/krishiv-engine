@@ -75,9 +75,24 @@ for member in plan.members:
 `change` says how the definition differs from the deployed one (`added`, `unchanged`, `definition_changed`, ...).
 `effect` says what a run does to the stored data: `none`, `initial`, `full` or `keep`.
 A run's record says what each dataset's refresh was, in `refresh_kind` (`initial`, `incremental` or `full`), and why in
-`refresh_reasons`: in Python, in the CLI's `--json` and, as `refreshKind` and `refreshReasons`, in Node.js. The admin API
-leaves them out. A refresh that recomputed a dataset the run planned as incremental is `full`, with the reason
+`refresh_reasons`: in Python, in the CLI's `--json` and, as `refreshKind` and `refreshReasons`, in Node.js and the admin
+API. A refresh that recomputed a dataset the run planned as incremental is `full`, with the reason
 `full_recompute_only`.
+
+A run refreshes a materialized view from what changed in its sources since the last run, when its query allows it, and
+computes it again otherwise. [Incremental views](incremental-views.md) lists the queries and the reasons. The sources may
+be Iceberg or Delta tables. This needs a build with the `delta` and `streaming-state` features; the released packages do
+not have `streaming-state` and compute every view again in full. Some cases to know:
+
+- The saved state lives in the folder `_krishiv_state` under the pipeline's `storage`. A pipeline without a storage
+  folder computes its views again in every run.
+- A source that was rolled back or made again, or whose last read snapshot expired, is read in full once, with the
+  reason `expired_source_snapshot`. Keep the snapshots of a source at least as long as the time between two runs.
+- A view that reads another view of the same pipeline reads what this run wrote. A view of another pipeline is read
+  at its newest version.
+- When another writer changes the table of a view between its refresh and that of a view that reads it, the run may
+  fail and ask to be run again: the second view never mixes both versions.
+- A change of an Iceberg source's columns alone makes no snapshot, so the next run that finds changed rows sees it.
 
 If a table with a dataset's name already exists and no pipeline has written it, the pipeline adopts it, as Spark does.
 You need `MODIFY` on it. The deploy leaves the table as it is, and the plan says so in `lints`: **the first run replaces

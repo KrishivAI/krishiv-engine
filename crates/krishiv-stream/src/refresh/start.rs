@@ -198,3 +198,10 @@ pub fn state_does_not_fit(error: &KrishivError) -> bool {
             | ErrorClass::StateStoreValueSchemaNotCompatible
     )
 }
+
+/// Whether `error` of a refresh says that the history of one of its tables does not have the versions to read: a full
+/// refresh, which reads only the newest one, can still be done.
+#[must_use]
+pub fn history_is_gone(error: &KrishivError) -> bool {
+    error.error_class() == ErrorClass::KrishivTimeTravelNotFound
+}

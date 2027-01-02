@@ -15,7 +15,9 @@ use krishiv_session::pipelines::{
     Definition, DeployRequest, MemberKind, MemberSpec, PipelineGraph, PipelineKey, RunRequest,
     RunStatus, RunTrigger, Surface,
 };
-use krishiv_session::{AccessDecision, AccessPolicy, Principal, Privilege, Securable, Session};
+use krishiv_session::{
+    AccessDecision, AccessPolicy, Principal, PrincipalKind, Privilege, Securable, Session,
+};
 
 use super::read_tests::{pairs, rows, session_under};
 use super::tests::path;
@@ -26,7 +28,7 @@ const TARGET: &str = "SELECT id, name FROM lake.db.t";
 
 /// The test table under `dir`, every field optional: a materialized view's rows may hold nulls,
 /// so its sink refuses a `required` field.
-fn optional_table(dir: &std::path::Path) -> WrittenTable {
+pub(super) fn optional_table(dir: &std::path::Path) -> WrittenTable {
     let mut table = write_table(dir).unwrap();
     for schema in table.metadata["schemas"].as_array_mut().unwrap() {
         for field in schema["fields"].as_array_mut().unwrap() {
@@ -42,7 +44,7 @@ fn session(server: &Server, warehouse: &std::path::Path, write: &str) -> Session
 }
 
 /// [`session`] with more runtime settings.
-fn session_with(
+pub(super) fn session_with(
     server: &Server,
     warehouse: &std::path::Path,
     write: &str,
@@ -74,7 +76,7 @@ fn session_of(
     )
 }
 
-fn sql(s: &Session, text: &str) {
+pub(super) fn sql(s: &Session, text: &str) {
     block_on(async { s.sql(text).await?.collect().await })
         .unwrap_or_else(|e| panic!("{text}: {e}"));
 }
@@ -313,4 +315,74 @@ fn a_not_null_column_is_refused_before_the_query_runs() {
         "{error}"
     );
     assert_eq!(snapshots(&server), 0);
+}
+
+/// Lets everybody do everything, but only `ana` read the table `base`.
+struct BaseIsAnas;
+
+impl AccessPolicy for BaseIsAnas {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        principal: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let denied = privilege == Privilege::Select
+            && principal.name != "ana"
+            && matches!(securable, Securable::Table(t) if t.name == "base");
+        Box::pin(async move {
+            Ok(if denied {
+                AccessDecision::Deny {
+                    reason: "base is ana's".to_owned(),
+                }
+            } else {
+                AccessDecision::Allow
+            })
+        })
+    }
+}
+
+/// As for a view of the session: the owner of a pipeline stores rows of a definer's view only when the owner may read
+/// what the view reads.
+#[test]
+fn a_definers_view_is_stored_only_for_an_owner_who_may_read_its_tables() {
+    let dir = tempfile::tempdir().unwrap();
+    let warehouse = tempfile::tempdir().unwrap();
+    let (server, _lake) = catalog(&optional_table(dir.path()), &[]);
+    let any = session(&server, warehouse.path(), "true");
+    let as_user = |who: &str| {
+        Session::builder()
+            .runtime(Arc::clone(any.runtime()))
+            .principal(Principal::new(who, PrincipalKind::User))
+            .access_policy(Arc::new(BaseIsAnas))
+            .config(
+                "spark.sql.warehouse.dir",
+                warehouse.path().to_str().unwrap(),
+            )
+            .build()
+            .unwrap()
+    };
+    let (ana, bob) = (as_user("ana"), as_user("bob"));
+    sql(
+        &ana,
+        "CREATE TABLE base USING parquet AS SELECT 7L AS id, 'x' AS name",
+    );
+    sql(
+        &ana,
+        "CREATE VIEW dv SQL SECURITY DEFINER AS SELECT id, name FROM base",
+    );
+    assert_eq!(rows(&bob, "SELECT id, name FROM dv"), pairs(&[(7, "x")]));
+
+    let done = deploy(&bob, "SELECT id, name FROM dv").and_then(|()| run(&bob));
+    let error = done.unwrap_err();
+    assert_eq!(
+        error.error_class(),
+        ErrorClass::KrishivInsufficientPermissions,
+        "{error}"
+    );
+    assert_eq!(snapshots(&server), 0, "nothing was stored");
 }

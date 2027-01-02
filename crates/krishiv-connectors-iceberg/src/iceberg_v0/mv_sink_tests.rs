@@ -78,7 +78,7 @@ impl Fixture {
         self.table().mv_sink(ref_name, pool).unwrap().unwrap()
     }
 
-    fn table(&self) -> IcebergTable {
+    pub(super) fn table(&self) -> IcebergTable {
         self.env
             .rt
             .block_on(IcebergTable::load(

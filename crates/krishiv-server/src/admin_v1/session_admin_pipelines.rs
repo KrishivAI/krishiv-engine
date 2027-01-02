@@ -44,6 +44,11 @@ fn member_message(m: &MemberRun) -> PipelineMemberRun {
         refresh_id: m.refresh_id.clone().unwrap_or_default(),
         error_class: m.error_class.clone().unwrap_or_default(),
         downstream: m.downstream,
+        refresh_kind: m
+            .refresh_kind
+            .map(|kind| kind.as_str().to_owned())
+            .unwrap_or_default(),
+        refresh_reasons: m.refresh_reasons.clone(),
     }
 }
 
@@ -454,5 +459,53 @@ impl SessionAdmin {
         Ok(TransferPipelineResponse {
             pipeline: Some(pipeline_message(&status)),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use krishiv_session::EngineRuntime;
+    use krishiv_session::pipelines::{
+        Definition, DeployRequest, MemberKind, MemberSpec, PipelineGraph, RefreshKind, Surface,
+    };
+
+    use super::*;
+
+    /// The record of a real run, with the kind and reasons a later refresh would have.
+    #[tokio::test]
+    async fn a_member_carries_its_refresh_kind_and_reasons() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = format!("file://{}/pipeline", dir.path().display());
+        let owner = Session::builder()
+            .runtime(EngineRuntime::builder().build().unwrap())
+            .build()
+            .unwrap();
+        let name = ["spark_catalog", "default", "totals"].map(str::to_owned);
+        let mut spec = MemberSpec::new(name.to_vec(), MemberKind::MaterializedView);
+        spec.source = Some(Definition::Sql("SELECT 1 AS k".to_owned()));
+        let mut graph = PipelineGraph::default();
+        graph.members.push(spec);
+        let key = PipelineKey::Storage(storage);
+        let pipelines = owner.pipelines();
+        let request = DeployRequest::new(key.clone(), Surface::Sdp, graph);
+        pipelines.deploy(request).await.unwrap();
+        let request = RunRequest::new(key.clone(), RunTrigger::Manual);
+        // The dataset is not an Iceberg table, so its refresh fails; the run is recorded.
+        pipelines.run(request, &mut |_| {}).await.unwrap_err();
+        let runs = pipelines.runs(&key, 1).await.unwrap();
+        let mut member = runs[0].members[0].clone();
+
+        member.refresh_kind = Some(RefreshKind::Full);
+        member.refresh_reasons = vec!["full_refresh_requested".to_owned()];
+        let message = member_message(&member);
+        assert_eq!(message.refresh_kind, "full");
+        assert_eq!(message.refresh_reasons, ["full_refresh_requested"]);
+
+        // A record of before the kind was kept.
+        member.refresh_kind = None;
+        member.refresh_reasons.clear();
+        let message = member_message(&member);
+        assert_eq!(message.refresh_kind, "");
+        assert!(message.refresh_reasons.is_empty());
     }
 }

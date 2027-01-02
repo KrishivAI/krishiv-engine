@@ -860,6 +860,15 @@
           "refreshId": {
             "type": "string"
           },
+          "refreshKind": {
+            "type": "string"
+          },
+          "refreshReasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "status": {
             "type": "string"
           }
@@ -1556,7 +1565,7 @@
   },
   "info": {
     "title": "krishiv.admin.v1",
-    "version": "12"
+    "version": "13"
   },
   "openapi": "3.1.0",
   "paths": {

@@ -45,6 +45,8 @@ mod plans;
 mod policy;
 mod record;
 mod refresh;
+#[cfg(all(feature = "delta", feature = "streaming-state"))]
+mod refresh_incremental;
 pub(crate) mod run;
 mod run_record;
 mod storage;
@@ -663,9 +665,9 @@ impl Pipelines<'_> {
     /// # Errors
     /// `KRISHIV_PIPELINE_NOT_FOUND`, `KRISHIV_PIPELINE_PAUSED`, `KRISHIV_PIPELINE_AWAITING_OWNER`,
     /// `KRISHIV_PIPELINE_DEFINITION_CHANGED` for a changed member without a decision,
-    /// `KRISHIV_PIPELINE_STORAGE_*`, and the first error of a member's refresh. A refresh computes a
-    /// materialized view again in full and replaces its Iceberg table in a declared catalog; any other
-    /// member fails with `KRISHIV_UNSUPPORTED_FEATURE`.
+    /// `KRISHIV_PIPELINE_STORAGE_*`, and the first error of a member's refresh. A refresh writes a
+    /// materialized view into its Iceberg table in a declared catalog, from the changes of its sources where
+    /// that is possible and else again in full; any other member fails with `KRISHIV_UNSUPPORTED_FEATURE`.
     pub async fn run(
         &self,
         request: RunRequest,

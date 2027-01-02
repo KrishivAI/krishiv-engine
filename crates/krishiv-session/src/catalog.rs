@@ -47,6 +47,7 @@ use crate::catalog_registry::DeclaredKey;
 
 mod connectors;
 mod declared;
+pub(crate) mod declared_pins;
 pub(crate) use declared::confined_inputs;
 #[cfg(test)]
 mod declared_tests;
@@ -65,6 +66,10 @@ pub(crate) use self::pinning::pin_temp_tables;
 mod scans;
 mod script_results;
 mod session_catalog;
+#[cfg(feature = "delta")]
+mod source_versions;
+#[cfg(feature = "delta")]
+pub(crate) use source_versions::SourcesRead;
 mod sources;
 mod streaming_leaves;
 pub(crate) use session_catalog::key_of;

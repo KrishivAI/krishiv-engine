@@ -7,16 +7,16 @@ use std::time::Instant;
 
 use krishiv_common::error::KrishivError;
 use krishiv_exec::mv_table::TableVersion;
-use krishiv_plan::ivm::reason::{RefreshReason, RefreshReasons};
+use krishiv_plan::ivm::reason::RefreshReason;
 
-use crate::mv::choose::asked;
 use crate::mv::data_time::now_us;
+use crate::mv::home::{self, Told};
 use crate::mv::refresh::{HISTORY_KEEP, Refreshed, internal, quoted, recorded_error, unsupported};
 use crate::mv::store::{MvName, RefreshOutcome, RefreshRecord, RefreshTrigger};
 use crate::session::Session;
 
 /// The text a skipped refresh has in the history in place of refresh reasons.
-const NO_SOURCE_CHANGE: &str = "no_source_change";
+pub(crate) const NO_SOURCE_CHANGE: &str = "no_source_change";
 
 /// How a refresh was asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,21 +108,16 @@ impl MvRefresher {
             .ok_or_else(|| internal("the materialized view was removed during its refresh"))?;
         let id = stored.entry.id.clone();
         let data_time_before_us = stored.entry.state.data_time_us;
-        let recorded_version = stored.entry.state.table_version;
+        let before = stored.entry.clone();
         let started_us = now_us();
         let start = Instant::now();
-        let mut reasons = RefreshReasons::new(asked(&stored.entry, request.mode));
-        let mut plan_error = None;
-        let mut cost = None;
-        let refreshed = session
-            .refresh_once(
-                stored,
-                request.mode,
-                &mut reasons,
-                &mut plan_error,
-                &mut cost,
-            )
-            .await;
+        let mut told = Told::new(&stored.entry, request.mode);
+        let refreshed = session.refresh_once(stored, request.mode, &mut told).await;
+        let Told {
+            reasons,
+            plan_error,
+            cost,
+        } = told;
         // Without the reason, the refresh ended with this error: the outcome names it.
         let recomputed = (reasons.as_slice()).contains(&RefreshReason::IncrementalPlanFailed);
         let plan_error = plan_error.filter(|_| recomputed);
@@ -188,7 +183,7 @@ impl MvRefresher {
         }
         let table_version = match &outcome {
             RefreshOutcome::Committed { table_version, .. } => Some(*table_version),
-            _ => recorded_version,
+            _ => before.state.table_version,
         };
         let result = RefreshResult {
             refresh_id: crate::session::job_uuid(),
@@ -200,9 +195,8 @@ impl MvRefresher {
                 Ran::Full(reasons.as_slice().to_vec())
             },
             outcome,
-            table_version: table_version
-                .and_then(|v| u64::try_from(v).ok())
-                .map(|version| TableVersion::Delta { version }),
+            // The refresh is done, so what cannot be told of it is no error.
+            table_version: table_version.and_then(|v| home::table_version(&before, v).ok()),
         };
         tracing::debug!(
             target: "krishiv::mv",

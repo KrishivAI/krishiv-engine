@@ -5,7 +5,7 @@
 use arrow_array::RecordBatch;
 use arrow_cast::display::{ArrayFormatter, FormatOptions};
 
-use super::STATE_DIR;
+use crate::mv::STATE_DIR;
 use crate::mv::refresh::tests::sql;
 use crate::mv::store::{MvEntry, MvState, PendingRoot, RefreshRecord, RootRef};
 use crate::session::Session;
@@ -215,7 +215,7 @@ fn rows_removed_without_a_change_data_feed_are_recomputed() {
     w.ok("INSERT INTO p VALUES (1, 12)");
     assert_eq!(w.refresh(query), [""; 0]);
     w.ok("UPDATE p SET v = v + 1 WHERE k = 1");
-    assert_eq!(w.refresh(query), ["expired_source_snapshot"]);
+    assert_eq!(w.refresh(query), ["source_changes_unavailable"]);
     w.ok("INSERT INTO p VALUES (1, 13)");
     assert_eq!(w.refresh(query), [""; 0]);
 }
@@ -295,6 +295,44 @@ fn a_root_without_a_commit_is_taken_over() {
     w.ok("INSERT INTO s VALUES (2, 22)");
     assert_eq!(w.refresh(GROUPED), ["missing_operator_state"]);
     assert_eq!(root(&w.state()).query_id, new.query_id);
+}
+
+/// The prepared epoch read a version the source no longer has: its rows are not followed by the changes of today. The
+/// refresh that began the root may have read it, or one that took the root over.
+#[test]
+fn a_root_ahead_of_its_source_is_not_taken_over() {
+    for taken_over in [false, true] {
+        let w = World::new();
+        w.create("INCREMENTAL AUTO", GROUPED);
+        let done = w.state();
+        let mut left = root(&done).clone();
+        left.query_id = uuid::Uuid::new_v4().to_string();
+        let folder = w.dir.path().join("wh/v").join(STATE_DIR);
+        left.location = (folder.join(&left.query_id).to_str().unwrap()).to_owned();
+        w.edit(|entry| {
+            let mut ahead = pending(&left, &done);
+            if taken_over {
+                ahead.taken_over_at = ahead.source_reads.values().cloned().collect();
+            }
+            let reads: Vec<_> = if taken_over {
+                ahead.taken_over_at.iter_mut().collect()
+            } else {
+                ahead.source_reads.values_mut().collect()
+            };
+            for read in reads {
+                read.version += 10;
+            }
+            entry.state.root = None;
+            entry.state.pending_root = Some(ahead);
+        });
+        w.ok("INSERT INTO s VALUES (2, 22)");
+        assert_eq!(w.refresh(GROUPED), ["missing_operator_state"]);
+        let state = w.state();
+        assert_ne!(root(&state).query_id, left.query_id);
+        assert!((state.abandoned_roots.iter()).any(|old| old.query_id == left.query_id));
+        w.ok("INSERT INTO s VALUES (2, 23)");
+        assert_eq!(w.refresh(GROUPED), [""; 0]);
+    }
 }
 
 /// The same, or the table committed too, and then the source was dropped and created again: the rows the root was
@@ -402,6 +440,116 @@ fn a_source_read_with_options_is_recomputed() {
         w.assert_holds(query);
         assert!(w.state().root.is_none(), "{text}");
     }
+}
+
+/// The version of a table does not say which of its files were there.
+#[test]
+fn a_file_that_was_missing_is_read_when_it_is_back() {
+    const KEY: &str = "spark.sql.files.ignoreMissingFiles";
+    for strict_again in [false, true] {
+        let w = World::new();
+        w.ok(&format!("SET {KEY} = true"));
+        let folder = w.dir.path().join("wh/s/k=2");
+        let away = w.dir.path().join("away");
+        std::fs::rename(&folder, &away).unwrap();
+        w.create("INCREMENTAL AUTO", GROUPED);
+        assert_eq!(texts(&w.ok("SELECT k FROM v")), [["1"]]);
+        std::fs::rename(&away, &folder).unwrap();
+        if strict_again {
+            w.ok(&format!("SET {KEY} = false"));
+        }
+        w.ok("REFRESH MATERIALIZED VIEW v");
+        let held = texts(&w.ok("SELECT k, total FROM v ORDER BY k"));
+        assert_eq!(held, [["1", "21"], ["2", "20"]], "{strict_again}");
+    }
+}
+
+/// What the entry and the session say when two tables change names.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Swapped {
+    Recorded,
+    /// The entry is of a release that did not record which table each name is.
+    NotRecorded,
+    /// No version of a source says what was read of it.
+    MissingFilesIgnored,
+}
+
+/// Each table keeps its id and its versions, but the query means the other one by each name.
+#[test]
+fn a_view_over_two_tables_that_changed_names_is_recomputed() {
+    for (how, new_row, join) in [
+        (Swapped::Recorded, false, "JOIN"),
+        (Swapped::Recorded, false, "LEFT JOIN"),
+        (Swapped::Recorded, true, "JOIN"),
+        (Swapped::Recorded, true, "LEFT JOIN"),
+        (Swapped::NotRecorded, false, "LEFT JOIN"),
+        (Swapped::NotRecorded, true, "LEFT JOIN"),
+        (Swapped::MissingFilesIgnored, false, "LEFT JOIN"),
+        (Swapped::MissingFilesIgnored, true, "LEFT JOIN"),
+    ] {
+        let w = World::new();
+        w.ok(NO_COST_RULE);
+        if how == Swapped::MissingFilesIgnored {
+            w.ok("SET spark.sql.files.ignoreMissingFiles = true");
+        }
+        let named = |name: &str, folder: &str, columns: &str, properties: &str| {
+            let at = w.dir.path().join(folder);
+            let at = at.to_str().unwrap();
+            w.ok(&format!(
+                "CREATE TABLE {name} {columns} USING delta LOCATION '{at}' {properties}"
+            ));
+        };
+        named("a", "x", "(k INT, v INT)", FEED);
+        named("b", "y", "(k INT, v INT)", FEED);
+        w.ok("INSERT INTO a VALUES (1, 10), (2, 20)");
+        w.ok("INSERT INTO b VALUES (1, 100), (3, 300)");
+        let query = format!("SELECT a.k, a.v, b.v AS w FROM a {join} b ON a.k = b.k");
+        w.create("INCREMENTAL AUTO", &query);
+        w.assert_holds(&query);
+        if how == Swapped::NotRecorded {
+            forget_places(&w);
+        }
+        w.ok("DROP TABLE a");
+        w.ok("DROP TABLE b");
+        named("a", "y", "", "");
+        named("b", "x", "", "");
+        if new_row {
+            w.ok("INSERT INTO a VALUES (2, 200)");
+        }
+        let before = w.state().plan_fp.unwrap();
+        // A view that is read past missing files keeps no state to go on from.
+        let expected = match how {
+            Swapped::MissingFilesIgnored => "missing_operator_state",
+            _ => "expired_source_snapshot",
+        };
+        assert_eq!(w.refresh(&query), [expected], "{how:?} {join} {new_row}");
+        // A full refresh that a crash left is taken over only under the same fingerprint.
+        let after = w.state().plan_fp.unwrap();
+        assert!(after.contains('/') && after != before, "{how:?}: {after}");
+    }
+}
+
+/// Makes the view's entry one of a release that did not record which table each name is.
+fn forget_places(w: &World) {
+    w.edit(|entry| {
+        let recorded = entry.state.plan_fp.take().unwrap();
+        let (plan, _) = recorded.split_once('/').expect("the places are recorded");
+        entry.state.plan_fp = Some(plan.to_owned());
+    });
+}
+
+/// It loads, and is computed again once.
+#[test]
+fn an_entry_without_the_tables_of_its_names_is_recomputed_once() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    let full = w.state().plan_fp.unwrap();
+    forget_places(&w);
+    assert_eq!(w.refresh(GROUPED), ["expired_source_snapshot"]);
+    assert_eq!(w.state().plan_fp, Some(full));
+    assert_eq!(w.refresh(GROUPED), ["no_source_change"]);
+    w.ok("INSERT INTO s VALUES (2, 21)");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
 }
 
 /// The process ended after an incremental commit.

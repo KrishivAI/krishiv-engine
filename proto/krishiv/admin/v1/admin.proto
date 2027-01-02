@@ -724,6 +724,12 @@ message PipelineMemberRun {
   string error_class = 4;
   // The run added it because it reads a selected dataset.
   bool downstream = 5;
+  // From revision 13: how it was refreshed, `initial`, `incremental` or `full`. Empty when the
+  // run record does not say.
+  string refresh_kind = 6;
+  // From revision 13: why, when it was not the first or an ordinary refresh, such as
+  // `full_refresh_requested` or `full_recompute_only`.
+  repeated string refresh_reasons = 7;
 }
 
 message ListPipelinesRequest {

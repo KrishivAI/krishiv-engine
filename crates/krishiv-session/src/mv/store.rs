@@ -104,7 +104,8 @@ pub struct MvState {
     /// The number of the last sink commit: the next one is larger.
     pub epoch: u64,
     /// The fingerprint of the analyzed definition the last refresh ran, as
-    /// `<fingerprint version>:<32 hex digits>`.
+    /// `<fingerprint version>:<32 hex digits>`; `/` and 32 more hex digits follow when it is known which table each
+    /// name in the definition was. The text is only for comparing with another one.
     #[serde(default)]
     pub plan_fp: Option<String>,
     /// The view's data time, in microseconds since the Unix epoch: its rows hold every commit
@@ -172,7 +173,7 @@ pub struct PendingRoot {
     pub location: String,
     /// The id of the query that writes it.
     pub query_id: String,
-    /// The fingerprint of the definition the refresh runs, in the form of [`MvState::plan_fp`].
+    /// The fingerprint of the definition the refresh runs, in the form of [`MvState::plan_fp`], for comparing only.
     pub def_fp: String,
     /// The deployment the refresh belongs to; `None` outside a pipeline.
     #[serde(default, skip_serializing_if = "Option::is_none")]

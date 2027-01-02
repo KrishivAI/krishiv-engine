@@ -19,6 +19,7 @@ use krishiv_types::batch::Batch;
 
 use crate::change_source::ChangeSource;
 use crate::error::Result;
+use crate::executor::Executor;
 use crate::mv_table::MvTarget;
 use crate::operator::Sink;
 use crate::operators::{MemoryScan, ScanPushdown, SpilledScan};
@@ -214,13 +215,18 @@ pub trait TableProvider: Send + Sync + fmt::Debug {
     }
 
     /// The sink a refresh writes this table's branch `ref_name` through, reserving its memory in
-    /// `pool`. `None`, the default: the table takes no refresh (a read-only one, or a format
+    /// `pool` and running the reads it needs (the rows an incremental commit replaces) on `executor`. `None`, the default: the table takes no refresh (a read-only one, or a format
     /// without such a sink).
     ///
     /// # Errors
     /// A table the format can write but not as a refresh's target.
-    fn mv_sink(&self, ref_name: &str, pool: Arc<dyn MemoryPool>) -> Result<Option<MvTarget>> {
-        let _ = (ref_name, pool);
+    fn mv_sink(
+        &self,
+        ref_name: &str,
+        pool: Arc<dyn MemoryPool>,
+        executor: Arc<dyn Executor>,
+    ) -> Result<Option<MvTarget>> {
+        let _ = (ref_name, pool, executor);
         Ok(None)
     }
 

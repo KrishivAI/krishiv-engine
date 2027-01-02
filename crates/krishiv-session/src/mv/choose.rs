@@ -60,13 +60,19 @@ pub(super) fn choose(
         .refreshed_def
         .as_ref()
         .is_some_and(|q| *q != found.entry.definition.query);
-    let another_plan = state.plan_fp.as_ref().is_some_and(|p| p != found.plan_fp);
+    let recorded = state.plan_fp.as_deref();
+    let another_plan = recorded.is_some_and(|p| plan_part(p) != plan_part(found.plan_fp));
     if another_query || (state.refreshed_def.is_some() && another_plan) {
         reasons.push(RefreshReason::DefinitionChanged);
     }
     // The reasons so far recompute the view whatever state there is, so its lack is not one.
     if reasons.is_empty() && state.root.is_none() {
         reasons.push(RefreshReason::MissingOperatorState);
+    }
+    // A name in the query is another table now, or may be: its changes are not those of the table the state was built
+    // from.
+    if reasons.is_empty() && recorded.is_some_and(|p| !same_plan(p, found.plan_fp)) {
+        reasons.push(RefreshReason::ExpiredSourceSnapshot);
     }
     reasons.extend(found.sink.reason());
     reasons.retain(|r| r.action(mode) != ModeAction::NotApplicable);
@@ -75,6 +81,27 @@ pub(super) fn choose(
     } else {
         Choice::Full(RefreshReasons::new(reasons))
     })
+}
+
+/// Between the two parts of a recorded fingerprint: the plan's, and the hash of which table each name in it is.
+const PLACES: char = '/';
+
+/// The fingerprint a refresh records: that of its plan, and which table each name in it is, when that is known.
+pub(super) fn with_places(plan: String, places: Option<u128>) -> String {
+    match places {
+        Some(places) => format!("{plan}{PLACES}{places:032x}"),
+        None => plan,
+    }
+}
+
+fn plan_part(fingerprint: &str) -> &str {
+    fingerprint.split_once(PLACES).map_or(fingerprint, |p| p.0)
+}
+
+/// Whether two fingerprints are of one plan over the same tables. One with the tables is not that of one without them:
+/// nothing tells whether the names of an entry that does not record its tables meant the same ones.
+pub(super) fn same_plan(a: &str, b: &str) -> bool {
+    a == b
 }
 
 /// The reasons that hold whatever the refresh finds: a first refresh, and one asked for with `FULL`.

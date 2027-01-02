@@ -381,6 +381,15 @@ impl DeltaReads {
         Ok((recorded_name(&store, &root), at))
     }
 
+    /// The table `source` reads, in the form [`Self::root_version`] gives, without opening it.
+    ///
+    /// # Errors
+    /// As [`Self::root_of`].
+    pub(crate) fn recorded_root(&self, source: &ReadSource) -> Result<String, KrishivError> {
+        let (store, root) = self.root_of(source)?;
+        Ok(recorded_name(&store, &root))
+    }
+
     /// The root `source` reads, and when the version this query reads there was committed;
     /// `None` when that cannot be read. The time is only shown, so it never fails a query.
     ///

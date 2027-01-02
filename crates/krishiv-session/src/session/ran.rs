@@ -55,6 +55,8 @@ pub(super) fn in_running_command<F: Future>(work: F) -> impl Future<Output = F::
     // And the recorded table versions a drift check reads.
     #[cfg(feature = "delta")]
     let work = crate::delta::pins::carried(work);
+    // And the snapshots a pipeline's refresh may read.
+    let work = crate::catalog::declared_pins::carried(work);
     match COMMAND.try_with(Arc::clone) {
         Ok(command) => futures::future::Either::Left(COMMAND.scope(command, work)),
         Err(_) => futures::future::Either::Right(work),

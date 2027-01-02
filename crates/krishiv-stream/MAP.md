@@ -374,7 +374,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   starts an operator the checkpoint does not have with no state; a refresh that reads only changes must not, since the
   view would be wrong with no error, so `lower_assigned` refuses it, and an operator with a state the checkpoint does
   not hold (`new_states`). `state_does_not_fit` tells such refusals, which a
-  full refresh solves, from other errors. `refresh/start/tests.rs`: two refreshes over one checkpoint, and the refusals.
+  full refresh solves, from other errors; `history_is_gone` does so for a source whose changes no longer lead to the version
+  asked for (`refresh/run.rs` asks `ChangeSource::reaches`, since an Iceberg snapshot id says nothing of order). `refresh/start/tests.rs`: two refreshes over one checkpoint, and the refusals.
   `refresh/lost.rs`: `has_checkpoint_of`: whether a root still has the checkpoint of an epoch; without it (gone, or an
   older copy put back) a saved state must not be run on.
   `refresh/run.rs`: `run_refresh` runs one refresh over a view's checkpoint, the only entry the session calls. What a

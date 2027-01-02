@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 use arrow_array::BooleanArray;
 use futures::StreamExt;
 use krishiv_common::config::{ConfigValue, IVM_DRIFT_CHECK_INTERVAL};
-use krishiv_exec::mv_table::{KeyEncoder, MvDelta, commit_delta};
+use krishiv_connectors_delta::commit::RetryLimits;
+use krishiv_connectors_delta::mv::{DeltaMvTable, MvWriter};
+use krishiv_exec::mv_table::{KeyEncoder, MvDelta, TableVersion, commit_delta};
 use krishiv_memory::Reservation;
 use krishiv_types::batch::{Batch, Weights};
 use twox_hash::XxHash3_128;
@@ -306,13 +308,16 @@ impl Session {
             return not_checked("no_source_versions");
         }
         let since = u64::try_from(since).map_err(|_| internal("a negative table version"))?;
-        let tables = &self.query_env().catalog.delta;
-        let sink = sink_state(&entry, tables, &location).await?;
+        let env = Arc::new(self.query_env());
+        let sink = sink_state(&entry, &StoreHome::new(self, &location, Arc::clone(&env))).await?;
         if sink != SinkState::AsRecorded {
             let reason = sink.reason().map(|r| r.to_string());
             return not_checked(reason.as_deref().unwrap_or("commit_not_recorded"));
         }
-        let root = tables.root_text(&crate::table_commands::delta_source(&location))?;
+        let root = env
+            .catalog
+            .delta
+            .root_text(&crate::table_commands::delta_source(&location))?;
         let own = BTreeMap::from([(root, format!("{table_id}@{since}"))]);
         let sources = Arc::new(Pins::parse(&entry.state.source_versions)?);
         let own = Arc::new(Pins::parse(&own)?);
@@ -361,6 +366,11 @@ impl Session {
             let inputs = inputs_of(&analysis).await?;
             if inputs.source_versions.is_none() {
                 return Ok(Err("nondeterministic"));
+            }
+            // The pins hold for Delta tables only: another source could change between two reads of the check.
+            let plan = analysis.analyzed.plan.root();
+            if analysis.env.catalog.delta_versions(plan).await?.is_none() {
+                return Ok(Err("sources_not_delta"));
             }
             // The plan differs when a function, a view or a setting the query uses has changed.
             if unchanged(entry, &inputs).is_none() {

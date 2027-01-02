@@ -11,8 +11,7 @@
 //! a request that finds a waiting run joins it. A run ends with its last caller: dropping the
 //! future of the caller that drives it, or of the last one waiting for it, cancels it.
 //!
-//! The refresh itself is behind [`Refresher`]; the engine's is [`refresh::FullRefresher`]. The
-//! pipeline's tag is not removed yet from tables that left it (`untag_pending`).
+//! The refresh itself is behind [`Refresher`]; the engine's is [`EngineRefresher`]. The pipeline's tag is not removed yet from tables that left it (`untag_pending`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::pin::pin;
@@ -28,6 +27,7 @@ use krishiv_common::error::{
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::WorkloadClass;
 use krishiv_exec::files::PathLocator as _;
+use krishiv_exec::mv_table::TableVersion;
 use krishiv_io::PutIfAbsent;
 use krishiv_plan::analyzer::{Privilege, Securable};
 use serde::{Deserialize, Serialize};
@@ -42,7 +42,7 @@ use super::store::PipelineCatalog;
 use super::store::runs::{LifecycleRefused, RunEnd, StateChange};
 use super::{
     DatasetName, DeployRequest, FlowSpec, MemberSpec, PipelineGraph, PipelineKey, PipelineRun,
-    RunEvent, RunRequest, RunStatus, Surface, deploy, lifecycle, refresh,
+    RunEvent, RunRequest, RunStatus, Surface, deploy, lifecycle,
 };
 use crate::Session;
 
@@ -122,14 +122,34 @@ pub(super) struct RefreshJob<'a> {
     pub(super) member: &'a Member,
     /// The version the run fixed, which holds the member.
     pub(super) deployment: &'a PipelineDeployment,
-    /// What the member needs. [`refresh::FullRefresher`] computes it all again for every kind.
+    /// What the member needs. A refresher may do more: [`MemberRefresh::kind`] says what it did.
     pub(super) kind: RefreshKind,
+    /// The pipeline's storage, in its canonical form.
+    #[cfg_attr(
+        not(all(feature = "delta", feature = "streaming-state")),
+        expect(dead_code, reason = "only the incremental refresh uses it")
+    )]
+    pub(super) storage: Option<&'a str>,
+    /// The table versions the members refreshed earlier in this run committed.
+    pub(super) upstream: &'a BTreeMap<DatasetName, TableVersion>,
 }
 
-/// What refreshes a member and commits the result. Returns the refresh id.
+/// What one refresh did.
+pub(super) struct MemberRefresh {
+    pub(super) refresh_id: String,
+    /// How the data was brought up to date, known for certain only once it was.
+    pub(super) kind: RefreshKind,
+    /// Why, when it was not the planned kind, in addition to the run's own reasons.
+    pub(super) reasons: Vec<String>,
+    /// The version of the member's table that holds the result.
+    pub(super) version: Option<TableVersion>,
+}
+
+/// What refreshes a member and commits the result.
 pub(super) trait Refresher: Send + Sync {
     /// The kind of refresh this refresher does for `member` when the run planned `planned`,
-    /// and why if that is another kind. Records and events carry this one.
+    /// and why if that is another kind, as far as that is known before it runs. The event of its start carries
+    /// this one; the record and the event of its end carry what [`MemberRefresh`] says.
     fn effective(
         &self,
         _member: &Member,
@@ -138,15 +158,28 @@ pub(super) trait Refresher: Send + Sync {
         (planned, None)
     }
 
-    fn refresh<'a>(&'a self, job: RefreshJob<'a>) -> BoxFuture<'a, Result<String, KrishivError>>;
+    /// Called once when a run of `pipeline_id` starts, after its `storage` is known to be the pipeline's own.
+    fn before_run(&self, _session: &Session, _pipeline_id: &str, _storage: Option<&str>) {}
+
+    fn refresh<'a>(
+        &'a self,
+        job: RefreshJob<'a>,
+    ) -> BoxFuture<'a, Result<MemberRefresh, KrishivError>>;
 }
+
+/// The refresher of a run that names no other: this build cannot keep the state of a view.
+#[cfg(not(all(feature = "delta", feature = "streaming-state")))]
+use super::refresh::FullRefresher as EngineRefresher;
+/// The refresher of a run that names no other.
+#[cfg(all(feature = "delta", feature = "streaming-state"))]
+use super::refresh_incremental::IncrementalRefresher as EngineRefresher;
 
 pub(super) async fn run(
     session: &Session,
     request: RunRequest,
     events: &mut (dyn FnMut(RunEvent) + Send),
 ) -> Result<PipelineRun, KrishivError> {
-    run_with(session, request, events, Arc::new(refresh::FullRefresher)).await
+    run_with(session, request, events, Arc::new(EngineRefresher)).await
 }
 
 /// Queues a run and returns its id; the run goes on in a task of its own, which holds the session.
@@ -164,7 +197,7 @@ pub(super) async fn start(session: &Session, request: RunRequest) -> Result<Stri
                 request,
                 &Events(events),
                 Some(queued),
-                &refresh::FullRefresher,
+                &EngineRefresher,
             )
             .await
         });
@@ -205,7 +238,7 @@ pub(super) async fn start_to_end(
     request: RunRequest,
     events: &mut (dyn FnMut(RunEvent) + Send),
 ) -> Result<Ran, KrishivError> {
-    run_to_end(session, request, events, Arc::new(refresh::FullRefresher)).await
+    run_to_end(session, request, events, Arc::new(EngineRefresher)).await
 }
 
 /// Runs on the session's executor and hands the events to the caller as they come.
@@ -630,6 +663,15 @@ impl Snapshot {
     }
 }
 
+/// A refresh of `kind` in the text of an event.
+fn described(kind: RefreshKind) -> &'static str {
+    match kind {
+        RefreshKind::Initial => "first refresh",
+        RefreshKind::Incremental => "refresh",
+        RefreshKind::Full => "full refresh",
+    }
+}
+
 enum Driven {
     Finished,
     /// A `stop` recorded a cancel before the next member.
@@ -650,7 +692,13 @@ async fn drive(
         Arc::clone(&state.policy),
     );
     claim_storage(&owner, snapshot).await?;
+    refresher.before_run(
+        &owner,
+        &snapshot.deployment.pipeline_id,
+        snapshot.storage.as_deref(),
+    );
     let steps = plan(&owner, snapshot, events).await?;
+    let mut committed = BTreeMap::new();
     for Step {
         index,
         kind,
@@ -661,16 +709,11 @@ async fn drive(
         let Some(member) = snapshot.deployment.members.get(index) else {
             continue;
         };
-        let (kind, forced) = refresher.effective(member, kind);
+        let (mut kind, forced) = refresher.effective(member, kind);
         let mut reasons = reasons;
         reasons.extend(forced.map(str::to_owned));
         let store = &state.runtime.catalog_store;
         let name = quoted(&member.ident);
-        let how = match kind {
-            RefreshKind::Initial => "first refresh",
-            RefreshKind::Incremental => "refresh",
-            RefreshKind::Full => "full refresh",
-        };
         // Wait for a slow caller first: a `stop` recorded during the wait keeps the member from starting.
         let slot = events.reserve().await;
         if !store.pipelines(|catalog| catalog.run_may_continue(run)) {
@@ -685,7 +728,7 @@ async fn drive(
             &member.ident,
             kind,
             &reasons,
-            format!("{how} of {name} started{why}"),
+            format!("{} of {name} started{why}", described(kind)),
         );
         let refreshed = refresher
             .refresh(RefreshJob {
@@ -694,8 +737,21 @@ async fn drive(
                 member,
                 deployment: &snapshot.deployment,
                 kind,
+                storage: snapshot.storage.as_deref(),
+                upstream: &committed,
             })
             .await;
+        if let Ok(done) = &refreshed {
+            kind = done.kind;
+            for reason in &done.reasons {
+                if !reasons.contains(reason) {
+                    reasons.push(reason.clone());
+                }
+            }
+            if let Some(version) = &done.version {
+                committed.insert(member.ident.clone(), version.clone());
+            }
+        }
         let done = MemberOutcome {
             member: member.ident.clone(),
             status: if refreshed.is_ok() {
@@ -703,7 +759,7 @@ async fn drive(
             } else {
                 RunStatus::Failed
             },
-            refresh_id: refreshed.as_ref().ok().cloned(),
+            refresh_id: refreshed.as_ref().ok().map(|done| done.refresh_id.clone()),
             error: refreshed.as_ref().err().map(run_error),
             kind: Some(kind),
             reasons: reasons.clone(),
@@ -723,7 +779,7 @@ async fn drive(
             &member.ident,
             kind,
             &reasons,
-            format!("{how} of {name} {ending}"),
+            format!("{} of {name} {ending}", described(kind)),
         );
         refreshed?;
     }

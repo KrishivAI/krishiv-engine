@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Refreshes of materialized views over Delta tables (design `0.4-M3-lake-mvs` §4).
+//! One refresh of a materialized view (design `0.4-M3-lake-mvs` §4), for the views of the view store and, through
+//! [`MvHome`], for those of a pipeline.
 //!
-//! A refresh that commits is a full recompute: the view's query runs as its owner and its rows
-//! overwrite the view's table through the sink's commit protocol, under the view's mark. A plain
-//! `REFRESH` is skipped when the query, its sources' versions and the view's table are all as the
-//! last commit left them (design §8). Not yet built: incremental maintenance, and the marker
-//! commit that keeps an idle view's mark past the table's retention.
+//! [`Session::refresh_entry`] is the one path: it compares the query, its sources' versions and the view's table with
+//! what the last refresh recorded, and skips, maintains the view from its sources' changes (`maintain`), or recomputes
+//! it. A recompute that keeps no state runs here: the query's rows overwrite the view's table through the sink's commit
+//! protocol, under the view's mark. Not yet built: the marker commit that keeps an idle view's mark past the table's
+//! retention.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -14,12 +15,10 @@ use std::sync::Arc;
 use arrow_array::{RecordBatch, RecordBatchOptions};
 use arrow_schema::{DataType, Field, FieldRef, Fields, Schema, SchemaRef};
 use futures::StreamExt as _;
-use krishiv_common::error::{InternalError, KrishivError, TableOrViewAlreadyExists};
-use krishiv_connectors_delta::commit::RetryLimits;
-use krishiv_connectors_delta::mv::{DeltaMvTable, MvWriter};
-use krishiv_exec::mv_table::{
-    MvCommit, MvTable, SinkCommit, SinkMark, TableCheck, TableVersion, commit_overwrite,
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivMvTableMetadataUnsupported, TableOrViewAlreadyExists,
 };
+use krishiv_exec::mv_table::{MvCommit, SinkCommit, SinkMark, TableCheck, commit_overwrite};
 use krishiv_memory::MemoryPool;
 use krishiv_plan::analyzer::Privilege;
 #[cfg(feature = "streaming-state")]
@@ -29,13 +28,18 @@ use krishiv_plan::{FINGERPRINT_VERSION, plan_fingerprint};
 use krishiv_sql::StatementClass;
 use krishiv_sql::ast::Statement;
 
+use crate::catalog::SourcesRead;
+use crate::catalog::declared_pins::{self, Pins};
 use crate::dataframe::{Analysis, DataFrame};
-use crate::mv::choose::{Choice, Found, choose, mode_of};
+use crate::mv::choose::{Choice, Found, choose, mode_of, same_plan, with_places};
 use crate::mv::data_time::{Before, now_us};
+use crate::mv::home::{
+    EntryQuery, MvHome, StoreHome, Told, newest, recorded_version, table_version,
+};
 use crate::mv::refresher::{MvRefresher, RefreshMode, RefreshRequest};
 use crate::mv::store::{
     ENTRY_FORMAT_VERSION, MvDefinition, MvEntry, MvFormat, MvName, MvOwner, MvState, MvStorage,
-    PlanError, RefreshCost, RefreshTrigger, SourceMark, StoredMv,
+    PlanError, RefreshTrigger, SourceMark, StoredMv,
 };
 use crate::result_cache::survey;
 use crate::rows_reservation::RowsReservation;
@@ -79,10 +83,11 @@ pub(super) enum Refreshed {
 /// What a refresh reads, taken before its query runs, so a source that changes during the run is
 /// seen by the next refresh.
 pub(super) struct Inputs {
+    /// Of the plan and of which table each name in it is ([`with_places`]).
     pub(super) plan_fp: String,
     /// `None` when the query's result can change while these do not: it is never skipped.
     pub(super) source_versions: Option<BTreeMap<String, String>>,
-    /// The root of every Delta table read at its latest version, and when that was committed.
+    /// Where every table read at its latest version is, and when that was committed, when that is known.
     sources: Vec<(String, Option<i64>)>,
 }
 
@@ -253,45 +258,75 @@ impl Session {
         position.iter().map(fold).collect()
     }
 
-    /// Refreshes the view when there is something to do: recomputes it and overwrites its table, creating the
-    /// table the first time. `reasons` gets those of a full refresh once they are known, so a refresh that
-    /// fails after that is recorded with them, and `cost` what the cost rule found when it was asked.
+    /// Refreshes a view of the view store when there is something to do, creating its table the first time. `told`
+    /// gets what the refresh finds out about itself as soon as it is known, so one that fails is recorded with it.
     pub(super) async fn refresh_once(
         &self,
         stored: StoredMv,
         mode: RefreshMode,
-        reasons: &mut RefreshReasons,
-        plan_error: &mut Option<PlanError>,
-        cost: &mut Option<RefreshCost>,
+        told: &mut Told,
     ) -> Result<Refreshed, KrishivError> {
-        #[cfg(not(feature = "streaming-state"))]
-        let _ = cost;
+        let location = self.check_refresh(&stored.entry).await?;
+        // Before the query resolves any source, so the data time is never newer than the rows.
+        let before = Before::new(now_us(), &self.runtime().mvs.store.list()?);
+        let (df, analysis) = self
+            .mv_query(
+                &stored.entry.definition.query,
+                Some(&quoted(&stored.entry.name)),
+            )
+            .await?;
+        let home = StoreHome::new(self, &location, Arc::clone(&analysis.env));
+        let query = EntryQuery {
+            df,
+            analysis,
+            before,
+            pins: &Pins::default(),
+        };
+        // Boxed: its future is large, and every caller's would hold it.
+        Box::pin(self.refresh_entry(&home, stored, query, mode, told)).await
+    }
+
+    /// Refreshes the view `stored`, which lives in `home`, with its analyzed `query`: the one path of every view.
+    /// `told` as for [`Self::refresh_once`]. The caller holds the view's refresh lock.
+    pub(super) async fn refresh_entry(
+        &self,
+        home: &dyn MvHome,
+        stored: StoredMv,
+        query: EntryQuery<'_>,
+        mode: RefreshMode,
+        told: &mut Told,
+    ) -> Result<Refreshed, KrishivError> {
         let StoredMv {
             mut entry,
             mut revision,
         } = stored;
-        let location = self.check_refresh(&entry).await?;
-        // Before the query resolves any source, so the data time is never newer than the rows.
-        let before = Before::new(now_us(), &self.runtime().mvs.store.list()?);
-        let (df, analysis) = self
-            .mv_query(&entry.definition.query, Some(&quoted(&entry.name)))
-            .await?;
+        let EntryQuery {
+            df,
+            analysis,
+            before,
+            pins,
+        } = query;
         let inputs = inputs_of(&analysis).await?;
+        // Here for every way to refresh: one that reads through the saved state's plan asks for no pin by name.
+        let plan = analysis.analyzed.plan.root();
+        analysis.env.catalog.check_pinned_names(plan, pins)?;
+        // The versions of today are not what this run reads when a pinned table has moved on.
+        let at_pins = (inputs.source_versions.as_ref()).is_some_and(|read| pins.hold_for(read));
         #[cfg(feature = "streaming-state")]
-        self.settle_pending(&mut entry, &mut revision, mode, &inputs, &location)
+        self.settle_pending(&mut entry, &mut revision, mode, &inputs, home)
             .await?;
-        let sink = sink_state(&entry, &analysis.env.catalog.delta, &location).await?;
+        let sink = sink_state(&entry, home).await?;
         // Without a recorded version the table was not looked at.
         if entry.state.table_version.is_some() {
             #[cfg(feature = "streaming-state")]
-            crate::mv::maintain::delete_old_roots(&location, &entry.state, now_us());
+            crate::mv::maintain::delete_old_roots(home, &entry.state, now_us());
             entry.state.forget_old_roots(now_us());
         }
         let found = Found {
             entry: &entry,
             mode,
             plan_fp: &inputs.plan_fp,
-            sources_unchanged: unchanged(&entry, &inputs).is_some(),
+            sources_unchanged: at_pins && unchanged(&entry, &inputs).is_some(),
             sink,
         };
         #[cfg(feature = "streaming-state")]
@@ -299,21 +334,21 @@ impl Session {
         let choice = choose(&found, || {
             let plan = self
                 .plan_reasons(&analysis, &entry.definition.primary_key)
-                .inspect_err(|e| *plan_error = Some(PlanError::of(e)))?;
+                .inspect_err(|e| told.plan_error = Some(PlanError::of(e)))?;
             #[cfg(feature = "streaming-state")]
             {
                 delta = plan.delta;
             }
             Ok(plan.reasons)
         })?;
-        *reasons = match choice {
+        told.reasons = match choice {
             Choice::Skip => {
                 // Nothing new is also news: the view is now known to be complete up to a later time.
                 let query = entry.definition.query.clone();
                 before.record(&mut entry.state, &query, &inputs.sources);
                 let data_time_us = entry.state.data_time_us;
                 let source_versions = entry.state.source_versions.clone();
-                self.save(entry, revision)?;
+                home.save(entry, revision)?;
                 return Ok(Refreshed::Skipped {
                     source_versions,
                     data_time_us,
@@ -332,8 +367,9 @@ impl Session {
                     versions,
                     entry: &entry,
                     mode,
+                    pins,
                 };
-                Box::pin(self.prepared(&asked, reasons, plan_error, cost)).await?
+                Box::pin(self.prepared(&asked, told)).await?
             }
         {
             let schema = df.schema().await?;
@@ -341,61 +377,65 @@ impl Session {
                 analysis: &analysis,
                 maintained: &prepared.maintained,
                 source_rows: &prepared.source_rows,
-                location: &location,
+                home,
                 schema: nullable_schema(&schema),
                 plan_fp: &inputs.plan_fp,
                 before: &before,
                 sources: &inputs.sources,
             };
             // Boxed: most refreshes of most builds do not get here.
-            return Box::pin(self.refresh_maintained(&view, entry, revision, reasons)).await;
+            return Box::pin(self.refresh_maintained(&view, entry, revision, &mut told.reasons))
+                .await;
         }
-        if reasons.is_empty() {
+        if told.reasons.is_empty() {
             // This build cannot run the delta plan, so state that another build saved is of no use to it.
-            *reasons = RefreshReasons::new([RefreshReason::MissingOperatorState]);
+            told.reasons = RefreshReasons::new([RefreshReason::MissingOperatorState]);
         }
-        if let Some(e) = reasons.mode_error(&quoted(&entry.name), mode_of(&entry.definition)) {
+        if let Some(e) = (told.reasons).mode_error(&quoted(&entry.name), mode_of(&entry.definition))
+        {
             return Err(e);
         }
         // The rows are recorded as the sources' versions, so no cached relation may stand in:
         // `refreshing` above keeps the frame off the relation cache and the result cache. They go to
         // the view and not to the client, so no result cap applies.
-        let (schema, rows, reservation) = mv_rows(df.internal(), &self.state.memory).await?;
+        let rows = mv_rows(df.internal(), &self.state.memory);
+        let (schema, rows, reservation) =
+            declared_pins::scope(Arc::new(pins.clone()), rows).await?;
         let count = rows.iter().map(|b| b.num_rows() as u64).sum();
 
-        let source = crate::table_commands::delta_source(&location);
-        let env = self.query_env();
-        revision = self
-            .view_table(&mut entry, revision, &location, &schema)
-            .await?;
+        revision = home.writable(&mut entry, revision, &schema).await?;
         let table_id = (entry.table_id.clone())
             .ok_or_else(|| internal("the materialized view has no table"))?;
-
-        let writer = MvWriter::new(Arc::clone(&self.state.memory), RetryLimits::default())
-            .with_retention(RETENTION);
-        let table: DeltaMvTable = env.catalog.delta.mv_table(&source)?.with_writer(writer);
-        let mark = SinkMark::new(entry.id.clone(), SINK.to_owned())?;
-        let newest = table.newest_own_commit(&mark).await?;
-        let epoch = newest
+        let table = home.table()?;
+        let epoch = newest(table.as_ref(), &entry.id)
+            .await?
             .map_or(0, |c| c.epoch)
             .max(entry.state.epoch)
             .checked_add(1)
             .ok_or_else(|| internal("the materialized view's epochs are used up"))?;
-        let commit = MvCommit::new(mark, epoch, std::collections::BTreeMap::new());
-        let done = commit_overwrite(&table, &commit, &table_id, schema, rows).await?;
+        let mark = SinkMark::new(entry.id.clone(), SINK.to_owned())?;
+        let commit = MvCommit::new(mark, epoch, BTreeMap::new());
+        let done = commit_overwrite(table.as_ref(), &commit, &table_id, schema, rows).await;
+        // Right after the commit: the table changed even when a later step fails, and a commit whose answer was lost
+        // may be in it.
+        home.changed();
         drop(reservation);
-        let SinkCommit::Committed { version } = done else {
-            return Err(internal(format!(
-                "the full refresh did not commit: {done:?}"
-            )));
+        let version = match done? {
+            SinkCommit::Committed { version } => version,
+            SinkCommit::NotClean(TableCheck::MetadataChanged { change, .. }) => {
+                return Err(KrishivMvTableMetadataUnsupported {
+                    mv_name: quoted(&entry.name),
+                    change: change.to_string(),
+                }
+                .into());
+            }
+            other => {
+                return Err(internal(format!(
+                    "the full refresh did not commit: {other:?}"
+                )));
+            }
         };
-        let TableVersion::Delta { version } = version else {
-            return Err(internal("a Delta commit reported another format's version"));
-        };
-        // Right after the commit: the table changed even when a later step fails.
-        self.refresh_files();
-        let table_version = i64::try_from(version)
-            .map_err(|_| internal("the table version does not fit the catalog entry"))?;
+        let table_version = recorded_version(&version)?;
         entry.state.table_version = Some(table_version);
         entry.state.row_sum = None;
         let query = entry.definition.query.clone();
@@ -410,7 +450,7 @@ impl Session {
         entry.state.source_reads = source_marks(&source_versions)?;
         // This commit saved no state, and the state from before it is not that of the rows now in the table.
         entry.state.abandon_roots(now_us());
-        self.save(entry, revision)?;
+        home.save(entry, revision)?;
         Ok(Refreshed::Committed {
             table_version,
             rows: count,
@@ -596,24 +636,18 @@ impl SinkState {
 
 /// [`SinkState::AsRecorded`] too for a view that has not recorded a table version: there is
 /// nothing to compare with, and its first refresh overwrites whatever is there.
-async fn sink_state(
-    entry: &MvEntry,
-    tables: &crate::delta::DeltaReads,
-    location: &str,
-) -> Result<SinkState, KrishivError> {
+async fn sink_state(entry: &MvEntry, home: &dyn MvHome) -> Result<SinkState, KrishivError> {
     let (Some(since), Some(table_id)) = (entry.state.table_version, entry.table_id.as_deref())
     else {
         return Ok(SinkState::AsRecorded);
     };
-    let since = u64::try_from(since).map_err(|_| internal("a negative table version"))?;
-    let source = crate::table_commands::delta_source(location);
-    let table = tables.mv_table(&source)?;
+    let table = home.table()?;
     // Saved state commits under its query's mark, a recompute without state under the view's.
     let (writer, epoch) = (entry.state.root.as_ref())
         .map_or((&entry.id, entry.state.epoch), |r| (&r.query_id, r.epoch));
     let mark = SinkMark::new(writer.clone(), SINK.to_owned())?;
     let check = table
-        .check(TableVersion::Delta { version: since }, &mark, table_id)
+        .check(table_version(entry, since)?, &mark, table_id)
         .await?;
     Ok(match check {
         TableCheck::HistoryExpired { .. } => SinkState::HistoryExpired,
@@ -635,7 +669,7 @@ async fn sink_state(
 fn unchanged(entry: &MvEntry, inputs: &Inputs) -> Option<BTreeMap<String, String>> {
     let state = &entry.state;
     (state.refreshed_def.as_ref() == Some(&entry.definition.query)
-        && state.plan_fp.as_ref() == Some(&inputs.plan_fp)
+        && (state.plan_fp.as_deref()).is_some_and(|p| same_plan(p, &inputs.plan_fp))
         && inputs.source_versions.as_ref() == Some(&state.source_versions))
     .then(|| state.source_versions.clone())
 }
@@ -664,20 +698,25 @@ async fn inputs_of(analysis: &Analysis) -> Result<Inputs, KrishivError> {
     let env = &analysis.env;
     let plan = &analysis.analyzed.plan;
     let found = survey(plan.root());
-    let source_versions = if found.nondeterministic || found.session_udf || found.observed {
-        None
+    let read = if found.nondeterministic || found.session_udf || found.observed {
+        SourcesRead::default()
     } else {
-        env.catalog.delta_versions(plan.root()).await?
+        env.catalog
+            .source_versions(plan.root(), &env.config)
+            .await?
     };
     Ok(Inputs {
         // The version is part of the value: a fingerprint of another version never compares
         // equal, so a release that changes the walk reads as a changed definition.
-        plan_fp: format!(
-            "{FINGERPRINT_VERSION}:{:032x}",
-            plan_fingerprint(plan, env.analysis.profile, &env.analysis.conf).as_u128()
+        plan_fp: with_places(
+            format!(
+                "{FINGERPRINT_VERSION}:{:032x}",
+                plan_fingerprint(plan, env.analysis.profile, &env.analysis.conf).as_u128()
+            ),
+            read.places_hash(),
         ),
-        source_versions,
-        sources: env.catalog.delta_sources(plan.root()).await?,
+        source_versions: read.versions,
+        sources: env.catalog.source_times(plan.root()).await?,
     })
 }
 

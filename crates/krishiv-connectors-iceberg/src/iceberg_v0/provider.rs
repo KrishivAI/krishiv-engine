@@ -41,14 +41,16 @@ use krishiv_common::config::{
 use krishiv_common::error::{
     InternalError, KrishivError, KrishivIngestUnsupportedTable, KrishivUnsupportedFeature,
 };
+use krishiv_exec::change_source::ChangeSource;
 use krishiv_exec::mv_table::MvTarget;
+use krishiv_exec::physical::ScanNode;
 use krishiv_exec::planner::{
     MetadataAnswer, MetadataQuestion, RowLevelOperation, RowLevelTable, TableCapabilities,
     TableIdentity, TablePartitioning, TableProvider, WriteClustering, WriteMode, WriteRequest,
 };
 use krishiv_exec::{
-    FileScan, FilterPushdown, PushedFilter, ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ScanPushdown,
-    ScanPushdowns, Sink, Source, TakeRows,
+    Executor, FileScan, FilterPushdown, PushedFilter, ROW_FILE_COLUMN, ROW_POSITION_COLUMN,
+    ScanPushdown, ScanPushdowns, Sink, Source, TakeRows,
 };
 use krishiv_io::parquet::ParquetFormat;
 use krishiv_io::split::{FilePartition, SplitConfig};
@@ -61,6 +63,7 @@ use krishiv_memory::MemoryPool;
 use krishiv_optimizer::TableStats;
 
 use super::append::{MAIN_BRANCH, tag_target};
+use super::changes::IcebergChanges;
 use super::commit::CommitTable;
 use super::eq_deletes::{self, EqProjection, FILE_ORDINAL};
 use super::lazy::{
@@ -921,10 +924,37 @@ impl TableProvider for IcebergTableProvider {
         )))
     }
 
+    /// The rows its snapshots added and removed ([`IcebergChanges`]). `None` for a table without a
+    /// committer or read at an older version, and when the read may skip missing or corrupt files, whose
+    /// rows a view could never take back.
+    fn change_source(
+        &self,
+        scan: &ScanNode,
+    ) -> krishiv_exec::Result<Option<Arc<dyn ChangeSource>>> {
+        let options = &self.scan.parts.scan_options;
+        let Some(source) = self.source.as_ref() else {
+            return Ok(None);
+        };
+        if options.ignore_corrupt_files || options.ignore_missing_files {
+            return Ok(None);
+        }
+        let projection = scan.projection.clone();
+        let schema = self.scan.output_schema(&ScanPushdowns {
+            projection: Some(projection.clone()),
+            ..ScanPushdowns::default()
+        })?;
+        let table = source
+            .table
+            .at_metadata(source.table.table.metadata().clone())?;
+        let changes = IcebergChanges::new(table, source.config.clone(), projection, schema);
+        Ok(Some(Arc::new(changes)))
+    }
+
     fn mv_sink(
         &self,
         ref_name: &str,
         pool: Arc<dyn MemoryPool>,
+        executor: Arc<dyn Executor>,
     ) -> krishiv_exec::Result<Option<MvTarget>> {
         let (Some(_), Some(source)) = (self.write.as_ref(), self.source.as_ref()) else {
             return Ok(None);
@@ -933,7 +963,7 @@ impl TableProvider for IcebergTableProvider {
         let sink = source.table.mv_sink(ref_name, pool)?;
         Ok(sink.map(|sink| MvTarget {
             table_id,
-            sink: Arc::new(sink),
+            sink: Arc::new(sink.with_executor(executor)),
         }))
     }
 

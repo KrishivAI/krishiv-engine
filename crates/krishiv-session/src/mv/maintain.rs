@@ -3,7 +3,7 @@
 //! epoch of a triggered stream over the changes of its sources, from the checkpoint its last refresh left.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -16,7 +16,7 @@ use krishiv_common::config::{
 };
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_exec::change_source::ChangeSource;
-use krishiv_exec::mv_table::{MvSink, MvTarget, TableVersion};
+use krishiv_exec::mv_table::{MvSink, MvTarget, SinkCommit, TableVersion};
 use krishiv_exec::physical::{PhysNode, PhysicalPlan, stream_aggregate_rules};
 use krishiv_exec::planner::{PlanningContext, TableProviderResolver, plan_incremental};
 use krishiv_exec::{ExecConfig, QueryContext, QueryId, WorkloadClass};
@@ -37,18 +37,19 @@ use krishiv_stream::recovery::{
 use krishiv_stream::refresh::lost::{has_checkpoint_of, lost_operators};
 use krishiv_stream::refresh::lower::SourceRange;
 use krishiv_stream::refresh::run::{RefreshEnd, RefreshRun, RefreshSource, run_refresh};
-use krishiv_stream::refresh::start::{source_names, state_does_not_fit};
+use krishiv_stream::refresh::start::{history_is_gone, source_names, state_does_not_fit};
 use krishiv_stream::sinks::mv::{MvSinkSpec, MvWrite};
 use krishiv_stream::source_ids::PlanSources;
 use krishiv_types::stream::SinkId;
 use object_store::local::LocalFileSystem;
 
-use super::STATE_DIR;
 use super::choose::mode_of;
+use super::home::{MvHome, Told};
 use super::pending::REMEMBER_US;
 use super::refresh::{internal, quoted};
-use super::store::{MvEntry, MvState, PlanError, SourceMark};
+use super::store::{MvEntry, MvState, PendingRoot, PlanError, SourceMark};
 use super::upkeep::planning_failed;
+use crate::catalog::declared_pins::Pins;
 use crate::dataframe::Analysis;
 use crate::session::Session;
 
@@ -65,6 +66,27 @@ pub(super) struct Source {
     pub(super) changes: Arc<dyn ChangeSource>,
 }
 
+impl Source {
+    /// Whether the changes since `read` lead to the version this refresh reads: it is the same table, whose history
+    /// still holds the version of `read`.
+    async fn goes_on_from(&self, read: &SourceMark) -> Result<bool, KrishivError> {
+        let Ok(from) = i64::try_from(read.version) else {
+            return Ok(false);
+        };
+        if read.table_id != self.table_id {
+            return Ok(false);
+        }
+        let to = krishiv_plan::TableVersion(self.version);
+        match (self.changes)
+            .reaches(krishiv_plan::TableVersion(from), to)
+            .await
+        {
+            Err(e) if history_is_gone(&e) => Ok(false),
+            reached => reached,
+        }
+    }
+}
+
 /// A view that this build can keep up to date from its sources' changes.
 pub(super) struct Maintained {
     plan: PhysicalPlan,
@@ -75,6 +97,59 @@ pub(super) struct Maintained {
 }
 
 impl Maintained {
+    /// Reads the tables that `pins` names, by table id, at its snapshots: those a refresh of the same run committed.
+    pub(super) fn pin(&mut self, pins: &Pins) {
+        for source in &mut self.sources {
+            if let Some(version) = pins.snapshot(&source.table_id) {
+                source.version = version;
+            }
+        }
+    }
+
+    /// Whether the changes since `reads`, by root, lead to the versions this refresh reads, for every source.
+    ///
+    /// # Errors
+    /// A table's history that cannot be read.
+    async fn goes_on_from(
+        &self,
+        reads: &BTreeMap<String, SourceMark>,
+    ) -> Result<bool, KrishivError> {
+        for source in &self.sources {
+            let goes_on = match reads.get(&source.root) {
+                Some(read) => source.goes_on_from(read).await?,
+                None => false,
+            };
+            if !goes_on {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether a refresh can go on with the root `pending`: [`Self::goes_on_from`] for what it began at and for what each
+    /// refresh that took it over found, since an epoch may be open at any of them.
+    ///
+    /// # Errors
+    /// A table's history that cannot be read.
+    async fn goes_on_from_root(&self, pending: &PendingRoot) -> Result<bool, KrishivError> {
+        if !self.goes_on_from(&pending.source_reads).await? {
+            return Ok(false);
+        }
+        for mark in &pending.taken_over_at {
+            let mut known = false;
+            for source in (self.sources.iter()).filter(|s| s.table_id == mark.table_id) {
+                known = true;
+                if !source.goes_on_from(mark).await? {
+                    return Ok(false);
+                }
+            }
+            if !known {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     fn reads(&self) -> BTreeMap<String, SourceMark> {
         let read = |source: &Source| {
             let mark = SourceMark {
@@ -100,7 +175,7 @@ pub(super) struct Job<'a> {
     pub(super) table: Arc<dyn MvSink>,
     pub(super) table_id: &'a str,
     /// The table version checked before the refresh, whose rows the changes apply to. `None` replaces the rows.
-    pub(super) checked: Option<u64>,
+    pub(super) checked: Option<TableVersion>,
 }
 
 /// What one run on a checkpoint did.
@@ -109,6 +184,8 @@ pub(super) struct Ran {
     pub(super) epoch: Option<u64>,
     /// The rows it wrote.
     pub(super) rows: u64,
+    /// The version its last commit made; `None` when it wrote nothing.
+    pub(super) committed: Option<TableVersion>,
     /// What the checkpoint has read each source at, by its root.
     pub(super) reads: BTreeMap<String, SourceMark>,
     /// It finished a refresh that another run had begun, so newer versions may be left to read.
@@ -131,27 +208,22 @@ impl From<KrishivError> for Stopped {
     }
 }
 
-/// A new checkpoint of the view at `location`: its folder and its query's id.
-fn new_root(location: &str) -> Result<(String, String), KrishivError> {
+/// A new checkpoint of the view in `home`: its folder and its query's id.
+fn new_root(home: &dyn MvHome) -> Result<(String, String), KrishivError> {
     let id = uuid::Uuid::new_v4().to_string();
-    let folder = root_folder(location, &id)
+    let folder = (home.root_folder(&id))
         .ok_or_else(|| internal("a materialized view outside the local filesystem"))?;
     Ok((folder.to_string_lossy().into_owned(), id))
 }
 
-fn root_folder(location: &str, query_id: &str) -> Option<PathBuf> {
-    let table = url::Url::parse(location).ok()?.to_file_path().ok()?;
-    Some(table.join(STATE_DIR).join(query_id))
-}
-
-/// Deletes the checkpoints of the view at `location` that [`MvState::forget_old_roots`] is about to forget.
+/// Deletes the checkpoints of the view in `home` that [`MvState::forget_old_roots`] is about to forget.
 /// One that stays only takes room.
-pub(super) fn delete_old_roots(location: &str, state: &MvState, now_us: i64) {
+pub(super) fn delete_old_roots(home: &dyn MvHome, state: &MvState, now_us: i64) {
     let old = (state.abandoned_roots.iter())
         .filter(|root| now_us.saturating_sub(root.abandoned_us) > REMEMBER_US)
         // Only ever a folder this module named.
         .filter(|root| uuid::Uuid::try_parse(&root.query_id).is_ok());
-    for folder in old.filter_map(|root| root_folder(location, &root.query_id)) {
+    for folder in old.filter_map(|root| home.root_folder(&root.query_id)) {
         match std::fs::remove_dir_all(&folder) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 tracing::warn!(target: "krishiv::mv", error = %e,
@@ -175,28 +247,31 @@ pub(super) fn root_at<'v>(
     roots.next().is_none().then_some(root.as_str())
 }
 
-/// Why the saved state cannot go on from what it has read, if it cannot: a source is another table now, or was
-/// taken back to an older version.
-pub(super) fn lost_source(state: &MvState, maintained: &Maintained) -> Option<RefreshReason> {
-    let goes_on = |source: &Source| {
-        state.source_reads.get(&source.root).is_some_and(|read| {
-            read.table_id == source.table_id
-                && i64::try_from(read.version).is_ok_and(|read| read <= source.version)
-        })
-    };
-    (!maintained.sources.iter().all(goes_on)).then_some(RefreshReason::ExpiredSourceSnapshot)
+/// Why the saved state cannot go on from what it has read, if it cannot: a source is another table now, was
+/// taken back to an older version, or its history no longer has the version read.
+///
+/// # Errors
+/// A table's history that cannot be read.
+pub(super) async fn lost_source(
+    state: &MvState,
+    maintained: &Maintained,
+) -> Result<Option<RefreshReason>, KrishivError> {
+    let goes_on = maintained.goes_on_from(&state.source_reads).await?;
+    Ok((!goes_on).then_some(RefreshReason::ExpiredSourceSnapshot))
 }
 
-/// Why a refresh that failed with `error` can still succeed as a recompute with new state, if it can.
+/// Why a refresh that failed with `error` can still succeed as a recompute with new state, if it can. Only for the
+/// errors of a run on a checkpoint: it reads tables through their change sources alone, so a version that is gone was
+/// lost since the check before the run. The version a view's own query names is never one of them.
 pub(super) fn recompute_after(error: &KrishivError) -> Option<RefreshReason> {
     if state_does_not_fit(error) {
         return Some(RefreshReason::MissingOperatorState);
     }
     match error.error_class() {
         ErrorClass::KrishivStreamCommitMarkLost => Some(RefreshReason::MissingOperatorState),
-        ErrorClass::DeltaMissingChangeData | ErrorClass::DeltaLogFileNotFound => {
-            Some(RefreshReason::ExpiredSourceSnapshot)
-        }
+        ErrorClass::DeltaMissingChangeData => Some(RefreshReason::SourceChangesUnavailable),
+        ErrorClass::DeltaLogFileNotFound => Some(RefreshReason::ExpiredSourceSnapshot),
+        _ if history_is_gone(error) => Some(RefreshReason::ExpiredSourceSnapshot),
         _ => None,
     }
 }
@@ -217,7 +292,7 @@ impl Session {
     }
 
     /// [`Self::delta_plan`] for a refresh of `entry`. `None` when it cannot be built and the view is recomputed for
-    /// that: `reasons` then say so, and `plan_error` why.
+    /// that: `told` then says so, and why.
     ///
     /// # Errors
     /// Those of [`planning_failed`].
@@ -226,8 +301,7 @@ impl Session {
         analysis: &Analysis,
         delta: &IncrementalPlan,
         entry: &MvEntry,
-        reasons: &mut RefreshReasons,
-        plan_error: &mut Option<PlanError>,
+        told: &mut Told,
     ) -> Result<Option<PhysicalPlan>, KrishivError> {
         let error = match self.delta_plan(analysis, delta) {
             Ok(plan) => return Ok(Some(plan)),
@@ -235,8 +309,9 @@ impl Session {
         };
         let recorded = PlanError::of(&error);
         let failed = planning_failed(mode_of(&entry.definition), &quoted(&entry.name), error)?;
-        *plan_error = Some(recorded);
-        *reasons = RefreshReasons::new(reasons.as_slice().iter().cloned().chain([failed]));
+        told.plan_error = Some(recorded);
+        told.reasons =
+            RefreshReasons::new((told.reasons).as_slice().iter().cloned().chain([failed]));
         Ok(None)
     }
 
@@ -309,9 +384,17 @@ impl Session {
         let end = end?;
         // A refresh that found nothing new stands at the versions it was asked for.
         let reads = lock(&reads).take().unwrap_or_else(|| maintained.reads());
+        let (rows, committed) = match end.commit {
+            Some(report) => match report.commit {
+                SinkCommit::Committed { version } => (report.rows, Some(version)),
+                _ => (report.rows, None),
+            },
+            None => (0, None),
+        };
         Ok(Ran {
             epoch: end.epoch.map(|epoch| epoch.0),
-            rows: end.commit.map_or(0, |commit| commit.rows),
+            rows,
+            committed,
             reads,
             finished_open: end.finished_open,
         })
@@ -374,9 +457,7 @@ impl Session {
             .map(|s| (s.root.clone(), s.table_id.clone()))
             .collect();
         let write = match job.checked {
-            Some(version) => MvWrite::Delta {
-                checked: TableVersion::Delta { version },
-            },
+            Some(checked) => MvWrite::Delta { checked },
             None => MvWrite::Overwrite,
         };
         Ok(RefreshRun {

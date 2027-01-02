@@ -7904,7 +7904,7 @@ pub struct MvState {
 | `table_version` | `Option<i64>` | The view table's version that refresh committed; `None` before the first one. |
 | `refreshed_def` | `Option<String>` | The fingerprint of the definition that refresh ran (design M4 §3.1). |
 | `epoch` | `u64` | The number of the last sink commit: the next one is larger. |
-| `plan_fp` | `Option<String>` | The fingerprint of the analyzed definition the last refresh ran, as<br>`<fingerprint version>:<32 hex digits>`. |
+| `plan_fp` | `Option<String>` | The fingerprint of the analyzed definition the last refresh ran, as<br>`<fingerprint version>:<32 hex digits>`; `/` and 32 more hex digits follow when it is known which table each<br>name in the definition was. The text is only for comparing with another one. |
 | `data_time_us` | `Option<i64>` | The view's data time, in microseconds since the Unix epoch: its rows hold every commit<br>of its sources up to then. `None` when unknown. A refresh that finds nothing new moves it. |
 | `source_commit_time_us` | `Option<i64>` | When the newest source commit it read was made, in microseconds since the Unix epoch;<br>`None` when no source tells. |
 | `root` | `Option<RootRef>` | The saved state an incremental refresh continues from; `None` when there is none. |
@@ -8185,7 +8185,7 @@ pub struct PendingRoot {
 |------|------|---------------|
 | `location` | `String` | Its location. |
 | `query_id` | `String` | The id of the query that writes it. |
-| `def_fp` | `String` | The fingerprint of the definition the refresh runs, in the form of [`MvState::plan_fp`]. |
+| `def_fp` | `String` | The fingerprint of the definition the refresh runs, in the form of [`MvState::plan_fp`], for comparing only. |
 | `deployment_version` | `Option<u64>` | The deployment the refresh belongs to; `None` outside a pipeline. |
 | `reasons` | `Vec<String>` | The refresh's reasons by name, the primary one first. |
 | `overwrite` | `bool` | Whether the refresh must overwrite the table, not commit the difference to it. |

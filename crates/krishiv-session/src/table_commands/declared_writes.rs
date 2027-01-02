@@ -700,7 +700,11 @@ impl Session {
             .into());
         }
         provider
-            .mv_sink("main", Arc::clone(&self.state.memory))?
+            .mv_sink(
+                "main",
+                Arc::clone(&self.state.memory),
+                Arc::clone(&self.state.runtime.executor),
+            )?
             .ok_or_else(|| no_writes(&loaded))
     }
 

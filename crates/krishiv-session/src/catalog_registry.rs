@@ -975,6 +975,11 @@ impl DeclaredKey {
     pub(crate) fn name(&self) -> &[String] {
         &self.name
     }
+
+    /// Whether the query reads the table as it is, not a branch or a snapshot it names.
+    pub(crate) fn reads_current(&self) -> bool {
+        self.canonical == Canonical::Current
+    }
 }
 
 /// The declared tables one query loaded and opened: the analysis records each table a
