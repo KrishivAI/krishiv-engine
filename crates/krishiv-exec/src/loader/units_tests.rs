@@ -45,9 +45,22 @@ fn costs(units: &[LoaderUnit]) -> Vec<UnitCost> {
         .iter()
         .map(|unit| UnitCost {
             stored: unit.bytes.end,
-            decoding: 0,
+            ..UnitCost::default()
         })
         .collect()
+}
+
+/// Counts and measures `units` as a plan does.
+async fn size_units(
+    reader: &TextReader,
+    units: &mut [LoaderUnit],
+    costs: &[UnitCost],
+    filtered: bool,
+    at_once: usize,
+    pool: Arc<dyn MemoryPool>,
+) -> Result<()> {
+    count_rows(reader, units, filtered, at_once, Arc::clone(&pool)).await?;
+    measure_units(reader, units, costs, filtered, at_once, pool).await
 }
 
 fn pool(limit: u64) -> Arc<dyn MemoryPool> {
@@ -142,7 +155,7 @@ async fn a_text_many_rows_share_is_measured_once_and_not_copied() {
     for filtered in [false, true] {
         let mut units = units(&[(40_960, 256 << 10)]);
         let costs = costs(&units);
-        count_units(&reader, &mut units, &costs, filtered, 1, pool(4 * MIB))
+        size_units(&reader, &mut units, &costs, filtered, 1, pool(4 * MIB))
             .await
             .unwrap();
         let decoded = units[0].size.decoded_bytes;
@@ -162,7 +175,7 @@ async fn one_wide_row_does_not_raise_the_units_of_short_rows() {
     for filtered in [false, true] {
         let mut units = units(&[(1, MIB), (100_000, MIB / 4), (90_000, MIB / 4)]);
         let costs = costs(&units);
-        count_units(&reader, &mut units, &costs, filtered, 2, pool(64 * MIB))
+        size_units(&reader, &mut units, &costs, filtered, 2, pool(64 * MIB))
             .await
             .unwrap();
         let decoded: Vec<u64> = units.iter().map(|u| u.size.decoded_bytes).collect();
@@ -182,7 +195,7 @@ async fn a_unit_without_kept_rows_is_not_measured() {
     };
     let mut units = units(&[(5_000, 8 * MIB), (1_000, 100), (10, 200)]);
     let costs = costs(&units);
-    count_units(&reader, &mut units, &costs, true, 1, pool(MIB))
+    size_units(&reader, &mut units, &costs, true, 1, pool(MIB))
         .await
         .unwrap();
     assert_eq!(*reader.inputs.lock().unwrap(), [1, 2]);
@@ -197,7 +210,7 @@ async fn no_more_reads_are_open_than_asked_for() {
     };
     let mut units = units(&[(10, 100); 50]);
     let costs = costs(&units);
-    count_units(&reader, &mut units, &costs, true, 4, pool(MIB))
+    size_units(&reader, &mut units, &costs, true, 4, pool(MIB))
         .await
         .unwrap();
     assert!((1..=4).contains(&reader.most.load(Ordering::SeqCst)));
@@ -215,7 +228,7 @@ async fn kept_text_is_measured_on_the_largest_unit_too() {
     };
     let mut units = units(&[(5_000, 100), (1_000, 20_000)]);
     let costs = costs(&units);
-    count_units(&reader, &mut units, &costs, false, 1, pool(64 * MIB))
+    size_units(&reader, &mut units, &costs, false, 1, pool(64 * MIB))
         .await
         .unwrap();
     let size = units[1].size;
@@ -236,7 +249,7 @@ async fn a_wide_column_the_query_only_reads_makes_no_row_wider() {
     };
     let mut units = units(&[(100_000, 10 * MIB), (1, 9 * MIB), (1, 8 * MIB)]);
     let costs = costs(&units);
-    count_units(&reader, &mut units, &costs, false, 1, pool(64 * MIB))
+    size_units(&reader, &mut units, &costs, false, 1, pool(64 * MIB))
         .await
         .unwrap();
     assert!(units[0].size.bytes >= 800_000);
@@ -257,7 +270,7 @@ async fn a_text_the_read_rows_share_is_not_multiplied_by_the_skipped_ones() {
     };
     let mut units = units(&[(100_000, MIB); 3]);
     let costs = costs(&units);
-    count_units(&reader, &mut units, &costs, true, 1, pool(64 * MIB))
+    size_units(&reader, &mut units, &costs, true, 1, pool(64 * MIB))
         .await
         .unwrap();
     assert_eq!(reader.inputs.lock().unwrap().len(), 1);
@@ -278,14 +291,57 @@ async fn every_unit_covers_what_its_scan_reserves() {
     let costs = [3 * MIB, 5 * MIB].map(|decoding| UnitCost {
         stored: 100,
         decoding,
+        ..UnitCost::default()
     });
     for filtered in [false, true] {
-        count_units(&reader, &mut units, &costs, filtered, 1, pool(MIB))
+        size_units(&reader, &mut units, &costs, filtered, 1, pool(MIB))
             .await
             .unwrap();
         let decoded: Vec<u64> = units.iter().map(|u| u.size.decoded_bytes).collect();
         assert_eq!(decoded, [3 * MIB + 100, 5 * MIB + 100]);
     }
-    let error = count_units(&reader, &mut units, &costs[..1], true, 1, pool(MIB)).await;
+    let error = size_units(&reader, &mut units, &costs[..1], true, 1, pool(MIB)).await;
     assert!(error.is_err());
+}
+
+/// Long text compresses to fewer bytes than the short text of the other units,
+/// so the unit that has it is none of the samples. Its uncompressed size gives
+/// it away; the last unit has that from a column the query only reads.
+#[tokio::test]
+async fn long_text_outside_the_samples_is_measured() {
+    let reader = TextReader {
+        text: vec![16, 16, 16, 16 << 10, 16],
+        gives_text: true,
+        ..TextReader::default()
+    };
+    let mut units = units(&[
+        (5_000, 100),
+        (1_000, 20_000),
+        (10, 1_000),
+        (1_000, 150),
+        (1_000, 150),
+    ]);
+    let mut costs = costs(&units);
+    costs[3].uncompressed = 16 * MIB;
+    costs[4].uncompressed = 16 * MIB;
+    size_units(&reader, &mut units, &costs, false, 1, pool(64 * MIB))
+        .await
+        .unwrap();
+    assert!(units[3].size.bytes >= 1_000 * (16 << 10), "{units:?}");
+    assert!(units[4].size.bytes < MIB, "{units:?}");
+}
+
+/// What a scan keeps to skip pages counts only for a query with a filter.
+#[test]
+fn a_cost_has_every_part_of_what_a_scan_holds() {
+    let cost = UnitCost {
+        stored: 1,
+        uncompressed: 1_000,
+        decoding: 20,
+        gaps: 300,
+        rewritten: 4_000,
+        page_skipping: 50_000,
+    };
+    assert_eq!(cost.reserved(false), 4_321);
+    assert_eq!(cost.reserved(true), 54_321);
 }

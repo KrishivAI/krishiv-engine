@@ -219,6 +219,18 @@ impl MetadataNeeds {
     }
 }
 
+/// What the metadata says about some columns of one unit
+/// ([`FileMetadata::unit_weights`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct UnitWeight {
+    /// Their pages without compression. A text that rows share through a
+    /// dictionary counts once.
+    pub uncompressed: u64,
+    /// The most a decoder of the unit alone keeps to skip pages: the
+    /// metadata it reads with and where each page is.
+    pub page_skipping: u64,
+}
+
 /// A file's decoded metadata, cached by the framework. Formats downcast
 /// their own type from `Arc<dyn FileMetadata>` (trait upcasting to
 /// `Arc<dyn Any + Send + Sync>`).
@@ -247,6 +259,12 @@ pub trait FileMetadata: Any + Send + Sync + fmt::Debug {
     fn unit_statistics(&self, index: usize) -> Option<&FileStatistics> {
         let _ = index;
         None
+    }
+    /// The weight of each unit for the columns `columns` of the file, in
+    /// unit order; empty when the format does not record it.
+    fn unit_weights(&self, columns: &[ColumnPath]) -> Vec<UnitWeight> {
+        let _ = columns;
+        Vec::new()
     }
     /// The whole file, when reading the metadata already fetched all of it
     /// (a file no larger than the footer's tail read): a scan takes its
@@ -504,6 +522,15 @@ pub trait Decoder: Send {
     /// decoder asked for last ([`Step::NeedData`]), so the framework can
     /// reserve it before the unit is fetched; 0 if unknown.
     fn next_decode_bytes(&self) -> usize {
+        0
+    }
+
+    /// What the decoder makes of the data it asked for last before it decodes
+    /// it, on top of that data and of
+    /// [`next_decode_bytes`](Self::next_decode_bytes): chunks it rewrites for
+    /// another codec. It is part of [`buffered_bytes`](Self::buffered_bytes)
+    /// once the data is there. Default: nothing.
+    fn rewrite_bytes(&self) -> usize {
         0
     }
 

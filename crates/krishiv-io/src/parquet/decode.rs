@@ -46,7 +46,7 @@ use parquet::arrow::{ProjectionMask, RowNumber};
 use parquet::basic::Compression;
 use parquet::errors::ParquetError;
 use parquet::file::metadata::ParquetMetaDataBuilder;
-use parquet::file::metadata::page_index::PageIndexBuilder;
+use parquet::file::metadata::page_index::{PageIndex, PageIndexBuilder};
 use parquet::file::page_index::offset_index::{OffsetIndexMetaData, PageLocation};
 
 use super::calendar::Guard;
@@ -55,7 +55,7 @@ use super::meta::{ParquetMetadata, spark_read_type};
 use super::page_stage::{Offsets, PageStage};
 use super::row_filter::{CACHE_BYTES, LateMaterialization, Worth};
 use crate::error::{FormatError, FormatResult};
-use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
+use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan, UnitWeight};
 use crate::options::FormatOptions;
 use crate::request::{ColumnPath, Projector, PushdownExpr, RowFilterPolicy, ScanRequest};
 use crate::runtime_filter::ScanFilter;
@@ -1688,6 +1688,51 @@ fn sparse_bytes(sparse: &[SparseChunk]) -> usize {
         .map(|s| s.pages.capacity() * std::mem::size_of::<PageLocation>())
         .sum::<usize>()
         .saturating_add(std::mem::size_of_val(sparse))
+}
+
+/// The most heap bytes one byte of a stored offset index becomes. A page's
+/// location takes 7 bytes at least; read, it is kept twice
+/// ([`Attached::reader`] and [`SparseChunk::pages`]), 24 bytes each. The
+/// optional text size of a page adds 8 bytes and is stored in one at least.
+const OFFSET_INDEX_GROWTH: u64 = 7;
+
+/// [`FileMetadata::unit_weights`](crate::FileMetadata::unit_weights): the
+/// uncompressed sizes of the footer, and what [`ParquetDecoder::attached`]
+/// and [`sparse_bytes`] hold for a row group read alone.
+pub(super) fn unit_weights(meta: &ParquetMetadata, columns: &[ColumnPath]) -> Vec<UnitWeight> {
+    let footer = meta.reader.metadata();
+    let leaves = projection_mask(meta, columns, &[]).1;
+    // Once for the file: it walks every chunk of every row group.
+    let copy = footer.memory_size() as u64;
+    // An entry of the page index (its key with it) and of `sparse`.
+    let entry = 16
+        + std::mem::size_of::<OffsetIndexMetaData>() as u64
+        + std::mem::size_of::<SparseChunk>() as u64;
+    // The index itself, behind an `Arc`.
+    let index = 16 + std::mem::size_of::<PageIndex>() as u64;
+    footer
+        .row_groups()
+        .iter()
+        .map(|rg| {
+            let mut weight = UnitWeight {
+                uncompressed: 0,
+                page_skipping: copy.saturating_add(index),
+            };
+            for c in leaves.iter().filter_map(|&l| rg.columns().get(l)) {
+                let size = u64::try_from(c.uncompressed_size()).unwrap_or(0);
+                weight.uncompressed = weight.uncompressed.saturating_add(size);
+                let stored = c
+                    .offset_index_length()
+                    .and_then(|n| u64::try_from(n).ok())
+                    .unwrap_or(0);
+                weight.page_skipping = weight
+                    .page_skipping
+                    .saturating_add(entry)
+                    .saturating_add(stored.saturating_mul(OFFSET_INDEX_GROWTH));
+            }
+            weight
+        })
+        .collect()
 }
 
 #[cfg(test)]

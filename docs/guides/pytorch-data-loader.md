@@ -34,6 +34,9 @@ plan.save("/shared/run-1.plan")
 rows an epoch leaves out, and for each number of ranks the memory limit Krishiv calculates and the bytes read before
 the first batch. Both numbers are calculated from the files' row groups; see [Not measured yet](#not-measured-yet).
 
+Making a plan reads data. With a filter the query runs once over every row group, to count its rows. Without one a few
+row groups are read for their size, and more when the query gives text or lists that are large once decompressed.
+
 Make the plan once, save it where every rank can read it, and open the same file everywhere. The file holds the names
 of the table's files and the query with its literals, so protect it as you protect the table.
 

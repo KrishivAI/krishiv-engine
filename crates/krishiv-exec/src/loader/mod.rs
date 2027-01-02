@@ -58,8 +58,8 @@ pub use plan::{LoaderPlan, PLAN_FORMAT_VERSION, ReadHash, plan_hash};
 pub use state::{LoaderPosition, LoaderState, STATE_VERSION};
 pub use summary::{READ_HASH_VERSION, loader_settings, read_hashes};
 pub use units::{
-    LoaderUnit, PlanUnitReader, QueryContexts, UnitKind, UnitReader, bind_units, count_units,
-    list_costs, list_units, scan_splits,
+    LoaderUnit, PlanUnitReader, QueryContexts, UnitKind, UnitReader, bind_units, count_rows,
+    list_costs, list_units, measure_units, scan_splits,
 };
 
 use krishiv_common::error::KrishivMlLoaderInvalidArgument;

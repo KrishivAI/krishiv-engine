@@ -9,8 +9,8 @@ use std::sync::Arc;
 use arrow_schema::SchemaRef;
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::loader::{
-    LoaderUnit, PlanUnitReader, QueryContexts, UnitReader, check_query, count_units, list_costs,
-    list_units, loader_settings,
+    LoaderUnit, PlanUnitReader, QueryContexts, UnitReader, check_query, count_rows, list_costs,
+    list_units, loader_settings, measure_units,
 };
 use krishiv_exec::physical::{PhysNode, ScanId, SplitFileRef};
 use krishiv_exec::planner::{FileTable, PhysicalPlan};
@@ -136,9 +136,12 @@ impl LoaderFrame {
                 let format = table.format();
                 let (format, options) = (format.as_ref(), table.options());
                 let mut units = list_units(&io, format, &options, files).await?;
+                let reader = reader.as_ref();
+                // The rows first: a file the query keeps nothing of is not opened for its costs.
+                count_rows(reader, &mut units, filtered, at_once, Arc::clone(&pool)).await?;
                 let request = reader.file_request()?;
                 let costs = list_costs(&io, format, &options, &units, &request).await?;
-                count_units(reader.as_ref(), &mut units, &costs, filtered, at_once, pool).await?;
+                measure_units(reader, &mut units, &costs, filtered, at_once, pool).await?;
                 Ok(units)
             })
             .await

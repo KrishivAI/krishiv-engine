@@ -85,7 +85,7 @@ pub use excel::ExcelFormat;
 pub use format::{
     AsyncDecoder, Capabilities, Decoder, Encoder, FileFormat, FileMetadata, Granularity,
     MetadataNeeds, PushReadAt, ReadAt, ScanUnit, ScanUnitMetrics, Splittable, Step, UnitPlan,
-    WrittenFile,
+    UnitWeight, WrittenFile,
 };
 #[cfg(target_os = "linux")]
 pub use io::anchored_dir::AnchoredDir;

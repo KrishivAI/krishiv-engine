@@ -712,6 +712,8 @@ mod tests;
 #[cfg(test)]
 mod type_matrix_tests;
 #[cfg(test)]
+mod unit_cost_tests;
+#[cfg(test)]
 mod unknown_columns_tests;
 #[cfg(test)]
 mod width_tests;

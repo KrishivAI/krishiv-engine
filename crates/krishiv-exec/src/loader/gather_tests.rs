@@ -230,16 +230,13 @@ async fn every_rank_count_and_thread_count_gives_the_order() {
 async fn an_epoch_stays_within_the_memory_bound() {
     let mut units = units().to_vec();
     let costs = vec![UnitCost::default(); units.len()];
-    count_units(
-        &FakeReader::default(),
-        &mut units,
-        &costs,
-        true,
-        4,
-        pool(None),
-    )
-    .await
-    .unwrap();
+    let reader = FakeReader::default();
+    count_rows(&reader, &mut units, true, 4, pool(None))
+        .await
+        .unwrap();
+    measure_units(&reader, &mut units, &costs, true, 4, pool(None))
+        .await
+        .unwrap();
     let sizes: Vec<UnitSize> = units.iter().map(|u| u.size).collect();
     let order = order(true, EpochEnd::Drop);
     for (ranks, threads) in [(1, 1), (1, 24), (2, 4), (4, 1), (4, 24)] {
@@ -286,7 +283,10 @@ async fn narrow_rows_stay_within_the_memory_bound() {
         unit.size.rows = ROWS;
     }
     let costs = vec![UnitCost::default(); units.len()];
-    count_units(&FlagReader, &mut units, &costs, true, 1, pool(None))
+    count_rows(&FlagReader, &mut units, true, 1, pool(None))
+        .await
+        .unwrap();
+    measure_units(&FlagReader, &mut units, &costs, true, 1, pool(None))
         .await
         .unwrap();
     let sizes: Vec<UnitSize> = units.iter().map(|u| u.size).collect();

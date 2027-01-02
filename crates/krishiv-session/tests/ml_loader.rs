@@ -103,6 +103,36 @@ fn a_parquet_folder_opens_with_its_row_groups_counted() {
     assert_eq!(rows, [(10, 3)]);
 }
 
+/// A partition the filter excludes is never read, so a file in it whose column does not fit the
+/// table's type does not stop the plan.
+#[test]
+fn a_file_of_an_excluded_partition_need_not_fit_the_table() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    let s = session();
+    for (part, query) in [
+        ("p=1", "SELECT id FROM range(0, 10, 1, 1)"),
+        (
+            "p=2",
+            "SELECT concat('x', id) AS id FROM range(0, 10, 1, 1)",
+        ),
+    ] {
+        let part = dir.join(part);
+        let rows = block_on(s.sql(query)).unwrap();
+        block_on(rows.write().parquet(part.to_str().unwrap())).unwrap();
+    }
+    let units = |filter: &str| {
+        let reader = s.read().schema_ddl("id BIGINT, p INT").unwrap();
+        let df = reader.parquet([dir.to_str().unwrap()]);
+        let frame = block_on(df.filter_expr(filter).unwrap().loader_frame()).unwrap();
+        block_on(frame.units(true, 2))
+    };
+    let first = units("p = 1").unwrap();
+    assert_eq!(first.iter().map(|u| u.size.rows).sum::<u64>(), 10);
+    // The file is one a read of its partition refuses.
+    assert!(units("p = 2").is_err());
+}
+
 #[test]
 fn the_memory_limit_is_the_smaller_of_the_process_and_the_session() {
     const MIB: u64 = 1 << 20;

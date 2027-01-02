@@ -306,6 +306,14 @@ impl Decoder for LzoDecoder {
         self.inner.next_decode_bytes()
     }
 
+    /// As [`Self::buffered_bytes`] has them once every chunk is held: all
+    /// rewritten chunks, and the scratch for the largest.
+    fn rewrite_bytes(&self) -> usize {
+        let made = self.chunks.iter().map(|c| length(&c.remapped));
+        let scratch = made.clone().max().unwrap_or(0);
+        usize::try_from(made.fold(scratch, u64::saturating_add)).unwrap_or(usize::MAX)
+    }
+
     fn holds_batches(&self) -> bool {
         self.inner.holds_batches()
     }
