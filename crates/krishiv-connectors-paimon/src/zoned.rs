@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What would depend on the zone the library finds for the host.
 //!
-//! The library converts between time types in `TimeZone::system()` of jiff 0.2 and stamps files
-//! with the local time there, and that is silently UTC when it finds no zone. A read whose file
+//! The library converts between time types in jiff 0.2's system zone and stamps files with the
+//! local time there, and that is silently UTC when it finds no zone. A read whose file
 //! needs such a conversion is refused by name, and so is a write while the library's zone is not
 //! the one Spark would use.
 
@@ -100,7 +100,8 @@ fn holds_ltz(data_type: &DataType) -> bool {
 
 /// Refuses a write while the library's zone is not the host's.
 pub(crate) fn check_write(name: &str) -> Result<(), KrishivError> {
-    // As the library does: a zone it cannot find is UTC.
+    // As the library does: a zone it cannot find is UTC. Only its own lookup says what it finds,
+    // so this one use of jiff's global database is listed in `xtask` (`ZONE_PROBES`).
     let library = jiff02::tz::TimeZone::try_system().unwrap_or(jiff02::tz::TimeZone::UTC);
     same_zone(host_zone(), &library, name)
 }

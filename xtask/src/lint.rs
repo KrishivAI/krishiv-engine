@@ -383,6 +383,19 @@ pub const GLOBAL_TZ_LOOKUPS: &[&str] = &[
     "TimeZone::try_system(",
 ];
 
+/// The global lookups that are allowed, as `(file, pattern)`: code that asks what a dependency's
+/// own lookup finds, to refuse where it differs from ours. Its answer is never used as a zone.
+const ZONE_PROBES: &[(&str, &str)] = &[(
+    "crates/krishiv-connectors-paimon/src/zoned.rs",
+    "TimeZone::try_system(",
+)];
+
+/// Whether `pattern` in `file` is one of [`ZONE_PROBES`].
+#[must_use]
+pub fn is_zone_probe(file: &str, pattern: &str) -> bool {
+    ZONE_PROBES.contains(&(file, pattern))
+}
+
 /// Uses of `jiff`'s global zone database in `text`, as `(line, pattern)`.
 #[must_use]
 pub fn global_tz_lookups_in(text: &str) -> Vec<(usize, &'static str)> {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Table formats a program registers with the session (ADR 0087): a format is read and written by name, like
+//! Table formats a program registers with the session: a format is read and written by name, like
 //! `spark.read.format(name).load(path)`, and a declared catalog's table may name one.
 //!
 //! A [`TableFormat`] is registered once, on the engine runtime or the session builder. Each query asks it for one

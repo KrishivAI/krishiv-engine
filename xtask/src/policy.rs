@@ -363,6 +363,9 @@ pub fn run_source_guard(root: &Path) -> Result<(), String> {
             ));
         }
         for (line, pattern) in lint::global_tz_lookups_in(&text) {
+            if lint::is_zone_probe(&rel, pattern) {
+                continue;
+            }
             hits.push(format!(
                 "{rel}:{line}: `{pattern}` reads jiff's global zone database, which can be the host's: use `krishiv_kernels::datetime::bundled_db` (ADR 0028)"
             ));

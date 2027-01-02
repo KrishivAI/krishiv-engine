@@ -3,7 +3,7 @@
 
 use xtask::lint::{
     banned_idents_in, banned_vortex_in, confined_idents_in, global_tz_lookups_in, has_spdx_header,
-    plan_handles_in, unjustified_admin_arms, unsafe_allowed_in, unsafe_lines,
+    is_zone_probe, plan_handles_in, unjustified_admin_arms, unsafe_allowed_in, unsafe_lines,
     unsafe_sites_per_crate, workflow_violations,
 };
 
@@ -248,6 +248,15 @@ fn spdx_header_must_be_near_the_top() {
     assert!(!has_spdx_header(
         "a\nb\nc\nd\ne\n// SPDX-License-Identifier: Apache-2.0\n"
     ));
+}
+
+#[test]
+fn a_zone_probe_is_one_lookup_in_one_file() {
+    let file = "crates/krishiv-connectors-paimon/src/zoned.rs";
+    assert!(is_zone_probe(file, "TimeZone::try_system("));
+    assert!(!is_zone_probe(file, "TimeZone::system("));
+    let other = "crates/krishiv-connectors-paimon/src/sink.rs";
+    assert!(!is_zone_probe(other, "TimeZone::try_system("));
 }
 
 #[test]

@@ -2,7 +2,7 @@
 //! Storage a declared catalog reads directly: the root of a catalog that is a directory, not a server.
 //!
 //! In server mode a root must lie under `krishiv.io.local.allowedRoots` or
-//! `krishiv.io.objectStore.allowedPrefixes`, the same rule a path in a query follows (ADR 0046 §3a).
+//! `krishiv.io.objectStore.allowedPrefixes`, the same rule a path in a query follows.
 
 use std::fmt;
 use std::sync::Arc;
