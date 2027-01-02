@@ -163,6 +163,11 @@ and up to 8 MiB of index, filter and cut parts, or the manifest, which is at mos
 in memory, which the versions share, count in the budget too. Its minimum is 128 MiB, so that both always fit. A single
 row that does not fit there asks the pool for its size, and a refusal is an error as below.
 
+**Range deletes of spilled writes stay in memory**, so that reads need not fetch them. They still count in the budget.
+Once it is full and they take half of it, they go into spill files without rows, under a later part than the writes
+they came with; merges can join such files without memory. Below the limit a spill waits until at least an eighth of
+the budget can move, so that a flush does not make a tiny file each time.
+
 **A large row is not copied for its file.** Every value over 1 MiB stays where the buffer has it, and the file's bytes
 are a list of pieces that refers to it. Such a value is counted once, when it is put, and the 48 MiB are only for what
 is built new: small rows, index, filter and cut parts. So a file with a row of 50 MiB is one create request like any

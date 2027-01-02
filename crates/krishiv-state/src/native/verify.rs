@@ -56,9 +56,13 @@ fn same_file(a: &FileEntry, b: &FileEntry) -> bool {
     *a == b
 }
 
+/// An error and the place of its file in the order of the check.
+type Found = (usize, StoreError);
+
 /// Checks the files of `entries`, each once however many manifests name it, and returns the first error in their
-/// order. `Structure`: size, footer and index, and the index stays in the cache. `Full`: also every other byte. It
-/// always reads the storage, never the cache. The caller keeps the files [pinned](Pins) until this ends.
+/// order: a file of a newer version, which a start must not fall back from, is not hidden by a damaged one after it.
+/// `Structure`: size, footer and index, and the index stays in the cache. `Full`: also every other byte. It always
+/// reads the storage, never the cache. The caller keeps the files [pinned](Pins) until this ends.
 pub(crate) async fn verify(
     reader: &Reader,
     entries: impl IntoIterator<Item = Arc<FileEntry>>,
@@ -66,60 +70,79 @@ pub(crate) async fn verify(
 ) -> Result<(), StoreError> {
     let mut seen: HashMap<Arc<str>, Arc<FileEntry>> = HashMap::new();
     let (mut files, mut large) = (Vec::new(), Vec::new());
-    for entry in entries {
+    let mut first: Option<Found> = None;
+    for (at, entry) in entries.into_iter().enumerate() {
         if let Some(other) = seen.get(&entry.name) {
             if same_file(other, &entry) {
                 continue;
             }
-            return Err(StoreError::Damaged {
+            // The files before it are still checked, those after it cannot have the first error.
+            let error = StoreError::Damaged {
                 file: Arc::clone(&entry.name),
                 cause: "two manifests describe it differently".to_owned(),
-            });
+            };
+            first = Some((at, error));
+            break;
         }
         seen.insert(Arc::clone(&entry.name), Arc::clone(&entry));
         // A block of one large row is read whole: such files go one by one, or eight rows would be in memory.
         if depth == VerifyDepth::Full && u64::from(entry.largest_block) > AHEAD_BYTES {
-            large.push(entry);
+            large.push((at, entry));
         } else {
-            files.push(entry);
+            files.push((at, entry));
         }
     }
     let mut charge = reader.budget().charge();
-    if files.len() > 1 && charge.grow(FILE_BYTES * files.len().min(MAX_FILES)).is_ok() {
-        check_all(reader, files, depth).await?;
+    let small = if files.len() > 1 && charge.grow(FILE_BYTES * files.len().min(MAX_FILES)).is_ok() {
+        check_all(reader, files, depth).await
     } else {
-        check_alone(reader, files, depth).await?;
-    }
+        check_alone(reader, files, depth).await
+    };
     drop(charge);
-    check_alone(reader, large, depth).await
+    if let Err(found) = small {
+        first = Some(found);
+    }
+    // Only a large file before the error found so far can have an earlier one.
+    if let Some((at, _)) = &first {
+        large.retain(|(n, _)| n < at);
+    }
+    if let Err(found) = check_alone(reader, large, depth).await {
+        first = Some(found);
+    }
+    first.map_or(Ok(()), |(_, error)| Err(error))
 }
 
 /// Checks file by file in the reserve of the narrow reads, which get it in between.
 async fn check_alone(
     reader: &Reader,
-    entries: Vec<Arc<FileEntry>>,
+    entries: Vec<(usize, Arc<FileEntry>)>,
     depth: VerifyDepth,
-) -> Result<(), StoreError> {
+) -> Result<(), Found> {
     let budget = reader.budget();
-    for entry in entries {
+    for (at, entry) in entries {
         let _reserve = budget.narrow().await;
         let mut largest = budget.must(FILE_BYTES);
         if depth == VerifyDepth::Full {
             let bytes = usize::try_from(entry.largest_block).unwrap_or(usize::MAX);
-            largest.grow(bytes).map_err(Stop::from)?;
+            let grown = largest.grow(bytes).map_err(Stop::from);
+            grown.map_err(|e| (at, e.into()))?;
         }
-        check_file(reader, &entry, depth).await?;
+        let checked = check_file(reader, &entry, depth).await;
+        checked.map_err(|e| (at, e))?;
     }
     Ok(())
 }
 
 async fn check_all(
     reader: &Reader,
-    entries: Vec<Arc<FileEntry>>,
+    entries: Vec<(usize, Arc<FileEntry>)>,
     depth: VerifyDepth,
-) -> Result<(), StoreError> {
+) -> Result<(), Found> {
     stream::iter(entries)
-        .map(|entry| async move { check_file(reader, &entry, depth).await })
+        .map(|(at, entry)| async move {
+            let checked = check_file(reader, &entry, depth).await;
+            checked.map_err(|e| (at, e))
+        })
         .buffered(MAX_FILES)
         .try_collect()
         .await
