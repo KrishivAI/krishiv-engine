@@ -55,7 +55,7 @@ pub struct VacuumRequest {
     pub lite: bool,
     /// `USING INVENTORY`: the candidates, instead of a listing or a LITE run's log actions.
     pub inventory: Option<Inventory>,
-    /// The readers whose history stays, each at its own version ([`super::floor`]); no `RETAIN`
+    /// The readers whose history stays, each at its own version (`vacuum::floor`); no `RETAIN`
     /// value overrides them. Empty: delta-spark's run.
     pub floors: Vec<HistoryFloor>,
     /// The two retention settings.

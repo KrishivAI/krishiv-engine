@@ -1045,6 +1045,15 @@ fn the_saved_state_of_a_view_is_closed_to_its_readers() {
     let read = |path: &str| format!("SELECT * FROM parquet.`{t}{path}`");
     assert_eq!(ok(&ana, &read("")), 1);
     assert_eq!(ok(&root, &read("/_krishiv_state/q/rows.parquet")), 1);
+    let writers = [
+        ("bob", "MODIFY"),
+        ("eve", "DROP"),
+        ("kim", "SELECT, MODIFY"),
+    ]
+    .map(|(name, held)| {
+        ok(&root, &format!("GRANT {held} ON TABLE t TO user:{name}"));
+        w.user(name)
+    });
     let mut bad = Vec::new();
     for path in [
         "/_krishiv_state",
@@ -1063,7 +1072,9 @@ fn the_saved_state_of_a_view_is_closed_to_its_readers() {
         "/_krishiv_stat[e]/q",
         "/{_krishiv_state,x}/q",
     ] {
-        expect(&ana, &read(path), true, &mut bad);
+        for reader in std::iter::once(&ana).chain(&writers) {
+            expect(reader, &read(path), true, &mut bad);
+        }
     }
     // Nor do the rights to change or drop the view, or its ownership.
     let file = "/_krishiv_state/q/rows.parquet";

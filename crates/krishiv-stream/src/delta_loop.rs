@@ -38,7 +38,8 @@ use crate::delta_join::{
     writes,
 };
 use crate::ivm_state::{
-    Evaluated, Table, concat, epoch_scratch, internal, own_group, refused, resize, take_dropped,
+    Evaluated, Table, concat, epoch_scratch, held_batch_bytes, internal, own_group, refused,
+    resize, take_dropped,
 };
 use crate::late_rows::LateRows;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
@@ -266,9 +267,7 @@ fn delta_bytes(delta: &LoopDelta) -> usize {
 }
 
 fn array_bytes(batches: &[Batch]) -> usize {
-    (batches.iter())
-        .map(|b| b.data().get_array_memory_size() + b.data().num_rows() * 8)
-        .sum()
+    batches.iter().map(held_batch_bytes).sum()
 }
 
 impl StreamDeltaLoop {

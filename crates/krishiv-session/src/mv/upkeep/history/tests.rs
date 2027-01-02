@@ -222,9 +222,10 @@ impl MvStore for NoList {
     }
 
     fn replace(&self, entry: MvEntry, revision: u64) -> Result<Option<u64>, KrishivError> {
-        let mut replaced = self.replaced.lock().unwrap_or_else(PoisonError::into_inner);
-        replaced.push(entry.clone());
-        drop(replaced);
+        self.replaced
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(entry.clone());
         self.views.replace(entry, revision)
     }
 

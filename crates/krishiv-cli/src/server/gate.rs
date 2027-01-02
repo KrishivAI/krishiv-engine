@@ -73,11 +73,15 @@ pub(super) fn open_gate(config: &Config) -> Result<Option<Arc<SessionOpenGate>>,
     let Some(settings) = AccessCheckConfig::from_config(config).map_err(|e| e.to_string())? else {
         return Ok(None);
     };
-    let check = HttpAccessCheck::new(&settings).map_err(|e| e.to_string())?;
-    Ok(Some(Arc::new(SessionOpenGate::new(
-        Arc::new(check),
-        settings.compute_id,
-    ))))
+    let check = Arc::new(HttpAccessCheck::new(&settings).map_err(|e| e.to_string())?);
+    let grants = settings.grants;
+    let gate = SessionOpenGate::new(Arc::<HttpAccessCheck>::clone(&check), settings.compute_id);
+    let gate = if grants {
+        gate.with_grant_keeper(check)
+    } else {
+        gate
+    };
+    Ok(Some(Arc::new(gate)))
 }
 
 #[cfg(test)]

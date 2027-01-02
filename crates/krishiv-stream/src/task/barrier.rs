@@ -231,8 +231,8 @@ pub struct BarrierStep {
     key_load: Vec<KeyLoad>,
     /// Where the late rows go; `None` drops them.
     side: Option<LateRowsWriter>,
-    /// The watermark this chain defines, if any.
-    event_time: Option<EventTime>,
+    /// The watermarks this chain defines, at most one per stage.
+    event_times: Vec<EventTime>,
     /// The epoch late and future rows belong to, and its recorded timestamp. Unlike `epoch` it
     /// stays set during the barrier's drains, where a later stage may still find such rows.
     rows_of: Option<(EpochId, i64)>,
@@ -316,7 +316,7 @@ impl BarrierStep {
             late_rows: BTreeMap::new(),
             key_load: Vec::new(),
             side: None,
-            event_time: None,
+            event_times: Vec::new(),
             rows_of: None,
             bad: None,
             bad_side: None,
@@ -364,8 +364,9 @@ impl BarrierStep {
     /// [`FutureRowsAction::SideOutput`]; its transaction goes into the checkpoint barrier's ack.
     ///
     /// # Errors
-    /// `INTERNAL_ERROR` when the chain has no such stage, and for `SideOutput` without `side` or
-    /// after a stateful stage (which would have seen the rows already).
+    /// `INTERNAL_ERROR` when the chain has no such stage or the stage has a watermark already, and
+    /// for `SideOutput` without `side` or after a stateful stage (which would have seen the rows
+    /// already).
     pub fn with_event_time(
         mut self,
         stage: usize,
@@ -377,6 +378,9 @@ impl BarrierStep {
                 "event times on stage {stage} of a chain of {}",
                 self.slots.len()
             )));
+        }
+        if self.event_times.iter().any(|t| t.stage == stage) {
+            return Err(internal(format!("two watermarks on stage {stage}")));
         }
         if guard
             .policy
@@ -394,7 +398,7 @@ impl BarrierStep {
                 )));
             }
         }
-        self.event_time = Some(EventTime {
+        self.event_times.push(EventTime {
             stage,
             guard,
             side,
@@ -407,7 +411,7 @@ impl BarrierStep {
     /// Reads the event times of `p`, the input of stage `s`, once. Future rows that leave the
     /// query are taken out of the batch.
     async fn read_event_times(&mut self, s: usize, p: &mut Pending) -> Result<(), KrishivError> {
-        let Some(time) = self.event_time.as_mut().filter(|t| t.stage == s) else {
+        let Some(time) = self.event_times.iter_mut().find(|t| t.stage == s) else {
             return Ok(());
         };
         if std::mem::replace(&mut p.timed, true) {
@@ -809,7 +813,7 @@ impl BarrierStep {
                         if let Some(side) = &mut self.side {
                             prepared.push(side.prepare(b.epoch).await?);
                         }
-                        if let Some(side) = self.event_time.as_mut().and_then(|t| t.side.as_mut()) {
+                        for side in self.event_times.iter_mut().filter_map(|t| t.side.as_mut()) {
                             prepared.push(side.prepare(b.epoch).await?);
                         }
                         if let Some(side) = &mut self.bad_side {
@@ -833,10 +837,13 @@ impl BarrierStep {
     }
 
     fn take_ack_of(&mut self, barrier: BarrierFrame, prepared: Vec<PreparedTxn>) -> BarrierAck {
-        let (event_time, future_rows) = match &mut self.event_time {
-            Some(time) => time.take(),
-            None => (Vec::new(), Vec::new()),
-        };
+        let mut event_time = Vec::new();
+        let mut future_rows = Vec::new();
+        for time in &mut self.event_times {
+            let (stats, rows) = time.take();
+            event_time.extend(stats);
+            future_rows.extend(rows);
+        }
         BarrierAck {
             epoch: barrier.epoch,
             generation: self.task.generation,

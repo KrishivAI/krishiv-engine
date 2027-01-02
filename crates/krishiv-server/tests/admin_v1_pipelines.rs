@@ -372,7 +372,7 @@ async fn a_caller_the_session_check_refuses_changes_nothing() {
                     ),
                     _ => None,
                 };
-                Box::pin(async move { refusal.map_or(Ok(()), Err) })
+                Box::pin(async move { refusal.map_or(Ok(None), Err) })
             }))
     })
     .await;
@@ -594,7 +594,7 @@ async fn every_transfer_is_an_audit_event() {
                     }
                     .into()
                 });
-                Box::pin(async move { refusal.map_or(Ok(()), Err) })
+                Box::pin(async move { refusal.map_or(Ok(None), Err) })
             }))
     })
     .await;

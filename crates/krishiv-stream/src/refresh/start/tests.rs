@@ -90,6 +90,7 @@ async fn assigned(
 fn manifest(assignment: &StateAssignment, state: &Restore) -> Manifest {
     let mut manifest = sample();
     manifest.query_id = QueryId(7);
+    manifest.epoch = EpochId(0);
     manifest.key_group_ranges = assignment.partitions;
     manifest.next_operator_id = assignment.next_operator_id;
     manifest.next_state_slot = assignment.next_state_slot;

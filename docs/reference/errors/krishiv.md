@@ -145,6 +145,14 @@ SQLSTATE `0A000`.
 The catalog <catalog> serves <relationName> with <feature>, which Krishiv does not support yet, so the table was not read.
 ~~~
 
+## KRISHIV_CLOUD_FILES_QUEUE_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The queue of file notifications could not <operation>: <reason>. Check 'cloudFiles.queueUrl' or 'cloudFiles.queueName' and that the service can be reached; the log has the details.
+~~~
+
 ## KRISHIV_COMMITTED_FILE_MISSING
 
 SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -1492,6 +1500,14 @@ SQLSTATE `54000`.
 <operation> needs <needed> Python UDF workers at once, and at most <available> can serve it: "<setting>" is <value>, and one of those workers is kept for scalar Python UDFs when there are 2 or more. Raise "<setting>", or call fewer Python UDFs in one operator.
 ~~~
 
+## KRISHIV_PYTHON_WORKER_MEMORY
+
+SQLSTATE `53200`.
+
+~~~text
+A Python UDF worker holding <residentBytes> bytes was stopped: its query needed <requestedBytes> more bytes and <availableBytes> were free. The memory of Python workers counts as their query's. Raise "krishiv.session.memoryLimit" (or "krishiv.memory.limit" when that is the smaller), or lower "krishiv.python.worker.maxPerSession" so fewer workers run at once.
+~~~
+
 ## KRISHIV_PYTHON_WORKER_MODULE_MISSING
 
 SQLSTATE `0A000`.
@@ -1668,6 +1684,22 @@ SQLSTATE `0A000`.
 The table has no data column other than the corrupt record column. If the schema was inferred, no line of the files is a JSON record: check that the files are JSON and not another format, such as CSV.
 ~~~
 
+## KRISHIV_SECRET_NOT_FOUND
+
+SQLSTATE `42704`.
+
+~~~text
+No secret `<key>` can be read in the secret scope `<scope>`: the scope is not declared for this principal, or it has no such key. Check the names, and ask an administrator which scopes the server declares (`krishiv.secrets.NAME.provider`).
+~~~
+
+## KRISHIV_SECRET_UNAVAILABLE
+
+SQLSTATE `08000`.
+
+~~~text
+The secret scope `<scope>` (provider `<provider>`) could not be read. The server log has the reason.
+~~~
+
 ## KRISHIV_SERVER_DRAINING
 
 SQLSTATE `08004`.
@@ -1705,7 +1737,7 @@ Another run of the query commits to the table <table> as the <sink>: the newest 
 SQLSTATE `53100`. Only operators see its details: a server sends a client the message with its values replaced.
 
 ~~~text
-Spilling <requestedBytes> more bytes would exceed the spill limit of <capBytes> bytes (<usedBytes> bytes are in use). Increase "krishiv.spill.maxBytes" or run fewer spilling queries at once.
+Writing <requestedBytes> more bytes to disk would exceed the spill limit of <capBytes> bytes (<usedBytes> bytes are in use: <spillBytes> by spill files, <shuffleBytes> by shuffle files, <pythonBytes> by Python workers). Increase "krishiv.spill.maxBytes" or run fewer queries at once.
 ~~~
 
 ## KRISHIV_SPILL_FILE_CORRUPT
@@ -1762,6 +1794,22 @@ SQLSTATE `42501`.
 
 ~~~text
 The statement <statementId> does not exist or belongs to another caller.
+~~~
+
+## KRISHIV_STATEMENT_CHECK_LIMIT
+
+SQLSTATE `53400`.
+
+~~~text
+The server already checks <limit> statements, the most at once. Retry when one has finished.
+~~~
+
+## KRISHIV_STATEMENT_CHECK_TIMEOUT
+
+SQLSTATE `HY008`.
+
+~~~text
+The check of the statement took longer than <limit> and was stopped.
 ~~~
 
 ## KRISHIV_STATEMENT_EXPIRED
@@ -1961,7 +2009,7 @@ The streaming query refused to start: checkpoint <file> was written by Krishiv <
 SQLSTATE `55000`.
 
 ~~~text
-Batch <batch> of streaming source <sourceId> has columns its schema does not have: <columns>. They are now part of the schema stored in <location>. Start the query again to continue: it reads the batch again with the new columns. Krishiv does not restart the query itself.
+Batch <batch> of streaming source <sourceId> has columns its schema does not have, or that need a wider type: <columns>. The schema stored in <location> now has them. Start the query again to continue: it reads the batch again with the new schema. Krishiv does not restart the query itself.
 ~~~
 
 ## KRISHIV_STREAM_COLUMNS_NOT_ADDABLE
@@ -2026,6 +2074,14 @@ SQLSTATE `22000`.
 
 ~~~text
 The inbox of the streaming source <source> lost data: segment <segment> <problem>. Its messages were already confirmed to the sender, which does not send them again. Restore the file from a backup of the checkpoint, or start the query with a new checkpoint to continue without them.
+~~~
+
+## KRISHIV_STREAM_KEYS_EMPTY
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: The expressions for hash of a StatefulOpClusteredDistribution should not be Nil. An AllTuples should be used to represent a distribution that only has a single partition.
 ~~~
 
 ## KRISHIV_STREAM_KEY_HASH_MISMATCH
@@ -2338,6 +2394,14 @@ SQLSTATE `0A000`.
 
 ~~~text
 The feature <feature> is not supported by Krishiv yet.
+~~~
+
+## KRISHIV_WATERMARK_DELAY_NEGATIVE
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: delay threshold (<delay>) should not be negative.
 ~~~
 
 ## KRISHIV_WEBHOOK_ADDRESS_REFUSED

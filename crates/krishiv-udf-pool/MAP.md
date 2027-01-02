@@ -10,6 +10,14 @@ Paths are relative to this crate.
   `Pool::snapshot` (`PoolSnapshot`: live and idle workers, the three caps, `OwnerWorkers` per owner with a live
   worker; one short lock hold) and `Pool::monitor` (`PoolMonitor`, a weak view for the console's Resources page:
   `None` once the pool is gone, so a page never keeps workers running)
+- `src/memory.rs` worker memory accounting. `Meter`: the reservation `python-worker` in the leasing query's pool, which
+  follows `RssAnon + VmSwap` of the worker (and of its descendants when forks are allowed, at most 256 processes); one
+  thread per pool reads every leased worker each 100 ms, and `settle` reads once more when the call ends. A refused
+  growth kills the worker and the call fails with `KRISHIV_PYTHON_WORKER_MEMORY`. What was reserved for a worker killed for
+  memory is given back after it is reaped (kept in its `Meter`, or in `Worker::refused_memory` after a refused lease). `Memory::attach` (from
+  `Pool::attach_memory`) names the process pool that idle workers are charged to, as the spillable consumer
+  `python-idle`: a spill request stops the workers idle longest. The thread never blocks on memory (a waiting growth is
+  a future it polls). Not charged: data source calls, `foreach` and `foreachBatch` functions and a UDTF's `analyze`, which pass no query pool
 - `src/worker.rs` one worker: handshake, `ensure_loaded` (a `udf` message), `run_batch` (a `batch` message), a
   relation task's messages (`start_task`, `task_event`, `send_frame`, `abandon`), the
   error mapping (`PYTHON_EXCEPTION`, `KRISHIV_PYTHON_WORKER_EXITED`, `KRISHIV_UDF_SANDBOX_UNAVAILABLE` for a trampoline
@@ -68,7 +76,8 @@ Paths are relative to this crate.
   in Spark. A `create`/`plan` failure is `PYTHON_DATA_SOURCE_ERROR` with Spark's action and type, a `read` one
   `PYTHON_EXCEPTION`, a stalled read over `SourceReadLimits::max_spill_bytes` on disk `KRISHIV_PYTHON_DATA_SOURCE_LIMIT`. The server's own bounds on an answer: 16 MiB pickled (no reservation counts it)
   and 1 MiB of typed JSON. Python side:
-  `python/krishiv/_udf/source.py`; `tests/sources.rs`. Not here yet: memory accounting of a batch (the caller's
+  `python/krishiv/_udf/source.py`; `tests/sources.rs`. `for_session` moves an instance or a planned read to another
+  session's workers and files (a cloned session's views). Not here yet: memory accounting of a batch (the caller's
   scan reserves it), writes. No caller yet: Connect register and read come next
 - `src/streams.rs` (P4, `pyds-streaming`) the planning reader of a streaming query over such a source:
   `SourceInstance::open_stream` -> `PythonStream` (`initial_offset`, `latest_offset`, `plan_batch`, `commit`; `read` of a

@@ -112,6 +112,7 @@ fn kept_order(node: &PhysNode, order: &[OrderKey], layout: &[AttrId]) -> Vec<Ord
         | PhysNode::Limit { .. }
         | PhysNode::Sample { .. }
         | PhysNode::CollectMetrics { .. }
+        | PhysNode::StreamWatermark(_)
         | PhysNode::Window { .. }
         | PhysNode::WindowGroupLimit { .. } => order
             .iter()
@@ -254,6 +255,8 @@ pub(crate) struct Planner<'a> {
     /// Nesting depth of the relations whose rows are never read (under a
     /// `LIMIT 0`): `observe` plans no node there.
     pub(super) unobserved: u32,
+    /// How many watermarks the plan has so far: the id of the next one.
+    pub(super) watermarks: u32,
     /// The rank the next observing node takes (`PhysNode::CollectMetrics::instance`), in plan
     /// order.
     pub(super) observers: u32,
@@ -313,6 +316,7 @@ impl<'a> Planner<'a> {
             moves: super::build_project::Moves::default(),
             unseeded_samples: 0,
             unobserved: 0,
+            watermarks: 0,
             observers: 0,
             shared_reads: super::observe::SharedReads::default(),
             referenced: referenced_attrs(root),
@@ -562,6 +566,16 @@ impl<'a> Planner<'a> {
                 name,
                 metrics,
             } => self.collect_metrics(input, name, metrics),
+            PlanNode::EventTimeWatermark {
+                input,
+                column,
+                delay_ms,
+            } => self.event_time_watermark(input, column, *delay_ms),
+            PlanNode::StreamDeduplicate {
+                input,
+                keys,
+                within_watermark,
+            } => self.stream_deduplicate(input, keys, *within_watermark),
             PlanNode::Offset { input, offset } => self.limit(input, limit_value(offset)?, u64::MAX),
             PlanNode::Tail { input, limit } => self.tail(input, limit_value(limit)?),
             PlanNode::Sort {
@@ -1304,17 +1318,26 @@ impl<'a> Planner<'a> {
         let mut detail = format!("{} [{}]", source_name(scan), columns(&scan.output));
         // A scan that decides once (a Python data source) sees every conjunct at once; a plan that
         // is only looked at, or a row-level probe, keeps the whole filter above the scan instead.
-        let deciding = filter.is_some() && factory.decides_once();
+        // One that can only read through its decision is asked without a filter too.
+        let always = factory.decides_once() && factory.decides_without_filter();
+        let deciding = always || (filter.is_some() && factory.decides_once());
         // Under a security barrier the filter over the scan is the policy's (design E14 §6): it is
         // not offered to the source's code, which could take it out of the plan, and the scan reads
-        // with no filter pushed, so it needs no decision (fail closed).
+        // with no filter pushed, so it needs no decision (fail closed). A scan that is always asked
+        // is offered nothing, and the whole filter stays above it.
         let withheld = deciding && self.barriers > 0;
         let mut decision = None;
         if deciding {
-            if let (false, Some(predicate)) = (withheld, filter) {
+            let offered = filter.filter(|_| !withheld);
+            if offered.is_some() || always {
                 if self.decide && !row_id {
-                    decision =
-                        Some(self.decide_scan(&*factory, &table, scan, predicate, &projection)?);
+                    decision = Some(self.decide_scan(
+                        &*factory,
+                        &table,
+                        scan,
+                        offered.map(|p| &**p),
+                        &projection,
+                    )?);
                 } else if self.cx.decisions && !row_id {
                     self.deferred = true;
                 }
@@ -1411,7 +1434,7 @@ impl<'a> Planner<'a> {
                 row_id,
                 decided: match &decision {
                     Some(d) => Some(Box::new(d.decided.clone())),
-                    None if deciding && !withheld && !self.decide => {
+                    None if deciding && (!withheld || always) && !self.decide => {
                         Some(Box::new(crate::operators::DecidedScan::undecided()))
                     }
                     None => None,
@@ -1436,6 +1459,8 @@ impl<'a> Planner<'a> {
             return self.filter(planned, predicate);
         }
         match (decision, filter) {
+            // Nothing was offered: the residual does not know the filter.
+            (Some(_), Some(predicate)) if withheld => self.filter(planned, predicate),
             (Some(d), _) => match d.residual {
                 Some(residual) => self.filter(planned, &residual),
                 None => Ok(planned),

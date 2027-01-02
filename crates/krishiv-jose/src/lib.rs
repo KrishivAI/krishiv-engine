@@ -373,6 +373,8 @@ pub struct Identity {
     pub principal: String,
     /// The role claim's values.
     pub groups: Vec<String>,
+    /// The app named by an `azp` claim `app:<name>`: the token was made for that app's use.
+    pub acting_app: Option<String>,
     /// The `jti` claim, for the audit record and the revocation list. A repeated `jti` is not
     /// refused: bearer tokens are bearer, and the lifetime cap is the replay control (P3-T061 §2).
     pub token_id: Option<String>,
@@ -405,7 +407,8 @@ pub struct Actor {
 /// [`JoseError::Expired`] once `exp` (plus the skew) has passed; [`JoseError::Invalid`] for a
 /// missing or non-numeric `exp`, an `nbf` still ahead, another `iss`, an `aud` without the
 /// audience, a missing, empty, too long or control-character principal, or a role claim that is
-/// not a string or an array of at most [`MAX_GROUPS`] strings.
+/// not a string or an array of at most [`MAX_GROUPS`] strings, or an `azp` that is not a
+/// string, is `gateway`, or is `app:` without a usable name.
 pub fn check_claims(
     claims: &Object,
     rules: &ClaimRules<'_>,
@@ -480,6 +483,21 @@ pub fn check_claims(
         Some(Value::String(j)) if is_name(j) => Some(j.clone()),
         _ => None,
     };
+    // `azp` (OIDC Core §2) is the client the token was issued to. An app's name limits the
+    // session; the gateway's own tokens are for the gateway and never log in here. Any other
+    // client id says nothing.
+    let acting_app = match claims.0.get("azp") {
+        None => None,
+        Some(Value::String(client)) if client == "gateway" => {
+            return Err(JoseError::Invalid("azp"));
+        }
+        Some(Value::String(client)) => match client.strip_prefix("app:") {
+            Some(app) if is_name(app) => Some(app.to_owned()),
+            Some(_) => return Err(JoseError::Invalid("azp")),
+            None => None,
+        },
+        Some(_) => return Err(JoseError::Invalid("azp")),
+    };
     let act = match claims.0.get("act") {
         None => None,
         Some(Value::Object(a)) => Some(Actor {
@@ -526,6 +544,7 @@ pub fn check_claims(
     Ok(Identity {
         principal,
         groups,
+        acting_app,
         token_id,
         act,
         claims: exchange,

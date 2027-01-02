@@ -32,6 +32,7 @@ mod build;
 mod build_project;
 mod decide;
 pub(crate) mod eval;
+mod event_time;
 mod explain;
 mod file_table;
 mod finalize;
@@ -59,6 +60,7 @@ mod row_level;
 mod runtime_filter;
 mod scan_facts;
 mod source_filter;
+mod stream_dedup;
 pub(crate) mod subquery;
 mod table;
 mod table_base;
@@ -98,7 +100,7 @@ pub use row_level::{
     REWRITE_GROUP_OPTION, REWRITE_SORT_ORDER_OPTION, REWRITE_STARTING_SEQUENCE_OPTION,
     REWRITE_WRITE_MAX_OPTION, ROW_WRITE_COLUMN, RewriteGroup, RewriteKey, RewriteOrder,
     RewriteOrderRequest, RewriteStrategy, RewriteTransform, RowIdScan, RowLevelCapabilities,
-    RowLevelCounts, RowLevelOperation, RowLevelProblem, RowLevelTable, RowLevelWrite,
+    RowLevelCounts, RowLevelOperation, RowLevelProblem, RowLevelTable, RowLevelWrite, RowLineage,
     exact_pushdown,
 };
 pub use table::{

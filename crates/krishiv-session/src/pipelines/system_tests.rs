@@ -135,3 +135,79 @@ async fn a_materialized_view_and_its_refreshes_are_listed_for_the_owner_and_clus
     assert_eq!(rows(&admin, view).await, 1);
     assert!(rows(&admin, refresh).await >= 1);
 }
+
+/// The `sources` of `session`'s view whose name ends with `view`.
+#[cfg(feature = "delta")]
+async fn sources_of(session: &Session, view: &str) -> String {
+    let query = format!(
+        "SELECT array_join(sources, '|') FROM system.materialized_views WHERE name LIKE '%`{view}`'"
+    );
+    let batches = batches(session, &query).await;
+    let batch = batches.iter().find(|b| b.num_rows() == 1).unwrap();
+    arrow_cast::display::array_value_to_string(batch.column(0), 0).unwrap()
+}
+
+#[cfg(feature = "delta")]
+#[tokio::test]
+async fn a_source_that_is_a_view_the_caller_sees_has_that_views_name() {
+    let f = Fixture::new().await;
+    let source = format!("delta.`{}`", f.dir.path().join("source").display());
+    f.sql(&format!("CREATE TABLE {source} (a INT) USING delta"))
+        .await;
+    f.sql(&format!("INSERT INTO {source} VALUES (1)")).await;
+    let other = f.as_user("other", &[("cluster", Privilege::Manage)]);
+    let over = |session: &Session, table: &str| {
+        let (current_catalog, current_namespace) = session.state.catalog.position_parts();
+        MvDefinition {
+            query: format!("SELECT a FROM {table}"),
+            current_catalog,
+            current_namespace,
+            primary_key: Vec::new(),
+            every: None,
+            incremental: "auto".to_owned(),
+        }
+    };
+    let base = f.dir.path().join("base");
+    let of_base = format!("delta.`{}`", base.display());
+    f.session
+        .create_materialized_view(&["base".to_owned()], over(&f.session, &source), &base)
+        .await
+        .unwrap();
+    for (session, name) in [(&f.session, "top"), (&other, "theirs")] {
+        let at = f.dir.path().join(name);
+        session
+            .create_materialized_view(&[name.to_owned()], over(session, &of_base), &at)
+            .await
+            .unwrap();
+    }
+
+    let names = batches(
+        &f.session,
+        "SELECT name FROM system.materialized_views WHERE name LIKE '%`base`'",
+    )
+    .await;
+    let base_name = arrow_cast::display::array_value_to_string(names[0].column(0), 0).unwrap();
+    let admin = f.as_user("admin", &[]);
+    assert_eq!(sources_of(&f.session, "top").await, base_name);
+    assert_eq!(sources_of(&admin, "top").await, base_name);
+    assert_eq!(sources_of(&admin, "theirs").await, base_name);
+
+    // Versions that cannot say whether the view changed are not kept, its lineage is.
+    let mut clocked = over(&f.session, &of_base);
+    clocked.query = format!("SELECT a, current_timestamp() AS seen FROM {of_base}");
+    let at = f.dir.path().join("clocked");
+    f.session
+        .create_materialized_view(&["clocked".to_owned()], clocked, &at)
+        .await
+        .unwrap();
+    assert_eq!(sources_of(&f.session, "clocked").await, base_name);
+
+    // A table that is no view keeps its store and root, and so does a view the caller does not see.
+    let plain = sources_of(&f.session, "base").await;
+    assert!(plain.trim_end_matches('/').ends_with("/source"), "{plain}");
+    let hidden = sources_of(&other, "theirs").await;
+    assert!(
+        hidden.trim_end_matches('/').ends_with("/base") && !hidden.contains(&base_name),
+        "{hidden}"
+    );
+}

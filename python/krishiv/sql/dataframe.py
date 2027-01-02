@@ -28,13 +28,11 @@ from krishiv.errors import (
     PySparkValueError,
     classic_only_attribute,
     not_expected_type,
-    not_implemented,
     unsupported_attribute,
     unsupported_feature,
 )
 from krishiv.sql import _convert, _stats, _transpose
 from krishiv.sql.column import Column, _literal, _named
-from krishiv.sql.functions import first as _first
 from krishiv.sql.group import GroupedData
 from krishiv.sql.na import _NO_VALUE, DataFrameNaFunctions
 from krishiv.sql.observation import Observation, _pyspark_error
@@ -156,6 +154,17 @@ def _case_sensitive(session: SparkSession) -> bool:
 def _same(left: str, right: str, case_sensitive: bool) -> bool:
     """Whether the column name ``left`` matches ``right`` under the session's resolver."""
     return left == right if case_sensitive else left.lower() == right.lower()
+
+
+def _subset_names(subset: Any) -> list[str]:
+    """The column names of a ``subset`` argument, refused as PySpark refuses them."""
+    if isinstance(subset, str) or not isinstance(subset, Iterable):
+        raise not_expected_type("subset", "list or tuple", subset)
+    names = list(subset)
+    for name in names:
+        if not isinstance(name, str):
+            raise not_expected_type("subset", "str", name)
+    return names
 
 
 def _has_duplicates(columns: list[str], case_sensitive: bool) -> bool:
@@ -900,27 +909,44 @@ class DataFrame:
         """
         if subset is None:
             return self._new(self._df.distinct())
-        if isinstance(subset, str) or not isinstance(subset, Iterable):
-            raise not_expected_type("subset", "list or tuple", subset)
-        keys = list(subset)
-        for c in keys:
-            if not isinstance(c, str):
-                raise not_expected_type("subset", "str", c)
-        # One row per group of equal keys, as Spark's ``Deduplicate`` keeps one row per group;
-        # the row kept is arbitrary in both. The engine groups, keeps the first row's values,
-        # and restores the column order.
-        unique = list(dict.fromkeys(keys))
-        case_sensitive = _case_sensitive(self._session)
-        others = [c for c in self.columns if not any(_same(c, k, case_sensitive) for k in unique)]
-        if not others:
-            # Every column is a key: a distinct. Selecting the keys first keeps the
-            # unresolved-column error for an unknown name.
-            return self.select([_quoted(k) for k in unique]).distinct().select([_quoted(c) for c in self.columns])
-        grouped = self.groupBy([_quoted(k) for k in unique])
-        out = grouped.agg(*[_first(_quoted(c)).alias(c) for c in others])
-        return out.select([_quoted(c) for c in self.columns])
+        keys = _subset_names(subset)
+        if not keys and not self.isStreaming:
+            # No key: every row is in one group, of which one row stays. Spark starts a stream like this and fails its
+            # first batch.
+            return self.limit(1)
+        return self._new(self._df.drop_duplicates(keys))
 
     drop_duplicates = dropDuplicates
+
+    def dropDuplicatesWithinWatermark(self, subset: list[str] | tuple[str, ...] | None = None) -> DataFrame:
+        """Return a new streaming :class:`DataFrame` with duplicate rows removed,
+        optionally only considering certain columns, within the watermark.
+
+        A row is a duplicate when a row with the same key arrived before it and the
+        watermark has not passed the first row's event time by the watermark's delay.
+        Rows that are later than the watermark are dropped. The :class:`DataFrame` must
+        be a stream with :func:`withWatermark`; a batch :class:`DataFrame` is refused.
+
+        Parameters
+        ----------
+        subset : list of column names, optional
+            List of columns to use for duplicate comparison (default All columns).
+
+        Returns
+        -------
+        :class:`DataFrame`
+            DataFrame without duplicates.
+
+        Examples
+        --------
+        >>> df = spark.readStream.format("rate").load()
+        >>> df = df.withWatermark("timestamp", "10 minutes")
+        >>> df.dropDuplicatesWithinWatermark(["value"]).isStreaming  # doctest: +SKIP
+        True
+        """
+        # An empty list is not None: Spark starts such a query and fails its first batch.
+        keys = None if subset is None else _subset_names(subset)
+        return self._new(self._df.drop_duplicates_within_watermark(keys))
 
     def drop(self, *cols: ColumnOrName) -> DataFrame:
         """Returns a new :class:`DataFrame` without specified columns.
@@ -2778,12 +2804,26 @@ class DataFrame:
         return DataStreamWriter(self)
 
     def withWatermark(self, eventTime: str, delayThreshold: str) -> DataFrame:
-        """Not available: the engine runs no stateful streaming operator yet (``NOT_IMPLEMENTED``)."""
-        raise not_implemented("DataFrame.withWatermark (streaming)")
+        """Defines an event time watermark for this :class:`DataFrame`: the point in time before which
+        no more late rows are expected, as ``pyspark.sql.DataFrame.withWatermark``.
 
-    def dropDuplicatesWithinWatermark(self, subset: list[str] | None = None) -> DataFrame:
-        """Not available: the engine runs no stateful streaming operator yet (``NOT_IMPLEMENTED``)."""
-        raise not_implemented("DataFrame.dropDuplicatesWithinWatermark (streaming)")
+        Parameters
+        ----------
+        eventTime : str
+            the name of the column that holds the event time of the row.
+        delayThreshold : str
+            how late a row may arrive, relative to the latest event time seen, as an interval
+            (``"1 minute"``, ``"5 hours"``).
+
+        Notes
+        -----
+        Only a streaming query uses the watermark; on a batch :class:`DataFrame` it changes nothing.
+        """
+        if not eventTime or type(eventTime) is not str:
+            raise not_expected_type("eventTime", "str", eventTime)
+        if not delayThreshold or type(delayThreshold) is not str:
+            raise not_expected_type("delayThreshold", "str", delayThreshold)
+        return self._new(self._df.with_watermark(eventTime, delayThreshold))
 
     @property
     def write(self) -> DataFrameWriter:

@@ -76,6 +76,8 @@ extend-ignore-re = [
     '"earch path"',              # the tail of "search path", asserted absent in the error tests
     "'SELEC 1'",                 # a deliberately misspelled statement in the classifier tests and analyze goldens
     '"SELEC 1"',                 # the same deliberately misspelled statement in a Rust test string (connect-server execute tests)
+    '"SELEC"',                   # the same, in the admin API's CheckStatement tests
+    "\"SELEC 'hunter2'\"",       # the same, with a literal that the answer must not echo
     '"abd"',                     # a probed property key in the krishiv-sql map-order tests (its hash fixes the order)
     "'abd'",                     # a string value of the Delta stats oracle rows (gen_delta_fixtures.py)
     '"Bash\((?:[^"\\]|\\.)*\)"', # command patterns in agent permission rules (bundled git options like -nam, -nam\")

@@ -9,7 +9,7 @@ use krishiv_common::error::ErrorClass;
 use super::STATE_DIR;
 
 use crate::mv::refresh::tests::sql;
-use crate::mv::store::{MvEntry, MvState, PendingRoot, RefreshRecord, RootRef};
+use crate::mv::store::{MvEntry, MvState, PendingRoot, RefreshOutcome, RefreshRecord, RootRef};
 use crate::session::Session;
 
 /// The rows as text, so that the batch layout and nullability of the schema do not count.
@@ -94,6 +94,24 @@ impl World {
             texts(&rows)
         };
         assert_eq!(sorted("SELECT * FROM v"), sorted(query));
+    }
+
+    /// Keeps the rows of `v` in the session and removes its data files: only the kept rows answer a read.
+    fn cache_only(&self) {
+        self.ok("CACHE TABLE v");
+        let mut removed = 0;
+        for file in std::fs::read_dir(self.dir.path().join("wh/v")).unwrap() {
+            let file = file.unwrap().path();
+            if file.extension().is_some_and(|e| e == "parquet") {
+                std::fs::remove_file(file).unwrap();
+                removed += 1;
+            }
+        }
+        assert!(removed > 0);
+        // The footer cache holds files as small as these whole, and would serve a fresh scan of the deleted files.
+        // Without it only the view's cached rows can answer, so a read that succeeds after this is a stale one.
+        self.session.state.io.cache().clear();
+        self.ok("SELECT * FROM v");
     }
 
     pub(in crate::mv) fn state(&self) -> MvState {
@@ -756,8 +774,10 @@ fn an_incremental_commit_that_was_not_recorded_is_not_applied_twice() {
     let before = w.state();
     w.ok("INSERT INTO s VALUES (2, 22)");
     assert_eq!(w.refresh(GROUPED), [""; 0]);
+    let committed = root(&w.state()).epoch;
     w.edit(|entry| entry.state = before);
     assert_eq!(w.refresh(GROUPED), [""; 0]);
+    assert!(root(&w.state()).epoch >= committed);
     w.ok("INSERT INTO s VALUES (2, 23)");
     assert_eq!(w.refresh(GROUPED), [""; 0]);
 }
@@ -976,6 +996,113 @@ fn an_always_view_that_cannot_be_planned_fails_with_the_error() {
     let text = format!("CREATE MATERIALIZED VIEW v INCREMENTAL ALWAYS AS {UNPLANNED}");
     let e = sql(&w.session, &text).unwrap_err();
     assert!(e.to_string().contains("collated"), "{e}");
+}
+
+/// The folder with the saved state is gone: the changes since then are not the whole view.
+#[test]
+fn a_view_whose_saved_state_is_gone_is_recomputed() {
+    for query in [GROUPED, "SELECT k, v + 1 AS w FROM s"] {
+        let w = World::new();
+        w.create("INCREMENTAL AUTO", query);
+        let state = (w.dir.path().join("wh/v").join(STATE_DIR)).join(&root(&w.state()).query_id);
+        std::fs::remove_dir_all(state).unwrap();
+        w.ok("INSERT INTO s VALUES (2, 22)");
+        assert_eq!(w.refresh(query), ["missing_operator_state"], "{query}");
+        w.ok("INSERT INTO s VALUES (2, 23)");
+        assert_eq!(w.refresh(query), [""; 0], "{query}");
+    }
+}
+
+/// A cached view shows the rows of its last refresh, in every session of the runtime.
+#[test]
+fn a_refresh_replaces_the_cached_rows_of_the_view() {
+    for clauses in ["INCREMENTAL AUTO", "INCREMENTAL NEVER"] {
+        let w = World::new();
+        w.create(clauses, GROUPED);
+        let other = Session::builder()
+            .runtime(std::sync::Arc::clone(w.session.runtime()))
+            .build()
+            .unwrap();
+        for session in [&w.session, &other] {
+            sql(session, "CACHE TABLE v").unwrap();
+        }
+        w.ok("INSERT INTO s VALUES (2, 22)");
+        w.refresh(GROUPED);
+        let all = "SELECT * FROM v ORDER BY ALL";
+        assert_eq!(texts(&sql(&other, all).unwrap()), texts(&w.ok(all)));
+    }
+}
+
+/// The process ended after the table's commit: the refresh that records it writes nothing, and the rows kept since
+/// before that commit are dropped all the same.
+#[test]
+fn an_adopted_commit_drops_the_cached_rows_of_the_view() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    let done = w.state();
+    w.edit(|entry| {
+        entry.state = MvState {
+            pending_root: Some(pending(root(&done), &done)),
+            ..MvState::default()
+        };
+    });
+    w.cache_only();
+    w.ok("REFRESH MATERIALIZED VIEW v");
+    let store = &w.session.runtime().mvs.store;
+    let name = w.session.mv_name(&["v".to_owned()]);
+    let last = store.history(&name).unwrap().pop().unwrap();
+    assert_eq!(last.outcome, RefreshOutcome::Skipped);
+    sql(&w.session, "SELECT * FROM v").expect_err("the kept rows are gone");
+}
+
+/// A refresh that fails can have committed.
+#[test]
+fn a_failed_refresh_drops_the_cached_rows_of_the_view() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", "SELECT k, 100 / v AS share FROM s");
+    w.cache_only();
+    w.ok("INSERT INTO s VALUES (9, 0)");
+    sql(&w.session, "REFRESH MATERIALIZED VIEW v").unwrap_err();
+    sql(&w.session, "SELECT * FROM v").expect_err("the kept rows are gone");
+}
+
+/// A full refresh that went on with newer changes counts the rows of all its commits.
+#[test]
+fn a_sum_of_written_rows_is_not_the_row_count_of_a_view() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    let store = &w.session.runtime().mvs.store;
+    let name = w.session.mv_name(&["v".to_owned()]);
+    let id = store.get(&name).unwrap().unwrap().entry.id;
+    let count = || texts(&w.ok("SELECT row_count FROM system.materialized_views"));
+    let mut record = store.history(&name).unwrap().pop().unwrap();
+    for (rows_are_a_sum, expected) in [(false, "2"), (true, "NULL")] {
+        record.rows_are_a_sum = rows_are_a_sum;
+        store.record(&name, &id, record.clone(), 10).unwrap();
+        assert_eq!(count(), [[expected]]);
+    }
+}
+
+/// The history tells a recomputed view from one that took its sources' changes.
+#[test]
+fn the_system_tables_tell_how_a_view_was_refreshed() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    let view = "SELECT refresh_mode, last_refresh_kind, row_count FROM system.materialized_views";
+    assert_eq!(texts(&w.ok(view)), [["incremental", "full", "2"]]);
+    w.ok("INSERT INTO s VALUES (2, 22)");
+    w.refresh(GROUPED);
+    assert_eq!(texts(&w.ok(view)), [["incremental", "incremental", "NULL"]]);
+    w.refresh(GROUPED);
+    let history = "SELECT kind, reason FROM system.mv_refreshes ORDER BY started_at";
+    assert_eq!(
+        texts(&w.ok(history)),
+        [
+            ["full", "initial_refresh"],
+            ["incremental", ""],
+            ["incremental", "no_source_change"]
+        ]
+    );
 }
 
 fn pending(root: &RootRef, state: &MvState) -> PendingRoot {

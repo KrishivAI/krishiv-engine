@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The stateless operators of a streaming plan (0.4 DS-2 design §2): the
-//! filters and projections above its source, as operators a streaming task
+//! filters, projections and generators above its source, as operators a streaming task
 //! keeps for the whole run.
 //!
 //! A batch plan compiles its expressions once, with the query's start as
@@ -30,7 +30,8 @@ use crate::physical::{ExprEnv, PhysNode, PhysicalPlan, ProjectItemPlan, Subquery
 
 /// The operators of a streaming plan above its source.
 pub struct StreamOperators<'a> {
-    /// The node they read: the first one that is no filter or projection.
+    /// The node they read: the first one that is no filter, projection or
+    /// generator.
     pub input: &'a PhysNode,
     /// The operators, the one that reads `input` first. Empty when the
     /// plan is its source alone.
@@ -62,13 +63,13 @@ pub fn stream_aggregate_rules(
     )
 }
 
-/// The filters and projections of `plan`, from its root down to the first
+/// The filters, projections and generators of `plan`, from its root down to the first
 /// other node. `input_schema` answers that node's columns, and refuses it
 /// when it is not a source a stream can read.
 ///
 /// # Errors
-/// `UNSUPPORTED_FEATURE` for a subquery, an aggregate state or a
-/// nondeterministic expression, whatever `input_schema` returns, and the
+/// `UNSUPPORTED_FEATURE` for a subquery, an aggregate state, a Python UDTF or
+/// a nondeterministic expression, whatever `input_schema` returns, and the
 /// errors of compiling the expressions.
 pub fn stream_operators<'a>(
     plan: &'a PhysicalPlan,
@@ -92,7 +93,7 @@ pub fn stream_operators_over<'a>(
     operators_over(node, false, env, worker, input_schema)
 }
 
-/// [`stream_operators_over`] for a plan over changes, whose chain may also have generators and expansions: each
+/// [`stream_operators_over`] for a plan over changes, whose chain may also have expansions: each
 /// gives a change's rows its weight.
 ///
 /// # Errors
@@ -106,7 +107,7 @@ pub fn change_operators_over<'a>(
     operators_over(node, true, env, worker, input_schema)
 }
 
-/// The chain that ends with `node`; `changes` takes generators and expansions into it.
+/// The chain that ends with `node`; `changes` takes expansions into it.
 fn operators_over<'a>(
     mut node: &'a PhysNode,
     changes: bool,
@@ -152,7 +153,10 @@ fn operators_over<'a>(
                 outer,
                 arg,
                 subqueries,
-            } if changes => {
+            } => {
+                if *kind == GeneratorKind::PythonUdtf {
+                    return Err(unsupported("a Python UDTF in a streaming query"));
+                }
                 check("Generate", subqueries, std::iter::once(arg.as_ref()))?;
                 steps.push(Step::Generate {
                     layout: layout.clone(),

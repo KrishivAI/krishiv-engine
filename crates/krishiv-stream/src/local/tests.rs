@@ -140,6 +140,7 @@ impl Setup {
                 stages: vec![Stage::Stateless(Arc::new(Pass {
                     panics: self.panics,
                 }))],
+                guards: Vec::new(),
                 contexts: Box::new(move |_, stage| {
                     Ok(context(&q, &e, u32::try_from(stage).unwrap()))
                 }),

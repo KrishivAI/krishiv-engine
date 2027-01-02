@@ -470,6 +470,7 @@ async fn a_descriptor_names_every_state_its_operator_writes() {
         let lowered = lower(plan, &tables(), (None, 0), &kept, &Restore::new()).unwrap();
         let (_, state) = run(&lowered, 0, 2).await;
         assert!(!state.is_empty(), "{what}");
+        // `lower` compares the names; every operator that has some writes a snapshot.
         for (id, descriptor) in lowered.operators() {
             let snapshots = &state[id];
             // As `lower` places them: from slot 0, in the order the operator names them.

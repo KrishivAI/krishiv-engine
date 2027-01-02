@@ -149,7 +149,10 @@ poses = spark.createDataFrame([(1000, 1.0, 2.0, "map")], ["t_ns", "x", "y", "fra
 | `publish_time`, `sequence` | no | as above |
 
 The message is `krishiv.Message` (`message_encoding` and `schema_encoding` are `protobuf`), a proto3 descriptor with
-every singular field `optional`, so a NULL field is left out and a zero is written:
+every singular field `optional`, so a NULL field is left out and a zero is written. The `schemaName` option gives the
+message another full name (`package.Name`), which is how Foxglove picks a panel: write columns that have the fields of
+a [Foxglove schema](https://docs.foxglove.dev/docs/sdk/schemas) and name it, for example
+`.option("schemaName", "foxglove.LocationFix")`. The writer does not check the columns against that schema.
 
 | Spark type | Protobuf type |
 |---|---|
@@ -165,6 +168,27 @@ only in case or `_` (Protobuf's JSON names would collide) are refused when the w
 `tests/scripts/check_mcap_written.py` reads written files, both message rows and typed, with the MCAP Python library
 (checking the CRCs), runs `mcap doctor` on them and converts them with `rerun mcap convert`. The nightly
 `mcap-interop` job runs it.
+
+## Viewing in Rerun and Foxglove
+
+A written file opens in Foxglove as it is. Rerun reads it too, and converts it with `rerun mcap convert out.mcap -o
+out.rrd`. Write one file (`df.coalesce(1)`) when you want one recording.
+
+Python can also make a Rerun recording from any table with an Arrow stream, without an MCAP file. Install
+`pip install rerun-sdk numpy pyarrow`, then:
+
+<!-- no-run: needs rerun-sdk -->
+```python
+from krishiv.rerun import to_rrd
+
+rows = to_rrd(df, "run.rrd", time="log_time", entity="robot", by="topic")
+```
+
+A struct of `x`, `y`, `z` is logged as a point, `position` and `orientation` as a transform, `format` and `data` as an
+image, `latitude` and `longitude` as a geographic point, numbers as scalars and strings as text. Nulls are not logged.
+
+Keep `TMPDIR` and the output folder writable only by people you trust: another user with write access to either can
+read, replace or leave behind the recording while it is being exported.
 
 ## Filters and splits
 
@@ -241,6 +265,7 @@ warning that names the closest known one; with `krishiv.io.strictOptions=true` i
 | `includeSchema` | boolean | `false` | — | Whether the messages table also has `schema_encoding` and `schema_data`, the channel's schema as stored. A write needs them for a channel with a schema. |
 | `krishiv.mcap.maxChunkBytes` | integer 1 to 1073741824 | `268435456` | — | The most bytes one chunk (its records, compressed and uncompressed) or record may hold; a larger one fails with KRISHIV_COMPRESSED_CHUNK_TOO_LARGE before it is inflated. |
 | `messageSchema` | string | unset | — | With decode=typed on JSON channels: the message struct as a DDL string (e.g. `x DOUBLE, label STRING`), instead of one derived from the channel's JSON Schema. |
+| `schemaName` | string | unset | — | The Protobuf message name of a typed write, `package.Name` of at most 255 bytes (default `krishiv.Message`). Foxglove picks its panels by this name, such as `foxglove.CompressedImage` or `foxglove.LocationFix`; the `message` struct's fields must be that schema's. |
 | `startTime` | string | unset | — | The earliest `log_time` to read, inclusive: nanoseconds since the epoch, or a timestamp: RFC 3339 with `Z` or a numeric offset, or `yyyy-MM-dd[ HH:mm:ss[.fff]]` read as UTC (named time zones are not accepted). Chunks that end before it are skipped. |
 | `table` | `messages`, `channels`, `schemas`, `attachments`, `metadata` | `messages` | — | What to read: messages (the default, one row per message), or the side tables channels, schemas, attachments or metadata. |
 | `timeZone` | string | `UTC` | `spark.sql.session.timeZone` | With decode=typed on JSON channels: the time zone of timestamps without an offset, as the JSON reader's timeZone. |

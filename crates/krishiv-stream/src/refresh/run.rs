@@ -30,7 +30,7 @@ use super::io::{RefreshIo, SinkState, is_part};
 use super::lower::{
     ChangeBinding, LoweredRefresh, RefreshState, SourceRange, lower_refresh, unsupported,
 };
-use super::start::{damaged_checkpoint, lower_assigned, source_names, state_plan};
+use super::start::{damaged_checkpoint, lost_checkpoint, lower_assigned, source_names, state_plan};
 use crate::aggregate::lower::StreamAggregateEval;
 use crate::checkpoint_file::WriterId;
 use crate::checkpoint_log::CheckpointLog;
@@ -41,7 +41,7 @@ use crate::coordinator::drive::DriverEnv;
 use crate::coordinator::io::Offsets;
 use crate::coordinator::retention::min_epochs_to_retain;
 use crate::coordinator::run::{EpochBatchedLoop, EpochOutcome, LoopConfig};
-use crate::coordinator::sweep::{SweepOutcome, Sweeper};
+use crate::coordinator::sweep::RunSweep;
 use crate::delta_scan::Position;
 use crate::generation::{EndReason, FallBack};
 use crate::ivm_state::internal;
@@ -199,19 +199,17 @@ pub async fn run_refresh(
             if let Some(warning) = checks.definition_warning(&started) {
                 env.warn(&warning);
             }
-            let result = Box::pin(run_generation(
-                run,
-                &tables,
-                Generation {
-                    log: &log,
-                    metadata: &metadata,
-                    started: &started,
-                    assignment: &assignment,
-                },
-                env,
-                on_started,
-            ))
-            .await;
+            let clock = Arc::clone(&run.clock);
+            let warn = |message: &str| env.warn(message);
+            let sweeper = checks.sweeper(Arc::new(run.sink.root.clone()), started.generation);
+            let generation = Generation {
+                log: &log,
+                metadata: &metadata,
+                started: &started,
+                assignment: &assignment,
+                sweep: &RunSweep::new(sweeper, &*clock, &warn),
+            };
+            let result = Box::pin(run_generation(run, &tables, generation, env, on_started)).await;
             // The tasks have dropped their state. Until it is closed it still writes to the view's folder, which the
             // caller may delete as soon as the refresh is over.
             if let Some(backend) = &backend {
@@ -236,35 +234,7 @@ pub async fn run_refresh(
     }
     let end = result?;
     written?;
-    if let Some(backend) = backend.filter(|_| stateful) {
-        sweep(root, backend, started.generation, env).await;
-    }
     Ok(end)
-}
-
-/// Removes the state of older refreshes that no kept checkpoint names. Every refresh opens its state anew, so without
-/// this each would leave one more copy. What fails is a warning, and the next refresh tries it again.
-async fn sweep(
-    root: CheckpointRoot,
-    backend: Arc<dyn StateBackend>,
-    generation: u32,
-    env: &dyn DriverEnv,
-) {
-    let failed = match Sweeper::new(Arc::new(root), backend, generation)
-        .sweep()
-        .await
-    {
-        SweepOutcome::Swept(report) => report.first_failure,
-        SweepOutcome::UnreadableManifest(path) => Some(format!("{path} cannot be read")),
-        SweepOutcome::Failed(e) => Some(e.to_string()),
-        // No epoch ran, or another refresh has taken over.
-        SweepOutcome::NoManifestYet | SweepOutcome::Superseded => None,
-    };
-    if let Some(failed) = failed {
-        env.warn(&format!(
-            "the saved state of older refreshes was not deleted: {failed}"
-        ));
-    }
 }
 
 /// Puts the constant relations of the plan among its sources, in the plan's order. The answer says which sources are
@@ -402,13 +372,15 @@ fn warn_of_start(started: &Started, assignment: &StateAssignment, env: &dyn Driv
     }
 }
 
-/// The generation a run took, and what it starts from.
+/// The generation a refresh runs as, and what its start found.
 #[derive(Clone, Copy)]
 struct Generation<'a> {
     log: &'a CheckpointLog,
     metadata: &'a CheckpointMetadata,
     started: &'a Started,
     assignment: &'a StateAssignment,
+    /// Removes the state of older generations.
+    sweep: &'a RunSweep<'a>,
 }
 
 /// Everything after the generation is taken.
@@ -428,6 +400,7 @@ async fn run_generation(
         metadata,
         started,
         assignment,
+        sweep,
     } = generation;
     // The epochs since the older checkpoint may already be in the table, under numbers a run from it would use again.
     if let Some(FallBack { skipped, .. }) = &started.fall_back {
@@ -481,6 +454,11 @@ async fn run_generation(
         return Err(unsupported(
             "a refresh that replaces the table from a checkpoint that already has its first refresh",
         ));
+    }
+    // Only a full refresh starts a checkpoint: read from nothing, the whole tables would be added to the rows the
+    // view already has.
+    if matches!(run.sink.write, MvWrite::Delta { .. }) && restored.is_none() {
+        return Err(lost_checkpoint(&assignment.operators));
     }
     let sources: Vec<(SourceId, RefreshSource)> = (started.sources.iter().map(|s| s.id))
         .zip(run.sources)
@@ -622,12 +600,12 @@ async fn run_generation(
         state: Mutex::new(sink_state),
     };
 
-    let result = async {
+    let epochs = async {
         let mut epochs = EpochBatchedLoop::new(
             &io,
             &io,
             config,
-            watermarks(&settings, stored.newest())?,
+            watermarks(&settings, &BTreeMap::new(), stored.newest(), restored)?,
             NoDataRule::new(no_data_batches(&settings), true),
             EpochId::FIRST,
         )
@@ -639,13 +617,15 @@ async fn run_generation(
         let result = finish(&mut epochs, &io, work, env).await;
         epochs.wait_straggler().await;
         result
-    }
-    .await;
+    };
+    let result = sweep.beside(Box::pin(epochs)).await;
     // On every way out: a task with state would still hold it when the claim on the state goes back.
     io.inner.stop_tasks().await;
     let Some(epoch) = result? else {
         return Ok(None);
     };
+    // A refresh is short: most end before a sweep was due beside them.
+    sweep.last().await;
     clean_staged(&io, &sink, log, started.generation, &sink_id, env).await;
     let late_dropped = io.late_dropped();
     if late_dropped > 0 {

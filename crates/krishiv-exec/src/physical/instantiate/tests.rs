@@ -590,6 +590,15 @@ fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
             }),
             vec![0],
         ),
+        (
+            PhysNode::StreamWatermark(crate::physical::StreamWatermarkPlan {
+                id: krishiv_types::stream::WatermarkId(0),
+                input: Box::new(feed(0)),
+                column: 0,
+                delay_us: 1,
+            }),
+            vec![0],
+        ),
         (PhysNode::StreamIncAggregate(aggregate()), vec![0]),
         (PhysNode::StreamRecomputeGroups(aggregate()), vec![0]),
         (
