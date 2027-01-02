@@ -3,8 +3,8 @@
 //! work between groups, the end of a run, the refusal of rows left behind, and staged files.
 
 use std::fmt;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use futures::future::BoxFuture;
 use krishiv_types::batch::Batch;
@@ -294,7 +294,8 @@ struct Writer {
 impl StreamSinkWriter for Writer {
     fn start_epoch(&mut self, epoch: EpochId, at_us: i64) -> Result<(), KrishivError> {
         let started = (self.partition, epoch.0, at_us);
-        self.epochs.lock().unwrap().push(started);
+        let mut epochs = self.epochs.lock().unwrap_or_else(PoisonError::into_inner);
+        epochs.push(started);
         self.epoch = Some(epoch);
         Ok(())
     }
